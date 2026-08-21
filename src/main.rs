@@ -1067,6 +1067,9 @@ fn text_width(s: &str, font: HFONT) -> i32 {
 }
 
 fn draw_text_rect(hdc: HDC, font: HFONT, color: u32, x: i32, y: i32, w: i32, h: i32, s: &str) {
+    if s.is_empty() {
+        return; // 空串直接跳过，避免 DrawTextW 读空 Vec 的悬空指针
+    }
     unsafe {
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, 1);
