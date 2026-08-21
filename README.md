@@ -5,13 +5,13 @@ Notepad++ 简化版：**纯 Rust + Scintilla 编辑器内核 + Win32 原生界�
 
 ## 亮点
 
-- **Scintilla 引擎**（Notepad++ 同款）：原生行号栏、横向滚动、折叠基础设施、大文件（GB 级）流畅编辑、撤销/重做、选中高亮
-- **苹果风格 UI**：浅色 `#F5F5F7` 灰底、白卡片药丸标签、圆角、蓝色 `#007AFF` 点缀、hairline 分隔线、Win11 圆角窗口
+- **Scintilla 引擎**（Notepad++ 同款）：原生行号栏、横向滚动、折叠基础设施、撤销/重做、选中高亮；超过 16MB 的文件以只读模式打开
+- **苹果风格 UI**：浅色 `#F5F5F7` 灰底、白卡片药丸标签、圆角、蓝色 `#007AFF` 点缀、hairline 分隔线、Win11 圆角窗口；支持窄窗口降级、动态 DPI 和深色模式
 - 手写分词高亮（JSON / Markdown / SQL / Log），零语法引擎依赖，容器词法挂接 Scintilla
 - JSON / SQL 一键格式化（Ctrl+F），JSON 压缩
 - 查找（Ctrl+F 打开查找栏），下一个/上一处循环
-- 拖放文件打开、命令行参数打开、多标签页、未保存提示（脏标签显示为蓝色）
-- 自动换行开关（视图菜单）、字号缩放
+- 多标签页，长标题限制宽度，标签过多时提供溢出菜单，未保存标签显示橙色标记
+- 查找栏支持回车查找、失败状态反馈、placeholder、F3/Shift+F3 快捷键
 
 ## 快捷键
 
@@ -35,7 +35,7 @@ target\release\crabpad.exe [file...]
 ## 目录
 
 ```
-src/main.rs    Win32 窗口 + 苹果风 UI（GDI+ 绘制：菜单/标签/查找栏/状态栏）
+src/main.rs    Win32 窗口、统一 UI 布局、标签/查找/状态栏、菜单和主题绘制
 src/editor.rs  Scintilla 封装（容器词法高亮 / 读写 / 搜索）
 src/lang.rs    格式识别 / 分词高亮 / JSON·SQL 工具（无 GUI 依赖）
 vendor/        Scintilla 5.5 核心源码（MIT）+ 自建 cc 构建

@@ -267,8 +267,26 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right: right.max(left), bottom: bottom.max(top) }
 }
 
+fn place_popup(anchor: RECT, popup_size: SIZE, work_area: RECT) -> POINT {
+    let below = anchor.bottom;
+    let above = anchor.top - popup_size.cy;
+    let y = if below + popup_size.cy <= work_area.bottom || above < work_area.top {
+        below
+    } else {
+        above
+    };
+    let x = anchor.left
+        .min(work_area.right - popup_size.cx)
+        .max(work_area.left);
+    POINT { x, y: y.max(work_area.top).min(work_area.bottom - popup_size.cy) }
+}
+
+
 #[derive(Clone, Copy)]
 struct FindLayout { rect: RECT, input: RECT, next: RECT, close: RECT }
+
+#[derive(Clone, Copy)]
+struct StatusLayout { left: RECT, message: RECT, right: RECT }
 
 #[derive(Clone, Copy)]
 struct ToolLayout { find: RECT, font_decr: RECT, font_incr: RECT, wrap: RECT }
@@ -280,6 +298,7 @@ struct UiLayout {
     find: Option<FindLayout>,
     editor: RECT,
     status: RECT,
+    status_parts: StatusLayout,
     menu_buttons: [RECT; 4],
     tools: ToolLayout,
 }
@@ -318,6 +337,14 @@ impl UiLayout {
         } else {
             rect(font_decr.left - TB_ICON_W, title_bottom, font_decr.left, toolbar_bottom)
         };
+        let status = rect(0, status_top, width, height);
+        let status_right_left = (width - 210).max(0);
+        let status_left_right = 310.min(status_right_left);
+        let status_parts = StatusLayout {
+            left: rect(16.min(width), status_top, status_left_right, height),
+            message: rect(status_left_right, status_top, status_right_left, height),
+            right: rect(status_right_left, status_top, (width - 16).max(status_right_left), height),
+        };
         let find = find_visible.then(|| {
             let input_left = 96.min(width);
             let input_right = (width - 320).max(input_left);
@@ -336,7 +363,8 @@ impl UiLayout {
             tabs: rect(0, toolbar_bottom, width, tabs_bottom),
             find,
             editor: rect(0, find_bottom, width, status_top),
-            status: rect(0, status_top, width, height),
+            status,
+            status_parts,
             menu_buttons,
             tools: ToolLayout { find: find_tool, font_decr, font_incr, wrap },
         }
@@ -427,6 +455,38 @@ mod ui_layout_tests {
         let l = UiLayout::calculate(360, 220, false, 1);
         assert!(l.status.left <= l.status.right);
         assert_eq!(l.editor.bottom, l.status.top);
+    }
+
+    #[test]
+    fn status_layout_regions_never_overlap() {
+        for width in [360, 640, 1100] {
+            let l = UiLayout::calculate(width, 400, false, 1);
+            assert!(l.status_parts.left.right <= l.status_parts.message.left);
+            assert!(l.status_parts.message.right <= l.status_parts.right.left);
+            assert!(l.status_parts.right.right <= width);
+        }
+    }
+
+    #[test]
+    fn popup_placement_stays_inside_work_area() {
+        let p = place_popup(
+            rect(980, 760, 1030, 800),
+            SIZE { cx: 200, cy: 180 },
+            rect(0, 0, 1100, 800),
+        );
+        assert!(p.x >= 0 && p.y >= 0);
+        assert!(p.x + 200 <= 1100);
+        assert!(p.y + 180 <= 800);
+    }
+
+    #[test]
+    fn popup_placement_flips_above_anchor_when_needed() {
+        let p = place_popup(
+            rect(20, 700, 80, 740),
+            SIZE { cx: 180, cy: 160 },
+            rect(0, 0, 800, 800),
+        );
+        assert_eq!(p.y, 540);
     }
 
     #[test]
@@ -724,6 +784,7 @@ struct App {
     dark: bool,
     maximized: bool,
     find_focused: bool,
+    find_failed: bool,
     font_size: i32,
     find_visible: bool,
     find_edit: HWND,
@@ -1095,6 +1156,7 @@ impl App {
 
     fn toggle_find(&mut self) {
         self.find_visible = !self.find_visible;
+        self.find_failed = false;
         unsafe {
             if self.find_visible {
                 self.find_edit = CreateWindowExW(
@@ -1116,6 +1178,7 @@ impl App {
                 set_orig(self.find_edit, std::mem::transmute::<isize, WndProc>(orig));
                 SetWindowLongPtrW(self.find_edit, GWLP_USERDATA, self.hwnd as isize);
                 SendMessageW(self.find_edit, WM_SETFONT, self.ui_font as WPARAM, 1);
+                SendMessageW(self.find_edit, 0x1501, 0, w!("输入关键字，回车查找下一个") as LPARAM);
             } else if !self.find_edit.is_null() {
                 take_orig(self.find_edit);
                 DestroyWindow(self.find_edit);
@@ -1140,15 +1203,18 @@ impl App {
             String::from_utf16_lossy(&buf[..n])
         };
         if needle.is_empty() {
+            self.find_failed = false;
             return;
         }
         let hit = self.active_tab().map(|t| t.editor.find_next(&needle)).unwrap_or(false);
         if hit {
+            self.find_failed = false;
             if let Some(t) = self.active_tab() {
                 t.editor.send(editor::SCI_SCROLLCARET, 0, 0);
             }
             self.status = format!("找到：{needle}");
         } else {
+            self.find_failed = true;
             self.status = format!("未找到：{needle}");
         }
         self.invalidate();
@@ -1220,7 +1286,9 @@ impl App {
             let h = items.len() as i32 * item_h + 8;
             let ui = UiLayout::calculate(self.size().0, self.size().1, self.find_visible, self.tabs.len());
             let anchor = ui.menu_buttons[menu_index(m)];
-            let mut pt = POINT { x: anchor.left, y: anchor.bottom + 2 };
+            let work = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+            let point = place_popup(anchor, SIZE { cx: w, cy: h }, work);
+            let mut pt = point;
             ClientToScreen(self.hwnd, &mut pt);
             let pw = CreateWindowExW(
                 WS_EX_TOPMOST,
@@ -1242,6 +1310,7 @@ impl App {
                 main_hwnd: self.hwnd,
                 menu: m,
                 hover: -1,
+                selected: -1,
                 item_h,
                 w,
             }));
@@ -1333,6 +1402,7 @@ struct PopupData {
     main_hwnd: HWND,
     menu: MenuId,
     hover: i32,
+    selected: i32,
     item_h: i32,
     w: i32,
 }
@@ -1445,7 +1515,8 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 // 悬停：整行苹果蓝 + 白字
                 let hovered = i == (*data).hover as usize && enabled;
-                if hovered {
+                let selected = i == (*data).selected as usize && enabled;
+                if hovered || selected {
                     if let Some(g) = &gfx {
                         let hv = solid(a_accent);
                         g.fill_rounded(hv, 6.0, y as f32 + 2.0, (cw - 12) as f32, (item_h - 4) as f32, 6.0);
@@ -1462,7 +1533,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 draw_text_rect(
                     hdc,
                     (*app).ui_font,
-                    if hovered {
+                    if hovered || selected {
                         0xFFFFFF
                     } else if enabled {
                         c_text
@@ -1503,6 +1574,36 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         (*app).close_popup();
                         (*app).run_action(action);
                     }
+                }
+            }
+            0
+        }
+        WM_KEYDOWN if wp as u32 == 0x26 || wp as u32 == 0x28 => {
+            let items = menu_items((*data).menu);
+            let direction = if wp as u32 == 0x26 { -1 } else { 1 };
+            let mut index = (*data).selected;
+            for _ in 0..items.len() {
+                index = (index + direction).rem_euclid(items.len() as i32);
+                if items[index as usize].1 != Action::Sep {
+                    let app = GetWindowLongPtrW((*data).main_hwnd, GWLP_USERDATA) as *const App;
+                    if !app.is_null() && (*app).menu_item_enabled((*data).menu, index as usize) {
+                        (*data).selected = index;
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                        break;
+                    }
+                }
+            }
+            0
+        }
+        WM_KEYDOWN if wp as u32 == 0x0D => {
+            let item = (*data).selected;
+            let items = menu_items((*data).menu);
+            if item >= 0 && (item as usize) < items.len() {
+                let app = GetWindowLongPtrW((*data).main_hwnd, GWLP_USERDATA) as *mut App;
+                if !app.is_null() && (*app).menu_item_enabled((*data).menu, item as usize) && items[item as usize].1 != Action::Sep {
+                    let action = items[item as usize].1;
+                    (*app).close_popup();
+                    (*app).run_action(action);
                 }
             }
             0
@@ -2228,20 +2329,18 @@ fn paint(app: &mut App) {
             GdipDeletePen(sep);
         }
         let (fmt, enc, pos, size_s, ro, wrap_s) = app.status_text();
-        let mut left = format!("{fmt}　{enc}　{pos}　{size_s}");
+        let parts = ui.status_parts;
+        let left = format!("{fmt}　{enc}　{pos}　{size_s}");
+        draw_text_rect(hdc, app.status_font, c_text2, parts.left.left, sy, parts.left.width(), STATUS_H, &left);
         if !app.status.is_empty() {
-            left = format!("{left}　·　{}", app.status);
+            draw_text_rect(hdc, app.status_font, if app.find_failed { c_danger } else { c_text2 }, parts.message.left, sy, parts.message.width(), STATUS_H, &app.status);
         }
-        draw_text_rect(hdc, app.status_font, c_text2, 16, sy, w - 320, STATUS_H, &left);
-        // 右侧：只读 / 换行状态
-        let mut rx = w - 16;
+        let mut rx = parts.right.right;
         for s in [wrap_s.as_str(), ro.as_str()] {
-            if s.is_empty() {
-                continue;
-            }
+            if s.is_empty() { continue; }
             let tw = text_width(s, app.status_font) + 4;
-            rx -= tw;
-            draw_text_rect(hdc, app.status_font, c_text2, rx, sy, tw, STATUS_H, s);
+            rx = (rx - tw).max(parts.right.left);
+            draw_text_rect(hdc, app.status_font, c_text2, rx, sy, tw.min(parts.right.right - rx), STATUS_H, s);
         }
 
         if let Some(g) = &gfx {
@@ -2336,6 +2435,7 @@ fn main() {
             dark: false,
             maximized: false,
             find_focused: false,
+            find_failed: false,
             font_size: 14,
             find_visible: false,
             find_edit: std::ptr::null_mut(),
