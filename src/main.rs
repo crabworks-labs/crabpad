@@ -182,11 +182,27 @@ impl UiLayout {
             let left = MENU_X0 + i as i32 * MENU_BW;
             rect(left, title_bottom, left + MENU_BW, toolbar_bottom)
         });
+        let menu_right = MENU_X0 + 4 * MENU_BW;
         let tool_right = (width - TB_ICON_R).max(0);
-        let wrap = rect(tool_right - TB_ICON_W, title_bottom, tool_right, toolbar_bottom);
-        let font_incr = rect(wrap.left - TB_ICON_W, title_bottom, wrap.left, toolbar_bottom);
-        let font_decr = rect(font_incr.left - TB_ICON_W, title_bottom, font_incr.left, toolbar_bottom);
-        let find_tool = rect(font_decr.left - TB_ICON_W, title_bottom, font_decr.left, toolbar_bottom);
+        let compact = tool_right < menu_right + TB_ICON_W * 2;
+        let wrap = if compact { rect(tool_right, title_bottom, tool_right, toolbar_bottom) } else {
+            rect(tool_right - TB_ICON_W, title_bottom, tool_right, toolbar_bottom)
+        };
+        let font_incr = if compact { rect(wrap.left, title_bottom, wrap.left, toolbar_bottom) } else {
+            rect(wrap.left - TB_ICON_W, title_bottom, wrap.left, toolbar_bottom)
+        };
+        let font_decr = if compact { rect(font_incr.left, title_bottom, font_incr.left, toolbar_bottom) } else {
+            rect(font_incr.left - TB_ICON_W, title_bottom, font_incr.left, toolbar_bottom)
+        };
+        let find_tool = if compact {
+            if width >= menu_right + TB_ICON_W {
+                rect(menu_right, title_bottom, menu_right + TB_ICON_W, toolbar_bottom)
+            } else {
+                rect(width, title_bottom, width, toolbar_bottom)
+            }
+        } else {
+            rect(font_decr.left - TB_ICON_W, title_bottom, font_decr.left, toolbar_bottom)
+        };
         let find = find_visible.then(|| {
             let input_left = 96.min(width);
             let input_right = (width - 320).max(input_left);
@@ -243,6 +259,33 @@ mod ui_layout_tests {
             assert!(r.right >= r.left);
             assert!(r.bottom >= r.top);
         }
+    }
+
+    #[test]
+    fn ui_layout_narrow_toolbar_tools_do_not_overlap() {
+        let l = UiLayout::calculate(360, 220, false, 1);
+        let tools = [l.tools.find, l.tools.font_decr, l.tools.font_incr, l.tools.wrap];
+        let visible: Vec<_> = tools.into_iter().filter(|r| r.width() > 0).collect();
+        for pair in visible.windows(2) {
+            assert!(pair[0].right <= pair[1].left, "toolbar tools overlap");
+        }
+    }
+
+    #[test]
+    fn ui_layout_status_regions_are_ordered() {
+        let l = UiLayout::calculate(360, 220, false, 1);
+        assert!(l.status.left <= l.status.right);
+        assert_eq!(l.editor.bottom, l.status.top);
+    }
+
+    #[test]
+    fn ui_layout_narrow_toolbar_tools_stay_outside_menu_area() {
+        let l = UiLayout::calculate(360, 220, false, 1);
+        let menu_right = MENU_X0 + 4 * MENU_BW;
+        assert!(l.tools.find.left >= menu_right || l.tools.find.width() == 0);
+        assert!(l.tools.font_decr.left >= menu_right || l.tools.font_decr.width() == 0);
+        assert!(l.tools.font_incr.left >= menu_right || l.tools.font_incr.width() == 0);
+        assert!(l.tools.wrap.left >= menu_right || l.tools.wrap.width() == 0);
     }
 }
 
@@ -1428,6 +1471,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             0
         }
+        WM_GETMINMAXINFO => {
+            let info = lp as *mut MINMAXINFO;
+            if !info.is_null() {
+                (*info).ptMinTrackSize.x = 520;
+                (*info).ptMinTrackSize.y = 320;
+            }
+            0
+        }
         WM_COMMAND => {
             if !app.is_null() {
                 let cmd = (wp & 0xFFFF) as u16;
@@ -1699,6 +1750,7 @@ fn paint(app: &mut App) {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(app.hwnd, &mut ps);
         let (w, h) = app.size();
+        let ui = UiLayout::calculate(w, h, app.find_visible, app.tabs.len());
         let bg = CreateSolidBrush(c_chrome);
         let r = RECT { left: 0, top: 0, right: w, bottom: h };
         FillRect(hdc, &r, bg);
@@ -1726,10 +1778,10 @@ fn paint(app: &mut App) {
             self_title(app)
         );
         let tw = text_width(&title, app.status_font);
-        draw_text_rect(hdc, app.status_font, c_text2, (w - tw) / 2 - 60, 0, w, TITLE_H, &title);
+        draw_text_rect(hdc, app.status_font, c_text2, (w - tw) / 2 - 60, ui.title.top, w, ui.title.height(), &title);
 
         // ===== 工具栏（44px）：标识 + 菜单 + 右侧图标 =====
-        let toolbar_top = TITLE_H as f32;
+        let toolbar_top = ui.toolbar.top as f32;
         // 向量螃蟹 + 标识（GDI 无法渲染 emoji，改为自绘）
         if let Some(g) = &gfx {
             draw_crab(g, 24.0, toolbar_top + 22.0, 7.0);
@@ -1760,48 +1812,53 @@ fn paint(app: &mut App) {
         }
         // 右侧图标按钮：查找 / A- / A+ / 换行（从右往左）
         let iy = toolbar_top + (TOOLBAR_H - 18) as f32 / 2.0;
-        let mut rx = (w - TB_ICON_R - TB_ICON_W) as f32;
-        // 换行图标（折线）
-        if let Some(g) = &gfx {
-            let pn = pen(c_text2, 1.8);
-            g.line(pn, rx + 8.0, iy + 13.0, rx + 22.0, iy + 13.0);
-            g.line(pn, rx + 8.0, iy + 9.0, rx + 8.0, iy + 13.0);
-            g.line(pn, rx + 15.0, iy + 5.0, rx + 8.0, iy + 13.0);
-            g.line(pn, rx + 15.0, iy + 5.0, rx + 22.0, iy + 5.0);
-            GdipDeletePen(pn);
+        // 紧凑窗口隐藏无法容纳的次要工具按钮。
+        if ui.tools.wrap.width() > 0 {
+            let rx = ui.tools.wrap.left as f32;
+            if let Some(g) = &gfx {
+                let pn = pen(c_text2, 1.8);
+                g.line(pn, rx + 8.0, iy + 13.0, rx + 22.0, iy + 13.0);
+                g.line(pn, rx + 8.0, iy + 9.0, rx + 8.0, iy + 13.0);
+                g.line(pn, rx + 15.0, iy + 5.0, rx + 8.0, iy + 13.0);
+                g.line(pn, rx + 15.0, iy + 5.0, rx + 22.0, iy + 5.0);
+                GdipDeletePen(pn);
+            }
         }
-        rx -= TB_ICON_W as f32;
-        // A+
-        if let Some(g) = &gfx {
-            let pn = pen(c_text2, 1.8);
-            g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
-            g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
-            g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
-            g.line(pn, rx + 8.0, iy + 8.0, rx + 26.0, iy + 8.0);
-            GdipDeletePen(pn);
+        if ui.tools.font_incr.width() > 0 {
+            let rx = ui.tools.font_incr.left as f32;
+            if let Some(g) = &gfx {
+                let pn = pen(c_text2, 1.8);
+                g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
+                g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
+                g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
+                g.line(pn, rx + 8.0, iy + 8.0, rx + 26.0, iy + 8.0);
+                GdipDeletePen(pn);
+            }
         }
-        rx -= TB_ICON_W as f32;
-        // A-
-        if let Some(g) = &gfx {
-            let pn = pen(c_text2, 1.8);
-            g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
-            g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
-            g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
-            g.line(pn, rx + 7.0, iy + 8.0, rx + 25.0, iy + 8.0);
-            GdipDeletePen(pn);
+        if ui.tools.font_decr.width() > 0 {
+            let rx = ui.tools.font_decr.left as f32;
+            if let Some(g) = &gfx {
+                let pn = pen(c_text2, 1.8);
+                g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
+                g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
+                g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
+                g.line(pn, rx + 7.0, iy + 8.0, rx + 25.0, iy + 8.0);
+                GdipDeletePen(pn);
+            }
         }
-        rx -= TB_ICON_W as f32;
-        // 查找（放大镜：圆 + 柄）
-        if let Some(g) = &gfx {
-            let pn = pen(c_text2, 1.8);
-            g.stroke_rounded(pn, rx + 3.0, iy + 2.0, 13.0, 13.0, 6.5);
-            g.line(pn, rx + 13.0, iy + 12.0, rx + 22.0, iy + 20.0);
-            GdipDeletePen(pn);
+        if ui.tools.find.width() > 0 {
+            let rx = ui.tools.find.left as f32;
+            if let Some(g) = &gfx {
+                let pn = pen(c_text2, 1.8);
+                g.stroke_rounded(pn, rx + 3.0, iy + 2.0, 13.0, 13.0, 6.5);
+                g.line(pn, rx + 13.0, iy + 12.0, rx + 22.0, iy + 20.0);
+                GdipDeletePen(pn);
+            }
         }
 
         // ===== 标签行（分段药丸）=====
         let mut xpos = 12;
-        let pill_y = TITLE_H + TOOLBAR_H + 5;
+        let pill_y = ui.tabs.top + 5;
         for (i, tab) in app.tabs.iter().enumerate() {
             let tw = app.tab_width(i);
             let x0 = xpos;
@@ -1868,20 +1925,20 @@ fn paint(app: &mut App) {
 
         // ===== 查找栏 =====
         if app.find_visible {
-            let fy = TITLE_H + TOOLBAR_H + TAB_H;
+            let find = ui.find.expect("visible find bar has layout");
+            let fy = find.rect.top;
             if let Some(g) = &gfx {
                 let sep = pen(a_border, 1.0);
                 g.line(sep, 0.0, fy as f32 - 0.5, w as f32, fy as f32 - 0.5);
                 GdipDeletePen(sep);
             }
             draw_text_rect(hdc, app.ui_font, c_text2, 16, fy, 70, FIND_H, "查找");
-            let (fw, _) = (w, h);
             // 输入框：圆角边框 + 聚焦蓝晕
             if let Some(g) = &gfx {
-                let ix = 96.0f32;
-                let iy2 = (fy + 8) as f32;
-                let iw = (fw - 320) as f32;
-                let ih = 26.0f32;
+                let ix = find.input.left as f32;
+                let iy2 = find.input.top as f32;
+                let iw = find.input.width() as f32;
+                let ih = find.input.height() as f32;
                 if app.find_focused {
                     let ring = solid(0x22007AFF);
                     g.fill_rounded(ring, ix - 3.0, iy2 - 3.0, iw + 6.0, ih + 6.0, 9.0);
@@ -1897,28 +1954,28 @@ fn paint(app: &mut App) {
             // 下一个（实心蓝）
             if let Some(g) = &gfx {
                 let br = solid(if app.hover_find_next { a_accent } else { 0xFF0A84FF });
-                g.fill_rounded(br, (fw - 118) as f32, (fy + 8) as f32, 34.0, 26.0, 7.0);
+                g.fill_rounded(br, find.next.left as f32, find.next.top as f32, find.next.width() as f32, find.next.height() as f32, 7.0);
                 GdipDeleteBrush(br);
             }
-            draw_text_rect(hdc, app.ui_font, 0xFFFFFF, fw - 118, fy + 8, 34, 26, "下一个");
+            draw_text_rect(hdc, app.ui_font, 0xFFFFFF, find.next.left, find.next.top, find.next.width(), find.next.height(), "下一个");
             // 关闭（幽灵）
             if let Some(g) = &gfx {
                 let br = solid(if app.hover_find_close { 0x1AFF3B30 } else { a_hover });
-                g.fill_rounded(br, (fw - 72) as f32, (fy + 8) as f32, 48.0, 26.0, 7.0);
+                g.fill_rounded(br, find.close.left as f32, find.close.top as f32, find.close.width() as f32, find.close.height() as f32, 7.0);
                 GdipDeleteBrush(br);
             }
-            draw_text_rect(hdc, app.ui_font, if app.hover_find_close { c_danger } else { c_text2 }, fw - 72, fy + 8, 48, 26, "关闭");
+            draw_text_rect(hdc, app.ui_font, if app.hover_find_close { c_danger } else { c_text2 }, find.close.left, find.close.top, find.close.width(), find.close.height(), "关闭");
         }
 
         // ===== 空状态 =====
         if app.tab_empty() {
-            let ey = TITLE_H + TOOLBAR_H + TAB_H + if app.find_visible { FIND_H } else { 0 };
+            let ey = ui.editor.top;
             if let Some(g) = &gfx {
                 let br = solid(a_editor);
-                g.fill_rounded(br, 0.0, ey as f32, w as f32, (h - ey - STATUS_H) as f32, 0.0);
+                g.fill_rounded(br, 0.0, ey as f32, w as f32, ui.editor.height() as f32, 0.0);
                 GdipDeleteBrush(br);
             }
-            let cy = ey + (h - ey - STATUS_H) / 2;
+            let cy = ey + ui.editor.height() / 2;
             if let Some(g) = &gfx {
                 draw_crab(g, w as f32 / 2.0, (cy - 34) as f32, 20.0);
             }
@@ -1927,7 +1984,7 @@ fn paint(app: &mut App) {
         }
 
         // ===== 状态栏（左信息 + 右状态）=====
-        let sy = h - STATUS_H;
+        let sy = ui.status.top;
         if let Some(g) = &gfx {
             let sep = pen(a_border, 1.0);
             g.line(sep, 0.0, sy as f32 - 0.5, w as f32, sy as f32 - 0.5);
