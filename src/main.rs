@@ -162,6 +162,8 @@ enum Action {
     Font18,
     Font20,
     Font24,
+    FontDecr,
+    FontIncr,
     DarkMode,
     Sep,
 }
@@ -691,6 +693,20 @@ impl App {
                 self.font_size = size;
                 for t in &self.tabs {
                     t.editor.set_font_size(size as isize);
+                }
+                self.invalidate();
+            }
+            Action::FontDecr => {
+                self.font_size = (self.font_size - 2).max(12);
+                for t in &self.tabs {
+                    t.editor.set_font_size(self.font_size as isize);
+                }
+                self.invalidate();
+            }
+            Action::FontIncr => {
+                self.font_size = (self.font_size + 2).min(24);
+                for t in &self.tabs {
+                    t.editor.set_font_size(self.font_size as isize);
                 }
                 self.invalidate();
             }
@@ -1317,12 +1333,12 @@ impl App {
             }
             rx -= TB_ICON_W;
             if x >= rx && x < rx + TB_ICON_W {
-                self.run_action(Action::Font12); // A- 暂按字号 12 处理
+                self.run_action(Action::FontDecr);
                 return;
             }
             rx -= TB_ICON_W;
             if x >= rx && x < rx + TB_ICON_W {
-                self.run_action(Action::Font24); // A+ 暂按字号 24 处理
+                self.run_action(Action::FontIncr);
                 return;
             }
             rx -= TB_ICON_W;
