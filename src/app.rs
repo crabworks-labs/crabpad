@@ -85,6 +85,11 @@ impl App {
             cursor_cache: (usize::MAX, (0, 0)),
         };
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+        // 编辑器等宽字体调大一号，行距更舒适
+        cc.egui_ctx.all_styles_mut(|s| {
+            s.text_styles
+                .insert(egui::TextStyle::Monospace, egui::FontId::monospace(14.0));
+        });
         // 命令行参数打开文件
         for arg in std::env::args().skip(1) {
             app.open_path(PathBuf::from(arg));
@@ -398,33 +403,109 @@ impl App {
     }
 
     fn tab_bar(&mut self, ui: &mut Ui) {
+        let c = UiColors::for_dark(self.theme_dark);
+        let font_id = egui::FontId::proportional(13.0);
+        let height = 28.0f32;
+        let mut close = None;
+        let mut switch = None;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let mut close = None;
-            let mut switch = None;
+            ui.spacing_mut().item_spacing.x = 3.0;
             for (i, tab) in self.tabs.iter().enumerate() {
-                let dirty = matches!(&tab.kind, TabKind::Edit(b) if b.dirty);
-                let dot = if dirty { "● " } else { "" };
                 let sel = i == self.active;
-                ui.horizontal(|ui| {
-                    let resp = ui.selectable_label(sel, format!("{dot}{}", tab.title));
-                    if resp.clicked() {
+                let dirty = matches!(&tab.kind, TabKind::Edit(b) if b.dirty);
+                let title = tab.title.clone();
+                let text_w = ui
+                    .fonts_mut(|f| f.layout_no_wrap(title.clone(), font_id.clone(), Color32::WHITE))
+                    .size()
+                    .x;
+                let w = text_w + 36.0; // 左 padding 10 + 右关闭区 26
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::click());
+
+                // 标签底色：激活=与编辑区同色（连成一体的 VS Code 风），悬停=微亮
+                let bg = if sel {
+                    c.active_tab
+                } else if resp.hovered() {
+                    c.hover_tab
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(rect, 6.0, bg);
+
+                // 激活标签顶部主题强调线（签名元素）
+                if sel {
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + 10.0, rect.top() + 1.5),
+                            egui::pos2(rect.right() - 10.0, rect.top() + 3.5),
+                        ),
+                        0.0,
+                        c.accent,
+                    );
+                }
+
+                // 标题：未保存的标签用主题色标示
+                let text_color = if dirty {
+                    c.accent
+                } else if sel {
+                    c.text
+                } else if resp.hovered() {
+                    c.text
+                } else {
+                    c.text_muted
+                };
+                ui.painter().text(
+                    egui::pos2(rect.left() + 10.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &title,
+                    font_id.clone(),
+                    text_color,
+                );
+
+                // 关闭 ✕：悬停标签才显现，悬停 ✕ 变红
+                let pointer = ui.ctx().pointer_hover_pos();
+                let close_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 12.0, rect.center().y),
+                    egui::vec2(16.0, 16.0),
+                );
+                let close_hover = pointer.is_some_and(|p| close_rect.contains(p));
+                if resp.hovered() || sel || close_hover {
+                    if close_hover {
+                        ui.painter()
+                            .circle_filled(close_rect.center(), 8.0, Color32::from_white_alpha(22));
+                    }
+                    let cc = if close_hover {
+                        c.danger
+                    } else if dirty {
+                        c.accent
+                    } else {
+                        c.text_muted
+                    };
+                    ui.painter().text(
+                        close_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "✕",
+                        egui::FontId::proportional(11.0),
+                        cc,
+                    );
+                }
+                if resp.clicked() {
+                    if close_hover {
+                        close = Some(i);
+                    } else {
                         switch = Some(i);
                     }
-                    if ui.small_button("✕").on_hover_text("关闭").clicked() {
-                        close = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = switch {
-                self.active = i;
-                self.json_checked.clear();
-                self.log_jump = None;
-            }
-            if let Some(i) = close {
-                self.close_tab(i);
+                }
             }
         });
+        if let Some(i) = switch {
+            self.active = i;
+            self.json_checked.clear();
+            self.log_jump = None;
+        }
+        if let Some(i) = close {
+            self.close_tab(i);
+        }
     }
 
     fn render_edit(&mut self, ui: &mut Ui) {
@@ -443,10 +524,16 @@ impl App {
             .get(&TextStyle::Monospace)
             .cloned()
             .unwrap_or_else(|| FontId::monospace(14.0));
+        // 让编辑器撑满可用区域（TextEdit 默认只按行数自适应，会缩成一个小框）
+        let row_h = ui.text_style_height(&TextStyle::Monospace);
+        let avail = ui.available_size();
+        let rows = ((avail.y / row_h).floor() as usize).max(4) + 1;
         let resp = TextEdit::multiline(&mut buf.text)
             .font(TextStyle::Monospace)
             .code_editor()
             .desired_width(f32::INFINITY)
+            .desired_rows(rows)
+            .hint_text("🦀 输入内容开始编辑…　Ctrl+S 保存")
             .layouter(&mut |ui, text, _wrap_width| {
                 let mut job = egui::text::LayoutJob::default();
                 job.wrap.max_width = f32::INFINITY;
@@ -708,28 +795,47 @@ impl eframe::App for App {
         let actions = self.collect_actions(&ctx);
         self.apply_actions(actions, &ctx);
 
-        egui::Panel::top("menu").show(ui, |ui| {
-            self.menu_bar_ui(ui, &ctx);
-        });
+        let c = UiColors::for_dark(self.theme_dark);
 
-        egui::Panel::top("tabs").show(ui, |ui| {
-            self.tab_bar(ui);
-        });
+        egui::Panel::top("menu")
+            .frame(egui::Frame::new().fill(c.panel))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                self.menu_bar_ui(ui, &ctx);
+            });
 
-        egui::Panel::bottom("status").show(ui, |ui| {
-            self.status_bar_ui(ui);
-        });
+        egui::Panel::top("tabs")
+            .frame(egui::Frame::new().fill(c.panel).inner_margin(egui::Margin::symmetric(8, 5)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                self.tab_bar(ui);
+            });
 
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            let is_edit = matches!(
-                self.tabs.get(self.active).map(|t| &t.kind),
-                Some(TabKind::Edit(_))
-            );
-            if is_edit {
-                self.render_edit(ui);
-            } else {
-                self.render_log(ui);
-            }
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::new().fill(c.panel))
+            .show(ui, |ui| {
+                self.status_bar_ui(ui);
+            });
+
+        // 编辑区：页面卡片式（圆角 + 细边框 + 留白），与标签栏连成一体
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            egui::Frame::new()
+                .fill(c.editor)
+                .corner_radius(8.0)
+                .stroke(egui::Stroke::new(1.0, c.border))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .outer_margin(egui::Margin::symmetric(10, 10))
+                .show(ui, |ui| {
+                    let is_edit = matches!(
+                        self.tabs.get(self.active).map(|t| &t.kind),
+                        Some(TabKind::Edit(_))
+                    );
+                    if is_edit {
+                        self.render_edit(ui);
+                    } else {
+                        self.render_log(ui);
+                    }
+                });
         });
 
         self.error_dialog(&ctx);
@@ -741,6 +847,51 @@ impl eframe::App for App {
         });
         if needs_poll {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+}
+
+/// 界面配色（CrabPad 深/浅主题）
+/// 设计语言：克制的编辑器视觉，单一蟹橙色强调（激活标签顶线 / 未保存标签）。
+#[derive(Clone, Copy)]
+struct UiColors {
+    panel: Color32,      // 菜单/标签栏底色
+    active_tab: Color32, // 激活标签底（与编辑区同色，连成一体）
+    hover_tab: Color32,  // 标签悬停底
+    editor: Color32,     // 编辑区底
+    border: Color32,     // 细边框
+    text: Color32,       // 主文字
+    text_muted: Color32, // 次要文字
+    accent: Color32,     // 蟹橙强调色
+    danger: Color32,     // 关闭按钮悬停红
+}
+
+impl UiColors {
+    fn for_dark(dark: bool) -> Self {
+        if dark {
+            Self {
+                panel: Color32::from_rgb(0x25, 0x25, 0x26),
+                active_tab: Color32::from_rgb(0x1E, 0x1E, 0x1E),
+                hover_tab: Color32::from_rgb(0x2A, 0x2A, 0x2D),
+                editor: Color32::from_rgb(0x1E, 0x1E, 0x1E),
+                border: Color32::from_rgb(0x3F, 0x3F, 0x46),
+                text: Color32::from_rgb(0xE6, 0xE6, 0xE6),
+                text_muted: Color32::from_rgb(0x9D, 0x9D, 0x9D),
+                accent: Color32::from_rgb(0xE8, 0xA3, 0x3D),
+                danger: Color32::from_rgb(0xE0, 0x6C, 0x75),
+            }
+        } else {
+            Self {
+                panel: Color32::from_rgb(0xF3, 0xF3, 0xF3),
+                active_tab: Color32::WHITE,
+                hover_tab: Color32::from_rgb(0xE9, 0xE9, 0xE9),
+                editor: Color32::WHITE,
+                border: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+                text: Color32::from_rgb(0x1F, 0x1F, 0x1F),
+                text_muted: Color32::from_rgb(0x6B, 0x6B, 0x6B),
+                accent: Color32::from_rgb(0xC8, 0x7F, 0x0A),
+                danger: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            }
         }
     }
 }
