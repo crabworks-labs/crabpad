@@ -3,6 +3,8 @@
 //! 设计语言：浅色苹果风（#F5F5F7 灰底、白卡片药丸标签、圆角、蓝色 #007AFF 点缀、
 //! Segoe UI 字体、hairline 分隔线），GDI+ 抗锯齿绘制。
 
+// release 不弹 CMD 控制台窗口
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // Win32 回调里大量直接调用 unsafe API，按惯例统一放行（代码本身在 unsafe 函数内）
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -15,12 +17,22 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use editor::Editor;
-use lang::Format;
+use lang::{Encoding, Format};
 use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn ClientToScreen(hwnd: HWND, pt: *mut POINT) -> i32;
+    fn GetDpiForWindow(hwnd: HWND) -> u32;
+    fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    fn UpdateWindow(hwnd: HWND) -> i32;
+}
+
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 
 type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
@@ -99,8 +111,17 @@ enum Action {
     JsonMinify,
     SqlFormat,
     Wrap,
-    ZoomIn,
-    ZoomOut,
+    EncAuto,
+    EncUtf8,
+    EncGbk,
+    EncUtf16Le,
+    EncUtf16Be,
+    Font12,
+    Font14,
+    Font16,
+    Font18,
+    Font20,
+    Font24,
     Sep,
 }
 
@@ -112,6 +133,12 @@ const FILE_MENU: &[(&str, Action)] = &[
     ("-", Action::Sep),
     ("关闭标签页", Action::CloseTab),
     ("退出", Action::Quit),
+    ("-", Action::Sep),
+    ("编码：自动检测", Action::EncAuto),
+    ("编码：UTF-8", Action::EncUtf8),
+    ("编码：GBK", Action::EncGbk),
+    ("编码：UTF-16LE", Action::EncUtf16Le),
+    ("编码：UTF-16BE", Action::EncUtf16Be),
 ];
 const EDIT_MENU: &[(&str, Action)] = &[
     ("撤销", Action::Undo),
@@ -127,8 +154,12 @@ const FORMAT_MENU: &[(&str, Action)] = &[
 const VIEW_MENU: &[(&str, Action)] = &[
     ("自动换行", Action::Wrap),
     ("-", Action::Sep),
-    ("放大", Action::ZoomIn),
-    ("缩小", Action::ZoomOut),
+    ("字号 12", Action::Font12),
+    ("字号 14", Action::Font14),
+    ("字号 16", Action::Font16),
+    ("字号 18", Action::Font18),
+    ("字号 20", Action::Font20),
+    ("字号 24", Action::Font24),
 ];
 
 fn menu_items(m: MenuId) -> &'static [(&'static str, Action)] {
@@ -311,6 +342,12 @@ struct Tab {
     editor: Editor,
     dirty: bool,
     read_only: bool,
+    /// 打开时的原始字节（编码切换时重新解码，解决乱码）
+    raw: Vec<u8>,
+    /// 当前编码（自动检测或手动选择）
+    encoding: Encoding,
+    /// 原文件是否带 BOM（保存时保留）
+    had_bom: bool,
 }
 
 struct App {
@@ -321,6 +358,7 @@ struct App {
     ui_font: HFONT,
     status_font: HFONT,
     wrap: bool,
+    font_size: i32,
     find_visible: bool,
     find_edit: HWND,
     popup: HWND,
@@ -338,7 +376,17 @@ impl App {
         self.tabs.get_mut(self.active)
     }
 
-    fn new_tab(&mut self, title: String, path: Option<PathBuf>, fmt: Format, text: &str, read_only: bool) {
+    fn new_tab(
+        &mut self,
+        title: String,
+        path: Option<PathBuf>,
+        fmt: Format,
+        text: &str,
+        read_only: bool,
+        encoding: Encoding,
+        raw: Vec<u8>,
+        had_bom: bool,
+    ) {
         unsafe {
             let Some(editor) = Editor::create(self.hwnd, self.hinst) else { return };
             // 子类化 Scintilla 窗口接收通知
@@ -354,6 +402,9 @@ impl App {
                 editor,
                 dirty: false,
                 read_only,
+                raw,
+                encoding,
+                had_bom,
             });
             let ed = self.tabs[idx].editor;
             ed.setup_styles(fmt);
@@ -381,14 +432,31 @@ impl App {
             Ok(m) => {
                 let read_only = m.len() > EDIT_MAX;
                 let bytes = std::fs::read(&path).unwrap_or_default();
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                self.new_tab(name, Some(path), fmt, &text, read_only);
+                // 自动检测编码（BOM 优先 → chardetng 内容检测），乱码可事后手动切换
+                let (enc, had_bom) = Encoding::detect(&bytes);
+                let text = enc.decode(&bytes);
+                self.new_tab(name, Some(path), fmt, &text, read_only, enc, bytes, had_bom);
             }
             Err(e) => {
                 self.status = format!("打开失败：{e}");
                 self.invalidate();
             }
         }
+    }
+
+    /// 切换/重检编码：从原始字节重新解码（解决乱码）
+    fn set_encoding(&mut self, enc: Encoding) {
+        let Some(idx) = (self.active < self.tabs.len()).then_some(self.active) else { return };
+        self.tabs[idx].encoding = enc;
+        if !self.tabs[idx].raw.is_empty() {
+            let text = enc.decode(&self.tabs[idx].raw);
+            let fmt = self.tabs[idx].fmt;
+            self.tabs[idx].editor.set_text(&text, fmt);
+            self.tabs[idx].dirty = false;
+            self.tabs[idx].editor.send(editor::SCI_SETSAVEPOINT, 0, 0);
+        }
+        self.status = format!("编码：{}", enc.name());
+        self.invalidate();
     }
 
     fn open_dialog(&mut self) {
@@ -424,7 +492,17 @@ impl App {
             return false;
         };
         let text = self.tabs[idx].editor.get_text();
-        match std::fs::write(&path, text.as_bytes()) {
+        // 按所选编码写出（保留原 BOM）
+        let enc = self.tabs[idx].encoding;
+        let mut out = enc.encode(&text);
+        if self.tabs[idx].had_bom {
+            if let Some(bom) = enc.bom_bytes() {
+                let mut v = bom.to_vec();
+                v.extend_from_slice(&out);
+                out = v;
+            }
+        }
+        match std::fs::write(&path, &out) {
             Ok(()) => {
                 let title = path
                     .file_name()
@@ -434,7 +512,7 @@ impl App {
                 self.tabs[idx].title = title;
                 self.tabs[idx].dirty = false;
                 self.tabs[idx].editor.send(editor::SCI_SETSAVEPOINT, 0, 0);
-                self.status = format!("已保存 {}", self.tabs[idx].title);
+                self.status = format!("已保存 {}（{}）", self.tabs[idx].title, enc.name());
                 self.invalidate();
                 true
             }
@@ -474,7 +552,7 @@ impl App {
         }
         self.tabs.remove(idx);
         if self.tabs.is_empty() {
-            self.new_tab("未命名".into(), None, Format::Plain, "", false);
+            self.new_tab("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false);
         } else if self.active >= self.tabs.len() {
             self.active = self.tabs.len() - 1;
         }
@@ -493,7 +571,7 @@ impl App {
 
     fn run_action(&mut self, a: Action) {
         match a {
-            Action::New => self.new_tab("未命名".into(), None, Format::Plain, "", false),
+            Action::New => self.new_tab("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false),
             Action::Open => self.open_dialog(),
             Action::Save => {
                 self.save_active();
@@ -531,16 +609,33 @@ impl App {
                 }
                 self.invalidate();
             }
-            Action::ZoomIn => self.zoom(1),
-            Action::ZoomOut => self.zoom(-1),
+            Action::EncAuto => {
+                // 自动检测（BOM + chardetng）
+                if let Some(t) = self.active_tab() {
+                    let (enc, _) = Encoding::detect(&t.raw);
+                    self.set_encoding(enc);
+                }
+            }
+            Action::EncUtf8 => self.set_encoding(Encoding::Utf8),
+            Action::EncGbk => self.set_encoding(Encoding::Gbk),
+            Action::EncUtf16Le => self.set_encoding(Encoding::Utf16Le),
+            Action::EncUtf16Be => self.set_encoding(Encoding::Utf16Be),
+            Action::Font12 | Action::Font14 | Action::Font16 | Action::Font18 | Action::Font20 | Action::Font24 => {
+                let size = match a {
+                    Action::Font12 => 12,
+                    Action::Font14 => 14,
+                    Action::Font16 => 16,
+                    Action::Font18 => 18,
+                    Action::Font20 => 20,
+                    _ => 24,
+                };
+                self.font_size = size;
+                for t in &self.tabs {
+                    t.editor.set_font_size(size as isize);
+                }
+                self.invalidate();
+            }
             Action::Sep => {}
-        }
-    }
-
-    fn zoom(&mut self, delta: isize) {
-        if let Some(t) = self.active_tab() {
-            let z = t.editor.send(editor::SCI_GETZOOM, 0, 0) + delta;
-            t.editor.send(editor::SCI_SETZOOM, z.max(-10) as usize, 0);
         }
     }
 
@@ -666,21 +761,45 @@ impl App {
         }
     }
 
+    /// 菜单项当前是否处于选中态（画 ✓）
+    fn menu_item_checked(&self, a: Action) -> bool {
+        let enc = self.tabs.get(self.active).map(|t| t.encoding);
+        match a {
+            Action::Wrap => self.wrap,
+            Action::EncUtf8 => enc == Some(Encoding::Utf8),
+            Action::EncGbk => enc == Some(Encoding::Gbk),
+            Action::EncUtf16Le => enc == Some(Encoding::Utf16Le),
+            Action::EncUtf16Be => enc == Some(Encoding::Utf16Be),
+            Action::Font12 => self.font_size == 12,
+            Action::Font14 => self.font_size == 14,
+            Action::Font16 => self.font_size == 16,
+            Action::Font18 => self.font_size == 18,
+            Action::Font20 => self.font_size == 20,
+            Action::Font24 => self.font_size == 24,
+            _ => false,
+        }
+    }
+
     fn open_popup(&mut self, m: MenuId) {
         unsafe {
             self.close_popup();
             let items = menu_items(m);
             let item_h = 30;
-            let w = 176;
+            let w = 186;
             let h = items.len() as i32 * item_h + 8;
-            let x = 8 + menu_index(m) as i32 * 64;
+            // 弹出窗口使用屏幕坐标（先转换客户端坐标）
+            let mut pt = POINT {
+                x: 8 + menu_index(m) as i32 * 64,
+                y: MENU_H + 2,
+            };
+            ClientToScreen(self.hwnd, &mut pt);
             let pw = CreateWindowExW(
                 WS_EX_TOPMOST,
                 w!("CrabPadMenu"),
                 std::ptr::null(),
                 WS_POPUP,
-                x,
-                MENU_H + 2,
+                pt.x,
+                pt.y,
                 w,
                 h,
                 self.hwnd,
@@ -757,8 +876,9 @@ impl App {
                     format!("{size} B")
                 };
                 format!(
-                    "{}　行 {line} : 列 {col}　{size_s}{}",
+                    "{}　{}　行 {line} : 列 {col}　{size_s}{}",
                     t.fmt.name(),
+                    t.encoding.name(),
                     if t.read_only { "　只读" } else { "" }
                 )
             }
@@ -851,7 +971,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 g.stroke_rounded(bd, 0.5, 0.5, cw as f32 - 1.0, (ph - 1) as f32, 10.0);
                 GdipDeletePen(bd);
             }
-            for (i, (label, _)) in items.iter().enumerate() {
+            for (i, (label, action)) in items.iter().enumerate() {
                 let y = 4 + i as i32 * item_h;
                 let app = GetWindowLongPtrW((*data).main_hwnd, GWLP_USERDATA) as *const App;
                 let enabled = !app.is_null()
@@ -872,6 +992,13 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         GdipDeleteBrush(hv);
                     }
                 }
+                // 选中项画 ✓（编码 / 字号 / 自动换行）
+                let checked = !app.is_null() && (*app).menu_item_checked(*action);
+                let text: String = if checked {
+                    format!("✓ {label}")
+                } else {
+                    (*label).to_string()
+                };
                 draw_text_rect(
                     hdc,
                     (*app).ui_font,
@@ -880,7 +1007,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     y + 2,
                     cw - 36,
                     item_h - 4,
-                    label,
+                    &text,
                 );
             }
             if let Some(g) = &gfx {
@@ -1292,6 +1419,8 @@ const FSHIFT: u8 = 0x04;
 fn main() {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
+        // 高 DPI 感知：坐标一致、文字清晰（Per-Monitor V2）
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         Scintilla_RegisterClasses(hinst as *mut c_void);
 
         let mut token: usize = 0;
@@ -1348,13 +1477,18 @@ fn main() {
         let corner: i32 = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const i32 as *const c_void, 4);
 
+        // 按 DPI 缩放界面字体（清晰 + 坐标一致）
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let s = dpi as f32 / 96.0;
+        let ui_h = -((14.0 * s).round() as i32);
+        let status_h = -((13.0 * s).round() as i32);
         let ui_font = CreateFontW(
-            -14, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
+            ui_h, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
             CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32,
             w!("Segoe UI"),
         );
         let status_font = CreateFontW(
-            -13, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
+            status_h, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
             CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32,
             w!("Segoe UI"),
         );
@@ -1367,6 +1501,7 @@ fn main() {
             ui_font,
             status_font,
             wrap: true,
+            font_size: 14,
             find_visible: false,
             find_edit: std::ptr::null_mut(),
             popup: std::ptr::null_mut(),
@@ -1396,7 +1531,8 @@ fn main() {
         let hacc = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
         ShowWindow(hwnd, SW_SHOW);
-        app.new_tab("未命名".into(), None, Format::Plain, "", false);
+        UpdateWindow(hwnd); // 首帧立即绘制，避免黑屏闪烁
+        app.new_tab("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false);
         for arg in std::env::args().skip(1) {
             app.open_path(PathBuf::from(arg));
         }

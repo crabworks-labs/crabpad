@@ -12,6 +12,91 @@ const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
     Rgb(r, g, b)
 }
 
+/// 文本编码（解码/编码/自动检测；encoding_rs + chardetng，纯 Rust）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Encoding {
+    Utf8,
+    Gbk,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl Encoding {
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoding::Utf8 => "UTF-8",
+            Encoding::Gbk => "GBK",
+            Encoding::Utf16Le => "UTF-16LE",
+            Encoding::Utf16Be => "UTF-16BE",
+        }
+    }
+
+    /// 自动检测编码：BOM 优先，其次 chardetng 内容启发式，兜底 UTF-8。
+    /// 返回 (编码, 是否带 BOM)
+    pub fn detect(bytes: &[u8]) -> (Encoding, bool) {
+        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            return (Encoding::Utf8, true);
+        }
+        if bytes.starts_with(&[0xFF, 0xFE]) {
+            return (Encoding::Utf16Le, true);
+        }
+        if bytes.starts_with(&[0xFE, 0xFF]) {
+            return (Encoding::Utf16Be, true);
+        }
+        let mut det = chardetng::EncodingDetector::new();
+        det.feed(bytes, true);
+        let enc = det.guess(None, true);
+        if enc == encoding_rs::GBK {
+            (Encoding::Gbk, false)
+        } else if enc == encoding_rs::UTF_16LE {
+            (Encoding::Utf16Le, false)
+        } else if enc == encoding_rs::UTF_16BE {
+            (Encoding::Utf16Be, false)
+        } else {
+            (Encoding::Utf8, false) // UTF-8 / ASCII / 兜底
+        }
+    }
+
+    /// 解码（UTF-16 跳过 BOM；UTF-8 BOM 由 detect 处理）
+    pub fn decode(self, bytes: &[u8]) -> String {
+        match self {
+            Encoding::Utf8 => {
+                let b = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { &bytes[3..] } else { bytes };
+                String::from_utf8_lossy(b).into_owned()
+            }
+            Encoding::Gbk => encoding_rs::GBK.decode(bytes).0.into_owned(),
+            Encoding::Utf16Le => {
+                let b = if bytes.starts_with(&[0xFF, 0xFE]) { &bytes[2..] } else { bytes };
+                encoding_rs::UTF_16LE.decode(b).0.into_owned()
+            }
+            Encoding::Utf16Be => {
+                let b = if bytes.starts_with(&[0xFE, 0xFF]) { &bytes[2..] } else { bytes };
+                encoding_rs::UTF_16BE.decode(b).0.into_owned()
+            }
+        }
+    }
+
+    /// 编码（不写 BOM）
+    pub fn encode(self, s: &str) -> Vec<u8> {
+        match self {
+            Encoding::Utf8 => s.as_bytes().to_vec(),
+            Encoding::Gbk => encoding_rs::GBK.encode(s).0.into_owned(),
+            Encoding::Utf16Le => encoding_rs::UTF_16LE.encode(s).0.into_owned(),
+            Encoding::Utf16Be => encoding_rs::UTF_16BE.encode(s).0.into_owned(),
+        }
+    }
+
+    /// 该编码的 BOM 字节（保存时保留原 BOM 用）
+    pub fn bom_bytes(self) -> Option<&'static [u8]> {
+        match self {
+            Encoding::Utf8 => Some(&[0xEF, 0xBB, 0xBF]),
+            Encoding::Gbk => None,
+            Encoding::Utf16Le => Some(&[0xFF, 0xFE]),
+            Encoding::Utf16Be => Some(&[0xFE, 0xFF]),
+        }
+    }
+}
+
 /// 支持的五种格式
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -947,5 +1032,41 @@ mod tests {
         assert!(pretty.contains('\n'));
         assert_eq!(minify_json("{\n  \"a\" : 1\n}").unwrap(), r#"{"a":1}"#);
         assert!(format_json("not json").is_err());
+    }
+
+    #[test]
+    fn encoding_detect_bom_and_content() {
+        // BOM 优先
+        let (enc, bom) = Encoding::detect(&[0xEF, 0xBB, 0xBF, b'h', b'i']);
+        assert_eq!(enc, Encoding::Utf8);
+        assert!(bom);
+        let (enc, bom) = Encoding::detect(&[0xFF, 0xFE, b'h', 0x00]);
+        assert_eq!(enc, Encoding::Utf16Le);
+        assert!(bom);
+        let (enc, bom) = Encoding::detect(&[0xFE, 0xFF, 0x00, b'h']);
+        assert_eq!(enc, Encoding::Utf16Be);
+        assert!(bom);
+        // 无 BOM：GBK 中文内容 → chardetng 识别
+        let gbk = encoding_rs::GBK.encode("你好，世界 这是 GBK 编码").0.into_owned();
+        let (enc, bom) = Encoding::detect(&gbk);
+        assert_eq!(enc, Encoding::Gbk, "GBK 应被自动识别");
+        assert!(!bom);
+        assert_eq!(Encoding::Gbk.decode(&gbk), "你好，世界 这是 GBK 编码");
+        // 无 BOM 的 UTF-8
+        let (enc, _) = Encoding::detect("你好，UTF-8 文本".as_bytes());
+        assert_eq!(enc, Encoding::Utf8);
+        // 解码时剥离 BOM
+        assert_eq!(Encoding::Utf16Le.decode(&[0xFF, 0xFE, b'a', 0x00, b'b', 0x00]), "ab");
+    }
+
+    #[test]
+    fn encoding_roundtrip_all() {
+        // 注：GBK 不含 emoji，往返测试用 GBK 可表示的字符
+        let s = "CrabPad 测试 中文 GBK UTF-16 Hello";
+        for e in [Encoding::Utf8, Encoding::Gbk, Encoding::Utf16Le, Encoding::Utf16Be] {
+            assert_eq!(e.decode(&e.encode(s)), s, "{} 往返应一致", e.name());
+        }
+        assert_eq!(Encoding::Utf8.bom_bytes(), Some(&[0xEF, 0xBB, 0xBF][..]));
+        assert_eq!(Encoding::Gbk.bom_bytes(), None);
     }
 }

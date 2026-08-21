@@ -132,6 +132,12 @@ impl Editor {
         self.send(SCI_STYLECLEARALL, 0, 0);
     }
 
+    /// 设置字号（磅），作用于全部样式
+    pub fn set_font_size(&self, pts: isize) {
+        self.send(SCI_STYLESETSIZE, STYLE_DEFAULT, pts);
+        self.send(SCI_STYLECLEARALL, 0, 0);
+    }
+
     /// 配置语法高亮颜色（浅色苹果风），并把词法设为容器模式
     pub fn setup_styles(&self, fmt: Format) {
         let p = lang::Palette::light();
@@ -164,7 +170,9 @@ impl Editor {
             self.send(SCI_STYLESETFORE, id, bgr(color));
         }
         let _ = fmt;
-        // 行号栏底色与文字色
+        // 默认样式白底 + 行号栏底色
+        self.send(SCI_STYLESETBACK, 0, 0xFFFFFF);
+        self.send(SCI_STYLECLEARALL, 0, 0);
         self.send(SCI_SETMARGINBACKN, 0, 0xF7F7F7);
     }
 
@@ -207,14 +215,12 @@ impl Editor {
         }
     }
 
-    /// 载入文本并整文着色
-    pub fn set_text(&self, text: &str, fmt: Format) {
+    /// 载入文本（着色按需由 SCN_STYLENEEDED 驱动，避免大文件打开卡顿）
+    pub fn set_text(&self, text: &str, _fmt: Format) {
         let c = std::ffi::CString::new(text).unwrap_or_default();
         self.send(SCI_SETTEXT, 0, c.as_ptr() as isize);
         self.send(SCI_EMPTYUNDOBUFFER, 0, 0);
         self.send(SCI_SETSAVEPOINT, 0, 0);
-        let len = self.send(SCI_GETLENGTH, 0, 0) as usize;
-        self.style_range(0, len, fmt);
         self.send(SCI_GOTOPOS, 0, 0);
     }
 
@@ -256,22 +262,33 @@ impl Editor {
         (line, col)
     }
 
-    /// 查找下一个（从当前位置向后，循环）；返回是否找到并选中
+    /// 查找下一个（从当前位置向后，循环）；命中则选中
     pub fn find_next(&self, needle: &str) -> bool {
         if needle.is_empty() {
             return false;
         }
         let mut nbuf: Vec<u16> = needle.encode_utf16().collect();
         nbuf.push(0);
+        let ptr = nbuf.as_ptr() as isize;
         let start = self.send(SCI_GETCURRENTPOS, 0, 0) as usize;
         self.send(SCI_SEARCHANCHOR, start, 0);
-        let hit = self.send(SCI_SEARCHNEXT, 0, nbuf.as_ptr() as isize);
+        let hit = self.send(SCI_SEARCHNEXT, 0, ptr);
         if hit >= 0 {
+            self.select_range(hit as usize, needle.len());
             return true;
         }
         // 循环回绕
         self.send(SCI_SEARCHANCHOR, 0, 0);
-        self.send(SCI_SEARCHNEXT, 0, nbuf.as_ptr() as isize) >= 0
+        let hit = self.send(SCI_SEARCHNEXT, 0, ptr);
+        if hit >= 0 {
+            self.select_range(hit as usize, needle.len());
+            return true;
+        }
+        false
+    }
+
+    fn select_range(&self, start: usize, len: usize) {
+        self.send(SCI_SETSEL, start, (start + len) as isize);
     }
 
     /// 替换选中文本（保留撤销）
