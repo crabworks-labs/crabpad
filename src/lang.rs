@@ -76,26 +76,14 @@ impl Encoding {
         }
     }
 
-    /// 编码（不写 BOM）。注意：encoding_rs 便捷 encode() 对 UTF-16 返回 UTF-8，
-    /// 必须用 new_encoder() 拿真正的 UTF-16 字节。
+    /// 编码（不写 BOM）。注意：encoding_rs 的 UTF-16 编码器是伪编码器（输出 UTF-8），
+    /// 必须手写 UTF-16 字节。
     pub fn encode(self, s: &str) -> Vec<u8> {
         match self {
             Encoding::Utf8 => s.as_bytes().to_vec(),
             Encoding::Gbk => encoding_rs::GBK.encode(s).0.into_owned(),
-            Encoding::Utf16Le => {
-                let mut enc = encoding_rs::UTF_16LE.new_encoder();
-                let mut buf = vec![0u8; s.len() * 2 + 32];
-                let (_, _, written) = enc.encode_from_utf8(s, &mut buf, true);
-                buf.truncate(written);
-                buf
-            }
-            Encoding::Utf16Be => {
-                let mut enc = encoding_rs::UTF_16BE.new_encoder();
-                let mut buf = vec![0u8; s.len() * 2 + 32];
-                let (_, _, written) = enc.encode_from_utf8(s, &mut buf, true);
-                buf.truncate(written);
-                buf
-            }
+            Encoding::Utf16Le => s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect(),
+            Encoding::Utf16Be => s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect(),
         }
     }
 
