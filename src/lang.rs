@@ -1,11 +1,16 @@
 //! 语言层：格式识别、手写轻量分词高亮（JSON/Markdown/Log/SQL）、JSON 校验与格式化、SQL 格式化。
-//! 刻意不引入 syntect：纯字符扫描，启动零开销，老电脑友好。
+//! 刻意不引入语法引擎：纯字符扫描，启动零开销，老电脑友好。无 GUI 框架依赖。
 
 use std::ops::Range;
 use std::path::Path;
 
-use eframe::egui::{Color32, FontId, TextFormat};
-use eframe::egui::text::LayoutJob;
+/// 24 位颜色（与 GUI 框架无关，便于映射到 Scintilla/GDI）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    Rgb(r, g, b)
+}
 
 /// 支持的五种格式
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,72 +51,72 @@ pub fn detect(path: Option<&Path>) -> Format {
 /// 配色（深色/浅色两套）
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub default: Color32,
-    pub string: Color32,
-    pub number: Color32,
-    pub key: Color32,
-    pub keyword: Color32,
-    pub punct: Color32,
-    pub comment: Color32,
-    pub func: Color32,
-    pub md_heading: Color32,
-    pub md_code: Color32,
-    pub md_quote: Color32,
-    pub md_list: Color32,
-    pub md_link: Color32,
-    pub log_error: Color32,
-    pub log_warn: Color32,
-    pub log_info: Color32,
-    pub log_debug: Color32,
-    pub log_trace: Color32,
-    pub log_time: Color32,
+    pub default: Rgb,
+    pub string: Rgb,
+    pub number: Rgb,
+    pub key: Rgb,
+    pub keyword: Rgb,
+    pub punct: Rgb,
+    pub comment: Rgb,
+    pub func: Rgb,
+    pub md_heading: Rgb,
+    pub md_code: Rgb,
+    pub md_quote: Rgb,
+    pub md_list: Rgb,
+    pub md_link: Rgb,
+    pub log_error: Rgb,
+    pub log_warn: Rgb,
+    pub log_info: Rgb,
+    pub log_debug: Rgb,
+    pub log_trace: Rgb,
+    pub log_time: Rgb,
 }
 
 impl Palette {
     pub fn dark() -> Self {
         Self {
-            default: Color32::from_rgb(0xd4, 0xd4, 0xd4),
-            string: Color32::from_rgb(0xce, 0x91, 0x78),
-            number: Color32::from_rgb(0xb5, 0xce, 0xa8),
-            key: Color32::from_rgb(0x9c, 0xdc, 0xfe),
-            keyword: Color32::from_rgb(0x56, 0x9c, 0xd6),
-            punct: Color32::from_rgb(0x80, 0x80, 0x80),
-            comment: Color32::from_rgb(0x6a, 0x99, 0x55),
-            func: Color32::from_rgb(0xdc, 0xdc, 0xaa),
-            md_heading: Color32::from_rgb(0x4e, 0xc9, 0xb0),
-            md_code: Color32::from_rgb(0xce, 0x91, 0x78),
-            md_quote: Color32::from_rgb(0x6a, 0x99, 0x55),
-            md_list: Color32::from_rgb(0xdc, 0xdc, 0xaa),
-            md_link: Color32::from_rgb(0x4f, 0xa9, 0xff),
-            log_error: Color32::from_rgb(0xf1, 0x4c, 0x4c),
-            log_warn: Color32::from_rgb(0xcc, 0xa7, 0x00),
-            log_info: Color32::from_rgb(0x4e, 0xc9, 0xb0),
-            log_debug: Color32::from_rgb(0x56, 0x9c, 0xd6),
-            log_trace: Color32::from_rgb(0x80, 0x80, 0x80),
-            log_time: Color32::from_rgb(0x6a, 0x99, 0x55),
+            default: rgb(0xd4, 0xd4, 0xd4),
+            string: rgb(0xce, 0x91, 0x78),
+            number: rgb(0xb5, 0xce, 0xa8),
+            key: rgb(0x9c, 0xdc, 0xfe),
+            keyword: rgb(0x56, 0x9c, 0xd6),
+            punct: rgb(0x80, 0x80, 0x80),
+            comment: rgb(0x6a, 0x99, 0x55),
+            func: rgb(0xdc, 0xdc, 0xaa),
+            md_heading: rgb(0x4e, 0xc9, 0xb0),
+            md_code: rgb(0xce, 0x91, 0x78),
+            md_quote: rgb(0x6a, 0x99, 0x55),
+            md_list: rgb(0xdc, 0xdc, 0xaa),
+            md_link: rgb(0x4f, 0xa9, 0xff),
+            log_error: rgb(0xf1, 0x4c, 0x4c),
+            log_warn: rgb(0xcc, 0xa7, 0x00),
+            log_info: rgb(0x4e, 0xc9, 0xb0),
+            log_debug: rgb(0x56, 0x9c, 0xd6),
+            log_trace: rgb(0x80, 0x80, 0x80),
+            log_time: rgb(0x6a, 0x99, 0x55),
         }
     }
     pub fn light() -> Self {
         Self {
-            default: Color32::from_rgb(0x1f, 0x1f, 0x1f),
-            string: Color32::from_rgb(0xa3, 0x15, 0x15),
-            number: Color32::from_rgb(0x09, 0x86, 0x58),
-            key: Color32::from_rgb(0x04, 0x51, 0xa5),
-            keyword: Color32::from_rgb(0x00, 0x00, 0xff),
-            punct: Color32::from_rgb(0x50, 0x50, 0x50),
-            comment: Color32::from_rgb(0x00, 0x80, 0x00),
-            func: Color32::from_rgb(0x79, 0x5e, 0x26),
-            md_heading: Color32::from_rgb(0x0f, 0x7f, 0x9b),
-            md_code: Color32::from_rgb(0xa3, 0x15, 0x15),
-            md_quote: Color32::from_rgb(0x00, 0x80, 0x00),
-            md_list: Color32::from_rgb(0x79, 0x5e, 0x26),
-            md_link: Color32::from_rgb(0x0b, 0x61, 0xc4),
-            log_error: Color32::from_rgb(0xc6, 0x28, 0x28),
-            log_warn: Color32::from_rgb(0x9e, 0x6a, 0x03),
-            log_info: Color32::from_rgb(0x00, 0x69, 0x5c),
-            log_debug: Color32::from_rgb(0x15, 0x65, 0xc0),
-            log_trace: Color32::from_rgb(0x75, 0x75, 0x75),
-            log_time: Color32::from_rgb(0x00, 0x69, 0x5c),
+            default: rgb(0x1f, 0x1f, 0x1f),
+            string: rgb(0xa3, 0x15, 0x15),
+            number: rgb(0x09, 0x86, 0x58),
+            key: rgb(0x04, 0x51, 0xa5),
+            keyword: rgb(0x00, 0x00, 0xff),
+            punct: rgb(0x50, 0x50, 0x50),
+            comment: rgb(0x00, 0x80, 0x00),
+            func: rgb(0x79, 0x5e, 0x26),
+            md_heading: rgb(0x0f, 0x7f, 0x9b),
+            md_code: rgb(0xa3, 0x15, 0x15),
+            md_quote: rgb(0x00, 0x80, 0x00),
+            md_list: rgb(0x79, 0x5e, 0x26),
+            md_link: rgb(0x0b, 0x61, 0xc4),
+            log_error: rgb(0xc6, 0x28, 0x28),
+            log_warn: rgb(0x9e, 0x6a, 0x03),
+            log_info: rgb(0x00, 0x69, 0x5c),
+            log_debug: rgb(0x15, 0x65, 0xc0),
+            log_trace: rgb(0x75, 0x75, 0x75),
+            log_time: rgb(0x00, 0x69, 0x5c),
         }
     }
     pub fn by_dark(dark: bool) -> Self {
@@ -123,11 +128,11 @@ impl Palette {
 #[derive(Clone, Debug)]
 pub struct Span {
     pub range: Range<usize>,
-    pub color: Color32,
+    pub color: Rgb,
     pub italics: bool,
 }
 
-fn span(range: Range<usize>, color: Color32) -> Span {
+fn span(range: Range<usize>, color: Rgb) -> Span {
     Span { range, color, italics: false }
 }
 
@@ -496,8 +501,33 @@ pub fn sql_tokens(line: &str, p: &Palette) -> Vec<Span> {
     out
 }
 
-/// 把一行文本按格式高亮追加进 LayoutJob
-pub fn highlight_line(line: &str, fmt: Format, dark: bool, font_id: &FontId, job: &mut LayoutJob) {
+/// Scintilla 容器样式编号（CrabPad v2 使用）
+#[allow(dead_code)]
+pub mod styles {
+    pub const DEFAULT: u8 = 0;
+    pub const STRING: u8 = 1;
+    pub const NUMBER: u8 = 2;
+    pub const KEY: u8 = 3;
+    pub const KEYWORD: u8 = 4;
+    pub const PUNCT: u8 = 5;
+    pub const COMMENT: u8 = 6;
+    pub const FUNC: u8 = 7;
+    pub const MD_HEADING: u8 = 8;
+    pub const MD_CODE: u8 = 9;
+    pub const MD_QUOTE: u8 = 10;
+    pub const MD_LIST: u8 = 11;
+    pub const MD_LINK: u8 = 12;
+    pub const LOG_ERROR: u8 = 13;
+    pub const LOG_WARN: u8 = 14;
+    pub const LOG_INFO: u8 = 15;
+    pub const LOG_DEBUG: u8 = 16;
+    pub const LOG_TRACE: u8 = 17;
+    pub const LOG_TIME: u8 = 18;
+}
+
+/// 把一行文本按格式转成 Scintilla 样式区间（容器词法用）
+pub fn style_spans(line: &str, fmt: Format, dark: bool) -> Vec<(std::ops::Range<usize>, u8)> {
+    use styles::*;
     let p = Palette::by_dark(dark);
     let spans: Vec<Span> = match fmt {
         Format::Plain => Vec::new(),
@@ -506,41 +536,54 @@ pub fn highlight_line(line: &str, fmt: Format, dark: bool, font_id: &FontId, job
         Format::Log => log_tokens(line, &p),
         Format::Sql => sql_tokens(line, &p),
     };
-    let mut pos = 0usize;
-    for s in &spans {
-        if s.range.start > pos {
-            job.append(
-                &line[pos..s.range.start],
-                0.0,
-                TextFormat { font_id: font_id.clone(), color: p.default, ..Default::default() },
-            );
-        }
-        if s.range.end > s.range.start && s.range.end <= line.len() {
-            job.append(
-                &line[s.range.clone()],
-                0.0,
-                TextFormat {
-                    font_id: font_id.clone(),
-                    color: s.color,
-                    italics: s.italics,
-                    ..Default::default()
-                },
-            );
-        }
-        pos = pos.max(s.range.end);
-    }
-    if pos < line.len() {
-        job.append(
-            &line[pos..],
-            0.0,
-            TextFormat { font_id: font_id.clone(), color: p.default, ..Default::default() },
-        );
-    }
+    let id = |c: Rgb| -> Option<u8> {
+        Some(if c == p.string {
+            STRING
+        } else if c == p.number {
+            NUMBER
+        } else if c == p.key {
+            KEY
+        } else if c == p.keyword {
+            KEYWORD
+        } else if c == p.punct {
+            PUNCT
+        } else if c == p.comment {
+            COMMENT
+        } else if c == p.func {
+            FUNC
+        } else if c == p.md_heading {
+            MD_HEADING
+        } else if c == p.md_code {
+            MD_CODE
+        } else if c == p.md_quote {
+            MD_QUOTE
+        } else if c == p.md_list {
+            MD_LIST
+        } else if c == p.md_link {
+            MD_LINK
+        } else if c == p.log_error {
+            LOG_ERROR
+        } else if c == p.log_warn {
+            LOG_WARN
+        } else if c == p.log_info {
+            LOG_INFO
+        } else if c == p.log_debug {
+            LOG_DEBUG
+        } else if c == p.log_trace {
+            LOG_TRACE
+        } else if c == p.log_time {
+            LOG_TIME
+        } else {
+            return None;
+        })
+    };
+    spans.into_iter().filter_map(|s| id(s.color).map(|sid| (s.range, sid))).collect()
 }
 
 // ---------- JSON 校验与格式化 ----------
 
 /// 校验 JSON，返回错误信息（含行列）
+#[allow(dead_code)]
 pub fn validate_json(text: &str) -> Result<(), String> {
     serde_json::from_str::<serde_json::Value>(text)
         .map(|_| ())

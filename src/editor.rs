@@ -1,0 +1,294 @@
+//! Scintilla 编辑器封装：创建/配置、容器词法高亮（复用 lang.rs 分词器）、
+//! 读写、搜索、光标位置。大文件/行号/横向滚动/撤销由引擎原生提供。
+#![allow(dead_code)] // SCI 常量表保留备查
+
+use crate::lang::{self, Format};
+use windows_sys::core::w;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+// ---- SCI_* 消息（仅用到的子集） ----
+pub const SCI_SETCODEPAGE: usize = 2037;
+pub const SCI_SETTEXT: usize = 2181;
+pub const SCI_GETTEXT: usize = 2182;
+pub const SCI_GETLENGTH: usize = 2183;
+pub const SCI_GETCHARACTERPOINTER: usize = 2525;
+pub const SCI_GOTOPOS: usize = 2025;
+pub const SCI_GETCURRENTPOS: usize = 2008;
+pub const SCI_LINEFROMPOSITION: usize = 2166;
+pub const SCI_GETCOLUMN: usize = 2129;
+pub const SCI_GETLINECOUNT: usize = 2154;
+pub const SCI_GETLINE: usize = 2153;
+pub const SCI_LINELENGTH: usize = 2350;
+pub const SCI_POSITIONFROMLINE: usize = 2167;
+pub const SCI_SETWRAPMODE: usize = 2268;
+pub const SCI_SETSCROLLWIDTH: usize = 2274;
+pub const SCI_SETSCROLLWIDTHTRACKING: usize = 2516;
+pub const SCI_SETMARGINTYPEN: usize = 2240;
+pub const SCI_SETMARGINWIDTHN: usize = 2242;
+pub const SCI_SETMARGINMASKN: usize = 2244;
+pub const SCI_SETMARGINBACKN: usize = 2250;
+pub const SCI_SETMARGINLEFT: usize = 2155;
+pub const SCI_SETMARGINRIGHT: usize = 2157;
+pub const SCI_STYLESETFONT: usize = 2081;
+pub const SCI_STYLESETSIZE: usize = 2085;
+pub const SCI_STYLESETFORE: usize = 2083;
+pub const SCI_STYLESETBACK: usize = 2084;
+pub const SCI_STYLECLEARALL: usize = 2050;
+pub const SCI_SETLEXER: usize = 4001;
+pub const SCI_SETSTYLING: usize = 2073;
+pub const SCI_STARTSTYLING: usize = 2072;
+pub const SCI_GETENDSTYLED: usize = 2030;
+pub const SCI_SETSEL: usize = 2160;
+pub const SCI_GETSELTEXT: usize = 2161;
+pub const SCI_REPLACESEL: usize = 2170;
+pub const SCI_BEGINUNDOACTION: usize = 2078;
+pub const SCI_ENDUNDOACTION: usize = 2079;
+pub const SCI_UNDO: usize = 2176;
+pub const SCI_REDO: usize = 2011;
+pub const SCI_CANUNDO: usize = 2174;
+pub const SCI_CANREDO: usize = 2010;
+pub const SCI_EMPTYUNDOBUFFER: usize = 2175;
+pub const SCI_SETREADONLY: usize = 2180;
+pub const SCI_GETMODIFY: usize = 2177;
+pub const SCI_SETSAVEPOINT: usize = 2178;
+pub const SCI_SEARCHANCHOR: usize = 2192;
+pub const SCI_SEARCHNEXT: usize = 2194;
+pub const SCI_SETWRAPSTARTINDENT: usize = 2460;
+pub const SCI_SETZOOM: usize = 2373;
+pub const SCI_SETSELBACK: usize = 2111;
+pub const SCI_SETSELFORE: usize = 2108;
+pub const SCI_SETCARETFORE: usize = 2069;
+pub const SCI_SETCARETWIDTH: usize = 2186;
+pub const SCI_SETBUFFEREDDRAW: usize = 2034;
+pub const SCI_SCROLLCARET: usize = 2169;
+pub const SCI_GETZOOM: usize = 2374;
+
+pub const SC_MARGIN_NUMBER: isize = 1;
+pub const SC_WRAP_NONE: isize = 0;
+pub const SC_WRAP_WORD: isize = 1;
+pub const SCLEX_CONTAINER: usize = 0;
+pub const STYLE_DEFAULT: usize = 32;
+pub const STYLE_LINENUMBER: usize = 33;
+
+/// Scintilla 子窗口句柄封装
+#[derive(Clone, Copy)]
+pub struct Editor {
+    pub hwnd: HWND,
+}
+
+impl Editor {
+    pub fn send(&self, msg: usize, wparam: usize, lparam: isize) -> isize {
+        unsafe { SendMessageW(self.hwnd, msg as u32, wparam as WPARAM, lparam as LPARAM) as isize }
+    }
+
+    /// 创建子窗口并完成基础配置
+    pub fn create(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE) -> Option<Editor> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                w!("Scintilla"),
+                w!("scintilla"),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                0,
+                0,
+                parent,
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            let ed = Editor { hwnd };
+            ed.send(SCI_SETCODEPAGE, 65001, 0);
+            ed.send(SCI_SETSCROLLWIDTH, 1, 0);
+            ed.send(SCI_SETSCROLLWIDTHTRACKING, 1, 0);
+            ed.send(SCI_SETBUFFEREDDRAW, 1, 0);
+            ed.send(SCI_SETCARETWIDTH, 2, 0);
+            // 行号栏
+            ed.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
+            ed.send(SCI_SETMARGINMASKN, 0, 0);
+            ed.send(SCI_SETMARGINWIDTHN, 0, 44);
+            // 字体
+            ed.send(SCI_STYLESETFONT, STYLE_DEFAULT, c"Consolas".as_ptr() as isize);
+            ed.send(SCI_STYLESETSIZE, STYLE_DEFAULT, 14);
+            ed.send(SCI_STYLECLEARALL, 0, 0);
+            // 选中/光标颜色（苹果蓝）
+            ed.send(SCI_SETSELBACK, 1, 0x1E90FF as isize); // 不透明蓝
+            ed.send(SCI_SETSELFORE, 0, 0);
+            ed.send(SCI_SETCARETFORE, 0, 0x007AFF);
+            Some(ed)
+        }
+    }
+
+    pub fn set_font(&self, name: &str, size: isize) {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        self.send(SCI_STYLESETFONT, STYLE_DEFAULT, wide.as_ptr() as isize);
+        self.send(SCI_STYLESETSIZE, STYLE_DEFAULT, size);
+        self.send(SCI_STYLECLEARALL, 0, 0);
+    }
+
+    /// 配置语法高亮颜色（浅色苹果风），并把词法设为容器模式
+    pub fn setup_styles(&self, fmt: Format) {
+        let p = lang::Palette::light();
+        // Scintilla 颜色为 0xBBGGRR
+        let bgr = |c: lang::Rgb| -> isize {
+            ((c.2 as isize) << 16) | ((c.1 as isize) << 8) | (c.0 as isize)
+        };
+        for id in 0..=18usize {
+            let color = match id {
+                0 => p.default,
+                1 => p.string,
+                2 => p.number,
+                3 => p.key,
+                4 => p.keyword,
+                5 => p.punct,
+                6 => p.comment,
+                7 => p.func,
+                8 => p.md_heading,
+                9 => p.md_code,
+                10 => p.md_quote,
+                11 => p.md_list,
+                12 => p.md_link,
+                13 => p.log_error,
+                14 => p.log_warn,
+                15 => p.log_info,
+                16 => p.log_debug,
+                17 => p.log_trace,
+                _ => p.log_time,
+            };
+            self.send(SCI_STYLESETFORE, id, bgr(color));
+        }
+        let _ = fmt;
+        // 行号栏底色与文字色
+        self.send(SCI_SETMARGINBACKN, 0, 0xF7F7F7);
+    }
+
+    /// 容器词法：样式 [start, end) 区间的文本（按行分词，缺口补默认样式）
+    pub fn style_range(&self, start: usize, end: usize, fmt: Format) {
+        let line_start = self.send(SCI_LINEFROMPOSITION, start, 0) as usize;
+        let line_end = self.send(SCI_LINEFROMPOSITION, end, 0) as usize;
+        let mut pos = start;
+        for line in line_start..=line_end {
+            let line_start_pos = self.send(SCI_POSITIONFROMLINE, line, 0) as usize;
+            if line_start_pos > pos {
+                pos = line_start_pos;
+            }
+            let len = self.send(SCI_LINELENGTH, line, 0) as usize;
+            // 读整行
+            let mut buf = vec![0u8; len + 1];
+            self.send(SCI_GETLINE, line, buf.as_mut_ptr() as isize);
+            let s = String::from_utf8_lossy(&buf[..len]);
+            // 生成样式区间（字节偏移），缺口用默认样式补齐
+            let mut spans: Vec<(usize, usize, u8)> = lang::style_spans(&s, fmt, false)
+                .into_iter()
+                .map(|(r, id)| (r.start.min(len), r.end.min(len), id))
+                .collect();
+            spans.push((len, len, 0)); // 哨兵
+            self.send(SCI_STARTSTYLING, pos, 0xFF);
+            let mut prev_end = 0usize;
+            for (st, en, id) in spans {
+                if st > prev_end {
+                    self.send(SCI_SETSTYLING, st - prev_end, 0);
+                }
+                if en > st {
+                    self.send(SCI_SETSTYLING, en - st, id as isize);
+                }
+                prev_end = prev_end.max(en);
+            }
+            if prev_end < len {
+                self.send(SCI_SETSTYLING, len - prev_end, 0);
+            }
+            pos += len;
+        }
+    }
+
+    /// 载入文本并整文着色
+    pub fn set_text(&self, text: &str, fmt: Format) {
+        let c = std::ffi::CString::new(text).unwrap_or_default();
+        self.send(SCI_SETTEXT, 0, c.as_ptr() as isize);
+        self.send(SCI_EMPTYUNDOBUFFER, 0, 0);
+        self.send(SCI_SETSAVEPOINT, 0, 0);
+        let len = self.send(SCI_GETLENGTH, 0, 0) as usize;
+        self.style_range(0, len, fmt);
+        self.send(SCI_GOTOPOS, 0, 0);
+    }
+
+    /// 取出全部文本（零拷贝取指针，复制到 String）
+    pub fn get_text(&self) -> String {
+        let len = self.send(SCI_GETLENGTH, 0, 0) as usize;
+        let ptr = self.send(SCI_GETCHARACTERPOINTER, 0, 0) as *const u8;
+        if ptr.is_null() || len == 0 {
+            return String::new();
+        }
+        unsafe {
+            let slice = std::slice::from_raw_parts(ptr, len);
+            String::from_utf8_lossy(slice).into_owned()
+        }
+    }
+
+    /// 撤销/重做/脏标记
+    pub fn undo(&self) {
+        self.send(SCI_UNDO, 0, 0);
+    }
+    pub fn redo(&self) {
+        self.send(SCI_REDO, 0, 0);
+    }
+    pub fn can_undo(&self) -> bool {
+        self.send(SCI_CANUNDO, 0, 0) != 0
+    }
+    pub fn can_redo(&self) -> bool {
+        self.send(SCI_CANREDO, 0, 0) != 0
+    }
+    pub fn dirty(&self) -> bool {
+        self.send(SCI_GETMODIFY, 0, 0) != 0
+    }
+
+    /// 光标 (行, 列)，1-based
+    pub fn caret_pos(&self) -> (usize, usize) {
+        let pos = self.send(SCI_GETCURRENTPOS, 0, 0) as usize;
+        let line = self.send(SCI_LINEFROMPOSITION, pos, 0) as usize + 1;
+        let col = self.send(SCI_GETCOLUMN, pos, 0) as usize + 1;
+        (line, col)
+    }
+
+    /// 查找下一个（从当前位置向后，循环）；返回是否找到并选中
+    pub fn find_next(&self, needle: &str) -> bool {
+        if needle.is_empty() {
+            return false;
+        }
+        let mut nbuf: Vec<u16> = needle.encode_utf16().collect();
+        nbuf.push(0);
+        let start = self.send(SCI_GETCURRENTPOS, 0, 0) as usize;
+        self.send(SCI_SEARCHANCHOR, start, 0);
+        let hit = self.send(SCI_SEARCHNEXT, 0, nbuf.as_ptr() as isize);
+        if hit >= 0 {
+            return true;
+        }
+        // 循环回绕
+        self.send(SCI_SEARCHANCHOR, 0, 0);
+        self.send(SCI_SEARCHNEXT, 0, nbuf.as_ptr() as isize) >= 0
+    }
+
+    /// 替换选中文本（保留撤销）
+    pub fn replace_selection(&self, text: &str) {
+        let c = std::ffi::CString::new(text).unwrap_or_default();
+        self.send(SCI_BEGINUNDOACTION, 0, 0);
+        self.send(SCI_REPLACESEL, 0, c.as_ptr() as isize);
+        self.send(SCI_ENDUNDOACTION, 0, 0);
+    }
+
+    /// 整文替换（保留撤销）
+    pub fn replace_all(&self, text: &str) {
+        let len = self.send(SCI_GETLENGTH, 0, 0) as usize;
+        self.send(SCI_BEGINUNDOACTION, 0, 0);
+        self.send(SCI_SETSEL, 0, len as isize);
+        let c = std::ffi::CString::new(text).unwrap_or_default();
+        self.send(SCI_REPLACESEL, 0, c.as_ptr() as isize);
+        self.send(SCI_ENDUNDOACTION, 0, 0);
+    }
+}
