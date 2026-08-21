@@ -41,6 +41,7 @@ struct Actions {
     undo: bool,
     redo: bool,
     find: bool,
+    format: bool,
     quit: bool,
 }
 
@@ -219,7 +220,14 @@ impl App {
                         Key::W => a.close_tab = true,
                         Key::Z => a.undo = true,
                         Key::Y => a.redo = true,
-                        Key::F => a.find = true,
+                        // Ctrl+F = 格式化代码（JSON）；Ctrl+Shift+F = 查找栏
+                        Key::F => {
+                            if shift {
+                                a.find = true;
+                            } else {
+                                a.format = true;
+                            }
+                        }
                         Key::Q => a.quit = true,
                         _ => {}
                     }
@@ -257,6 +265,22 @@ impl App {
         }
         if a.find {
             self.find_open = !self.find_open;
+        }
+        // Ctrl+F：JSON 标签页 → 格式化代码；Log 标签页 → 查找栏；其他无操作
+        if a.format {
+            let is_json = matches!(
+                self.tabs.get(self.active).map(|t| &t.kind),
+                Some(TabKind::Edit(_))
+            ) && self.active_format() == Format::Json;
+            let is_log = matches!(
+                self.tabs.get(self.active).map(|t| &t.kind),
+                Some(TabKind::Log(_))
+            );
+            if is_json {
+                self.json_action(lang::format_json);
+            } else if is_log {
+                self.find_open = !self.find_open;
+            }
         }
         if a.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

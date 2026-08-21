@@ -15,7 +15,8 @@ CrabPad 是一个 **Rust 原生** 轻量文本编辑器：
 | `Ctrl+O` | 打开文件 |
 | `Ctrl+S` | 保存 |
 | `Ctrl+Z` | 撤销 |
-| `Ctrl+F` | 查找（Log 视图） |
+| `Ctrl+F` | 格式化代码（JSON 标签页） |
+| `Ctrl+Shift+F` | 查找（Log 视图） |
 
 ## 代码示例
 
