@@ -1,0 +1,10 @@
+[package]
+name = "crabpad-scintilla"
+version = "0.1.0"
+edition = "2021"
+description = "Vendored Scintilla 5.5 core (static lib) for the Scintilla POC"
+license = "MIT"
+build = "build.rs"
+
+[build-dependencies]
+cc = "1"

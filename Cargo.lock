@@ -313,11 +313,20 @@ dependencies = [
 name = "crabpad"
 version = "0.1.0"
 dependencies = [
+ "crabpad-scintilla",
  "eframe",
  "memchr",
  "memmap2",
  "rfd",
  "serde_json",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "crabpad-scintilla"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
