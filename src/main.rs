@@ -134,6 +134,118 @@ const CRAB: u32 = 0xFFFF5E3A; // 蟹珊瑚色 (ARGB)
 
 const EDIT_MAX: u64 = 16 * 1024 * 1024;
 
+trait RectExt {
+    fn width(&self) -> i32;
+    fn height(&self) -> i32;
+    fn contains(&self, x: i32, y: i32) -> bool;
+}
+
+impl RectExt for RECT {
+    fn width(&self) -> i32 { (self.right - self.left).max(0) }
+    fn height(&self) -> i32 { (self.bottom - self.top).max(0) }
+    fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+}
+
+fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT { left, top, right: right.max(left), bottom: bottom.max(top) }
+}
+
+#[derive(Clone, Copy)]
+struct FindLayout { rect: RECT, input: RECT, next: RECT, close: RECT }
+
+#[derive(Clone, Copy)]
+struct ToolLayout { find: RECT, font_decr: RECT, font_incr: RECT, wrap: RECT }
+
+struct UiLayout {
+    title: RECT,
+    toolbar: RECT,
+    tabs: RECT,
+    find: Option<FindLayout>,
+    editor: RECT,
+    status: RECT,
+    menu_buttons: [RECT; 4],
+    tools: ToolLayout,
+}
+
+impl UiLayout {
+    fn calculate(width: i32, height: i32, find_visible: bool, _tab_count: usize) -> Self {
+        let width = width.max(0);
+        let height = height.max(0);
+        let title_bottom = TITLE_H.min(height);
+        let toolbar_bottom = (title_bottom + TOOLBAR_H).min(height);
+        let tabs_bottom = (toolbar_bottom + TAB_H).min(height);
+        let status_top = (height - STATUS_H).max(tabs_bottom);
+        let find_bottom = if find_visible { (tabs_bottom + FIND_H).min(status_top) } else { tabs_bottom };
+        let menu_buttons = std::array::from_fn(|i| {
+            let left = MENU_X0 + i as i32 * MENU_BW;
+            rect(left, title_bottom, left + MENU_BW, toolbar_bottom)
+        });
+        let tool_right = (width - TB_ICON_R).max(0);
+        let wrap = rect(tool_right - TB_ICON_W, title_bottom, tool_right, toolbar_bottom);
+        let font_incr = rect(wrap.left - TB_ICON_W, title_bottom, wrap.left, toolbar_bottom);
+        let font_decr = rect(font_incr.left - TB_ICON_W, title_bottom, font_incr.left, toolbar_bottom);
+        let find_tool = rect(font_decr.left - TB_ICON_W, title_bottom, font_decr.left, toolbar_bottom);
+        let find = find_visible.then(|| {
+            let input_left = 96.min(width);
+            let input_right = (width - 320).max(input_left);
+            let next = rect((width - 118).max(input_left), tabs_bottom + 8, (width - 84).max(input_left), find_bottom - 8);
+            let close = rect((width - 72).max(next.right), tabs_bottom + 8, (width - 24).max(next.right), find_bottom - 8);
+            FindLayout {
+                rect: rect(0, tabs_bottom, width, find_bottom),
+                input: rect(input_left, tabs_bottom + 8, input_right, find_bottom - 8),
+                next,
+                close,
+            }
+        });
+        Self {
+            title: rect(0, 0, width, title_bottom),
+            toolbar: rect(0, title_bottom, width, toolbar_bottom),
+            tabs: rect(0, toolbar_bottom, width, tabs_bottom),
+            find,
+            editor: rect(0, find_bottom, width, status_top),
+            status: rect(0, status_top, width, height),
+            menu_buttons,
+            tools: ToolLayout { find: find_tool, font_decr, font_incr, wrap },
+        }
+    }
+}
+
+#[cfg(test)]
+mod ui_layout_tests {
+    use super::*;
+
+    #[test]
+    fn ui_layout_partitions_default_window() {
+        let l = UiLayout::calculate(1100, 760, false, 3);
+        assert_eq!(l.title.bottom, TITLE_H);
+        assert_eq!(l.toolbar.top, l.title.bottom);
+        assert_eq!(l.tabs.top, l.toolbar.bottom);
+        assert_eq!(l.editor.bottom, l.status.top);
+        assert!(l.editor.height() > 0);
+    }
+
+    #[test]
+    fn ui_layout_reserves_find_bar() {
+        let l = UiLayout::calculate(1100, 760, true, 1);
+        let find = l.find.expect("find layout");
+        assert_eq!(l.editor.top, find.rect.bottom);
+        assert!(find.input.width() >= 120);
+        assert!(find.rect.contains(find.next.left, find.next.top));
+        assert!(find.rect.contains(find.close.right - 1, find.close.bottom - 1));
+    }
+
+    #[test]
+    fn ui_layout_clamps_narrow_window_without_negative_rects() {
+        let l = UiLayout::calculate(360, 220, true, 5);
+        for r in [l.title, l.toolbar, l.tabs, l.editor, l.status] {
+            assert!(r.right >= r.left);
+            assert!(r.bottom >= r.top);
+        }
+    }
+}
+
 // ---------- 菜单与动作 ----------
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuId {
@@ -886,11 +998,9 @@ impl App {
             let item_h = 30;
             let w = 186;
             let h = items.len() as i32 * item_h + 8;
-            // 弹出窗口使用屏幕坐标（先转换客户端坐标）
-            let mut pt = POINT {
-                x: MENU_X0 + menu_index(m) as i32 * MENU_BW,
-                y: TOOLBAR_H + 2,
-            };
+            let ui = UiLayout::calculate(self.size().0, self.size().1, self.find_visible, self.tabs.len());
+            let anchor = ui.menu_buttons[menu_index(m)];
+            let mut pt = POINT { x: anchor.left, y: anchor.bottom + 2 };
             ClientToScreen(self.hwnd, &mut pt);
             let pw = CreateWindowExW(
                 WS_EX_TOPMOST,
@@ -953,14 +1063,15 @@ impl App {
 
     fn layout(&mut self) {
         let (w, h) = self.size();
-        let find_y = TITLE_H + TOOLBAR_H + TAB_H;
-        let editor_y = find_y + if self.find_visible { FIND_H } else { 0 };
-        let editor_h = h - editor_y - STATUS_H;
+        let ui = UiLayout::calculate(w, h, self.find_visible, self.tabs.len());
         if let Some(t) = self.active_tab() {
-            unsafe { MoveWindow(t.editor.hwnd, 0, editor_y, w, editor_h, 1); }
+            let r = ui.editor;
+            unsafe { MoveWindow(t.editor.hwnd, r.left, r.top, r.width(), r.height(), 1); }
         }
         if self.find_visible && !self.find_edit.is_null() {
-            unsafe { MoveWindow(self.find_edit, 96, find_y + 8, w - 320, 26, 1); }
+            let Some(find) = ui.find else { return };
+            let r = find.input;
+            unsafe { MoveWindow(self.find_edit, r.left, r.top, r.width(), r.height(), 1); }
         }
     }
 
@@ -1034,8 +1145,9 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let app = GetWindowLongPtrW(main, GWLP_USERDATA) as *mut App;
             if !app.is_null() {
                 (*app).find_focused = msg == WM_SETFOCUS;
-                let (w, _) = (*app).size();
-                let fy = TITLE_H + TOOLBAR_H + TAB_H;
+                let (w, h) = (*app).size();
+                let ui = UiLayout::calculate(w, h, (*app).find_visible, (*app).tabs.len());
+                let fy = ui.find.map(|f| f.rect.top).unwrap_or(TITLE_H + TOOLBAR_H + TAB_H);
                 let r = RECT { left: 80, top: fy, right: w, bottom: fy + FIND_H };
                 InvalidateRect(main, &r, 0);
             }
@@ -1433,10 +1545,10 @@ impl App {
             return;
         }
         // 工具栏：菜单按钮 + 右侧图标
-        if y < TITLE_H + TOOLBAR_H {
-            if x >= MENU_X0 && x < MENU_X0 + 4 * MENU_BW {
-                let m = ((x - MENU_X0) / MENU_BW).clamp(0, 3) as usize;
-                let menu = match m {
+        let ui = UiLayout::calculate(self.size().0, self.size().1, self.find_visible, self.tabs.len());
+        if ui.toolbar.contains(x, y) {
+            if let Some((i, _)) = ui.menu_buttons.iter().enumerate().find(|(_, r)| r.contains(x, y)) {
+                let menu = match i {
                     0 => MenuId::File,
                     1 => MenuId::Edit,
                     2 => MenuId::Format,
@@ -1445,27 +1557,14 @@ impl App {
                 self.open_popup(menu);
                 return;
             }
-            let (w, _) = self.size();
-            // 右侧图标：查找 / A- / A+ / 换行（从右往左）
-            let mut rx = w - TB_ICON_R - TB_ICON_W;
-            if x >= rx && x < rx + TB_ICON_W {
+            if ui.tools.find.contains(x, y) {
                 self.toggle_find();
-                return;
-            }
-            rx -= TB_ICON_W;
-            if x >= rx && x < rx + TB_ICON_W {
+            } else if ui.tools.font_decr.contains(x, y) {
                 self.run_action(Action::FontDecr);
-                return;
-            }
-            rx -= TB_ICON_W;
-            if x >= rx && x < rx + TB_ICON_W {
+            } else if ui.tools.font_incr.contains(x, y) {
                 self.run_action(Action::FontIncr);
-                return;
-            }
-            rx -= TB_ICON_W;
-            if x >= rx && x < rx + TB_ICON_W {
+            } else if ui.tools.wrap.contains(x, y) {
                 self.run_action(Action::Wrap);
-                return;
             }
             return;
         }
@@ -1490,14 +1589,18 @@ impl App {
             }
             return;
         }
-        if self.find_visible && y >= TITLE_H + TOOLBAR_H + TAB_H && y < TITLE_H + TOOLBAR_H + TAB_H + FIND_H {
-            let (w, _) = self.size();
-            if x >= w - 118 && x < w - 84 {
-                self.do_find();
-            } else if x >= w - 72 && x < w - 24 {
-                self.toggle_find();
+        if self.find_visible {
+            let ui = UiLayout::calculate(self.size().0, self.size().1, true, self.tabs.len());
+            if let Some(find) = ui.find {
+                if find.rect.contains(x, y) {
+                    if find.next.contains(x, y) {
+                        self.do_find();
+                    } else if find.close.contains(x, y) {
+                        self.toggle_find();
+                    }
+                    return;
+                }
             }
-            return;
         }
         // 空状态点击 → 进入编辑
         if self.tab_empty() {
@@ -1529,14 +1632,15 @@ impl App {
             self.hover_dot = dot;
             changed = true;
         }
-        let hm = if y >= TITLE_H && y < TITLE_H + TOOLBAR_H && x >= MENU_X0 && x < MENU_X0 + 4 * MENU_BW {
-            Some(((x - MENU_X0) / MENU_BW).clamp(0, 3) as usize)
-        } else {
-            None
-        };
-        let new_menu = hm.map(|m| match m { 0 => MenuId::File, 1 => MenuId::Edit, 2 => MenuId::Format, _ => MenuId::View });
-        if new_menu != self.hover_menu {
-            self.hover_menu = new_menu;
+        let ui = UiLayout::calculate(self.size().0, self.size().1, self.find_visible, self.tabs.len());
+        let hm = ui.menu_buttons.iter().enumerate().find(|(_, r)| r.contains(x, y)).map(|(i, _)| match i {
+            0 => MenuId::File,
+            1 => MenuId::Edit,
+            2 => MenuId::Format,
+            _ => MenuId::View,
+        });
+        if hm != self.hover_menu {
+            self.hover_menu = hm;
             changed = true;
         }
         if y >= TITLE_H + TOOLBAR_H && y < TITLE_H + TOOLBAR_H + TAB_H {
@@ -1564,14 +1668,17 @@ impl App {
             self.hover_close = None;
             changed = true;
         }
-        if self.find_visible && y >= TITLE_H + TOOLBAR_H + TAB_H && y < TITLE_H + TOOLBAR_H + TAB_H + FIND_H {
-            let (w, _) = self.size();
-            let nn = x >= w - 118 && x < w - 84;
-            let nc = x >= w - 72 && x < w - 24;
-            if nn != self.hover_find_next || nc != self.hover_find_close {
-                self.hover_find_next = nn;
-                self.hover_find_close = nc;
-                changed = true;
+        let (w, h) = self.size();
+        if self.find_visible {
+            let ui = UiLayout::calculate(w, h, true, self.tabs.len());
+            if let Some(find) = ui.find {
+                let nn = find.next.contains(x, y);
+                let nc = find.close.contains(x, y);
+                if nn != self.hover_find_next || nc != self.hover_find_close {
+                    self.hover_find_next = nn;
+                    self.hover_find_close = nc;
+                    changed = true;
+                }
             }
         }
         if changed {
