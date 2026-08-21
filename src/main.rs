@@ -134,6 +134,16 @@ const CRAB: u32 = 0xFFFF5E3A; // 蟹珊瑚色 (ARGB)
 
 const EDIT_MAX: u64 = 16 * 1024 * 1024;
 
+const TAB_MIN_W: i32 = 90;
+const TAB_MAX_W: i32 = 260;
+
+fn tab_display_width(text_width: i32, available: i32) -> i32 {
+    text_width
+        .saturating_add(58)
+        .clamp(TAB_MIN_W, TAB_MAX_W)
+        .min(available.max(0).max(TAB_MIN_W))
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 struct UiScale {
@@ -273,6 +283,13 @@ mod ui_layout_tests {
     use super::*;
 
     #[test]
+    fn tab_layout_caps_long_titles() {
+        assert!(TAB_MAX_W > TAB_MIN_W);
+        assert!(tab_display_width(40, 500) <= TAB_MAX_W);
+        assert_eq!(tab_display_width(40, 50), TAB_MIN_W);
+    }
+
+    #[test]
     fn ui_scale_tracks_dpi() {
         let base = UiScale::from_dpi(96);
         let high = UiScale::from_dpi(192);
@@ -280,6 +297,7 @@ mod ui_layout_tests {
         assert!(high.factor > base.factor);
         assert!(high.title_h >= base.title_h);
     }
+
     #[test]
     fn ui_layout_partitions_default_window() {
         let l = UiLayout::calculate(1100, 760, false, 3);
@@ -1832,7 +1850,7 @@ impl App {
 
     fn tab_width(&self, i: usize) -> i32 {
         let title = &self.tabs[i].title;
-        (text_width(title, self.ui_font) + 58).max(90)
+        tab_display_width(text_width(title, self.ui_font), i32::MAX)
     }
 }
 
