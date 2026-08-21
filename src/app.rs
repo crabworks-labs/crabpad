@@ -19,6 +19,17 @@ const JSON_LIVE_MAX: usize = 1024 * 1024;
 const JSON_DEBOUNCE: Duration = Duration::from_millis(300);
 /// 后台索引完成前的临时总行数（虚拟化渲染用）
 const PROVISIONAL_TOTAL: usize = 1_000_000_000;
+/// log 视图单行最多显示的字符数（超长截断，防巨型 galley；复制仍是全文）
+const MAX_LOG_DISPLAY_CHARS: usize = 4096;
+
+/// 显示用截断：超过 max 个字符时保留前 max 个并加省略号（按字符截，不拆多字节）
+fn clip_display(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max).collect();
+    format!("{head}…")
+}
 
 enum TabKind {
     Edit(EditBuffer),
@@ -53,6 +64,8 @@ pub struct App {
     json_status: Option<(String, bool)>,
     json_checked: String,
     json_last_check: Instant,
+    /// 编辑器自动换行（默认开；关闭后超长行会被裁切，无横向滚动）
+    wrap: bool,
     /// 查找栏
     find_open: bool,
     find_text: String,
@@ -76,6 +89,7 @@ impl App {
             json_status: None,
             json_checked: String::new(),
             json_last_check: Instant::now(),
+            wrap: true,
             find_open: false,
             find_text: String::new(),
             find_idx: 0,
@@ -380,6 +394,8 @@ impl App {
                     };
                     ctx.set_theme(t);
                 }
+                ui.checkbox(&mut self.wrap, "自动换行")
+                    .on_hover_text("关闭后超长行不换行，但无横向滚动条，内容会被裁切");
             });
         });
     }
@@ -518,6 +534,7 @@ impl App {
             TabKind::Log(_) => return,
         };
         let dark = self.theme_dark;
+        let wrap = self.wrap;
         let font_id = ui
             .style()
             .text_styles
@@ -534,9 +551,11 @@ impl App {
             .desired_width(f32::INFINITY)
             .desired_rows(rows)
             .hint_text("🦀 输入内容开始编辑…　Ctrl+S 保存")
-            .layouter(&mut |ui, text, _wrap_width| {
+            .layouter(&mut |ui, text, wrap_width| {
                 let mut job = egui::text::LayoutJob::default();
-                job.wrap.max_width = f32::INFINITY;
+                // 自动换行：内容宽度受限 → 滚动条回到视口边缘，横竖都可看全；
+                // 关闭换行时超长行会撑出巨大 galley（无横向滚动，旧缺陷）
+                job.wrap.max_width = if wrap { wrap_width } else { f32::INFINITY };
                 lang::highlight_line(text.as_str(), fmt, dark, &font_id, &mut job);
                 ui.fonts_mut(|f| f.layout_job(job))
             })
@@ -657,9 +676,11 @@ impl App {
                     break; // 已超出真实行数
                 }
                 let text = String::from_utf8_lossy(bytes);
+                // 超长行只显示前段（防巨型 galley 卡顿/爆内存），复制仍是全文
+                let display = clip_display(&text, MAX_LOG_DISPLAY_CHARS);
                 let mut job = egui::text::LayoutJob::default();
                 job.wrap.max_width = f32::INFINITY;
-                lang::highlight_line(&text, Format::Log, dark, &font_id, &mut job);
+                lang::highlight_line(&display, Format::Log, dark, &font_id, &mut job);
                 let resp = ui.add(egui::Label::new(job));
                 let copied = text.to_string();
                 resp.context_menu(|ui| {
@@ -921,7 +942,15 @@ fn cursor_pos(text: &str, char_idx: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::cursor_pos;
+    use super::{clip_display, cursor_pos};
+
+    #[test]
+    fn clip_display_truncates_by_chars() {
+        assert_eq!(clip_display("hello", 10), "hello", "短文本原样");
+        assert_eq!(clip_display("hello world", 5), "hello…", "超长加省略号");
+        assert_eq!(clip_display("你好世界", 2), "你好…", "按字符截断，不拆多字节");
+        assert_eq!(clip_display("", 5), "");
+    }
 
     #[test]
     fn cursor_pos_ascii() {
