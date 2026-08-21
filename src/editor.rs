@@ -115,9 +115,15 @@ impl Editor {
             ed.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
             ed.send(SCI_SETMARGINMASKN, 0, 0);
             ed.send(SCI_SETMARGINWIDTHN, 0, 46);
-            // 编辑区字体（Cascadia Mono 优先，缺失自动回退）
-            let font = c"Consolas";
-            ed.send(SCI_STYLESETFONT, STYLE_DEFAULT, font.as_ptr() as isize);
+            // 编辑区字体（Cascadia Mono 优先，缺失回退 Consolas）
+            let font_name = if std::path::Path::new(r"C:\Windows\Fonts\CascadiaMono.ttf").exists()
+                || std::path::Path::new(r"C:\Windows\Fonts\CascadiaMonoPL.ttf").exists()
+            {
+                c"Cascadia Mono"
+            } else {
+                c"Consolas"
+            };
+            ed.send(SCI_STYLESETFONT, STYLE_DEFAULT, font_name.as_ptr() as isize);
             ed.send(SCI_STYLESETSIZE, STYLE_DEFAULT, 14);
             ed.send(SCI_STYLECLEARALL, 0, 0);
             Some(ed)
@@ -140,11 +146,11 @@ impl Editor {
     /// 主题化编辑器外观（选区/当前行/行号/光标/默认底色）
     pub fn setup_theme(&self, dark: bool) {
         let (sel, curline, linenum, margin, caret, back) = if dark {
-            // 深色：蓝色半透明选区、深灰当前行
-            (0x2A5C99, 0x2C2C2E, 0x48484A, 0x1E1E1E, 0x0A84FF, 0x1E1E1E)
+            // 深色：蓝 32% 选区、深灰当前行
+            (0x633F18, 0x2C2C2E, 0x4A4848, 0x1E1E1E, 0x0A84FF, 0x1E1E1E)
         } else {
             // 浅色：苹果淡蓝选区、浅灰当前行
-            (0xFFE8D6, 0xF0F0F2, 0xC7C7CC, 0xFFFFFF, 0x007AFF, 0xFFFFFF)
+            (0xFFE8D6, 0xF2F0F0, 0xC7C7CC, 0xFFFFFF, 0x007AFF, 0xFFFFFF)
         };
         self.send(SCI_SETSELBACK, 1, sel);
         self.send(SCI_SETSELFORE, 0, 0);
