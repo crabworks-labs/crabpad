@@ -268,18 +268,19 @@ impl App {
         }
         // Ctrl+F：JSON 标签页 → 格式化代码；Log 标签页 → 查找栏；其他无操作
         if a.format {
-            let is_json = matches!(
+            let is_edit = matches!(
                 self.tabs.get(self.active).map(|t| &t.kind),
                 Some(TabKind::Edit(_))
-            ) && self.active_format() == Format::Json;
+            );
             let is_log = matches!(
                 self.tabs.get(self.active).map(|t| &t.kind),
                 Some(TabKind::Log(_))
             );
-            if is_json {
-                self.json_action(lang::format_json);
-            } else if is_log {
-                self.find_open = !self.find_open;
+            match self.active_format() {
+                Format::Json if is_edit => self.format_action(lang::format_json),
+                Format::Sql if is_edit => self.format_action(lang::format_sql),
+                _ if is_log => self.find_open = !self.find_open,
+                _ => {}
             }
         }
         if a.quit {
@@ -342,16 +343,22 @@ impl App {
                 }
             });
             ui.menu_button("格式", |ui| {
-                let is_json = matches!(
+                let is_edit = matches!(
                     self.tabs.get(self.active).map(|t| &t.kind),
                     Some(TabKind::Edit(_))
-                ) && self.active_format() == Format::Json;
+                );
+                let is_json = is_edit && self.active_format() == Format::Json;
+                let is_sql = is_edit && self.active_format() == Format::Sql;
                 if ui.add_enabled(is_json, egui::Button::new("JSON 格式化")).clicked() {
-                    self.json_action(lang::format_json);
+                    self.format_action(lang::format_json);
                     ui.close();
                 }
                 if ui.add_enabled(is_json, egui::Button::new("JSON 压缩")).clicked() {
-                    self.json_action(lang::minify_json);
+                    self.format_action(lang::minify_json);
+                    ui.close();
+                }
+                if ui.add_enabled(is_sql, egui::Button::new("SQL 格式化")).clicked() {
+                    self.format_action(lang::format_sql);
                     ui.close();
                 }
             });
@@ -380,7 +387,7 @@ impl App {
         }
     }
 
-    fn json_action(&mut self, f: fn(&str) -> Result<String, String>) {
+    fn format_action(&mut self, f: fn(&str) -> Result<String, String>) {
         let i = self.active;
         if let TabKind::Edit(b) = &mut self.tabs[i].kind {
             match f(&b.text) {

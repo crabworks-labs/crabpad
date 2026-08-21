@@ -1,4 +1,4 @@
-//! 语言层：格式识别、手写轻量分词高亮（JSON/Markdown/Log）、JSON 校验与格式化。
+//! 语言层：格式识别、手写轻量分词高亮（JSON/Markdown/Log/SQL）、JSON 校验与格式化、SQL 格式化。
 //! 刻意不引入 syntect：纯字符扫描，启动零开销，老电脑友好。
 
 use std::ops::Range;
@@ -7,13 +7,14 @@ use std::path::Path;
 use eframe::egui::{Color32, FontId, TextFormat};
 use eframe::egui::text::LayoutJob;
 
-/// 支持的四种格式
+/// 支持的五种格式
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     Plain,
     Markdown,
     Json,
     Log,
+    Sql,
 }
 
 impl Format {
@@ -23,6 +24,7 @@ impl Format {
             Format::Markdown => "Markdown",
             Format::Json => "JSON",
             Format::Log => "Log",
+            Format::Sql => "SQL",
         }
     }
 }
@@ -36,6 +38,7 @@ pub fn detect(path: Option<&Path>) -> Format {
         Some("md" | "markdown") => Format::Markdown,
         Some("json") => Format::Json,
         Some("log") => Format::Log,
+        Some("sql") => Format::Sql,
         _ => Format::Plain,
     }
 }
@@ -49,6 +52,8 @@ pub struct Palette {
     pub key: Color32,
     pub keyword: Color32,
     pub punct: Color32,
+    pub comment: Color32,
+    pub func: Color32,
     pub md_heading: Color32,
     pub md_code: Color32,
     pub md_quote: Color32,
@@ -71,6 +76,8 @@ impl Palette {
             key: Color32::from_rgb(0x9c, 0xdc, 0xfe),
             keyword: Color32::from_rgb(0x56, 0x9c, 0xd6),
             punct: Color32::from_rgb(0x80, 0x80, 0x80),
+            comment: Color32::from_rgb(0x6a, 0x99, 0x55),
+            func: Color32::from_rgb(0xdc, 0xdc, 0xaa),
             md_heading: Color32::from_rgb(0x4e, 0xc9, 0xb0),
             md_code: Color32::from_rgb(0xce, 0x91, 0x78),
             md_quote: Color32::from_rgb(0x6a, 0x99, 0x55),
@@ -92,6 +99,8 @@ impl Palette {
             key: Color32::from_rgb(0x04, 0x51, 0xa5),
             keyword: Color32::from_rgb(0x00, 0x00, 0xff),
             punct: Color32::from_rgb(0x50, 0x50, 0x50),
+            comment: Color32::from_rgb(0x00, 0x80, 0x00),
+            func: Color32::from_rgb(0x79, 0x5e, 0x26),
             md_heading: Color32::from_rgb(0x0f, 0x7f, 0x9b),
             md_code: Color32::from_rgb(0xa3, 0x15, 0x15),
             md_quote: Color32::from_rgb(0x00, 0x80, 0x00),
@@ -345,6 +354,148 @@ pub fn log_tokens(line: &str, p: &Palette) -> Vec<Span> {
     out
 }
 
+// ---------- SQL 分词（按行） ----------
+
+const SQL_KEYWORDS: &[&str] = &[
+    "select", "from", "where", "group", "having", "order", "limit", "offset", "union",
+    "except", "intersect", "all", "distinct", "as", "insert", "into", "values", "update",
+    "set", "delete", "create", "table", "index", "view", "database", "schema", "drop",
+    "alter", "add", "column", "primary", "key", "foreign", "references", "constraint",
+    "default", "unique", "check", "not", "null", "if", "exists", "case", "when", "then",
+    "else", "end", "join", "inner", "left", "right", "full", "outer", "cross", "natural",
+    "on", "and", "or", "in", "is", "like", "between", "asc", "desc", "with", "recursive",
+    "begin", "commit", "rollback", "transaction", "returning", "window", "partition", "by",
+    "execute", "procedure", "function", "trigger", "cascade", "restrict", "using", "grant",
+    "revoke", "cast", "coalesce", "nullif", "over",
+];
+
+fn is_sql_kw(lower: &str) -> bool {
+    SQL_KEYWORDS.contains(&lower)
+}
+
+/// 顶层换行的子句关键字
+fn is_sql_clause(lower: &str) -> bool {
+    matches!(
+        lower,
+        "select" | "from" | "where" | "group" | "having" | "order" | "limit" | "offset"
+            | "union" | "except" | "intersect" | "set" | "values" | "insert" | "update"
+            | "delete" | "into" | "returning" | "with" | "create" | "alter" | "drop"
+            | "begin" | "commit" | "rollback" | "case" | "when" | "then" | "else" | "end"
+            | "and" | "or" | "on" | "add" | "join"
+    )
+}
+
+/// JOIN 相关词（修饰符 + join 本体）
+fn is_join_word(lower: &str) -> bool {
+    matches!(lower, "join" | "inner" | "left" | "right" | "full" | "outer" | "cross" | "natural")
+}
+
+pub fn sql_tokens(line: &str, p: &Palette) -> Vec<Span> {
+    let b = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        // 行注释 -- 或 #
+        if (c == b'-' && i + 1 < b.len() && b[i + 1] == b'-') || c == b'#' {
+            out.push(span(i..line.len(), p.comment));
+            break;
+        }
+        // 块注释 /* */
+        if c == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            let mut end = line.len();
+            let mut j = i + 2;
+            while j + 1 < b.len() {
+                if b[j] == b'*' && b[j + 1] == b'/' {
+                    end = j + 2;
+                    break;
+                }
+                j += 1;
+            }
+            out.push(span(i..end, p.comment));
+            i = end;
+            continue;
+        }
+        // 单引号字符串（'' 转义）
+        if c == b'\'' {
+            let mut j = i + 1;
+            while j < b.len() {
+                if b[j] == b'\'' {
+                    if j + 1 < b.len() && b[j + 1] == b'\'' {
+                        j += 2;
+                        continue;
+                    }
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            out.push(span(i..j.min(line.len()), p.string));
+            i = j;
+            continue;
+        }
+        // 双引号 / 反引号标识符
+        if c == b'"' || c == b'`' {
+            let q = c;
+            let mut j = i + 1;
+            while j < b.len() {
+                if b[j] == q {
+                    if j + 1 < b.len() && b[j + 1] == q {
+                        j += 2;
+                        continue;
+                    }
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            out.push(span(i..j.min(line.len()), p.string));
+            i = j;
+            continue;
+        }
+        // 数字（含负数）
+        if c.is_ascii_digit() || (c == b'-' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) {
+            let mut j = i + usize::from(c == b'-');
+            while j < b.len()
+                && (b[j].is_ascii_digit()
+                    || b[j] == b'.'
+                    || b[j] == b'e'
+                    || b[j] == b'E'
+                    || b[j] == b'-'
+                    || b[j] == b'+')
+            {
+                j += 1;
+            }
+            out.push(span(i..j, p.number));
+            i = j;
+            continue;
+        }
+        // 单词：关键字 / 函数调用 / 标识符
+        if c.is_ascii_alphabetic() || c == b'_' || c == b'$' {
+            let mut j = i;
+            while j < b.len()
+                && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'$' || b[j] == b'.')
+            {
+                j += 1;
+            }
+            let word = &line[i..j];
+            let lower = word.to_ascii_lowercase();
+            let color = if is_sql_kw(&lower) {
+                p.keyword
+            } else if j < b.len() && b[j] == b'(' {
+                p.func
+            } else {
+                p.default
+            };
+            out.push(span(i..j, color));
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// 把一行文本按格式高亮追加进 LayoutJob
 pub fn highlight_line(line: &str, fmt: Format, dark: bool, font_id: &FontId, job: &mut LayoutJob) {
     let p = Palette::by_dark(dark);
@@ -353,6 +504,7 @@ pub fn highlight_line(line: &str, fmt: Format, dark: bool, font_id: &FontId, job
         Format::Json => json_tokens(line, &p),
         Format::Markdown => md_tokens(line, &p),
         Format::Log => log_tokens(line, &p),
+        Format::Sql => sql_tokens(line, &p),
     };
     let mut pos = 0usize;
     for s in &spans {
@@ -415,6 +567,212 @@ pub fn minify_json(text: &str) -> Result<String, String> {
     serde_json::to_string(&v).map_err(|e| format!("压缩失败: {e}"))
 }
 
+// ---------- SQL 格式化（轻量美化） ----------
+
+/// 轻量 SQL 美化：关键字大写、顶层子句换行、括号缩进、顶层逗号分行；
+/// 字符串/注释/引号标识符原样保留。不解析语义，复杂语句结果可能不完美，但安全可逆。
+pub fn format_sql(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut depth: usize = 0;
+    let mut at_line_start = true;
+    let mut pending_space = false;
+    let mut last_word = String::new(); // 小写，用于 JOIN 修饰符判断
+    let mut i = 0usize;
+
+    let push_indent = |out: &mut String, depth: usize| {
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+    };
+
+    while i < b.len() {
+        let c = b[i];
+        // 行注释 -- 或 #
+        if (c == b'-' && i + 1 < b.len() && b[i + 1] == b'-') || c == b'#' {
+            if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            let end = text[i..]
+                .find('\n')
+                .map(|p| i + p)
+                .unwrap_or(text.len());
+            out.push_str(&text[i..end]);
+            pending_space = true;
+            i = end;
+            continue;
+        }
+        // 块注释
+        if c == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            match text[i + 2..].find("*/") {
+                Some(p) => {
+                    if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                        out.push(' ');
+                    }
+                    let end = i + 2 + p + 2;
+                    out.push_str(&text[i..end]);
+                    pending_space = true;
+                    i = end;
+                }
+                None => return Err("SQL 语法错误: 未闭合的块注释 /*".into()),
+            }
+            continue;
+        }
+        // 单引号字符串（'' 转义，允许跨行）
+        if c == b'\'' {
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < b.len() {
+                if b[j] == b'\'' {
+                    if j + 1 < b.len() && b[j + 1] == b'\'' {
+                        j += 2;
+                        continue;
+                    }
+                    closed = true;
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            if !closed {
+                return Err("SQL 语法错误: 未闭合的字符串字面量".into());
+            }
+            if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(&text[i..j]);
+            pending_space = true;
+            i = j;
+            continue;
+        }
+        // 双引号 / 反引号标识符（支持 "" 与 `` 转义）
+        if c == b'"' || c == b'`' {
+            let q = c;
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < b.len() {
+                if b[j] == q {
+                    if j + 1 < b.len() && b[j + 1] == q {
+                        j += 2;
+                        continue;
+                    }
+                    closed = true;
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            if !closed {
+                return Err("SQL 语法错误: 未闭合的标识符引号".into());
+            }
+            if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(&text[i..j]);
+            pending_space = true;
+            i = j;
+            continue;
+        }
+        // 空白：压缩为待定空格
+        if c.is_ascii_whitespace() {
+            pending_space = !at_line_start;
+            i += 1;
+            continue;
+        }
+        // 单词 / 数字（含 . 与 $）
+        if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' {
+            let mut j = i;
+            while j < b.len()
+                && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'$' || b[j] == b'.')
+            {
+                j += 1;
+            }
+            let word = &text[i..j];
+            let lower = word.to_ascii_lowercase();
+            let is_kw = is_sql_kw(&lower);
+            // 顶层子句 / JOIN 短语开头 → 换行（JOIN 紧跟修饰符时不换行）
+            let trigger = if is_join_word(&lower) {
+                !is_join_word(&last_word)
+            } else {
+                is_sql_clause(&lower)
+            };
+            let clause_start = is_kw && depth == 0 && trigger && !at_line_start;
+            if clause_start {
+                out.push('\n');
+                at_line_start = true;
+                pending_space = false;
+            }
+            if at_line_start {
+                push_indent(&mut out, depth);
+                at_line_start = false;
+            } else if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            if is_kw {
+                out.push_str(&lower.to_uppercase());
+            } else {
+                out.push_str(word);
+            }
+            last_word = lower;
+            // 函数调用：紧跟 '(' 不加空格
+            pending_space = !(j < b.len() && b[j] == b'(');
+            i = j;
+            continue;
+        }
+        // 标点
+        match c {
+            b'(' => {
+                if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                    out.push(' ');
+                }
+                out.push('(');
+                depth += 1;
+                pending_space = false;
+            }
+            b')' => {
+                out.push(')');
+                depth = depth.saturating_sub(1);
+                pending_space = true;
+            }
+            b',' => {
+                if depth == 0 {
+                    out.push_str(",\n");
+                    at_line_start = true;
+                    pending_space = false;
+                } else {
+                    out.push_str(", ");
+                    pending_space = false;
+                }
+            }
+            b';' => {
+                out.push_str(";\n");
+                at_line_start = true;
+                pending_space = false;
+            }
+            b'-' => {
+                // 负数：紧跟数字时不留空格
+                if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                    out.push(' ');
+                }
+                out.push('-');
+                pending_space = !(i + 1 < b.len() && b[i + 1].is_ascii_digit());
+            }
+            _ => {
+                if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                    out.push(' ');
+                }
+                out.push(c as char);
+                pending_space = true;
+            }
+        }
+        i += 1;
+    }
+    Ok(out.trim_end().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,8 +783,67 @@ mod tests {
         assert_eq!(detect(Some(Path::new("a.MARKDOWN"))), Format::Markdown);
         assert_eq!(detect(Some(Path::new("a.json"))), Format::Json);
         assert_eq!(detect(Some(Path::new("a.log"))), Format::Log);
+        assert_eq!(detect(Some(Path::new("a.SQL"))), Format::Sql);
         assert_eq!(detect(Some(Path::new("a.txt"))), Format::Plain);
         assert_eq!(detect(None), Format::Plain);
+    }
+
+    #[test]
+    fn sql_tokens_keywords_strings_comments_funcs() {
+        let p = Palette::dark();
+        let line = "select count(*) from t where a = 'x' and b = -1 -- 注释";
+        let spans = sql_tokens(line, &p);
+        assert!(spans.iter().any(|s| &line[s.range.clone()] == "select" && s.color == p.keyword));
+        assert!(spans.iter().any(|s| &line[s.range.clone()] == "count" && s.color == p.func), "函数应着色");
+        assert!(spans.iter().any(|s| s.color == p.comment), "行注释应着色");
+        assert!(spans.iter().any(|s| &line[s.range.clone()] == "'x'" && s.color == p.string), "字符串应着色");
+        assert!(spans.iter().any(|s| &line[s.range.clone()] == "-1" && s.color == p.number), "数字应着色");
+    }
+
+    #[test]
+    fn sql_format_basic() {
+        assert_eq!(
+            format_sql("select a,b from t where x=1").unwrap(),
+            "SELECT a,\nb\nFROM t\nWHERE x = 1"
+        );
+        assert_eq!(
+            format_sql("SeLeCt 'from' as x").unwrap(),
+            "SELECT 'from' AS x",
+            "关键字大小写归一，字符串内容原样"
+        );
+    }
+
+    #[test]
+    fn sql_format_join_and_subquery() {
+        assert_eq!(
+            format_sql("select * from a left join b on a.id=b.id").unwrap(),
+            "SELECT *\nFROM a\nLEFT JOIN b\nON a.id = b.id"
+        );
+        assert_eq!(
+            format_sql("select * from (select a from t) s").unwrap(),
+            "SELECT *\nFROM (SELECT a FROM t) s",
+            "子查询括号内不换行"
+        );
+        assert_eq!(
+            format_sql("select id, name from users order by id desc limit 10").unwrap(),
+            "SELECT id,\nname\nFROM users\nORDER BY id DESC\nLIMIT 10"
+        );
+    }
+
+    #[test]
+    fn sql_format_comments_and_errors() {
+        assert_eq!(
+            format_sql("select 1 -- hi\nfrom t").unwrap(),
+            "SELECT 1 -- hi\nFROM t",
+            "行注释原样保留"
+        );
+        assert_eq!(
+            format_sql("select /* 块\n注释 */ 1").unwrap(),
+            "SELECT /* 块\n注释 */ 1"
+        );
+        assert!(format_sql("select 'abc").is_err(), "未闭合字符串应报错");
+        assert!(format_sql("/* nope").is_err(), "未闭合注释应报错");
+        assert_eq!(format_sql("   ").unwrap(), "", "纯空白返回空");
     }
 
     #[test]
