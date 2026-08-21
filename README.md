@@ -1,4 +1,4 @@
-# tedit — Rust 原生轻量文本编辑器
+# 🦀 CrabPad — Rust 原生轻量文本编辑器
 
 Notepad++ 简化版：**纯 Rust + egui 原生 UI**（非浏览器套壳），Windows 优先。
 低内存、秒启动、老电脑可用。支持纯文本 / Markdown / JSON / Log（大文件虚拟化预览）四种格式。
@@ -18,7 +18,7 @@ Notepad++ 简化版：**纯 Rust + egui 原生 UI**（非浏览器套壳），Wi
 # 需要 rustup stable-x86_64-pc-windows-msvc（MSVC 工具链；本机 GNU 工具链产物无法执行）
 rustup default stable-x86_64-pc-windows-msvc
 cargo build --release
-target\release\tedit.exe [file...]
+target\release\crabpad.exe [file...]
 ```
 
 ## 本机开发环境备忘（沙箱/网络）

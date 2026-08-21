@@ -310,6 +310,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabpad"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "memchr",
+ "memmap2",
+ "rfd",
+ "serde_json",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2093,17 +2104,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "tedit"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "memchr",
- "memmap2",
- "rfd",
- "serde_json",
 ]
 
 [[package]]

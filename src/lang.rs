@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn json_tokens_no_overlap_and_colors() {
         let p = Palette::dark();
-        let line = r#"{"name": "tedit", "n": 3.14, "ok": true, "arr": [1, 2]}"#;
+        let line = r#"{"name": "crabpad", "n": 3.14, "ok": true, "arr": [1, 2]}"#;
         let spans = json_tokens(line, &p);
         // 端点检查：span 有序且不重叠（未着色字符可留缝，由 highlight_line 补默认色）
         assert_eq!(spans.first().unwrap().range.start, 0);
@@ -446,7 +446,7 @@ mod tests {
         assert!(spans.last().unwrap().range.end <= line.len());
         // 键与字符串颜色不同
         let key = spans.iter().find(|s| &line[s.range.clone()] == "\"name\"").unwrap();
-        let val = spans.iter().find(|s| &line[s.range.clone()] == "\"tedit\"").unwrap();
+        let val = spans.iter().find(|s| &line[s.range.clone()] == "\"crabpad\"").unwrap();
         assert_eq!(key.color, p.key);
         assert_eq!(val.color, p.string);
         // 3.14 数字与 true 关键字着色

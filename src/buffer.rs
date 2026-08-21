@@ -193,13 +193,13 @@ mod tests {
 
     #[test]
     fn load_save_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("tedit-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("crabpad-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("roundtrip.txt");
-        let mut b = EditBuffer::new("你好\ntedit".into(), None);
+        let mut b = EditBuffer::new("你好\ncrabpad".into(), None);
         b.save(&p).unwrap();
         let loaded = EditBuffer::load(&p).unwrap();
-        assert_eq!(loaded.text, "你好\ntedit");
+        assert_eq!(loaded.text, "你好\ncrabpad");
         assert!(!loaded.dirty);
         fs::remove_dir_all(&dir).ok();
     }

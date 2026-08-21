@@ -1,8 +1,8 @@
-# tedit 用户手册（示例文档，验证 Markdown 高亮）
+# 🦀 CrabPad 用户手册（示例文档，验证 Markdown 高亮）
 
 ## 简介
 
-tedit 是一个 **Rust 原生** 轻量文本编辑器：
+CrabPad 是一个 **Rust 原生** 轻量文本编辑器：
 
 - 非浏览器套壳，GPU 原生窗口
 - 低内存、秒启动、老电脑可用
@@ -21,7 +21,7 @@ tedit 是一个 **Rust 原生** 轻量文本编辑器：
 
 ```rust
 fn main() {
-    println!("Hello, tedit!");
+    println!("Hello, CrabPad!");
 }
 ```
 

@@ -1,4 +1,4 @@
-# tedit 示例文件
+# 🦀 CrabPad 示例文件
 
 ## 1. Markdown 示例
 用于验证 Markdown 语法高亮与编辑。
@@ -7,7 +7,7 @@
 
 ```json
 {
-  "name": "tedit",
+  "name": "crabpad",
   "version": "0.1.0",
   "features": ["native-ui", "fast", "light"],
   "platforms": { "windows": true, "linux": false },

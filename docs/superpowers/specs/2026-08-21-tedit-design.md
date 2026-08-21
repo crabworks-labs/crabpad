@@ -1,4 +1,4 @@
-# tedit — Rust 原生轻量文本编辑器（Notepad++ 简化版）设计文档
+# 🦀 CrabPad（原名 tedit）— Rust 原生轻量文本编辑器（Notepad++ 简化版）设计文档
 
 - 日期：2026-08-21
 - 目标平台：Windows（v1）
