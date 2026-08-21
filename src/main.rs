@@ -144,6 +144,71 @@ fn tab_display_width(text_width: i32, available: i32) -> i32 {
         .min(available.max(0).max(TAB_MIN_W))
 }
 
+#[derive(Clone, Copy)]
+struct TabSlot {
+    index: usize,
+    rect: RECT,
+}
+
+struct TabBarLayout {
+    visible: Vec<TabSlot>,
+    hidden: Vec<usize>,
+    new_button: RECT,
+    overflow_button: RECT,
+}
+
+fn calculate_tab_bar(width: i32, top: i32, widths: &[i32], active: usize) -> TabBarLayout {
+    const LEFT: i32 = 12;
+    const GAP: i32 = 6;
+    const ACTION_W: i32 = 28;
+    let button_top = top + 5;
+    let normalized: Vec<i32> = widths.iter().map(|w| (*w).clamp(TAB_MIN_W, TAB_MAX_W)).collect();
+    let all_tabs_width = normalized.iter().sum::<i32>() + GAP * normalized.len().saturating_sub(1) as i32;
+    let all_fit = LEFT + all_tabs_width + 4 + ACTION_W + 12 <= width;
+    let overflow_width = if all_fit { 0 } else { ACTION_W };
+    let new_left = (width - 12 - ACTION_W).max(LEFT);
+    let overflow_left = new_left - if overflow_width > 0 { GAP + ACTION_W } else { 0 };
+    let tabs_right = if overflow_width > 0 { overflow_left - GAP } else { new_left - 4 };
+
+    let mut selected = Vec::new();
+    if all_fit {
+        selected.extend(0..normalized.len());
+    } else if !normalized.is_empty() {
+        let active = active.min(normalized.len() - 1);
+        selected.push(active);
+        for distance in 1..normalized.len() {
+            for candidate in [active.checked_sub(distance), active.checked_add(distance)] {
+                let Some(index) = candidate.filter(|i| *i < normalized.len()) else { continue };
+                let needed = selected.iter().map(|i| normalized[*i]).sum::<i32>()
+                    + normalized[index]
+                    + GAP * selected.len() as i32;
+                if LEFT + needed <= tabs_right {
+                    selected.push(index);
+                }
+            }
+        }
+        selected.sort_unstable();
+    }
+
+    let mut x = LEFT;
+    let visible: Vec<TabSlot> = selected
+        .iter()
+        .map(|index| {
+            let width = normalized[*index].min((tabs_right - x).max(0));
+            let slot = TabSlot { index: *index, rect: rect(x, button_top, x + width, button_top + TAB_PILL_H) };
+            x += width + GAP;
+            slot
+        })
+        .collect();
+    let hidden = (0..normalized.len()).filter(|i| !selected.contains(i)).collect();
+    TabBarLayout {
+        visible,
+        hidden,
+        new_button: rect(new_left, button_top + 1, new_left + ACTION_W, button_top + TAB_PILL_H - 1),
+        overflow_button: rect(overflow_left, button_top + 1, overflow_left + overflow_width, button_top + TAB_PILL_H - 1),
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 struct UiScale {
@@ -287,6 +352,26 @@ mod ui_layout_tests {
         assert!(TAB_MAX_W > TAB_MIN_W);
         assert!(tab_display_width(40, 500) <= TAB_MAX_W);
         assert_eq!(tab_display_width(40, 50), TAB_MIN_W);
+    }
+
+    #[test]
+    fn tab_layout_keeps_active_and_actions_visible() {
+        let widths = [220; 8];
+        let l = calculate_tab_bar(640, 80, &widths, 6);
+        assert!(l.visible.iter().any(|slot| slot.index == 6));
+        assert!(!l.hidden.is_empty());
+        assert!(l.new_button.right <= 640);
+        assert!(l.overflow_button.right <= l.new_button.left);
+        assert!(l.visible.iter().all(|slot| slot.rect.right <= l.overflow_button.left));
+    }
+
+    #[test]
+    fn tab_layout_uses_full_width_when_everything_fits() {
+        let widths = [100, 110];
+        let l = calculate_tab_bar(640, 80, &widths, 0);
+        assert_eq!(l.visible.len(), 2);
+        assert!(l.hidden.is_empty());
+        assert_eq!(l.overflow_button.width(), 0);
     }
 
     #[test]
@@ -1687,6 +1772,38 @@ impl App {
         self.run_action(action);
     }
 
+    fn tab_bar_layout(&self) -> TabBarLayout {
+        let (w, _) = self.size();
+        let widths: Vec<i32> = (0..self.tabs.len()).map(|i| self.tab_width(i)).collect();
+        calculate_tab_bar(w, TITLE_H + TOOLBAR_H, &widths, self.active)
+    }
+
+    fn open_tab_overflow(&mut self, layout: &TabBarLayout) {
+        if layout.hidden.is_empty() {
+            return;
+        }
+        unsafe {
+            let menu = CreatePopupMenu();
+            for (position, index) in layout.hidden.iter().enumerate() {
+                let label: Vec<u16> = self.tabs[*index].title.encode_utf16().chain(std::iter::once(0)).collect();
+                AppendMenuW(menu, MF_STRING, 4000 + position, label.as_ptr());
+            }
+            let mut pt = POINT { x: layout.overflow_button.left, y: layout.overflow_button.bottom };
+            ClientToScreen(self.hwnd, &mut pt);
+            let command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+            DestroyMenu(menu);
+            if command >= 4000 {
+                let position = (command - 4000) as usize;
+                if let Some(index) = layout.hidden.get(position).copied() {
+                    self.active = index;
+                    self.show_active_editor();
+                    self.layout();
+                    self.invalidate();
+                }
+            }
+        }
+    }
+
     fn on_lbuttondown(&mut self, x: i32, y: i32) {
         self.close_popup();
         // 标题栏三色点：红=关闭 黄=最小化 绿=最大化
@@ -1730,24 +1847,27 @@ impl App {
             }
             return;
         }
-        if y >= TITLE_H + TOOLBAR_H && y < TITLE_H + TOOLBAR_H + TAB_H {
-            let mut xpos = 12;
-            for (i, _) in self.tabs.iter().enumerate() {
-                let tw = self.tab_width(i);
-                let x0 = xpos;
-                let x1 = xpos + tw;
-                if x >= x0 && x < x1 {
-                    if x >= x1 - 24 {
-                        self.close_tab(i);
-                    } else {
-                        self.active = i;
-                        self.show_active_editor();
-                        self.layout();
-                    }
-                    self.invalidate();
-                    return;
+        if ui.tabs.contains(x, y) {
+            let tabs = self.tab_bar_layout();
+            if tabs.new_button.contains(x, y) {
+                self.run_action(Action::New);
+                return;
+            }
+            if tabs.overflow_button.contains(x, y) {
+                self.open_tab_overflow(&tabs);
+                return;
+            }
+            if let Some(slot) = tabs.visible.iter().find(|slot| slot.rect.contains(x, y)) {
+                let i = slot.index;
+                if x >= slot.rect.right - 24 {
+                    self.close_tab(i);
+                } else {
+                    self.active = i;
+                    self.show_active_editor();
+                    self.layout();
                 }
-                xpos = x1 + 6;
+                self.invalidate();
+                return;
             }
             return;
         }
@@ -1805,24 +1925,20 @@ impl App {
             self.hover_menu = hm;
             changed = true;
         }
-        if y >= TITLE_H + TOOLBAR_H && y < TITLE_H + TOOLBAR_H + TAB_H {
-            let mut xpos = 12;
-            let mut found = None;
-            let mut close = None;
-            for (i, _) in self.tabs.iter().enumerate() {
-                let tw = self.tab_width(i);
-                if x >= xpos && x < xpos + tw {
-                    found = Some(i);
-                    if x >= xpos + tw - 24 {
-                        close = Some(i);
-                    }
-                    break;
-                }
-                xpos += tw + 6;
-            }
+        if ui.tabs.contains(x, y) {
+            let tabs = self.tab_bar_layout();
+            let found = tabs.visible.iter().find(|slot| slot.rect.contains(x, y)).map(|slot| slot.index);
+            let close = tabs.visible.iter().find(|slot| {
+                slot.rect.contains(x, y) && x >= slot.rect.right - 24
+            }).map(|slot| slot.index);
             if found != self.hover_tab || close != self.hover_close {
                 self.hover_tab = found;
                 self.hover_close = close;
+                if let Some(index) = found {
+                    self.status = self.tabs[index].path.as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| self.tabs[index].title.clone());
+                }
                 changed = true;
             }
         } else if self.hover_tab.is_some() || self.hover_close.is_some() {
@@ -1968,11 +2084,13 @@ fn paint(app: &mut App) {
         }
 
         // ===== 标签行（分段药丸）=====
-        let mut xpos = 12;
-        let pill_y = ui.tabs.top + 5;
-        for (i, tab) in app.tabs.iter().enumerate() {
-            let tw = app.tab_width(i);
-            let x0 = xpos;
+        let tabs_layout = app.tab_bar_layout();
+        for slot in &tabs_layout.visible {
+            let i = slot.index;
+            let tab = &app.tabs[i];
+            let tw = slot.rect.width();
+            let x0 = slot.rect.left;
+            let pill_y = slot.rect.top;
             let sel = i == app.active;
             let hovered = app.hover_tab == Some(i);
             // 激活药丸：柔和投影（多层透明）+ 白色 + 细边框
@@ -2023,16 +2141,24 @@ fn paint(app: &mut App) {
                 }
                 draw_text_rect(hdc, app.ui_font, if close_hover { c_danger } else { c_text2 }, cx, cy, 16, 16, "✕");
             }
-            xpos += tw + 6;
         }
-        // 新建按钮
-        let new_x = xpos + 4;
+        // 溢出与新建按钮保持在标签栏右侧可见。
+        if tabs_layout.overflow_button.width() > 0 {
+            let r = tabs_layout.overflow_button;
+            if let Some(g) = &gfx {
+                let br = solid(a_hover);
+                g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 8.0);
+                GdipDeleteBrush(br);
+            }
+            draw_text_rect(hdc, app.ui_font, c_text2, r.left, r.top, r.width(), r.height(), "⋯");
+        }
+        let r = tabs_layout.new_button;
         if let Some(g) = &gfx {
             let br = solid(a_hover);
-            g.fill_rounded(br, new_x as f32, (pill_y + 1) as f32, 28.0, (TAB_PILL_H - 2) as f32, 8.0);
+            g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 8.0);
             GdipDeleteBrush(br);
         }
-        draw_text_rect(hdc, app.ui_font, c_text2, new_x, pill_y, 28, TAB_PILL_H, "＋");
+        draw_text_rect(hdc, app.ui_font, c_text2, r.left, r.top, r.width(), r.height(), "＋");
 
         // ===== 查找栏 =====
         if app.find_visible {
