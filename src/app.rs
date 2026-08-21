@@ -1,0 +1,781 @@
+//! 应用主状态：标签页、菜单、状态栏、快捷键、打开/保存、主题、中文字体注册。
+//! UI 全部由 egui 立即模式绘制（原生窗口 + GPU，非浏览器）。
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use egui::{Align2, Color32, FontId, Key, RichText, ScrollArea, TextEdit, TextStyle, Ui};
+
+use crate::buffer::EditBuffer;
+use crate::lang::{self, Format};
+use crate::logview::LogView;
+
+/// 可编辑文件大小上限（字节）：超过一律走只读大文件视图
+const EDIT_MAX: u64 = 16 * 1024 * 1024;
+/// JSON 实时校验的最大文本字节数
+const JSON_LIVE_MAX: usize = 4 * 1024 * 1024;
+/// JSON 校验防抖间隔
+const JSON_DEBOUNCE: Duration = Duration::from_millis(300);
+/// 后台索引完成前的临时总行数（虚拟化渲染用）
+const PROVISIONAL_TOTAL: usize = 1_000_000_000;
+
+enum TabKind {
+    Edit(EditBuffer),
+    Log(LogView),
+}
+
+struct Tab {
+    kind: TabKind,
+    title: String,
+}
+
+/// 每帧从输入收集的快捷键动作
+#[derive(Default)]
+struct Actions {
+    new: bool,
+    open: bool,
+    save: bool,
+    save_as: bool,
+    close_tab: bool,
+    undo: bool,
+    redo: bool,
+    find: bool,
+    quit: bool,
+}
+
+pub struct App {
+    tabs: Vec<Tab>,
+    active: usize,
+    theme_dark: bool,
+    /// (消息, 是否错误)
+    json_status: Option<(String, bool)>,
+    json_checked: String,
+    json_last_check: Instant,
+    /// 查找栏
+    find_open: bool,
+    find_text: String,
+    find_idx: usize,
+    /// log 跳转目标行
+    log_jump: Option<usize>,
+    /// 待确认关闭的标签页
+    confirm_close: Option<usize>,
+    /// 错误弹窗
+    error: Option<String>,
+    /// 光标行列缓存：(字符偏移, (行, 列))
+    cursor_cache: (usize, (usize, usize)),
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut app = Self {
+            tabs: Vec::new(),
+            active: 0,
+            theme_dark: true,
+            json_status: None,
+            json_checked: String::new(),
+            json_last_check: Instant::now(),
+            find_open: false,
+            find_text: String::new(),
+            find_idx: 0,
+            log_jump: None,
+            confirm_close: None,
+            error: None,
+            cursor_cache: (usize::MAX, (0, 0)),
+        };
+        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+        // 命令行参数打开文件
+        for arg in std::env::args().skip(1) {
+            app.open_path(PathBuf::from(arg));
+        }
+        if app.tabs.is_empty() {
+            app.new_tab();
+        }
+        app
+    }
+
+    fn new_tab(&mut self) {
+        self.tabs.push(Tab {
+            kind: TabKind::Edit(EditBuffer::new(String::new(), None)),
+            title: "未命名".into(),
+        });
+        self.active = self.tabs.len() - 1;
+    }
+
+    fn open_dialog(&mut self) {
+        let path = rfd::FileDialog::new()
+            .add_filter("文本文件", &["txt", "md", "markdown", "json", "log"])
+            .add_filter("所有文件", &["*"])
+            .pick_file();
+        if let Some(p) = path {
+            self.open_path(p);
+        }
+    }
+
+    fn open_path(&mut self, path: PathBuf) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名".into());
+        match std::fs::metadata(&path) {
+            Ok(m) if m.len() > EDIT_MAX => match LogView::open(&path) {
+                Ok(v) => {
+                    self.tabs.push(Tab { kind: TabKind::Log(v), title: name });
+                    self.active = self.tabs.len() - 1;
+                }
+                Err(e) => self.error = Some(format!("打开 {name} 失败: {e}")),
+            },
+            Ok(_) => match EditBuffer::load(&path) {
+                Ok(b) => {
+                    self.tabs.push(Tab { kind: TabKind::Edit(b), title: name });
+                    self.active = self.tabs.len() - 1;
+                }
+                Err(e) => self.error = Some(format!("打开 {name} 失败: {e}")),
+            },
+            Err(e) => self.error = Some(format!("打开 {name} 失败: {e}")),
+        }
+    }
+
+    fn save_active(&mut self) {
+        let i = self.active;
+        let (need_as, path) = match &self.tabs[i].kind {
+            TabKind::Edit(b) => (b.path.is_none(), b.path.clone()),
+            TabKind::Log(_) => return,
+        };
+        if need_as {
+            self.save_as();
+            return;
+        }
+        let path = path.unwrap();
+        if let TabKind::Edit(b) = &mut self.tabs[i].kind {
+            match b.save(&path) {
+                Ok(_) => self.tabs[i].title = b.file_name(),
+                Err(e) => self.error = Some(format!("保存失败: {e}")),
+            }
+        }
+    }
+
+    fn save_as(&mut self) {
+        let i = self.active;
+        if let TabKind::Log(_) = &self.tabs[i].kind {
+            return;
+        }
+        let default_name = match &self.tabs[i].kind {
+            TabKind::Edit(b) => b.file_name(),
+            _ => "未命名.txt".into(),
+        };
+        let path = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .save_file();
+        let Some(path) = path else { return };
+        if let TabKind::Edit(b) = &mut self.tabs[i].kind {
+            match b.save(&path) {
+                Ok(_) => self.tabs[i].title = b.file_name(),
+                Err(e) => self.error = Some(format!("保存失败: {e}")),
+            }
+        }
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let dirty = matches!(&self.tabs[i].kind, TabKind::Edit(b) if b.dirty);
+        if dirty {
+            self.confirm_close = Some(i);
+            return;
+        }
+        self.remove_tab(i);
+    }
+
+    fn remove_tab(&mut self, i: usize) {
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            self.new_tab();
+        }
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+        self.json_checked.clear();
+    }
+
+    /// 收集快捷键（在渲染前调用）
+    fn collect_actions(&mut self, ctx: &egui::Context) -> Actions {
+        let mut a = Actions::default();
+        ctx.input(|i| {
+            if !i.modifiers.command {
+                return;
+            }
+            let shift = i.modifiers.shift;
+            for key in &i.events {
+                if let egui::Event::Key { key, pressed: true, .. } = key {
+                    match key {
+                        Key::N => a.new = true,
+                        Key::O => a.open = true,
+                        Key::S => {
+                            a.save = !shift;
+                            a.save_as = shift;
+                        }
+                        Key::W => a.close_tab = true,
+                        Key::Z => a.undo = true,
+                        Key::Y => a.redo = true,
+                        Key::F => a.find = true,
+                        Key::Q => a.quit = true,
+                        _ => {}
+                    }
+                }
+            }
+        });
+        a
+    }
+
+    fn apply_actions(&mut self, a: Actions, ctx: &egui::Context) {
+        if a.new {
+            self.new_tab();
+        }
+        if a.open {
+            self.open_dialog();
+        }
+        if a.save {
+            self.save_active();
+        }
+        if a.save_as {
+            self.save_as();
+        }
+        if a.close_tab {
+            self.close_tab(self.active);
+        }
+        if a.undo && !self.tabs.is_empty() {
+            if let TabKind::Edit(b) = &mut self.tabs[self.active].kind {
+                b.undo();
+            }
+        }
+        if a.redo && !self.tabs.is_empty() {
+            if let TabKind::Edit(b) = &mut self.tabs[self.active].kind {
+                b.redo();
+            }
+        }
+        if a.find {
+            self.find_open = !self.find_open;
+        }
+        if a.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    // ---------- 渲染 ----------
+
+    fn menu_bar_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("文件", |ui| {
+                if ui.button("新建").clicked() {
+                    self.new_tab();
+                    ui.close();
+                }
+                if ui.button("打开…").clicked() {
+                    self.open_dialog();
+                    ui.close();
+                }
+                if ui.button("保存").clicked() {
+                    self.save_active();
+                    ui.close();
+                }
+                if ui.button("另存为…").clicked() {
+                    self.save_as();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("关闭标签页").clicked() {
+                    self.close_tab(self.active);
+                    ui.close();
+                }
+                if ui.button("退出").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ui.close();
+                }
+            });
+            ui.menu_button("编辑", |ui| {
+                let (can_u, can_r) = match self.tabs.get(self.active).map(|t| &t.kind) {
+                    Some(TabKind::Edit(b)) => (b.can_undo(), b.can_redo()),
+                    _ => (false, false),
+                };
+                if ui.add_enabled(can_u, egui::Button::new("撤销")).clicked() {
+                    if let TabKind::Edit(b) = &mut self.tabs[self.active].kind {
+                        b.undo();
+                    }
+                    ui.close();
+                }
+                if ui.add_enabled(can_r, egui::Button::new("重做")).clicked() {
+                    if let TabKind::Edit(b) = &mut self.tabs[self.active].kind {
+                        b.redo();
+                    }
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("查找").clicked() {
+                    self.find_open = !self.find_open;
+                    ui.close();
+                }
+            });
+            ui.menu_button("格式", |ui| {
+                let is_json = matches!(
+                    self.tabs.get(self.active).map(|t| &t.kind),
+                    Some(TabKind::Edit(_))
+                ) && self.active_format() == Format::Json;
+                if ui.add_enabled(is_json, egui::Button::new("JSON 格式化")).clicked() {
+                    self.json_action(lang::format_json);
+                    ui.close();
+                }
+                if ui.add_enabled(is_json, egui::Button::new("JSON 压缩")).clicked() {
+                    self.json_action(lang::minify_json);
+                    ui.close();
+                }
+            });
+            ui.menu_button("视图", |ui| {
+                if ui
+                    .checkbox(&mut self.theme_dark, "深色主题")
+                    .on_hover_text("浅色主题更省电，深色更护眼")
+                    .changed()
+                {
+                    let t = if self.theme_dark {
+                        egui::ThemePreference::Dark
+                    } else {
+                        egui::ThemePreference::Light
+                    };
+                    ctx.set_theme(t);
+                }
+            });
+        });
+    }
+
+    fn active_format(&self) -> Format {
+        match self.tabs.get(self.active).map(|t| &t.kind) {
+            Some(TabKind::Edit(b)) => lang::detect(b.path.as_deref()),
+            Some(TabKind::Log(_)) => Format::Log,
+            None => Format::Plain,
+        }
+    }
+
+    fn json_action(&mut self, f: fn(&str) -> Result<String, String>) {
+        let i = self.active;
+        if let TabKind::Edit(b) = &mut self.tabs[i].kind {
+            match f(&b.text) {
+                Ok(s) => b.replace_all(s),
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
+
+    fn tab_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let mut close = None;
+            let mut switch = None;
+            for (i, tab) in self.tabs.iter().enumerate() {
+                let dirty = matches!(&tab.kind, TabKind::Edit(b) if b.dirty);
+                let dot = if dirty { "● " } else { "" };
+                let sel = i == self.active;
+                ui.horizontal(|ui| {
+                    let resp = ui.selectable_label(sel, format!("{dot}{}", tab.title));
+                    if resp.clicked() {
+                        switch = Some(i);
+                    }
+                    if ui.small_button("✕").on_hover_text("关闭").clicked() {
+                        close = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = switch {
+                self.active = i;
+                self.json_checked.clear();
+                self.log_jump = None;
+            }
+            if let Some(i) = close {
+                self.close_tab(i);
+            }
+        });
+    }
+
+    fn render_edit(&mut self, ui: &mut Ui) {
+        let i = self.active;
+        let (buf, fmt) = match &mut self.tabs[i].kind {
+            TabKind::Edit(b) => {
+                let fmt = lang::detect(b.path.as_deref());
+                (b, fmt)
+            }
+            TabKind::Log(_) => return,
+        };
+        let dark = self.theme_dark;
+        let font_id = ui
+            .style()
+            .text_styles
+            .get(&TextStyle::Monospace)
+            .cloned()
+            .unwrap_or_else(|| FontId::monospace(14.0));
+        let resp = TextEdit::multiline(&mut buf.text)
+            .font(TextStyle::Monospace)
+            .code_editor()
+            .desired_width(f32::INFINITY)
+            .layouter(&mut |ui, text, _wrap_width| {
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = f32::INFINITY;
+                lang::highlight_line(text.as_str(), fmt, dark, &font_id, &mut job);
+                ui.fonts_mut(|f| f.layout_job(job))
+            })
+            .show(ui);
+
+        // 同步撤销快照（内部先做 O(n) 无分配比较）
+        buf.sync();
+        if !buf.undo_enabled() && resp.response.changed() {
+            buf.mark_dirty();
+        }
+
+        // 光标行列缓存
+        if let Some(cr) = resp.cursor_range {
+            let off: usize = cr.primary.index.into();
+            if off != self.cursor_cache.0 {
+                self.cursor_cache.0 = off;
+                self.cursor_cache.1 = cursor_pos(&buf.text, off);
+            }
+        }
+
+        // JSON 实时校验（防抖 + 大小限制）
+        if fmt == Format::Json
+            && buf.text.len() <= JSON_LIVE_MAX
+            && self.json_last_check.elapsed() >= JSON_DEBOUNCE
+        {
+            self.json_last_check = Instant::now();
+            if self.json_checked != buf.text {
+                self.json_checked = buf.text.clone();
+                self.json_status = match lang::validate_json(&buf.text) {
+                    Ok(()) => Some(("JSON 有效".into(), false)),
+                    Err(e) => Some((e, true)),
+                };
+            }
+        }
+    }
+
+    fn render_log(&mut self, ui: &mut Ui) {
+        let i = self.active;
+        let dark = self.theme_dark;
+        let font_id = ui
+            .style()
+            .text_styles
+            .get(&TextStyle::Monospace)
+            .cloned()
+            .unwrap_or_else(|| FontId::monospace(14.0));
+
+        // 查找栏（先收集意图，避免闭包与后续借用冲突）
+        let mut do_search = false;
+        let mut do_prev = false;
+        let mut do_next = false;
+        if self.find_open {
+            ui.horizontal(|ui| {
+                ui.label("查找:");
+                let resp = ui.add(
+                    TextEdit::singleline(&mut self.find_text)
+                        .desired_width(240.0)
+                        .hint_text("输入关键字，回车查找"),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let searchable = !self.find_text.is_empty();
+                do_search =
+                    ui.add_enabled(searchable, egui::Button::new("查找")).clicked() || (searchable && enter);
+                let has_matches = matches!(
+                    self.tabs.get(i).map(|t| &t.kind),
+                    Some(TabKind::Log(l))
+                        if l.search_state.as_ref().map(|s| s.done && !s.lines.is_empty()).unwrap_or(false)
+                );
+                do_prev = ui.add_enabled(has_matches, egui::Button::new("上一个")).clicked();
+                do_next = ui.add_enabled(has_matches, egui::Button::new("下一个")).clicked();
+                if let Some(TabKind::Log(l)) = self.tabs.get(i).map(|t| &t.kind) {
+                    if let Some(s) = &l.search_state {
+                        let msg = if s.done {
+                            format!("{} 处匹配", s.total)
+                        } else {
+                            "搜索中…".into()
+                        };
+                        ui.label(msg);
+                    }
+                }
+            });
+        }
+
+        // 应用查找动作
+        let log = match &mut self.tabs[i].kind {
+            TabKind::Log(l) => l,
+            TabKind::Edit(_) => return,
+        };
+        log.poll();
+        if do_search {
+            self.find_idx = 0;
+            log.search(&self.find_text.clone());
+        }
+        if do_next || do_prev {
+            if let Some(idx) = Self::step_find_idx(log, self.find_idx, do_next) {
+                self.find_idx = idx;
+                if let Some(s) = &log.search_state {
+                    self.log_jump = s.lines.get(idx).map(|&l| l as usize);
+                }
+            }
+        }
+
+        let row_h = ui.text_style_height(&TextStyle::Monospace);
+        let total = if log.indexing() {
+            PROVISIONAL_TOTAL
+        } else {
+            log.total().max(1)
+        };
+
+        let mut vscroll = ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(line) = self.log_jump.take() {
+            vscroll = vscroll.vertical_scroll_offset(line as f32 * row_h);
+        }
+        vscroll.show_rows(ui, row_h, total, |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for n in range {
+                let bytes = log.line_text(n as u64);
+                if bytes.is_empty() && !log.indexing() {
+                    break; // 已超出真实行数
+                }
+                let text = String::from_utf8_lossy(bytes);
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = f32::INFINITY;
+                lang::highlight_line(&text, Format::Log, dark, &font_id, &mut job);
+                let resp = ui.add(egui::Label::new(job));
+                let copied = text.to_string();
+                resp.context_menu(|ui| {
+                    if ui.button("复制本行").clicked() {
+                        ui.ctx().copy_text(copied);
+                        ui.close();
+                    }
+                });
+            }
+        });
+    }
+
+    /// 计算下一个/上一个匹配序号（无匹配返回 None）
+    fn step_find_idx(log: &LogView, cur: usize, forward: bool) -> Option<usize> {
+        let s = log.search_state.as_ref()?;
+        if !s.done || s.lines.is_empty() {
+            return None;
+        }
+        let n = s.lines.len();
+        Some(if forward {
+            if cur + 1 >= n { 0 } else { cur + 1 }
+        } else if cur == 0 {
+            n - 1
+        } else {
+            cur - 1
+        })
+    }
+
+    fn status_bar_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            match self.tabs.get(self.active).map(|t| &t.kind) {
+                Some(TabKind::Edit(b)) => {
+                    let (line, col) = self.cursor_cache.1;
+                    ui.label(format!(
+                        "行 {line} : 列 {col}    {}    {}",
+                        self.active_format().name(),
+                        format_size(b.text.len())
+                    ));
+                    if b.dirty {
+                        ui.label(RichText::new("● 未保存").color(Color32::from_rgb(0xcc, 0xa7, 0x00)));
+                    }
+                    if let Some((msg, err)) = &self.json_status {
+                        let color = if *err {
+                            Color32::from_rgb(0xf1, 0x4c, 0x4c)
+                        } else {
+                            Color32::from_rgb(0x4e, 0xc9, 0xb0)
+                        };
+                        ui.label(RichText::new(msg).color(color));
+                    }
+                }
+                Some(TabKind::Log(l)) => {
+                    ui.label("只读预览");
+                    ui.label(if l.indexing() {
+                        "索引中…".into()
+                    } else {
+                        format!("{} 行", l.total())
+                    });
+                    ui.label(self.active_format().name());
+                }
+                None => {}
+            }
+        });
+    }
+
+    fn error_dialog(&mut self, ctx: &egui::Context) {
+        let Some(err) = self.error.clone() else { return };
+        let mut open = true;
+        let mut clicked = false;
+        egui::Window::new("提示")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new(&err).color(Color32::from_rgb(0xf1, 0x4c, 0x4c)));
+                if ui.button("确定").clicked() {
+                    clicked = true;
+                }
+            });
+        if clicked {
+            self.error = None;
+        }
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.confirm_close else { return };
+        let title = self.tabs[i].title.clone();
+        let mut open = true;
+        let mut do_save = false;
+        let mut do_discard = false;
+        let mut do_cancel = false;
+        egui::Window::new("未保存的更改")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("「{title}」有未保存的更改，是否保存？"));
+                ui.horizontal(|ui| {
+                    if ui.button("保存并关闭").clicked() {
+                        do_save = true;
+                    }
+                    if ui.button("不保存").clicked() {
+                        do_discard = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        do_cancel = true;
+                    }
+                });
+            });
+        if do_cancel {
+            self.confirm_close = None;
+        } else if do_discard {
+            self.remove_tab(i);
+            self.confirm_close = None;
+        } else if do_save {
+            let prev_active = self.active;
+            self.active = i;
+            self.save_active();
+            let saved_ok = !matches!(&self.tabs[i].kind, TabKind::Edit(b) if b.dirty);
+            if saved_ok {
+                self.remove_tab(i);
+                self.active = prev_active.min(self.tabs.len().saturating_sub(1));
+                self.confirm_close = None;
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let actions = self.collect_actions(&ctx);
+        self.apply_actions(actions, &ctx);
+
+        egui::Panel::top("menu").show(ui, |ui| {
+            self.menu_bar_ui(ui, &ctx);
+        });
+
+        egui::Panel::top("tabs").show(ui, |ui| {
+            self.tab_bar(ui);
+        });
+
+        egui::Panel::bottom("status").show(ui, |ui| {
+            self.status_bar_ui(ui);
+        });
+
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            let is_edit = matches!(
+                self.tabs.get(self.active).map(|t| &t.kind),
+                Some(TabKind::Edit(_))
+            );
+            if is_edit {
+                self.render_edit(ui);
+            } else {
+                self.render_log(ui);
+            }
+        });
+
+        self.error_dialog(&ctx);
+        self.confirm_dialog(&ctx);
+        // 仅当存在后台索引/搜索任务时才持续重绘，空闲时零开销
+        let needs_poll = self.tabs.iter().any(|t| {
+            matches!(&t.kind, TabKind::Log(l)
+                if l.indexing() || l.search_state.as_ref().map(|s| !s.done).unwrap_or(false))
+        });
+        if needs_poll {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+}
+
+/// 字符偏移 → (行, 列)，1-based
+fn cursor_pos(text: &str, offset: usize) -> (usize, usize) {
+    let off = offset.min(text.len());
+    let before = &text[..off];
+    let line = before.bytes().filter(|&b| b == b'\n').count();
+    let col = off - before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    (line + 1, col + 1)
+}
+
+fn format_size(n: usize) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else if n >= 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// 注册字体：等宽主字体 + 中文字体兜底（系统字体，不在二进制里）
+pub fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    // 等宽字体：优先 Consolas，其次 Cascadia Mono
+    let mono_candidates = [
+        ("consolas", r"C:\Windows\Fonts\consola.ttf"),
+        ("cascadiamono", r"C:\Windows\Fonts\cascadiamono.ttf"),
+    ];
+    let mut mono_name: Option<String> = None;
+    for (name, path) in mono_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            if !bytes.is_empty() {
+                fonts
+                    .font_data
+                    .insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+                mono_name = Some(name.into());
+                break;
+            }
+        }
+    }
+    if let Some(name) = mono_name {
+        if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            f.insert(0, name);
+        }
+    }
+    // 中文兜底：追加到比例/等宽字体族末尾，缺字形时自动回退
+    let cjk_candidates = [
+        ("msyh", r"C:\Windows\Fonts\msyh.ttc"),
+        ("simhei", r"C:\Windows\Fonts\simhei.ttf"),
+        ("simsun", r"C:\Windows\Fonts\simsun.ttc"),
+    ];
+    for (name, path) in cjk_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            if !bytes.is_empty() {
+                fonts
+                    .font_data
+                    .insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    fonts.families.entry(family).or_default().push(name.into());
+                }
+                break;
+            }
+        }
+    }
+    ctx.set_fonts(fonts);
+}

@@ -1,0 +1,25 @@
+{
+  "name": "tedit",
+  "version": "0.1.0",
+  "description": "Rust 原生轻量文本编辑器",
+  "features": ["native-ui", "fast", "light", "low-memory"],
+  "platforms": {
+    "windows": true,
+    "linux": false,
+    "macos": false
+  },
+  "settings": {
+    "theme": "dark",
+    "tab_size": 4,
+    "wrap": false,
+    "font_size": 14
+  },
+  "ratio": 0.618,
+  "big": 12345678901234567890,
+  "nested": {
+    "a": [1, 2, 3],
+    "b": null,
+    "c": true,
+    "d": "hello world"
+  }
+}
