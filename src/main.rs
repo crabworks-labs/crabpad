@@ -134,6 +134,46 @@ const CRAB: u32 = 0xFFFF5E3A; // 蟹珊瑚色 (ARGB)
 
 const EDIT_MAX: u64 = 16 * 1024 * 1024;
 
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct UiScale {
+    factor: f32,
+    title_h: i32,
+    ui_font_h: i32,
+    status_font_h: i32,
+}
+
+impl UiScale {
+    fn from_dpi(dpi: u32) -> Self {
+        let factor = dpi.max(96) as f32 / 96.0;
+        Self {
+            factor,
+            title_h: (TITLE_H as f32 * factor).round() as i32,
+            ui_font_h: -((14.0 * factor).round() as i32),
+            status_font_h: -((12.0 * factor).round() as i32),
+        }
+    }
+}
+
+fn create_ui_fonts(dpi: u32) -> (HFONT, HFONT, HFONT) {
+    let scale = UiScale::from_dpi(dpi);
+    unsafe {
+        let make = |height: i32, weight: i32| {
+            CreateFontW(
+                height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32,
+                w!("Segoe UI"),
+            )
+        };
+        (
+            make(scale.ui_font_h, 400),
+            make(scale.ui_font_h, 600),
+            make(scale.status_font_h, 400),
+        )
+    }
+}
+
 trait RectExt {
     fn width(&self) -> i32;
     fn height(&self) -> i32;
@@ -232,6 +272,14 @@ impl UiLayout {
 mod ui_layout_tests {
     use super::*;
 
+    #[test]
+    fn ui_scale_tracks_dpi() {
+        let base = UiScale::from_dpi(96);
+        let high = UiScale::from_dpi(192);
+        assert_eq!(base.factor, 1.0);
+        assert!(high.factor > base.factor);
+        assert!(high.title_h >= base.title_h);
+    }
     #[test]
     fn ui_layout_partitions_default_window() {
         let l = UiLayout::calculate(1100, 760, false, 3);
@@ -565,6 +613,7 @@ struct App {
     hinst: windows_sys::Win32::Foundation::HINSTANCE,
     tabs: Vec<Tab>,
     active: usize,
+    dpi: u32,
     ui_font: HFONT,
     ui_semibold: HFONT,
     status_font: HFONT,
@@ -588,6 +637,31 @@ struct App {
 }
 
 impl App {
+    fn refresh_dpi(&mut self, dpi: u32) {
+        let dpi = dpi.max(96);
+        if dpi == self.dpi {
+            return;
+        }
+        let (ui_font, ui_semibold, status_font) = create_ui_fonts(dpi);
+        unsafe {
+            DeleteObject(self.ui_font);
+            DeleteObject(self.ui_semibold);
+            DeleteObject(self.status_font);
+            if !self.find_edit.is_null() {
+                SendMessageW(self.find_edit, WM_SETFONT, ui_font as WPARAM, 1);
+            }
+        }
+        self.dpi = dpi;
+        self.ui_font = ui_font;
+        self.ui_semibold = ui_semibold;
+        self.status_font = status_font;
+        for tab in &self.tabs {
+            tab.editor.set_font_size(self.font_size as isize);
+        }
+        self.layout();
+        self.invalidate();
+    }
+
     fn active_tab(&mut self) -> Option<&mut Tab> {
         self.tabs.get_mut(self.active)
     }
@@ -1463,6 +1537,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             HTCLIENT as LRESULT
         }
+        WM_DPICHANGED => {
+            if !app.is_null() {
+                let new_dpi = ((wp >> 16) & 0xFFFF) as u32;
+                (*app).refresh_dpi(new_dpi);
+                let suggested = lp as *const RECT;
+                if !suggested.is_null() {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        (*suggested).left,
+                        (*suggested).top,
+                        (*suggested).right - (*suggested).left,
+                        (*suggested).bottom - (*suggested).top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            0
+        }
         WM_SIZE => {
             if !app.is_null() {
                 (*app).maximized = IsZoomed(hwnd) != 0;
@@ -2084,27 +2177,12 @@ fn main() {
 
         // 按 DPI 缩放界面字体（清晰 + 坐标一致）
         let dpi = GetDpiForWindow(hwnd).max(96);
-        let s = dpi as f32 / 96.0;
-        let ui_h = -((14.0 * s).round() as i32);
-        let ui_font = CreateFontW(
-            ui_h, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32,
-            w!("Segoe UI"),
-        );
-        let status_font = CreateFontW(
-            -12, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32,
-            w!("Segoe UI"),
-        );
-        let ui_semibold = CreateFontW(
-            ui_h, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32,
-            w!("Segoe UI"),
-        );
+        let (ui_font, ui_semibold, status_font) = create_ui_fonts(dpi);
 
         let mut app = App {
             hwnd,
             hinst,
+            dpi,
             tabs: Vec::new(),
             active: 0,
             ui_font,
