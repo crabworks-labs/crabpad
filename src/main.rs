@@ -115,7 +115,7 @@ fn chrome_a(dark: bool) -> (u32, u32, u32, u32, u32, u32) {
 }
 
 // ---------- 布局 ----------
-const TITLE_H: i32 = 36; // 自绘标题栏（苹果三色点）
+const TITLE_H: i32 = 36; // 自绘标题栏（Windows 操作习惯）
 const TOOLBAR_H: i32 = 44;
 const TAB_H: i32 = 40;
 const FIND_H: i32 = 42;
@@ -127,9 +127,7 @@ const MENU_BH: i32 = 28; // 菜单按钮高
 // 工具栏右侧图标按钮 x（从右往左排）
 const TB_ICON_W: i32 = 30;
 const TB_ICON_R: i32 = 10; // 距右边缘
-// 标题栏三色点
-const DOT_R: i32 = 12; // 红点 x 中心
-const DOT_Y: i32 = TITLE_H / 2;
+// 品牌色
 const CRAB: u32 = 0xFFFF5E3A; // 蟹珊瑚色 (ARGB)
 
 const EDIT_MAX: u64 = 16 * 1024 * 1024;
@@ -220,12 +218,13 @@ struct UiScale {
 
 impl UiScale {
     fn from_dpi(dpi: u32) -> Self {
+        // Win32 客户区坐标已由 Per-Monitor V2 映射；保持逻辑字号，避免只放大字体而固定布局未同步导致截断。
         let factor = dpi.max(96) as f32 / 96.0;
         Self {
             factor,
-            title_h: (TITLE_H as f32 * factor).round() as i32,
-            ui_font_h: -((14.0 * factor).round() as i32),
-            status_font_h: -((12.0 * factor).round() as i32),
+            title_h: TITLE_H,
+            ui_font_h: -14,
+            status_font_h: -12,
         }
     }
 }
@@ -283,6 +282,18 @@ fn place_popup(anchor: RECT, popup_size: SIZE, work_area: RECT) -> POINT {
 
 
 #[derive(Clone, Copy)]
+struct WindowButtons { minimize: RECT, maximize: RECT, close: RECT }
+
+fn calculate_window_buttons(width: i32, title_bottom: i32) -> WindowButtons {
+    let button_w = 46;
+    WindowButtons {
+        minimize: rect(width - button_w * 3, 0, width - button_w * 2, title_bottom),
+        maximize: rect(width - button_w * 2, 0, width - button_w, title_bottom),
+        close: rect(width - button_w, 0, width, title_bottom),
+    }
+}
+
+#[derive(Clone, Copy)]
 struct FindLayout { rect: RECT, input: RECT, next: RECT, close: RECT }
 
 #[derive(Clone, Copy)]
@@ -301,6 +312,7 @@ struct UiLayout {
     status_parts: StatusLayout,
     menu_buttons: [RECT; 4],
     tools: ToolLayout,
+    window_buttons: WindowButtons,
 }
 
 impl UiLayout {
@@ -367,6 +379,7 @@ impl UiLayout {
             status_parts,
             menu_buttons,
             tools: ToolLayout { find: find_tool, font_decr, font_incr, wrap },
+            window_buttons: calculate_window_buttons(width, title_bottom),
         }
     }
 }
@@ -408,7 +421,8 @@ mod ui_layout_tests {
         let high = UiScale::from_dpi(192);
         assert_eq!(base.factor, 1.0);
         assert!(high.factor > base.factor);
-        assert!(high.title_h >= base.title_h);
+        assert_eq!(high.title_h, base.title_h);
+        assert_eq!(high.ui_font_h, base.ui_font_h);
     }
 
     #[test]
@@ -465,6 +479,15 @@ mod ui_layout_tests {
             assert!(l.status_parts.message.right <= l.status_parts.right.left);
             assert!(l.status_parts.right.right <= width);
         }
+    }
+
+    #[test]
+    fn window_buttons_follow_windows_order_on_right() {
+        let l = UiLayout::calculate(1100, 760, false, 1);
+        assert!(l.window_buttons.minimize.left < l.window_buttons.maximize.left);
+        assert!(l.window_buttons.maximize.left < l.window_buttons.close.left);
+        assert_eq!(l.window_buttons.close.right, 1100);
+        assert_eq!(l.window_buttons.close.top, 0);
     }
 
     #[test]
@@ -791,7 +814,7 @@ struct App {
     popup: HWND,
     popup_menu: Option<MenuId>,
     hover_menu: Option<MenuId>,
-    hover_dot: Option<u8>,
+    hover_window_button: Option<u8>,
     hover_tab: Option<usize>,
     hover_close: Option<usize>,
     hover_find_next: bool,
@@ -1285,11 +1308,14 @@ impl App {
             let w = 186;
             let h = items.len() as i32 * item_h + 8;
             let ui = UiLayout::calculate(self.size().0, self.size().1, self.find_visible, self.tabs.len());
-            let anchor = ui.menu_buttons[menu_index(m)];
-            let work = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-            let point = place_popup(anchor, SIZE { cx: w, cy: h }, work);
-            let mut pt = point;
-            ClientToScreen(self.hwnd, &mut pt);
+            let anchor_client = ui.menu_buttons[menu_index(m)];
+            let mut top_left = POINT { x: anchor_client.left, y: anchor_client.top };
+            let mut bottom_right = POINT { x: anchor_client.right, y: anchor_client.bottom + 2 };
+            ClientToScreen(self.hwnd, &mut top_left);
+            ClientToScreen(self.hwnd, &mut bottom_right);
+            let anchor = rect(top_left.x, top_left.y, bottom_right.x, bottom_right.y);
+            let work = rect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let pt = place_popup(anchor, SIZE { cx: w, cy: h }, work);
             let pw = CreateWindowExW(
                 WS_EX_TOPMOST,
                 w!("CrabPadMenu"),
@@ -1659,6 +1685,18 @@ fn self_title(app: &App) -> String {
         .unwrap_or_else(|| "CrabPad".to_string())
 }
 
+fn draw_text_rect_center(hdc: HDC, font: HFONT, color: u32, mut r: RECT, s: &str) {
+    if s.is_empty() { return; }
+    unsafe {
+        let old = SelectObject(hdc, font);
+        SetBkMode(hdc, 1);
+        SetTextColor(hdc, color);
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, &mut r, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
+        SelectObject(hdc, old);
+    }
+}
+
 fn draw_text_rect(hdc: HDC, font: HFONT, color: u32, x: i32, y: i32, w: i32, h: i32, s: &str) {
     if s.is_empty() {
         return; // 空串直接跳过，避免 DrawTextW 读空 Vec 的悬空指针
@@ -1732,9 +1770,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if right {
                 return HTRIGHT as LRESULT;
             }
-            // 标题栏：三色点按钮区 → 客户端（接收点击），其余 → 拖动
+            // 标题栏右侧按钮区接收点击，其余区域按 Windows 习惯拖动窗口。
             if y < TITLE_H {
-                if x < 76 {
+                let buttons = UiLayout::calculate(w, h, (*app).find_visible, (*app).tabs.len()).window_buttons;
+                if buttons.minimize.contains(x, y) || buttons.maximize.contains(x, y) || buttons.close.contains(x, y) {
                     return HTCLIENT as LRESULT;
                 }
                 return HTCAPTION as LRESULT;
@@ -1803,7 +1842,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         0x02A3 => {
             if !app.is_null() {
                 (*app).hover_menu = None;
-                (*app).hover_dot = None;
+                (*app).hover_window_button = None;
                 (*app).hover_tab = None;
                 (*app).hover_close = None;
                 (*app).hover_find_next = false;
@@ -1907,20 +1946,15 @@ impl App {
 
     fn on_lbuttondown(&mut self, x: i32, y: i32) {
         self.close_popup();
-        // 标题栏三色点：红=关闭 黄=最小化 绿=最大化
+        // Windows 标题栏按钮：右上角最小化、最大化/还原、关闭。
         if y < TITLE_H {
-            if x < 28 {
-                unsafe { SendMessageW(self.hwnd, WM_CLOSE, 0, 0); }
-            } else if x < 48 {
+            let buttons = UiLayout::calculate(self.size().0, self.size().1, self.find_visible, self.tabs.len()).window_buttons;
+            if buttons.minimize.contains(x, y) {
                 unsafe { ShowWindow(self.hwnd, SW_MINIMIZE); }
-            } else if x < 76 {
-                unsafe {
-                    if self.maximized {
-                        ShowWindow(self.hwnd, SW_RESTORE);
-                    } else {
-                        ShowWindow(self.hwnd, SW_MAXIMIZE);
-                    }
-                }
+            } else if buttons.maximize.contains(x, y) {
+                unsafe { ShowWindow(self.hwnd, if self.maximized { SW_RESTORE } else { SW_MAXIMIZE }); }
+            } else if buttons.close.contains(x, y) {
+                unsafe { SendMessageW(self.hwnd, WM_CLOSE, 0, 0); }
             }
             return;
         }
@@ -1997,25 +2031,23 @@ impl App {
 
     fn on_mousemove(&mut self, x: i32, y: i32) {
         let mut changed = false;
-        // 标题栏三色点 hover
-        let dot = if y < TITLE_H {
-            if x < 28 {
-                Some(0)
-            } else if x < 48 {
-                Some(1)
-            } else if x < 76 {
-                Some(2)
-            } else {
-                None
-            }
+        let (w, h) = self.size();
+        let ui = UiLayout::calculate(w, h, self.find_visible, self.tabs.len());
+        // Windows 标题栏按钮 hover。
+        let buttons = ui.window_buttons;
+        let window_button = if buttons.minimize.contains(x, y) {
+            Some(0)
+        } else if buttons.maximize.contains(x, y) {
+            Some(1)
+        } else if buttons.close.contains(x, y) {
+            Some(2)
         } else {
             None
         };
-        if dot != self.hover_dot {
-            self.hover_dot = dot;
+        if window_button != self.hover_window_button {
+            self.hover_window_button = window_button;
             changed = true;
         }
-        let ui = UiLayout::calculate(self.size().0, self.size().1, self.find_visible, self.tabs.len());
         let hm = ui.menu_buttons.iter().enumerate().find(|(_, r)| r.contains(x, y)).map(|(i, _)| match i {
             0 => MenuId::File,
             1 => MenuId::Edit,
@@ -2085,28 +2117,27 @@ fn paint(app: &mut App) {
         DeleteObject(bg);
         let gfx = Gfx::from_hdc(hdc);
 
-        // ===== 自绘标题栏（苹果三色点）=====
-        let dot_colors = [0xFFFF5F57u32, 0xFFFEBC2E, 0xFF28C840];
-        let dot_x = [DOT_R, DOT_R + 20, DOT_R + 40];
-        for i in 0..3 {
-            let br = solid(dot_colors[i]);
-            if let Some(g) = &gfx {
-                g.fill_rounded(br, (dot_x[i] - 7) as f32, (DOT_Y - 7) as f32, 14.0, 14.0, 7.0);
+        // ===== 自绘 Windows 标题栏控制区，保留整体圆角与浅色视觉 =====
+        let buttons = ui.window_buttons;
+        for (index, r) in [buttons.minimize, buttons.maximize, buttons.close].iter().enumerate() {
+            if app.hover_window_button == Some(index as u8) {
+                if let Some(g) = &gfx {
+                    let color = if index == 2 { 0xFFE81123 } else { a_hover };
+                    let br = solid(color);
+                    g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 0.0);
+                    GdipDeleteBrush(br);
+                }
             }
-            GdipDeleteBrush(br);
-            // hover 时显示 × / − / ＋
-            if app.hover_dot == Some(i as u8) {
-                let glyph = if i == 0 { "✕" } else if i == 1 { "–" } else { "＋" };
-                draw_text_rect(hdc, app.ui_font, 0xFF3A3A3C, dot_x[i] - 9, DOT_Y - 9, 18, 18, glyph);
-            }
+            let glyph = if index == 0 { "—" } else if index == 1 { if app.maximized { "❐" } else { "□" } } else { "×" };
+            let color = if index == 2 && app.hover_window_button == Some(2) { 0xFFFFFF } else { c_text };
+            draw_text_rect_center(hdc, app.ui_font, color, *r, glyph);
         }
         // 居中标题
         let title = format!(
             "{} — CrabPad",
             self_title(app)
         );
-        let tw = text_width(&title, app.status_font);
-        draw_text_rect(hdc, app.status_font, c_text2, (w - tw) / 2 - 60, ui.title.top, w, ui.title.height(), &title);
+        draw_text_rect_center(hdc, app.status_font, c_text2, ui.title, &title);
 
         // ===== 工具栏（44px）：标识 + 菜单 + 右侧图标 =====
         let toolbar_top = ui.toolbar.top as f32;
@@ -2317,8 +2348,10 @@ fn paint(app: &mut App) {
             if let Some(g) = &gfx {
                 draw_crab(g, w as f32 / 2.0, (cy - 34) as f32, 20.0);
             }
-            draw_text_rect(hdc, app.ui_semibold, c_text, 0, cy, w, 30, "新建文档");
-            draw_text_rect(hdc, app.status_font, c_text2, 0, cy + 32, w, 22, "开始输入，或拖入文件到窗口打开 · Ctrl+S 保存");
+            let title_r = rect(0, cy, w, cy + 30);
+            let hint_r = rect(0, cy + 32, w, cy + 54);
+            draw_text_rect_center(hdc, app.ui_semibold, c_text, title_r, "新建文档");
+            draw_text_rect_center(hdc, app.status_font, c_text2, hint_r, "开始输入，或拖入文件到窗口打开 · Ctrl+S 保存");
         }
 
         // ===== 状态栏（左信息 + 右状态）=====
@@ -2442,7 +2475,7 @@ fn main() {
             popup: std::ptr::null_mut(),
             popup_menu: None,
             hover_menu: None,
-            hover_dot: None,
+            hover_window_button: None,
             hover_tab: None,
             hover_close: None,
             hover_find_next: false,
@@ -2483,9 +2516,9 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        DeleteObject(ui_font);
-        DeleteObject(ui_semibold);
-        DeleteObject(status_font);
+        DeleteObject(app.ui_font);
+        DeleteObject(app.ui_semibold);
+        DeleteObject(app.status_font);
         if !hacc.is_null() {
             DestroyAcceleratorTable(hacc);
         }
