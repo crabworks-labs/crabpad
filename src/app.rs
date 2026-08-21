@@ -13,8 +13,8 @@ use crate::logview::LogView;
 
 /// 可编辑文件大小上限（字节）：超过一律走只读大文件视图
 const EDIT_MAX: u64 = 16 * 1024 * 1024;
-/// JSON 实时校验的最大文本字节数
-const JSON_LIVE_MAX: usize = 4 * 1024 * 1024;
+/// JSON 实时校验的最大文本字节数（超过则跳过，避免老机器输入卡顿）
+const JSON_LIVE_MAX: usize = 1024 * 1024;
 /// JSON 校验防抖间隔
 const JSON_DEBOUNCE: Duration = Duration::from_millis(300);
 /// 后台索引完成前的临时总行数（虚拟化渲染用）
@@ -745,13 +745,50 @@ impl eframe::App for App {
     }
 }
 
-/// 字符偏移 → (行, 列)，1-based
-fn cursor_pos(text: &str, offset: usize) -> (usize, usize) {
-    let off = offset.min(text.len());
-    let before = &text[..off];
-    let line = before.bytes().filter(|&b| b == b'\n').count();
-    let col = off - before.rfind('\n').map(|i| i + 1).unwrap_or(0);
-    (line + 1, col + 1)
+/// 光标字符索引 → (行, 列)，1-based
+/// egui 的 CCursor.index 是 Unicode 字符数（CharIndex）而非字节偏移，
+/// 必须先把字符索引换算成字节偏移再切片，否则中文/emoji 会越界 panic。
+fn cursor_pos(text: &str, char_idx: usize) -> (usize, usize) {
+    let mut byte_off = text.len();
+    let mut n = 0usize;
+    for (bi, _) in text.char_indices() {
+        if n == char_idx {
+            byte_off = bi;
+            break;
+        }
+        n += 1;
+    }
+    let before = &text[..byte_off];
+    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+    // 列 = 最后一个换行之后的字符数 + 1（中文一个字符算一列）
+    let col = match before.rfind('\n') {
+        Some(i) => before[i + 1..].chars().count() + 1,
+        None => before.chars().count() + 1,
+    };
+    (line, col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cursor_pos;
+
+    #[test]
+    fn cursor_pos_ascii() {
+        assert_eq!(cursor_pos("hello\nworld", 5), (1, 6), "第一个换行前第 6 列");
+        assert_eq!(cursor_pos("hello\nworld", 11), (2, 6), "第二行第 6 列");
+        assert_eq!(cursor_pos("", 0), (1, 1));
+    }
+
+    #[test]
+    fn cursor_pos_cjk_does_not_panic_and_counts_chars() {
+        // 中文每字符 3 字节；字符索引 1 = 第一个汉字之后
+        assert_eq!(cursor_pos("你好世界", 2), (1, 3));
+        assert_eq!(cursor_pos("第一行\n第二行", 3), (1, 4));
+        assert_eq!(cursor_pos("第一行\n第二行", 4), (2, 1), "换行后的行首");
+        assert_eq!(cursor_pos("a你b", 2), (1, 3));
+        // 越界不 panic
+        assert_eq!(cursor_pos("你好", 99), (1, 3));
+    }
 }
 
 fn format_size(n: usize) -> String {
