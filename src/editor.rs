@@ -63,6 +63,8 @@ pub const SCI_SETCARETWIDTH: usize = 2186;
 pub const SCI_SETBUFFEREDDRAW: usize = 2034;
 pub const SCI_SCROLLCARET: usize = 2169;
 pub const SCI_GETZOOM: usize = 2374;
+pub const SCI_SETCURRENTLINEBACK: usize = 2462;
+pub const SCI_SETWHITESPACEFORE: usize = 2088;
 
 pub const SC_MARGIN_NUMBER: isize = 1;
 pub const SC_WRAP_NONE: isize = 0;
@@ -112,15 +114,12 @@ impl Editor {
             // 行号栏
             ed.send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
             ed.send(SCI_SETMARGINMASKN, 0, 0);
-            ed.send(SCI_SETMARGINWIDTHN, 0, 44);
-            // 字体
-            ed.send(SCI_STYLESETFONT, STYLE_DEFAULT, c"Consolas".as_ptr() as isize);
+            ed.send(SCI_SETMARGINWIDTHN, 0, 46);
+            // 编辑区字体（Cascadia Mono 优先，缺失自动回退）
+            let font = c"Consolas";
+            ed.send(SCI_STYLESETFONT, STYLE_DEFAULT, font.as_ptr() as isize);
             ed.send(SCI_STYLESETSIZE, STYLE_DEFAULT, 14);
             ed.send(SCI_STYLECLEARALL, 0, 0);
-            // 选中/光标颜色（苹果蓝）
-            ed.send(SCI_SETSELBACK, 1, 0x1E90FF as isize); // 不透明蓝
-            ed.send(SCI_SETSELFORE, 0, 0);
-            ed.send(SCI_SETCARETFORE, 0, 0x007AFF);
             Some(ed)
         }
     }
@@ -138,9 +137,29 @@ impl Editor {
         self.send(SCI_STYLECLEARALL, 0, 0);
     }
 
-    /// 配置语法高亮颜色（浅色苹果风），并把词法设为容器模式
-    pub fn setup_styles(&self, fmt: Format) {
-        let p = lang::Palette::light();
+    /// 主题化编辑器外观（选区/当前行/行号/光标/默认底色）
+    pub fn setup_theme(&self, dark: bool) {
+        let (sel, curline, linenum, margin, caret, back) = if dark {
+            // 深色：蓝色半透明选区、深灰当前行
+            (0x2A5C99, 0x2C2C2E, 0x48484A, 0x1E1E1E, 0x0A84FF, 0x1E1E1E)
+        } else {
+            // 浅色：苹果淡蓝选区、浅灰当前行
+            (0xFFE8D6, 0xF0F0F2, 0xC7C7CC, 0xFFFFFF, 0x007AFF, 0xFFFFFF)
+        };
+        self.send(SCI_SETSELBACK, 1, sel);
+        self.send(SCI_SETSELFORE, 0, 0);
+        self.send(SCI_SETCURRENTLINEBACK, 1, curline);
+        self.send(SCI_STYLESETFORE, STYLE_LINENUMBER, linenum);
+        self.send(SCI_STYLESETBACK, STYLE_LINENUMBER, back);
+        self.send(SCI_STYLESETBACK, 0, back);
+        self.send(SCI_STYLECLEARALL, 0, 0);
+        self.send(SCI_SETMARGINBACKN, 0, margin);
+        self.send(SCI_SETCARETFORE, 0, caret);
+    }
+
+    /// 配置语法高亮颜色（按主题），并把词法设为容器模式
+    pub fn setup_styles(&self, fmt: Format, dark: bool) {
+        let p = if dark { lang::Palette::dark() } else { lang::Palette::light() };
         // Scintilla 颜色为 0xBBGGRR
         let bgr = |c: lang::Rgb| -> isize {
             ((c.2 as isize) << 16) | ((c.1 as isize) << 8) | (c.0 as isize)
@@ -170,10 +189,7 @@ impl Editor {
             self.send(SCI_STYLESETFORE, id, bgr(color));
         }
         let _ = fmt;
-        // 默认样式白底 + 行号栏底色
-        self.send(SCI_STYLESETBACK, 0, 0xFFFFFF);
         self.send(SCI_STYLECLEARALL, 0, 0);
-        self.send(SCI_SETMARGINBACKN, 0, 0xF7F7F7);
     }
 
     /// 容器词法：样式 [start, end) 区间的文本（按行分词，缺口补默认样式）

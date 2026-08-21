@@ -65,25 +65,65 @@ unsafe extern "system" {
 }
 
 // ---------- 颜色（GDI 用 BGR / GDI+ 用 ARGB） ----------
-const CHROME: u32 = 0xF7F5F5; // rgb(245,245,247)
+const CHROME: u32 = 0xF7F5F5; // rgb(245,245,247) 浅色
 const WHITE: u32 = 0xFFFFFF;
 const TEXT_C: u32 = 0x1F1D1D; // rgb(29,29,31)
 const TEXT2_C: u32 = 0x8B8686; // rgb(134,134,139)
 const ACCENT: u32 = 0xFF7A00; // rgb(0,122,255) 苹果蓝
 const DANGER: u32 = 0x303BFF; // rgb(255,59,48)
 
-const ARGB_CHROME: u32 = 0xFFF5F5F7;
-const ARGB_WHITE: u32 = 0xFFFFFFFF;
-const ARGB_HOVER: u32 = 0x14000000;
-const ARGB_BORDER: u32 = 0xFFE5E5EA;
-const ARGB_ACCENT: u32 = 0xFF007AFF;
+// 深色主题（GDI BGR）
+const CHROME_D: u32 = 0x2C2A2A; // rgb(42,42,44)
+const TEXT_D: u32 = 0xF7F5F5; // rgb(245,245,247)
+const TEXT2_D: u32 = 0x98989D; // rgb(152,152,157)
+const ACCENT_D: u32 = 0xFF840A; // rgb(10,132,255)
+const DANGER_D: u32 = 0x3A45FF; // rgb(255,69,58)
+const BORDER_D: u32 = 0x3C3A3A; // rgb(58,58,60)
+
+/// 按主题返回界面配色（GDI BGR）
+fn chrome(dark: bool) -> (u32, u32, u32, u32, u32, u32, u32) {
+    if dark {
+        (CHROME_D, TEXT_D, TEXT2_D, ACCENT_D, DANGER_D, BORDER_D, 0x1E1E1E)
+    } else {
+        (CHROME, TEXT_C, TEXT2_C, ACCENT, DANGER, 0xEAE5E5, WHITE)
+    }
+}
+
+/// 按主题返回界面配色（GDI+ ARGB）
+fn chrome_a(dark: bool) -> (u32, u32, u32, u32, u32, u32) {
+    if dark {
+        (
+            0xFF2A2A2C, // chrome
+            0xFF1E1E1E, // surface
+            0x12FFFFFF, // hover
+            0xFF3A3A3C, // border
+            0xFF0A84FF, // accent
+            0xFF1E1E1E, // editor bg
+        )
+    } else {
+        (
+            0xFFF5F5F7,
+            0xFFFFFFFF,
+            0x14000000,
+            0xFFE5E5EA,
+            0xFF007AFF,
+            0xFFFFFFFF,
+        )
+    }
+}
 
 // ---------- 布局 ----------
-const MENU_H: i32 = 34;
+const TOOLBAR_H: i32 = 44;
 const TAB_H: i32 = 40;
-const FIND_H: i32 = 38;
+const FIND_H: i32 = 42;
 const STATUS_H: i32 = 26;
 const TAB_PILL_H: i32 = 30;
+const MENU_X0: i32 = 116; // 工具栏菜单按钮起始 x
+const MENU_BW: i32 = 52; // 每个菜单按钮宽
+const MENU_BH: i32 = 28; // 菜单按钮高
+// 工具栏右侧图标按钮 x（从右往左排）
+const TB_ICON_W: i32 = 30;
+const TB_ICON_R: i32 = 10; // 距右边缘
 
 const EDIT_MAX: u64 = 16 * 1024 * 1024;
 
@@ -122,6 +162,7 @@ enum Action {
     Font18,
     Font20,
     Font24,
+    DarkMode,
     Sep,
 }
 
@@ -153,6 +194,7 @@ const FORMAT_MENU: &[(&str, Action)] = &[
 ];
 const VIEW_MENU: &[(&str, Action)] = &[
     ("自动换行", Action::Wrap),
+    ("深色模式", Action::DarkMode),
     ("-", Action::Sep),
     ("字号 12", Action::Font12),
     ("字号 14", Action::Font14),
@@ -358,10 +400,12 @@ struct App {
     ui_font: HFONT,
     status_font: HFONT,
     wrap: bool,
+    dark: bool,
     font_size: i32,
     find_visible: bool,
     find_edit: HWND,
     popup: HWND,
+    popup_menu: Option<MenuId>,
     hover_menu: Option<MenuId>,
     hover_tab: Option<usize>,
     hover_close: Option<usize>,
@@ -407,7 +451,8 @@ impl App {
                 had_bom,
             });
             let ed = self.tabs[idx].editor;
-            ed.setup_styles(fmt);
+            ed.setup_theme(self.dark);
+            ed.setup_styles(fmt, self.dark);
             ed.send(editor::SCI_SETREADONLY, if read_only { 1 } else { 0 }, 0);
             ed.send(
                 editor::SCI_SETWRAPMODE,
@@ -562,10 +607,24 @@ impl App {
     }
 
     fn show_active_editor(&mut self) {
+        let empty = self.tab_empty();
         unsafe {
             for (i, t) in self.tabs.iter().enumerate() {
-                ShowWindow(t.editor.hwnd, if i == self.active { SW_SHOW } else { SW_HIDE });
+                let vis = i == self.active && !empty;
+                ShowWindow(t.editor.hwnd, if vis { SW_SHOW } else { SW_HIDE });
             }
+        }
+    }
+
+    /// 激活标签是否处于"空状态"（新建且未输入任何内容）
+    fn tab_empty(&self) -> bool {
+        match self.tabs.get(self.active) {
+            Some(t) => {
+                t.path.is_none()
+                    && !t.dirty
+                    && t.editor.send(editor::SCI_GETLENGTH, 0, 0) == 0
+            }
+            None => false,
         }
     }
 
@@ -632,6 +691,14 @@ impl App {
                 self.font_size = size;
                 for t in &self.tabs {
                     t.editor.set_font_size(size as isize);
+                }
+                self.invalidate();
+            }
+            Action::DarkMode => {
+                self.dark = !self.dark;
+                for t in &self.tabs {
+                    t.editor.setup_theme(self.dark);
+                    t.editor.setup_styles(t.fmt, self.dark);
                 }
                 self.invalidate();
             }
@@ -766,6 +833,7 @@ impl App {
         let enc = self.tabs.get(self.active).map(|t| t.encoding);
         match a {
             Action::Wrap => self.wrap,
+            Action::DarkMode => self.dark,
             Action::EncUtf8 => enc == Some(Encoding::Utf8),
             Action::EncGbk => enc == Some(Encoding::Gbk),
             Action::EncUtf16Le => enc == Some(Encoding::Utf16Le),
@@ -789,8 +857,8 @@ impl App {
             let h = items.len() as i32 * item_h + 8;
             // 弹出窗口使用屏幕坐标（先转换客户端坐标）
             let mut pt = POINT {
-                x: 8 + menu_index(m) as i32 * 64,
-                y: MENU_H + 2,
+                x: MENU_X0 + menu_index(m) as i32 * MENU_BW,
+                y: TOOLBAR_H + 2,
             };
             ClientToScreen(self.hwnd, &mut pt);
             let pw = CreateWindowExW(
@@ -808,6 +876,7 @@ impl App {
                 std::ptr::null(),
             );
             self.popup = pw;
+            self.popup_menu = Some(m);
             let data = Box::into_raw(Box::new(PopupData {
                 main_hwnd: self.hwnd,
                 menu: m,
@@ -831,6 +900,7 @@ impl App {
                 DestroyWindow(self.popup);
             }
             self.popup = std::ptr::null_mut();
+            self.popup_menu = None;
         }
     }
 
@@ -852,18 +922,18 @@ impl App {
 
     fn layout(&mut self) {
         let (w, h) = self.size();
-        let find_y = MENU_H + TAB_H;
+        let find_y = TOOLBAR_H + TAB_H;
         let editor_y = find_y + if self.find_visible { FIND_H } else { 0 };
         let editor_h = h - editor_y - STATUS_H;
         if let Some(t) = self.active_tab() {
             unsafe { MoveWindow(t.editor.hwnd, 0, editor_y, w, editor_h, 1); }
         }
         if self.find_visible && !self.find_edit.is_null() {
-            unsafe { MoveWindow(self.find_edit, 92, find_y + 6, w - 262, 26, 1); }
+            unsafe { MoveWindow(self.find_edit, 96, find_y + 8, w - 320, 26, 1); }
         }
     }
 
-    fn status_text(&self) -> String {
+    fn status_text(&self) -> (String, String, String, String, String, String) {
         match self.tabs.get(self.active) {
             Some(t) => {
                 let (line, col) = t.editor.caret_pos();
@@ -875,14 +945,23 @@ impl App {
                 } else {
                     format!("{size} B")
                 };
-                format!(
-                    "{}　{}　行 {line} : 列 {col}　{size_s}{}",
-                    t.fmt.name(),
-                    t.encoding.name(),
-                    if t.read_only { "　只读" } else { "" }
+                (
+                    t.fmt.name().to_string(),
+                    t.encoding.name().to_string(),
+                    format!("行 {line} : 列 {col}"),
+                    size_s,
+                    if t.read_only { "只读" } else { "" }.to_string(),
+                    if self.wrap { "自动换行" } else { "不换行" }.to_string(),
                 )
             }
-            None => String::new(),
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
         }
     }
 }
@@ -963,11 +1042,16 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let cw = (*data).w;
             let item_h = (*data).item_h;
             let ph = items.len() as i32 * item_h + 8;
+            // 主题色（从主窗口取）
+            let app0 = GetWindowLongPtrW((*data).main_hwnd, GWLP_USERDATA) as *const App;
+            let dark = !app0.is_null() && (*app0).dark;
+            let (a_chrome, _a_white, _a_hover, a_border, a_accent, _) = chrome_a(dark);
+            let (c_text, c_text2) = if dark { (TEXT_D, TEXT2_D) } else { (TEXT_C, TEXT2_C) };
             if let Some(g) = &gfx {
-                let bg = solid(ARGB_CHROME);
+                let bg = solid(a_chrome);
                 g.fill_rounded(bg, 0.0, 0.0, cw as f32, ph as f32, 10.0);
                 GdipDeleteBrush(bg);
-                let bd = pen(ARGB_BORDER, 1.0);
+                let bd = pen(a_border, 1.0);
                 g.stroke_rounded(bd, 0.5, 0.5, cw as f32 - 1.0, (ph - 1) as f32, 10.0);
                 GdipDeletePen(bd);
             }
@@ -979,20 +1063,22 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     && *label != "-";
                 if *label == "-" {
                     if let Some(g) = &gfx {
-                        let sep = pen(ARGB_BORDER, 1.0);
+                        let sep = pen(a_border, 1.0);
                         g.line(sep, 12.0, (y + item_h / 2) as f32, (cw - 12) as f32, (y + item_h / 2) as f32);
                         GdipDeletePen(sep);
                     }
                     continue;
                 }
-                if i == (*data).hover as usize && enabled {
+                // 悬停：整行苹果蓝 + 白字
+                let hovered = i == (*data).hover as usize && enabled;
+                if hovered {
                     if let Some(g) = &gfx {
-                        let hv = solid(ARGB_HOVER);
+                        let hv = solid(a_accent);
                         g.fill_rounded(hv, 6.0, y as f32 + 2.0, (cw - 12) as f32, (item_h - 4) as f32, 6.0);
                         GdipDeleteBrush(hv);
                     }
                 }
-                // 选中项画 ✓（编码 / 字号 / 自动换行）
+                // 选中项画 ✓
                 let checked = !app.is_null() && (*app).menu_item_checked(*action);
                 let text: String = if checked {
                     format!("✓ {label}")
@@ -1002,7 +1088,13 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 draw_text_rect(
                     hdc,
                     (*app).ui_font,
-                    if enabled { TEXT_C } else { TEXT2_C },
+                    if hovered {
+                        0xFFFFFF
+                    } else if enabled {
+                        c_text
+                    } else {
+                        c_text2
+                    },
                     18,
                     y + 2,
                     cw - 36,
@@ -1203,18 +1295,44 @@ impl App {
 
     fn on_lbuttondown(&mut self, x: i32, y: i32) {
         self.close_popup();
-        if y < MENU_H {
-            let m = ((x - 8) / 64).clamp(0, 3) as usize;
-            let menu = match m {
-                0 => MenuId::File,
-                1 => MenuId::Edit,
-                2 => MenuId::Format,
-                _ => MenuId::View,
-            };
-            self.open_popup(menu);
+        // 工具栏：菜单按钮 + 右侧图标
+        if y < TOOLBAR_H {
+            if x >= MENU_X0 && x < MENU_X0 + 4 * MENU_BW {
+                let m = ((x - MENU_X0) / MENU_BW).clamp(0, 3) as usize;
+                let menu = match m {
+                    0 => MenuId::File,
+                    1 => MenuId::Edit,
+                    2 => MenuId::Format,
+                    _ => MenuId::View,
+                };
+                self.open_popup(menu);
+                return;
+            }
+            let (w, _) = self.size();
+            // 右侧图标：查找 / A- / A+ / 换行（从右往左）
+            let mut rx = w - TB_ICON_R - TB_ICON_W;
+            if x >= rx && x < rx + TB_ICON_W {
+                self.toggle_find();
+                return;
+            }
+            rx -= TB_ICON_W;
+            if x >= rx && x < rx + TB_ICON_W {
+                self.run_action(Action::Font12); // A- 暂按字号 12 处理
+                return;
+            }
+            rx -= TB_ICON_W;
+            if x >= rx && x < rx + TB_ICON_W {
+                self.run_action(Action::Font24); // A+ 暂按字号 24 处理
+                return;
+            }
+            rx -= TB_ICON_W;
+            if x >= rx && x < rx + TB_ICON_W {
+                self.run_action(Action::Wrap);
+                return;
+            }
             return;
         }
-        if y >= MENU_H && y < MENU_H + TAB_H {
+        if y >= TOOLBAR_H && y < TOOLBAR_H + TAB_H {
             let mut xpos = 12;
             for (i, _) in self.tabs.iter().enumerate() {
                 let tw = self.tab_width(i);
@@ -1235,26 +1353,38 @@ impl App {
             }
             return;
         }
-        if self.find_visible && y >= MENU_H + TAB_H && y < MENU_H + TAB_H + FIND_H {
+        if self.find_visible && y >= TOOLBAR_H + TAB_H && y < TOOLBAR_H + TAB_H + FIND_H {
             let (w, _) = self.size();
-            if x >= w - 90 && x < w - 58 {
+            if x >= w - 118 && x < w - 84 {
                 self.do_find();
-            } else if x >= w - 50 && x < w - 16 {
+            } else if x >= w - 72 && x < w - 24 {
                 self.toggle_find();
             }
             return;
+        }
+        // 空状态点击 → 进入编辑
+        if self.tab_empty() {
+            self.show_active_editor();
+            self.layout();
+            if let Some(t) = self.active_tab() {
+                unsafe { SetFocus(t.editor.hwnd); }
+            }
         }
     }
 
     fn on_mousemove(&mut self, x: i32, y: i32) {
         let mut changed = false;
-        let hm = if y < MENU_H { Some(((x - 8) / 64).clamp(0, 3) as usize) } else { None };
+        let hm = if y < TOOLBAR_H && x >= MENU_X0 && x < MENU_X0 + 4 * MENU_BW {
+            Some(((x - MENU_X0) / MENU_BW).clamp(0, 3) as usize)
+        } else {
+            None
+        };
         let new_menu = hm.map(|m| match m { 0 => MenuId::File, 1 => MenuId::Edit, 2 => MenuId::Format, _ => MenuId::View });
         if new_menu != self.hover_menu {
             self.hover_menu = new_menu;
             changed = true;
         }
-        if y >= MENU_H && y < MENU_H + TAB_H {
+        if y >= TOOLBAR_H && y < TOOLBAR_H + TAB_H {
             let mut xpos = 12;
             let mut found = None;
             let mut close = None;
@@ -1279,10 +1409,10 @@ impl App {
             self.hover_close = None;
             changed = true;
         }
-        if self.find_visible && y >= MENU_H + TAB_H && y < MENU_H + TAB_H + FIND_H {
+        if self.find_visible && y >= TOOLBAR_H + TAB_H && y < TOOLBAR_H + TAB_H + FIND_H {
             let (w, _) = self.size();
-            let nn = x >= w - 90 && x < w - 58;
-            let nc = x >= w - 50 && x < w - 16;
+            let nn = x >= w - 118 && x < w - 84;
+            let nc = x >= w - 72 && x < w - 24;
             if nn != self.hover_find_next || nc != self.hover_find_close {
                 self.hover_find_next = nn;
                 self.hover_find_close = nc;
@@ -1302,56 +1432,124 @@ impl App {
 
 fn paint(app: &mut App) {
     unsafe {
+        let (c_chrome, c_text, c_text2, _c_accent, c_danger, _c_border, _c_white) = chrome(app.dark);
+        let (_a_chrome, a_white, a_hover, a_border, a_accent, a_editor) = chrome_a(app.dark);
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(app.hwnd, &mut ps);
         let (w, h) = app.size();
-        let bg = CreateSolidBrush(CHROME);
+        let bg = CreateSolidBrush(c_chrome);
         let r = RECT { left: 0, top: 0, right: w, bottom: h };
         FillRect(hdc, &r, bg);
         DeleteObject(bg);
         let gfx = Gfx::from_hdc(hdc);
 
-        // 菜单行
+        // ===== 工具栏（44px）：标识 + 菜单 + 右侧图标 =====
+        // 🦀 CrabPad 标识
+        draw_text_rect(hdc, app.ui_font, c_text, 10, 0, 96, TOOLBAR_H, "🦀 CrabPad");
+        // 分隔线
+        if let Some(g) = &gfx {
+            let sep = pen(a_border, 1.0);
+            g.line(sep, 108.0, 10.0, 108.0, (TOOLBAR_H - 10) as f32);
+            GdipDeletePen(sep);
+        }
+        // 菜单按钮（半粗体）
         for m in 0..4 {
             let menu = match m { 0 => MenuId::File, 1 => MenuId::Edit, 2 => MenuId::Format, _ => MenuId::View };
-            let x = 8 + m * 64;
-            let hovered = app.hover_menu == Some(menu);
-            if hovered {
+            let x = MENU_X0 + m * MENU_BW;
+            if app.hover_menu == Some(menu) {
                 if let Some(g) = &gfx {
-                    let br = solid(ARGB_HOVER);
-                    g.fill_rounded(br, x as f32 + 2.0, 4.0, 60.0, (MENU_H - 8) as f32, 7.0);
+                    let br = solid(a_hover);
+                    g.fill_rounded(br, x as f32, (TOOLBAR_H - MENU_BH) as f32 / 2.0, MENU_BW as f32 - 4.0, MENU_BH as f32, 7.0);
                     GdipDeleteBrush(br);
                 }
             }
-            draw_text_rect(hdc, app.ui_font, TEXT_C, x, 0, 60, MENU_H, menu_label(menu));
+            let mut label = menu_label(menu).to_string();
+            if app.popup_menu == Some(menu) {
+                label = format!("{} ▾", label);
+            }
+            draw_text_rect(hdc, app.ui_font, c_text, x, (TOOLBAR_H - MENU_BH) / 2, MENU_BW - 4, MENU_BH, &label);
+        }
+        // 右侧图标按钮：查找 / A- / A+ / 换行（从右往左）
+        let iy = (TOOLBAR_H - 18) as f32 / 2.0;
+        let mut rx = (w - TB_ICON_R - TB_ICON_W) as f32;
+        // 换行图标（折线）
+        if let Some(g) = &gfx {
+            let pn = pen(c_text2, 1.5);
+            g.line(pn, rx + 8.0, iy + 13.0, rx + 22.0, iy + 13.0);
+            g.line(pn, rx + 8.0, iy + 9.0, rx + 8.0, iy + 13.0);
+            g.line(pn, rx + 15.0, iy + 5.0, rx + 8.0, iy + 13.0);
+            g.line(pn, rx + 15.0, iy + 5.0, rx + 22.0, iy + 5.0);
+            GdipDeletePen(pn);
+        }
+        rx -= TB_ICON_W as f32;
+        // A+
+        if let Some(g) = &gfx {
+            let pn = pen(c_text2, 1.5);
+            g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
+            g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
+            g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
+            g.line(pn, rx + 8.0, iy + 8.0, rx + 26.0, iy + 8.0);
+            GdipDeletePen(pn);
+        }
+        rx -= TB_ICON_W as f32;
+        // A-
+        if let Some(g) = &gfx {
+            let pn = pen(c_text2, 1.5);
+            g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
+            g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
+            g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
+            g.line(pn, rx + 7.0, iy + 8.0, rx + 25.0, iy + 8.0);
+            GdipDeletePen(pn);
+        }
+        rx -= TB_ICON_W as f32;
+        // 查找（放大镜：圆 + 柄）
+        if let Some(g) = &gfx {
+            let pn = pen(c_text2, 1.5);
+            g.stroke_rounded(pn, rx + 3.0, iy + 2.0, 13.0, 13.0, 6.5);
+            g.line(pn, rx + 13.0, iy + 12.0, rx + 22.0, iy + 20.0);
+            GdipDeletePen(pn);
         }
 
-        // 标签行（药丸）
+        // ===== 标签行（分段药丸）=====
         let mut xpos = 12;
+        let pill_y = TOOLBAR_H + 5;
         for (i, tab) in app.tabs.iter().enumerate() {
             let tw = app.tab_width(i);
             let x0 = xpos;
             let sel = i == app.active;
             let hovered = app.hover_tab == Some(i);
-            let pill_y = MENU_H + 5;
+            // 激活药丸：柔和投影 + 白色 + 细边框
             if sel {
                 if let Some(g) = &gfx {
-                    let br = solid(ARGB_WHITE);
-                    g.fill_rounded(br, x0 as f32, pill_y as f32, tw as f32, TAB_PILL_H as f32, 8.0);
+                    let sh = solid(0x0D000000);
+                    g.fill_rounded(sh, (x0 + 1) as f32, (pill_y + 2) as f32, tw as f32, TAB_PILL_H as f32, 9.0);
+                    GdipDeleteBrush(sh);
+                    let br = solid(a_white);
+                    g.fill_rounded(br, x0 as f32, pill_y as f32, tw as f32, TAB_PILL_H as f32, 9.0);
                     GdipDeleteBrush(br);
-                    let bd = pen(ARGB_BORDER, 1.0);
-                    g.stroke_rounded(bd, x0 as f32 + 0.5, pill_y as f32 + 0.5, tw as f32 - 1.0, (TAB_PILL_H - 1) as f32, 8.0);
+                    let bd = pen(a_border, 1.0);
+                    g.stroke_rounded(bd, x0 as f32 + 0.5, pill_y as f32 + 0.5, tw as f32 - 1.0, (TAB_PILL_H - 1) as f32, 9.0);
                     GdipDeletePen(bd);
                 }
             } else if hovered {
                 if let Some(g) = &gfx {
-                    let br = solid(ARGB_HOVER);
-                    g.fill_rounded(br, x0 as f32, pill_y as f32, tw as f32, TAB_PILL_H as f32, 8.0);
+                    let br = solid(a_hover);
+                    g.fill_rounded(br, x0 as f32, pill_y as f32, tw as f32, TAB_PILL_H as f32, 9.0);
                     GdipDeleteBrush(br);
                 }
             }
-            let color = if tab.dirty { ACCENT } else if sel { TEXT_C } else { TEXT2_C };
-            draw_text_rect(hdc, app.ui_font, color, x0 + 12, pill_y, tw - 46, TAB_PILL_H, &tab.title);
+            // 脏标记：橙色小圆点
+            if tab.dirty {
+                if let Some(g) = &gfx {
+                    let br = solid(0xFFFF9F0A);
+                    g.fill_rounded(br, (x0 + 12) as f32, (pill_y + TAB_PILL_H / 2) as f32 - 3.5, 7.0, 7.0, 3.5);
+                    GdipDeleteBrush(br);
+                }
+            }
+            let title_x = x0 + if tab.dirty { 24 } else { 12 };
+            let color = if sel { c_text } else { c_text2 };
+            draw_text_rect(hdc, app.ui_font, color, title_x, pill_y, tw - 46 - 12, TAB_PILL_H, &tab.title);
+            // 关闭 ✕
             if hovered || sel {
                 let close_hover = app.hover_close == Some(i);
                 let cx = x0 + tw - 18;
@@ -1363,48 +1561,82 @@ fn paint(app: &mut App) {
                         GdipDeleteBrush(br);
                     }
                 }
-                draw_text_rect(hdc, app.ui_font, if close_hover { DANGER } else { TEXT2_C }, cx, cy, 16, 16, "✕");
+                draw_text_rect(hdc, app.ui_font, if close_hover { c_danger } else { c_text2 }, cx, cy, 16, 16, "✕");
             }
             xpos += tw + 6;
         }
+        // 新建按钮
+        let new_x = xpos + 4;
+        if let Some(g) = &gfx {
+            let br = solid(a_hover);
+            g.fill_rounded(br, new_x as f32, (pill_y + 1) as f32, 28.0, (TAB_PILL_H - 2) as f32, 8.0);
+            GdipDeleteBrush(br);
+        }
+        draw_text_rect(hdc, app.ui_font, c_text2, new_x, pill_y, 28, TAB_PILL_H, "＋");
 
-        // 查找栏
+        // ===== 查找栏 =====
         if app.find_visible {
-            let fy = MENU_H + TAB_H;
+            let fy = TOOLBAR_H + TAB_H;
             if let Some(g) = &gfx {
-                let sep = pen(ARGB_BORDER, 1.0);
+                let sep = pen(a_border, 1.0);
                 g.line(sep, 0.0, fy as f32 - 0.5, w as f32, fy as f32 - 0.5);
                 GdipDeletePen(sep);
             }
-            draw_text_rect(hdc, app.ui_font, TEXT2_C, 16, fy, 70, FIND_H, "查找");
+            draw_text_rect(hdc, app.ui_font, c_text2, 16, fy, 70, FIND_H, "查找");
             let (fw, _) = (w, h);
-            // 下一个按钮（蓝）
+            // 下一个（实心蓝）
             if let Some(g) = &gfx {
-                let br = solid(if app.hover_find_next { ARGB_ACCENT } else { 0x33FFFFFF });
-                g.fill_rounded(br, (fw - 90) as f32, (fy + 6) as f32, 32.0, 26.0, 7.0);
+                let br = solid(if app.hover_find_next { a_accent } else { 0xFF0A84FF });
+                g.fill_rounded(br, (fw - 118) as f32, (fy + 8) as f32, 34.0, 26.0, 7.0);
                 GdipDeleteBrush(br);
             }
-            draw_text_rect(hdc, app.ui_font, if app.hover_find_next { WHITE } else { TEXT_C }, fw - 90, fy + 6, 32, 26, "下一个");
+            draw_text_rect(hdc, app.ui_font, 0xFFFFFF, fw - 118, fy + 8, 34, 26, "下一个");
+            // 关闭（幽灵）
             if let Some(g) = &gfx {
-                let br = solid(if app.hover_find_close { 0x33FF3B30 } else { 0x10FFFFFF });
-                g.fill_rounded(br, (fw - 50) as f32, (fy + 6) as f32, 34.0, 26.0, 7.0);
+                let br = solid(if app.hover_find_close { 0x1AFF3B30 } else { a_hover });
+                g.fill_rounded(br, (fw - 72) as f32, (fy + 8) as f32, 48.0, 26.0, 7.0);
                 GdipDeleteBrush(br);
             }
-            draw_text_rect(hdc, app.ui_font, if app.hover_find_close { DANGER } else { TEXT2_C }, fw - 50, fy + 6, 34, 26, "关闭");
+            draw_text_rect(hdc, app.ui_font, if app.hover_find_close { c_danger } else { c_text2 }, fw - 72, fy + 8, 48, 26, "关闭");
         }
 
-        // 状态栏
+        // ===== 空状态 =====
+        if app.tab_empty() {
+            let ey = TOOLBAR_H + TAB_H + if app.find_visible { FIND_H } else { 0 };
+            if let Some(g) = &gfx {
+                let br = solid(a_editor);
+                g.fill_rounded(br, 0.0, ey as f32, w as f32, (h - ey - STATUS_H) as f32, 0.0);
+                GdipDeleteBrush(br);
+            }
+            let cy = ey + (h - ey - STATUS_H) / 2;
+            draw_text_rect(hdc, app.ui_font, c_text2, 0, cy - 60, w, 60, "🦀");
+            draw_text_rect(hdc, app.ui_font, c_text, 0, cy, w, 28, "新建文档");
+            draw_text_rect(hdc, app.status_font, c_text2, 0, cy + 30, w, 22, "开始输入，或拖入文件到窗口打开 · Ctrl+S 保存");
+        }
+
+        // ===== 状态栏（左信息 + 右状态）=====
         let sy = h - STATUS_H;
         if let Some(g) = &gfx {
-            let sep = pen(ARGB_BORDER, 1.0);
+            let sep = pen(a_border, 1.0);
             g.line(sep, 0.0, sy as f32 - 0.5, w as f32, sy as f32 - 0.5);
             GdipDeletePen(sep);
         }
-        let mut status = app.status_text();
+        let (fmt, enc, pos, size_s, ro, wrap_s) = app.status_text();
+        let mut left = format!("{fmt}　{enc}　{pos}　{size_s}");
         if !app.status.is_empty() {
-            status = format!("{status}　·　{}", app.status);
+            left = format!("{left}　·　{}", app.status);
         }
-        draw_text_rect(hdc, app.status_font, TEXT2_C, 16, sy, w - 32, STATUS_H, &status);
+        draw_text_rect(hdc, app.status_font, c_text2, 16, sy, w - 320, STATUS_H, &left);
+        // 右侧：只读 / 换行状态
+        let mut rx = w - 16;
+        for s in [wrap_s.as_str(), ro.as_str()] {
+            if s.is_empty() {
+                continue;
+            }
+            let tw = text_width(s, app.status_font) + 4;
+            rx -= tw;
+            draw_text_rect(hdc, app.status_font, c_text2, rx, sy, tw, STATUS_H, s);
+        }
 
         if let Some(g) = &gfx {
             GdipDeleteGraphics(g.g);
@@ -1504,10 +1736,12 @@ fn main() {
             ui_font,
             status_font,
             wrap: true,
+            dark: false,
             font_size: 14,
             find_visible: false,
             find_edit: std::ptr::null_mut(),
             popup: std::ptr::null_mut(),
+            popup_menu: None,
             hover_menu: None,
             hover_tab: None,
             hover_close: None,
