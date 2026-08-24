@@ -30,10 +30,11 @@ pub const SCI_SETMARGINMASKN: usize = 2244;
 pub const SCI_SETMARGINBACKN: usize = 2250;
 pub const SCI_SETMARGINLEFT: usize = 2155;
 pub const SCI_SETMARGINRIGHT: usize = 2157;
-pub const SCI_STYLESETFONT: usize = 2081;
-pub const SCI_STYLESETSIZE: usize = 2085;
-pub const SCI_STYLESETFORE: usize = 2083;
-pub const SCI_STYLESETBACK: usize = 2084;
+pub const SCI_STYLESETFONT: usize = 2056;
+pub const SCI_STYLESETSIZE: usize = 2055;
+pub const SCI_STYLEGETSIZE: usize = 2485;
+pub const SCI_STYLESETFORE: usize = 2051;
+pub const SCI_STYLESETBACK: usize = 2052;
 pub const SCI_STYLECLEARALL: usize = 2050;
 pub const SCI_SETLEXER: usize = 4001;
 pub const SCI_SETSTYLING: usize = 2073;
@@ -56,6 +57,8 @@ pub const SCI_SEARCHANCHOR: usize = 2192;
 pub const SCI_SEARCHNEXT: usize = 2194;
 pub const SCI_SETWRAPSTARTINDENT: usize = 2460;
 pub const SCI_SETZOOM: usize = 2373;
+pub const SCI_SETEXTRAASCENT: usize = 2526;
+pub const SCI_SETEXTRADESCENT: usize = 2527;
 pub const SCI_SETSELBACK: usize = 2111;
 pub const SCI_SETSELFORE: usize = 2108;
 pub const SCI_SETCARETFORE: usize = 2069;
@@ -132,19 +135,31 @@ impl Editor {
 
     pub fn set_font(&self, name: &str, size: isize) {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-        self.send(SCI_STYLESETFONT, STYLE_DEFAULT, wide.as_ptr() as isize);
-        self.send(SCI_STYLESETSIZE, STYLE_DEFAULT, size);
         self.send(SCI_STYLECLEARALL, 0, 0);
+        self.send(SCI_STYLESETFONT, STYLE_DEFAULT, wide.as_ptr() as isize);
+        self.set_font_size(size);
     }
 
     /// 设置字号（磅），作用于全部样式
     pub fn set_font_size(&self, pts: isize) {
-        self.send(SCI_STYLESETSIZE, STYLE_DEFAULT, pts);
-        self.send(SCI_STYLECLEARALL, 0, 0);
+        for style in 0..=STYLE_LINENUMBER {
+            self.send(SCI_STYLESETSIZE, style, pts);
+        }
+    }
+
+    pub fn set_line_spacing(&self, extra: isize) {
+        self.send(SCI_SETEXTRAASCENT, (extra / 2).max(0) as usize, 0);
+        self.send(SCI_SETEXTRADESCENT, (extra - extra / 2).max(0) as usize, 0);
+    }
+
+    /// 按当前 DPI 调整行号栏宽度（基准 46px @96dpi）
+    pub fn set_margin_width(&self, width: isize) {
+        self.send(SCI_SETMARGINWIDTHN, 0, width.max(0));
     }
 
     /// 主题化编辑器外观（选区/当前行/行号/光标/默认底色）
     pub fn setup_theme(&self, dark: bool) {
+        self.send(SCI_STYLECLEARALL, 0, 0);
         let (sel, curline, linenum, margin, caret, back) = if dark {
             // 深色：蓝 32% 选区、深灰当前行
             (0x633F18, 0x2C2C2E, 0x4A4848, 0x1E1E1E, 0x0A84FF, 0x1E1E1E)
@@ -158,7 +173,6 @@ impl Editor {
         self.send(SCI_STYLESETFORE, STYLE_LINENUMBER, linenum);
         self.send(SCI_STYLESETBACK, STYLE_LINENUMBER, back);
         self.send(SCI_STYLESETBACK, 0, back);
-        self.send(SCI_STYLECLEARALL, 0, 0);
         self.send(SCI_SETMARGINBACKN, 0, margin);
         self.send(SCI_SETCARETFORE, 0, caret);
     }
@@ -195,7 +209,7 @@ impl Editor {
             self.send(SCI_STYLESETFORE, id, bgr(color));
         }
         let _ = fmt;
-        self.send(SCI_STYLECLEARALL, 0, 0);
+        self.send(SCI_SETLEXER, SCLEX_CONTAINER, 0);
     }
 
     /// 容器词法：样式 [start, end) 区间的文本（按行分词，缺口补默认样式）
