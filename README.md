@@ -44,7 +44,12 @@ target\release\crabpad.exe [file...]
 src/main.rs    Win32 窗口、统一 UI 布局、标签/查找/状态栏、菜单和主题绘制
 src/editor.rs  Scintilla 封装（容器词法高亮 / 读写 / 搜索）
 src/lang.rs    格式识别 / 分词高亮 / JSON·SQL 工具（无 GUI 依赖）
-vendor/        Scintilla 5.5 核心源码（MIT）+ 自建 cc 构建
+assets/crabpad-logo.svg  CrabPad 图标的权威 SVG 源
+assets/icons/            16–512px 不透明 PNG 图标层
+assets/crabpad.ico       嵌入 Windows EXE 的多尺寸图标
+assets/crabpad.rc        Windows SDK 图标资源定义
+build.rs                 Windows SDK 图标资源编译
+vendor/                  Scintilla 5.5 核心源码（MIT）+ 自建 cc 构建
 ```
 
 ## 测试
