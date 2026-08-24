@@ -789,6 +789,7 @@ unsafe extern "system" {
     fn GdipCreatePen1(color: u32, width: f32, unit: c_int, pen: *mut *mut c_void) -> c_int;
     fn GdipDeletePen(pen: *mut c_void) -> c_int;
     fn GdipDrawLine(g: *mut c_void, pen: *mut c_void, x1: f32, y1: f32, x2: f32, y2: f32) -> c_int;
+    fn GdipDrawArc(g: *mut c_void, pen: *mut c_void, x: f32, y: f32, width: f32, height: f32, start_angle: f32, sweep_angle: f32) -> c_int;
     fn GdipFillEllipse(g: *mut c_void, brush: *mut c_void, x: f32, y: f32, w: f32, h: f32) -> c_int;
     fn GdipCreatePath(brush_mode: c_int, path: *mut *mut c_void) -> c_int;
     fn GdipDeletePath(path: *mut c_void) -> c_int;
@@ -1725,22 +1726,40 @@ fn text_width(s: &str, font: HFONT) -> i32 {
     }
 }
 
-/// 自绘向量小螃蟹（GDI 无法渲染 emoji）
-fn draw_crab(g: &Gfx, cx: f32, cy: f32, s: f32) {
-    // 身体（椭圆）
-    let br = solid(CRAB);
-    g.fill_ellipse(br, cx - s * 0.9, cy - s * 0.55, s * 1.8, s * 1.35);
-    // 双螯
-    g.fill_ellipse(br, cx - s * 1.65, cy - s * 0.85, s * 0.95, s * 0.95);
-    g.fill_ellipse(br, cx + s * 0.7, cy - s * 0.85, s * 0.95, s * 0.95);
-    unsafe { GdipDeleteBrush(br); }
-    // 腿（每侧两条）
-    let pn = pen(CRAB, s * 0.16);
-    g.line(pn, cx - s * 0.7, cy + s * 0.25, cx - s * 1.35, cy + s * 1.05);
-    g.line(pn, cx - s * 0.25, cy + s * 0.45, cx - s * 0.55, cy + s * 1.15);
-    g.line(pn, cx + s * 0.7, cy + s * 0.25, cx + s * 1.35, cy + s * 1.05);
-    g.line(pn, cx + s * 0.25, cy + s * 0.45, cx + s * 0.55, cy + s * 1.15);
-    unsafe { GdipDeletePen(pn); }
+/// CrabPad B 方案标记：深海军蓝底、切角 C 形蟹钳及白色 I-beam。
+fn draw_crabpad_symbol(g: &Gfx, cx: f32, cy: f32, size: f32) {
+    let coral = 0xFF6680FF; // GDI+ ARGB for #FF8066
+    let claw = pen(coral, (size * 0.137).max(3.0));
+    unsafe {
+        GdipDrawArc(g.g, claw, cx - size * 0.32, cy - size * 0.32, size * 0.64, size * 0.64, 46.0, 268.0);
+        GdipDeletePen(claw);
+    }
+
+    let tips = pen(coral, (size * 0.067).max(2.0));
+    g.line(tips, cx + size * 0.105, cy - size * 0.172, cx + size * 0.273, cy - size * 0.281);
+    g.line(tips, cx + size * 0.105, cy + size * 0.172, cx + size * 0.273, cy + size * 0.281);
+    unsafe { GdipDeletePen(tips); }
+
+    let cursor = pen(0xFFFFFFFF, (size * 0.039).max(2.0));
+    let x = cx + size * 0.014;
+    let top = cy - size * 0.141;
+    let bottom = cy + size * 0.141;
+    g.line(cursor, x - size * 0.057, top, x + size * 0.057, top);
+    g.line(cursor, x, top, x, bottom);
+    g.line(cursor, x - size * 0.057, bottom, x + size * 0.057, bottom);
+    unsafe { GdipDeletePen(cursor); }
+}
+
+fn draw_crabpad_mark(g: &Gfx, x: f32, y: f32, size: f32) {
+    let inset = (size / 32.0).max(0.5);
+    let radius = size * 0.25;
+    let background = solid(0xFF362B20); // GDI+ ARGB for #202B36
+    g.fill_rounded(background, x + inset, y + inset, size - inset * 2.0, size - inset * 2.0, radius);
+    unsafe { GdipDeleteBrush(background); }
+    let edge = pen(0x75FFFFFF, 1.0);
+    g.stroke_rounded(edge, x + inset + 0.5, y + inset + 0.5, size - inset * 2.0 - 1.0, size - inset * 2.0 - 1.0, (radius - 0.5).max(1.0));
+    unsafe { GdipDeletePen(edge); }
+    draw_crabpad_symbol(g, x + size / 2.0, y + size / 2.0, size);
 }
 
 fn window_title_label(title: Option<&str>, dirty: bool) -> String {
@@ -2145,10 +2164,7 @@ fn paint(app: &mut App) {
         }
         // 左侧品牌与当前文件名。
         if let Some(g) = &gfx {
-            let brand = solid(0xFF5F67FF);
-            g.fill_rounded(brand, 14.0, 8.0, 25.0, 25.0, 7.0);
-            GdipDeleteBrush(brand);
-            draw_crab(g, 26.5, (ui.title.top + ui.title.height() / 2) as f32, 5.0);
+            draw_crabpad_mark(g, 14.0, 8.0, 25.0);
         }
         draw_text_rect(hdc, app.ui_semibold, c_text, 47, ui.title.top, 68, ui.title.height(), "CrabPad");
         let title = self_title(app);
@@ -2295,7 +2311,7 @@ fn paint(app: &mut App) {
             let ey = ui.editor.top;
             let cy = ey + ui.editor.height() / 2;
             if let Some(g) = &gfx {
-                draw_crab(g, w as f32 / 2.0, (cy - 34) as f32, 20.0);
+                draw_crabpad_mark(g, w as f32 / 2.0 - 30.0, (cy - 64) as f32, 60.0);
             }
             let title_r = rect(0, cy, w, cy + 30);
             let hint_r = rect(0, cy + 32, w, cy + 54);
