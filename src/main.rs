@@ -2387,7 +2387,7 @@ fn main() {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
+            hIcon: LoadIconW(hinst, 1 as *const u16),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: CreateSolidBrush(CHROME),
             lpszMenuName: std::ptr::null(),
