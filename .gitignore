@@ -7,3 +7,6 @@ crabpad.exe
 scintilla_poc.exe
 
 .worktrees/
+
+/dist
+/shot.png

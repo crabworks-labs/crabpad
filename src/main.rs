@@ -108,7 +108,7 @@ fn chrome_a(dark: bool) -> (u32, u32, u32, u32, u32, u32) {
             0xFFFFFFFF,
             0x14000000,
             0xFFE6DFD6,
-            0xFFE87526,
+            0xFF2675E8, // 浅色主题强调色：品牌蓝（同 GDI ACCENT）
             0xFFFFFFFF,
         )
     }
@@ -147,10 +147,17 @@ struct UiMetrics {
     find_h: i32,
     status_h: i32,
     editor_inset: i32,
+    tab_pill_h: i32,
+    tab_max_w: i32,
+    tab_min_w: i32,
+    tab_gap: i32,
     menu_x0: i32,
     menu_bw: i32,
     menu_bh: i32,
-    button_w: i32,
+    win_btn_w: i32,
+    win_btn_h: i32,
+    win_btn_gap: i32,
+    win_btn_margin: i32,
     icon_w: i32,
     icon_right: i32,
     ui_font_h: i32,
@@ -168,10 +175,17 @@ impl UiMetrics {
             find_h: px(36.0),
             status_h: px(24.0),
             editor_inset: px(8.0),
+            tab_pill_h: px(26.0),
+            tab_max_w: px(180.0),
+            tab_min_w: px(72.0),
+            tab_gap: px(6.0),
             menu_x0: px(12.0),
             menu_bw: px(46.0),
             menu_bh: px(26.0),
-            button_w: px(44.0),
+            win_btn_w: px(38.0),
+            win_btn_h: px(28.0),
+            win_btn_gap: px(2.0),
+            win_btn_margin: px(12.0),
             icon_w: px(28.0),
             icon_right: px(8.0),
             ui_font_h: -px(13.0),
@@ -217,6 +231,119 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right: right.max(left), bottom: bottom.max(top) }
 }
 
+// ---------- 标题栏内嵌标签（浏览器式） ----------
+#[derive(Clone, Copy)]
+struct TitleTabSlot {
+    index: usize,
+    rect: RECT,
+}
+
+struct TitleTabsLayout {
+    visible: Vec<TitleTabSlot>,
+    hidden: Vec<usize>,
+    plus: RECT,
+    overflow: RECT, // 宽度为 0 表示无需溢出按钮
+}
+
+/// 纯几何：在 [left, right) 区间内排布标题栏标签药丸。
+/// `widths` 为各标签期望宽度；active 必须可见。
+/// 「⋯」溢出按钮与「＋」新建按钮**跟随标签队列流动**（紧贴队尾），
+/// 不与右侧窗口按钮堆叠——右侧只保留三个窗口按钮，留出呼吸空间。
+fn calculate_title_tabs(
+    left: i32,
+    right: i32,
+    top: i32,
+    title_h: i32,
+    pill_h: i32,
+    gap: i32,
+    plus_w: i32,
+    overflow_w: i32,
+    widths: &[i32],
+    active: usize,
+) -> TitleTabsLayout {
+    let active = active.min(widths.len().saturating_sub(1));
+    // 药丸相对标题栏「下贴」摆放（底部留 4px），而非严格垂直居中——更贴近现代浏览器式标签的视觉重心
+    let pill_top = (top + (title_h - pill_h) - 4).max(top);
+    let fallback_plus = rect((right - plus_w).max(left), pill_top, right, pill_top + pill_h);
+    let mut layout = TitleTabsLayout { visible: Vec::new(), hidden: Vec::new(), plus: fallback_plus, overflow: rect(0, 0, 0, 0) };
+    if widths.is_empty() || left >= right - plus_w {
+        layout.hidden.extend(0..widths.len());
+        return layout;
+    }
+
+    let total: i32 = widths.iter().sum::<i32>() + gap * widths.len().saturating_sub(1) as i32;
+    // 队列末尾固定有 ＋（plus_w）；若装不下全部标签，还需在 ＋ 前预留 ⋯（overflow_w）。
+    let fits_all = left + total + gap + plus_w <= right;
+    let avail = if fits_all {
+        right - left - gap - plus_w
+    } else {
+        right - left - gap - overflow_w - gap - plus_w
+    };
+
+    let mut selected: Vec<usize> = Vec::new();
+    if fits_all {
+        selected.extend(0..widths.len());
+    } else {
+        // 顺序装入；若 active 不在其中，从头移出直到装得下 active
+        let mut used = 0i32;
+        for i in 0..widths.len() {
+            let extra = widths[i] + if selected.is_empty() { 0 } else { gap };
+            if used + extra <= avail {
+                selected.push(i);
+                used += extra;
+            }
+        }
+        if !selected.contains(&active) {
+            loop {
+                let mut u = 0i32;
+                for (k, &i) in selected.iter().enumerate() {
+                    u += widths[i] + if k == 0 { 0 } else { gap };
+                }
+                let extra = widths[active] + if selected.is_empty() { 0 } else { gap };
+                if u + extra <= avail || selected.is_empty() {
+                    break;
+                }
+                if selected[0] == active {
+                    break;
+                }
+                selected.remove(0);
+            }
+            selected.push(active);
+            selected.sort_unstable();
+        }
+    }
+
+    // 流动布局：标签 →（可选 ⋯）→ ＋
+    let mut x = left;
+    let queue_end = right;
+    for &i in &selected {
+        let w = widths[i].min((queue_end - x).max(0));
+        if w <= 0 {
+            break;
+        }
+        layout.visible.push(TitleTabSlot { index: i, rect: rect(x, pill_top, x + w, pill_top + pill_h) });
+        x += w + gap;
+    }
+    layout.hidden = (0..widths.len()).filter(|i| !layout.visible.iter().any(|s| s.index == *i)).collect();
+    if !layout.hidden.is_empty() {
+        layout.overflow = rect(x, pill_top, (x + overflow_w).min(queue_end), pill_top + pill_h);
+        x = layout.overflow.right + gap;
+    }
+    layout.plus = rect(x, pill_top, (x + plus_w).min(queue_end), pill_top + pill_h);
+    layout
+}
+
+/// 大文件预览：在 max 字节内截断到最后一个换行（纯函数，可测）
+fn preview_cut(bytes: &[u8], max: usize) -> usize {
+    if bytes.len() <= max {
+        return bytes.len();
+    }
+    match bytes[..max].iter().rposition(|&b| b == b'\n') {
+        Some(i) => i + 1,
+        None => max,
+    }
+}
+
 
 #[cfg(test)]
 fn place_popup(anchor: RECT, popup_size: SIZE, work_area: RECT) -> POINT {
@@ -237,16 +364,31 @@ fn place_popup(anchor: RECT, popup_size: SIZE, work_area: RECT) -> POINT {
 #[derive(Clone, Copy)]
 struct WindowButtons { minimize: RECT, maximize: RECT, close: RECT }
 
-fn calculate_window_buttons(width: i32, title_bottom: i32, button_w: i32) -> WindowButtons {
-    WindowButtons {
-        minimize: rect(width - button_w * 3, 0, width - button_w * 2, title_bottom),
-        maximize: rect(width - button_w * 2, 0, width - button_w, title_bottom),
-        close: rect(width - button_w, 0, width, title_bottom),
-    }
+/// 右侧窗口按钮：现代极简——小尺寸圆角按钮，与标签药丸同一视觉带（底边留 4px），
+/// 不占满整列标题栏；hover 时才显示圆角背景（最小化/最大化淡灰，关闭为红）。
+fn calculate_window_buttons(width: i32, title_top: i32, title_h: i32, m: &UiMetrics) -> WindowButtons {
+    let bh = m.win_btn_h;
+    let bw = m.win_btn_w;
+    let gap = m.win_btn_gap;
+    let top = (title_top + title_h - bh - 4).max(title_top);
+    let close = rect(width - m.win_btn_margin - bw, top, width - m.win_btn_margin, top + bh);
+    let maximize = rect(close.left - gap - bw, top, close.left - gap, top + bh);
+    let minimize = rect(maximize.left - gap - bw, top, maximize.left - gap, top + bh);
+    WindowButtons { minimize, maximize, close }
 }
 
 #[derive(Clone, Copy)]
-struct FindLayout { rect: RECT, input: RECT, next: RECT, close: RECT }
+struct FindLayout {
+    rect: RECT,
+    input: RECT,
+    input_repl: RECT,
+    case_r: RECT,
+    regex_r: RECT,
+    replace: RECT,
+    replace_all: RECT,
+    next: RECT,
+    close: RECT,
+}
 
 #[derive(Clone, Copy)]
 struct StatusLayout { right: RECT }
@@ -311,13 +453,31 @@ impl UiLayout {
             right: rect(status_right_left, status_top, (width - 16).max(status_right_left), height),
         };
         let find = find_visible.then(|| {
-            let input_left = ((80.0 * metrics.factor).round() as i32).min(width);
-            let input_right = (width - (260.0 * metrics.factor).round() as i32).max(input_left);
-            let next = rect((width - 118).max(input_left), toolbar_bottom + 8, (width - 84).max(input_left), find_bottom - 8);
-            let close = rect((width - 72).max(next.right), toolbar_bottom + 8, (width - 24).max(next.right), find_bottom - 8);
+            let px = |v: f32| (v * metrics.factor).round() as i32;
+            let fy0 = toolbar_bottom + px(8.0);
+            let fy1 = find_bottom - px(8.0);
+            // 右侧按钮组（从右往左）：关闭 / 下一个 / 全部替换 / 替换 / .* / Aa
+            let right0 = (width - px(12.0)).max(px(60.0));
+            let close = rect((right0 - px(44.0)).max(0), fy0, right0, fy1);
+            let next = rect(close.left - px(64.0), fy0, close.left - px(6.0), fy1);
+            let replace_all = rect(next.left - px(76.0), fy0, next.left - px(6.0), fy1);
+            let replace = rect(replace_all.left - px(56.0), fy0, replace_all.left - px(6.0), fy1);
+            let regex_r = rect(replace.left - px(32.0), fy0, replace.left - px(4.0), fy1);
+            let case_r = rect(regex_r.left - px(32.0), fy0, regex_r.left - px(4.0), fy1);
+            // 两个输入框占剩余区域：查找 + 替换
+            let label_w = px(40.0);
+            let inputs_right = (case_r.left - px(8.0)).max(label_w + px(120.0));
+            let half = ((inputs_right - label_w) / 2).max(px(60.0));
+            let input = rect(label_w, fy0, label_w + half - px(4.0), fy1);
+            let input_repl = rect(label_w + half + px(4.0), fy0, (label_w + half * 2).min(inputs_right), fy1);
             FindLayout {
                 rect: rect(0, toolbar_bottom, width, find_bottom),
-                input: rect(input_left, toolbar_bottom + 8, input_right, find_bottom - 8),
+                input,
+                input_repl,
+                case_r,
+                regex_r,
+                replace,
+                replace_all,
                 next,
                 close,
             }
@@ -331,7 +491,7 @@ impl UiLayout {
             status_parts,
             menu_buttons,
             tools: ToolLayout { find: find_tool, font_decr, font_incr, wrap },
-            window_buttons: calculate_window_buttons(width, title_bottom, metrics.button_w),
+            window_buttons: calculate_window_buttons(width, 0, title_bottom, &metrics),
         }
     }
 }
@@ -415,11 +575,22 @@ mod ui_layout_tests {
     #[test]
     fn window_buttons_follow_windows_order_on_right() {
         let l = UiLayout::calculate(1100, 760, false);
+        let m = UiMetrics::from_dpi(96);
         assert!(l.window_buttons.minimize.left < l.window_buttons.maximize.left);
         assert!(l.window_buttons.maximize.left < l.window_buttons.close.left);
-        assert_eq!(l.window_buttons.close.right, 1100);
-        assert_eq!(l.window_buttons.close.top, 0);
-        assert_eq!(l.window_buttons.close.bottom, UiMetrics::from_dpi(96).title_h);
+        // 现代极简：小圆角按钮不占满整列，右侧留 12px，与药丸同视觉带（底边留 4px）
+        assert_eq!(l.window_buttons.close.right, 1100 - m.win_btn_margin);
+        assert_eq!(l.window_buttons.close.top, m.title_h - m.win_btn_h - 4);
+        assert_eq!(l.window_buttons.close.height(), m.win_btn_h);
+    }
+
+    #[test]
+    fn window_buttons_are_inline_rounded_not_full_height() {
+        let m = UiMetrics::from_dpi(192);
+        let b = calculate_window_buttons(2000, 0, m.title_h, &m);
+        assert!(b.close.height() < m.title_h, "按钮应小于标题栏高度（悬浮圆角，而非整列）");
+        assert_eq!(b.close.top, m.title_h - m.win_btn_h - 4);
+        assert!(b.minimize.left > 0);
     }
 
     #[test]
@@ -612,6 +783,82 @@ mod ui_layout_tests {
         assert_eq!(line_spacing_label(1), "1.5 倍行距");
         assert_eq!(line_spacing_label(2), "2 倍行距");
     }
+
+    #[test]
+    fn title_tabs_fit_all_when_enough_room() {
+        let layout = calculate_title_tabs(70, 600, 0, 44, 30, 6, 26, 26, &[100, 120, 90], 1);
+        assert_eq!(layout.visible.len(), 3);
+        assert!(layout.hidden.is_empty());
+        assert!(layout.overflow.width() == 0);
+        assert!(layout.plus.left > 0);
+        // 不重叠且都在可用区间内
+        for pair in layout.visible.windows(2) {
+            assert!(pair[0].rect.right <= pair[1].rect.left);
+        }
+        assert!(layout.visible.last().unwrap().rect.right <= layout.plus.left);
+    }
+
+    #[test]
+    fn title_tabs_overflow_keeps_active_visible() {
+        // 空间只够放两个标签，active=4 必须可见 → 前面的标签溢出
+        let widths = [100, 100, 100, 100, 100];
+        let layout = calculate_title_tabs(70, 300, 0, 44, 30, 6, 26, 26, &widths, 4);
+        let visible_indices: Vec<usize> = layout.visible.iter().map(|s| s.index).collect();
+        assert!(visible_indices.contains(&4), "active 标签必须可见");
+        assert!(!layout.hidden.is_empty());
+        assert!(layout.overflow.width() > 0, "需要溢出按钮");
+        assert!(layout.visible.last().unwrap().rect.right <= layout.overflow.left);
+    }
+
+    #[test]
+    fn title_tabs_empty_produces_no_tabs() {
+        let layout = calculate_title_tabs(70, 600, 0, 44, 30, 6, 26, 26, &[], 0);
+        assert!(layout.visible.is_empty());
+        assert!(layout.hidden.is_empty());
+    }
+
+    #[test]
+    fn preview_cut_truncates_at_newline_boundary() {
+        let bytes = b"line1\nline2\nline3\n";
+        // max 落在 line2 中间，应截断到其前一个换行（含该换行）
+        let cut = preview_cut(bytes, 12);
+        assert!(cut <= bytes.len());
+        assert_eq!(&bytes[..cut], b"line1\nline2\n");
+        // 无换行时截断到 max 本身
+        let flat = b"abcdefghij";
+        assert_eq!(preview_cut(flat, 5), 5);
+        // 小于 max 时原样返回长度
+        assert_eq!(preview_cut(b"abc", 100), 3);
+    }
+
+    #[test]
+    fn argb_converts_bgr_to_opaque_argb() {
+        // GDI BGR → GDI+ ARGB，alpha 固定 0xFF
+        assert_eq!(argb(0x806F71), 0xFF716F80); // c_text2
+        assert_eq!(argb(0xF6F2EE), 0xFFEEF2F6); // chrome
+        assert_eq!(argb(0x000000), 0xFF000000); // 黑
+        assert_eq!(argb(0x0000FF), 0xFFFF0000); // 纯红
+    }
+
+    #[test]
+    fn title_tab_pill_sits_low_in_title_bar() {
+        let l = calculate_title_tabs(70, 600, 0, 44, 26, 6, 26, 26, &[100], 0);
+        let r = l.visible[0].rect;
+        // 药丸「下贴」：底部留 4px（44 - 26 - 4 = 14），视觉重心偏下
+        assert_eq!(r.top, 14, "标签药丸应下贴标题栏底部（留 4px）");
+        assert_eq!(r.height(), 26);
+        assert_eq!(l.plus.top, r.top, "＋按钮与药丸顶部对齐");
+    }
+
+    #[test]
+    fn plus_button_follows_tab_queue_not_window_buttons() {
+        // right=600 足够放下 3 个标签；＋ 应紧跟队尾，而非固定在最右（窗口按钮旁）
+        let l = calculate_title_tabs(70, 600, 0, 44, 26, 6, 24, 24, &[100, 90, 80], 0);
+        let last = l.visible.last().unwrap();
+        assert_eq!(l.plus.left, last.rect.right + 6, "＋应紧跟标签队尾（+gap）");
+        assert!(l.plus.right < 600, "＋不应固定堆叠在最右（窗口按钮旁）");
+        assert_eq!(l.overflow.width(), 0, "空间足够时不应出现溢出按钮");
+    }
 }
 
 // ---------- 菜单与动作 ----------
@@ -796,6 +1043,10 @@ unsafe extern "system" {
     fn GdipClosePathFigure(path: *mut c_void) -> c_int;
     fn GdipFillPath(g: *mut c_void, brush: *mut c_void, path: *mut c_void) -> c_int;
     fn GdipDrawPath(g: *mut c_void, pen: *mut c_void, path: *mut c_void) -> c_int;
+    fn GdipCreateBitmapFromScan0(width: c_int, height: c_int, stride: c_int, format: c_int, scan0: *mut c_void, bitmap: *mut *mut c_void) -> c_int;
+    fn GdipGetImageGraphicsContext(image: *mut c_void, graphics: *mut *mut c_void) -> c_int;
+    fn GdipCreateHICONFromBitmap(bitmap: *mut c_void, hicon: *mut *mut c_void) -> c_int;
+    fn GdipDisposeImage(image: *mut c_void) -> c_int;
 }
 
 #[repr(C)]
@@ -842,6 +1093,9 @@ impl Gfx {
             }
         }
     }
+    fn from_graphics(g: *mut c_void) -> Gfx {
+        Gfx { g }
+    }
     /// 圆角矩形路径（GDI+ 扁平 API 无圆角矩形，用 4 段圆弧拼）
     fn rounded_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut c_void {
         let mut path: *mut c_void = std::ptr::null_mut();
@@ -885,6 +1139,12 @@ fn pen(color: u32, width: f32) -> *mut c_void {
     p
 }
 
+/// GDI BGR → GDI+ ARGB（不透明）。GDI+ 字节序为 AARRGGBB，与 GDI 的 BBGGRR 相反；
+/// 直接把 GDI 常量喂给 GDI+ 会得到 alpha=0（完全透明），导致图标“消失”。
+fn argb(bgr: u32) -> u32 {
+    0xFF000000 | ((bgr & 0xFF) << 16) | (bgr & 0xFF00) | ((bgr >> 16) & 0xFF)
+}
+
 // ---------- 应用状态 ----------
 struct Tab {
     path: Option<PathBuf>,
@@ -919,11 +1179,24 @@ struct App {
     font_size: i32,
     find_visible: bool,
     find_edit: HWND,
+    find_edit_repl: HWND,
+    find_match_case: bool,
+    find_regex: bool,
+    goto_hwnd: HWND,
+    recents: Vec<PathBuf>,
     popup_menu: Option<MenuId>,
     hover_menu: Option<MenuId>,
     hover_window_button: Option<u8>,
+    hover_title_tab: Option<usize>,
+    hover_title_close: Option<usize>,
+    hover_title_plus: bool,
+    hover_title_overflow: bool,
     hover_find_next: bool,
     hover_find_close: bool,
+    hover_find_replace: bool,
+    hover_find_replace_all: bool,
+    hover_find_case: bool,
+    hover_find_regex: bool,
     status: String,
     _gdi_token: usize,
 }
@@ -960,49 +1233,6 @@ impl App {
         self.tabs.get_mut(self.active)
     }
 
-    /// 单文档（记事本式）：销毁当前文档，换成新文档
-    fn replace_document(
-        &mut self,
-        title: String,
-        path: Option<PathBuf>,
-        fmt: Format,
-        text: &str,
-        read_only: bool,
-        encoding: Encoding,
-        raw: Vec<u8>,
-        had_bom: bool,
-    ) {
-        if let Some(old) = self.tabs.pop() {
-            unsafe {
-                take_orig(old.editor.hwnd);
-                DestroyWindow(old.editor.hwnd);
-            }
-        }
-        self.active = 0;
-        self.new_tab(title, path, fmt, text, read_only, encoding, raw, had_bom);
-    }
-
-    /// 替换文档前的未保存确认；返回 true 表示可以继续
-    fn confirm_replace(&mut self) -> bool {
-        let dirty = self.tabs.get(self.active).map(|t| t.dirty).unwrap_or(false);
-        if !dirty {
-            return true;
-        }
-        let r = unsafe {
-            MessageBoxW(
-                self.hwnd,
-                w!("此文件有未保存的更改，保存吗？"),
-                w!("CrabPad"),
-                MB_YESNO | MB_ICONWARNING,
-            )
-        };
-        if r == IDYES {
-            self.save_active()
-        } else {
-            true // 放弃更改
-        }
-    }
-
     fn new_tab(
         &mut self,
         title: String,
@@ -1036,6 +1266,7 @@ impl App {
             let ed = self.tabs[idx].editor;
             ed.setup_theme(self.dark);
             ed.setup_styles(fmt, self.dark);
+            ed.setup_indicators(0xFF7A00); // 命中高亮主题色（ARGB bgr: 0x007AFF 蓝）
             ed.set_font_size(self.font_size as isize);
             ed.set_margin_width((46.0 * self.dpi as f32 / 96.0).round() as isize);
             ed.send(editor::SCI_SETREADONLY, if read_only { 1 } else { 0 }, 0);
@@ -1048,14 +1279,12 @@ impl App {
             self.active = idx;
             self.show_active_editor();
             self.layout();
+            self.sync_window_text();
             self.invalidate();
         }
     }
 
     fn open_path(&mut self, path: PathBuf) {
-        if !self.confirm_replace() {
-            return;
-        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1063,18 +1292,37 @@ impl App {
         let fmt = lang::detect(Some(&path));
         match std::fs::metadata(&path) {
             Ok(m) => {
+                // 大文件：只载前 8 MB（行边界截断）做只读预览
+                const PREVIEW_MAX: u64 = 8 * 1024 * 1024;
                 let read_only = m.len() > EDIT_MAX;
-                let bytes = std::fs::read(&path).unwrap_or_default();
+                let mut bytes = std::fs::read(&path).unwrap_or_default();
+                let mut previewed = false;
+                if m.len() > PREVIEW_MAX {
+                    let cut = preview_cut(&bytes, PREVIEW_MAX as usize);
+                    bytes.truncate(cut);
+                    previewed = true;
+                }
                 // 自动检测编码（BOM 优先 → chardetng 内容检测），乱码可事后手动切换
                 let (enc, had_bom) = Encoding::detect(&bytes);
                 let text = enc.decode(&bytes);
-                self.replace_document(name, Some(path), fmt, &text, read_only, enc, bytes, had_bom);
+                self.new_tab(name, Some(path.clone()), fmt, &text, read_only || previewed, enc, bytes, had_bom);
+                self.push_recent(path);
+                if previewed {
+                    self.status = format!("大文件：已载入前 8 MB（只读预览，共 {} MB）", m.len() / 1048576);
+                    self.invalidate();
+                }
             }
             Err(e) => {
                 self.status = format!("打开失败：{e}");
                 self.invalidate();
             }
         }
+    }
+
+    fn push_recent(&mut self, path: PathBuf) {
+        self.recents.retain(|p| p != &path);
+        self.recents.insert(0, path);
+        self.recents.truncate(6);
     }
 
     /// 切换/重检编码：从原始字节重新解码（解决乱码）
@@ -1114,7 +1362,16 @@ impl App {
             .active_tab()
             .map(|t| t.title.clone())
             .unwrap_or_else(|| "未命名.txt".into());
-        let Some(p) = rfd::FileDialog::new().set_file_name(&default_name).save_file() else {
+        let Some(p) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("纯文本 (*.txt)", &["txt"])
+            .add_filter("Markdown (*.md)", &["md", "markdown"])
+            .add_filter("JSON (*.json)", &["json"])
+            .add_filter("SQL (*.sql)", &["sql"])
+            .add_filter("日志 (*.log)", &["log"])
+            .add_filter("所有文件 (*.*)", &["*"])
+            .save_file()
+        else {
             return false;
         };
         self.save_to(p)
@@ -1141,10 +1398,13 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| self.tabs[idx].title.clone());
-                self.tabs[idx].path = Some(path);
+                self.tabs[idx].path = Some(path.clone());
                 self.tabs[idx].title = title;
                 self.tabs[idx].dirty = false;
                 self.tabs[idx].editor.send(editor::SCI_SETSAVEPOINT, 0, 0);
+                self.delete_backup(idx);
+                self.push_recent(path);
+                self.sync_window_text();
                 self.status = format!("已保存 {}（{}）", self.tabs[idx].title, enc.name());
                 self.invalidate();
                 true
@@ -1155,6 +1415,97 @@ impl App {
                 false
             }
         }
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.tabs[idx].dirty {
+            let r = unsafe {
+                MessageBoxW(
+                    self.hwnd,
+                    w!("此文件有未保存的更改，关闭前保存吗？"),
+                    w!("CrabPad"),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            };
+            if r == IDYES {
+                let was = self.active;
+                self.active = idx;
+                if !self.save_active() {
+                    self.active = was;
+                    return;
+                }
+            }
+        }
+        self.delete_backup(idx);
+        unsafe {
+            take_orig(self.tabs[idx].editor.hwnd);
+            DestroyWindow(self.tabs[idx].editor.hwnd);
+        }
+        self.tabs.remove(idx);
+        if self.tabs.is_empty() {
+            self.new_tab("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false);
+        } else if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+        self.show_active_editor();
+        self.layout();
+        self.sync_window_text();
+        self.invalidate();
+    }
+
+    fn switch_tab(&mut self, dir: i32) {
+        let n = self.tabs.len();
+        if n <= 1 {
+            return;
+        }
+        self.active = if dir > 0 { (self.active + 1) % n } else { (self.active + n - 1) % n };
+        self.show_active_editor();
+        self.layout();
+        self.sync_window_text();
+        self.refresh_find_highlights();
+        self.invalidate();
+    }
+
+    /// 任务栏/Alt+Tab 窗口标题跟随当前文档
+    fn sync_window_text(&self) {
+        let text = format!("CrabPad — {}", self_title(self));
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { SetWindowTextW(self.hwnd, wide.as_ptr()); }
+    }
+
+    /// 标题栏单个标签期望宽度（脏点 + 文本 + 关闭区，clamp 到 min/max）
+    fn title_tab_width(&self, i: usize) -> i32 {
+        let metrics = UiMetrics::from_dpi(self.dpi);
+        let title = &self.tabs[i].title;
+        let mut w = text_width(title, self.ui_font) + 20;
+        if self.tabs[i].dirty {
+            w += 9;
+        }
+        w.clamp(metrics.tab_min_w, metrics.tab_max_w)
+    }
+
+    fn title_tabs_layout(&self) -> TitleTabsLayout {
+        let (w, _) = self.size();
+        let metrics = UiMetrics::from_dpi(self.dpi);
+        let brand = title_brand(self);
+        let buttons = UiLayout::calculate_for_dpi(w, 0, self.dpi, false).window_buttons;
+        let widths: Vec<i32> = (0..self.tabs.len()).map(|i| self.title_tab_width(i)).collect();
+        calculate_title_tabs(
+            brand.right,
+            // 标签队列与窗口按钮之间留 16px 呼吸空间，右侧不再堆按钮
+            buttons.minimize.left - (16.0 * metrics.factor) as i32,
+            0,
+            metrics.title_h,
+            metrics.tab_pill_h,
+            metrics.tab_gap,
+            (24.0 * metrics.factor) as i32,
+            (24.0 * metrics.factor) as i32,
+            &widths,
+            self.active,
+        )
     }
 
     fn show_active_editor(&mut self) {
@@ -1181,11 +1532,7 @@ impl App {
 
     fn run_action(&mut self, a: Action) {
         match a {
-            Action::New => {
-                if self.confirm_replace() {
-                    self.replace_document("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false);
-                }
-            }
+            Action::New => self.new_tab("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false),
             Action::Open => self.open_dialog(),
             Action::Save => {
                 self.save_active();
@@ -1194,9 +1541,8 @@ impl App {
                 self.save_as();
             }
             Action::CloseTab => {
-                if self.confirm_replace() {
-                    self.replace_document("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false);
-                }
+                let i = self.active;
+                self.close_tab(i);
             }
             Action::Quit => unsafe {
                 DestroyWindow(self.hwnd);
@@ -1312,35 +1658,54 @@ impl App {
         self.invalidate();
     }
 
+    fn make_find_edit(&mut self, placeholder: Option<*const u16>) -> HWND {
+        unsafe {
+            let h = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, // 无边框，边框由主窗口绘制
+                0,
+                0,
+                100,
+                26,
+                self.hwnd,
+                std::ptr::null_mut(),
+                self.hinst,
+                std::ptr::null(),
+            );
+            let p: WndProc = edit_proc;
+            let orig = SetWindowLongPtrW(h, GWLP_WNDPROC, p as usize as isize);
+            set_orig(h, std::mem::transmute::<isize, WndProc>(orig));
+            SetWindowLongPtrW(h, GWLP_USERDATA, self.hwnd as isize);
+            SendMessageW(h, WM_SETFONT, self.ui_font as WPARAM, 1);
+            if let Some(hint) = placeholder {
+                SendMessageW(h, 0x1501, 0, hint as LPARAM);
+            }
+            h
+        }
+    }
+
     fn toggle_find(&mut self) {
         self.find_visible = !self.find_visible;
         self.find_failed = false;
         unsafe {
             if self.find_visible {
-                self.find_edit = CreateWindowExW(
-                    0,
-                    w!("EDIT"),
-                    std::ptr::null(),
-                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, // 无边框，边框由主窗口绘制
-                    0,
-                    0,
-                    100,
-                    26,
-                    self.hwnd,
-                    std::ptr::null_mut(),
-                    self.hinst,
-                    std::ptr::null(),
-                );
-                let p: WndProc = edit_proc;
-                let orig = SetWindowLongPtrW(self.find_edit, GWLP_WNDPROC, p as usize as isize);
-                set_orig(self.find_edit, std::mem::transmute::<isize, WndProc>(orig));
-                SetWindowLongPtrW(self.find_edit, GWLP_USERDATA, self.hwnd as isize);
-                SendMessageW(self.find_edit, WM_SETFONT, self.ui_font as WPARAM, 1);
-                SendMessageW(self.find_edit, 0x1501, 0, w!("输入关键字，回车查找下一个") as LPARAM);
-            } else if !self.find_edit.is_null() {
-                take_orig(self.find_edit);
-                DestroyWindow(self.find_edit);
+                self.find_edit = self.make_find_edit(Some(w!("查找内容，回车下一个")));
+                self.find_edit_repl = self.make_find_edit(Some(w!("替换为")));
+            } else {
+                for h in [self.find_edit, self.find_edit_repl] {
+                    if !h.is_null() {
+                        take_orig(h);
+                        DestroyWindow(h);
+                    }
+                }
                 self.find_edit = std::ptr::null_mut();
+                self.find_edit_repl = std::ptr::null_mut();
+                // 关闭查找时清除命中高亮
+                if let Some(t) = self.active_tab() {
+                    t.editor.clear_highlights();
+                }
             }
         }
         self.layout();
@@ -1354,27 +1719,115 @@ impl App {
         self.invalidate();
     }
 
-    fn do_find(&mut self) {
-        let needle = unsafe {
+    fn find_needle(&mut self) -> String {
+        unsafe {
             let mut buf = [0u16; 512];
             let n = GetWindowTextW(self.find_edit, buf.as_mut_ptr(), buf.len() as i32) as usize;
             String::from_utf16_lossy(&buf[..n])
-        };
+        }
+    }
+
+    fn find_replacement(&mut self) -> String {
+        unsafe {
+            let mut buf = [0u16; 512];
+            let n = GetWindowTextW(self.find_edit_repl, buf.as_mut_ptr(), buf.len() as i32) as usize;
+            String::from_utf16_lossy(&buf[..n])
+        }
+    }
+
+    /// 按当前开关刷新"全部高亮"，返回命中数
+    fn refresh_find_highlights(&mut self) -> usize {
+        if !self.find_visible {
+            return 0;
+        }
+        let needle = self.find_needle();
+        let (case, regex) = (self.find_match_case, self.find_regex);
+        match self.tabs.get(self.active) {
+            Some(t) => t.editor.highlight_all(&needle, case, regex),
+            None => 0,
+        }
+    }
+
+    fn do_find(&mut self) {
+        let needle = self.find_needle();
         if needle.is_empty() {
             self.find_failed = false;
             return;
         }
-        let hit = self.active_tab().map(|t| t.editor.find_next(&needle)).unwrap_or(false);
+        let (case, regex) = (self.find_match_case, self.find_regex);
+        let hits = self.refresh_find_highlights();
+        let hit = self
+            .active_tab()
+            .map(|t| t.editor.find_next_ex(&needle, case, regex))
+            .unwrap_or(false);
         if hit {
             self.find_failed = false;
             if let Some(t) = self.active_tab() {
                 t.editor.send(editor::SCI_SCROLLCARET, 0, 0);
             }
-            self.status = format!("找到：{needle}");
+            self.status = format!("找到：{needle}（共 {hits} 处）");
         } else {
             self.find_failed = true;
             self.status = format!("未找到：{needle}");
         }
+        self.invalidate();
+    }
+
+    /// 替换当前命中并跳到下一个
+    fn do_replace_current(&mut self) {
+        let needle = self.find_needle();
+        let repl = self.find_replacement();
+        if needle.is_empty() {
+            return;
+        }
+        let (case, regex) = (self.find_match_case, self.find_regex);
+        let replaced = self
+            .active_tab()
+            .map(|t| t.editor.replace_current(&needle, &repl, case, regex))
+            .unwrap_or(false);
+        if replaced {
+            let fmt = self.active_tab().map(|t| t.fmt);
+            if let (Some(t), Some(f)) = (self.active_tab(), fmt) {
+                let len = t.editor.send(editor::SCI_GETLENGTH, 0, 0) as usize;
+                t.editor.style_range(0, len, f);
+            }
+        }
+        // 继续找下一个
+        self.do_find();
+    }
+
+    fn do_replace_all(&mut self) {
+        let needle = self.find_needle();
+        let repl = self.find_replacement();
+        if needle.is_empty() {
+            return;
+        }
+        let (case, regex) = (self.find_match_case, self.find_regex);
+        let count = self
+            .active_tab()
+            .map(|t| t.editor.replace_all_ex(&needle, &repl, case, regex))
+            .unwrap_or(0);
+        if let Some(t) = self.active_tab() {
+            let len = t.editor.send(editor::SCI_GETLENGTH, 0, 0) as usize;
+            let fmt = t.fmt;
+            t.editor.style_range(0, len, fmt);
+            t.editor.clear_highlights();
+            self.status = format!("已替换 {count} 处：{needle} → {repl}");
+        }
+        self.invalidate();
+    }
+
+    /// 切换 大小写/正则 开关后刷新高亮
+    fn toggle_find_flag(&mut self, which: u8) {
+        match which {
+            0 => self.find_match_case = !self.find_match_case,
+            _ => self.find_regex = !self.find_regex,
+        }
+        let hits = self.refresh_find_highlights();
+        let flag = if which == 0 {
+            if self.find_match_case { "区分大小写" } else { "忽略大小写" }
+        } else if self.find_regex { "正则模式" } else { "普通模式" };
+        self.status = format!("{flag}（命中 {hits} 处）");
         self.invalidate();
     }
 
@@ -1391,14 +1844,21 @@ impl App {
             }
             SCN_SAVEPOINTREACHED => {
                 self.tabs[idx].dirty = false;
+                if idx == self.active {
+                    self.sync_window_text();
+                }
                 self.invalidate();
             }
             SCN_SAVEPOINTLEFT => {
                 self.tabs[idx].dirty = true;
+                if idx == self.active {
+                    self.sync_window_text();
+                }
                 self.invalidate();
             }
             SCN_UPDATEUI => {
                 if idx == self.active {
+                    self.tabs[idx].editor.update_braces();
                     self.invalidate_status();
                 }
             }
@@ -1520,6 +1980,10 @@ impl App {
             let Some(find) = ui.find else { return };
             let r = find.input;
             unsafe { MoveWindow(self.find_edit, r.left, r.top, r.width(), r.height(), 1); }
+            if !self.find_edit_repl.is_null() {
+                let r2 = find.input_repl;
+                unsafe { MoveWindow(self.find_edit_repl, r2.left, r2.top, r2.width(), r2.height(), 1); }
+            }
         }
     }
 
@@ -1686,7 +2150,12 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_KEYDOWN if wp as u32 == 0x0D => {
             let app = GetWindowLongPtrW(main, GWLP_USERDATA) as *mut App;
             if !app.is_null() {
-                (*app).do_find();
+                // 回车：查找框 → 下一个；替换框 → 替换当前
+                if hwnd == (*app).find_edit_repl {
+                    (*app).do_replace_current();
+                } else {
+                    (*app).do_find();
+                }
             }
             0
         }
@@ -1695,6 +2164,268 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if !app.is_null() {
                 (*app).toggle_find();
             }
+            0
+        }
+        WM_NCDESTROY => {
+            take_orig(hwnd);
+            match get_orig(hwnd) {
+                Some(p) => p(hwnd, msg, wp, lp),
+                None => DefWindowProcW(hwnd, msg, wp, lp),
+            }
+        }
+        _ => match get_orig(hwnd) {
+            Some(p) => p(hwnd, msg, wp, lp),
+            None => DefWindowProcW(hwnd, msg, wp, lp),
+        },
+    }
+}
+
+// ---------- 跳转到行弹窗（Ctrl+G） ----------
+unsafe extern "system" fn goto_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            let hdc = wp as HDC;
+            SetBkColor(hdc, 0xFFFFFF);
+            SetTextColor(hdc, if msg == WM_CTLCOLORSTATIC { 0x6E6E73 } else { 0x1D1D1F });
+            GetSysColorBrush(COLOR_BTNFACE as i32) as isize
+        }
+        WM_ERASEBKGND => {
+            let hdc = wp as HDC;
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetClientRect(hwnd, &mut r);
+            FillRect(hdc, &r, GetSysColorBrush(COLOR_WINDOW as i32));
+            1
+        }
+        WM_KILLFOCUS => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_NCDESTROY => {
+            if let Ok(mut guard) = GOTO_STATE.try_lock() {
+                *guard = false;
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+static GOTO_STATE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+// ---------- 设置持久化 / 自动备份 ----------
+fn appdata_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("CrabPad"))
+}
+
+fn settings_path() -> Option<PathBuf> {
+    appdata_dir().map(|d| d.join("settings.ini"))
+}
+
+fn backup_dir() -> Option<PathBuf> {
+    appdata_dir().map(|d| d.join("backup"))
+}
+
+/// 读取设置；(x, y, w, h, maximized, font, wrap, spacing, dark, recents)
+#[allow(clippy::type_complexity)]
+fn load_settings() -> (i32, i32, i32, i32, bool, i32, bool, usize, bool, Vec<String>) {
+    let mut out = (0, 0, 1100, 760, false, 14, true, 1, false, Vec::new());
+    let Some(path) = settings_path() else { return out };
+    let Ok(text) = std::fs::read_to_string(path) else { return out };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        match k {
+            "x" => if let Ok(n) = v.parse() { out.0 = n },
+            "y" => if let Ok(n) = v.parse() { out.1 = n },
+            "w" => if let Ok(n) = v.parse::<i32>() { if (520..=8192).contains(&n) { out.2 = n } },
+            "h" => if let Ok(n) = v.parse::<i32>() { if (320..=8192).contains(&n) { out.3 = n } },
+            "maximized" => out.4 = v == "1",
+            "font" => if let Ok(n) = v.parse::<i32>() { if (12..=24).contains(&n) { out.5 = n } },
+            "wrap" => out.6 = v == "1",
+            "spacing" => if let Ok(n) = v.parse::<usize>() { if n < 3 { out.7 = n } },
+            "dark" => out.8 = v == "1",
+            "recent" if !v.is_empty() => out.9.push(v.to_string()),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn save_settings(app: &App) {
+    let Some(dir) = appdata_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let mut s = String::new();
+    unsafe {
+        if IsZoomed(app.hwnd) == 0 && IsIconic(app.hwnd) == 0 {
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetWindowRect(app.hwnd, &mut r);
+            s.push_str(&format!("x={}\ny={}\nw={}\nh={}\n", r.left, r.top, r.right - r.left, r.bottom - r.top));
+        }
+    }
+    s.push_str(&format!("maximized={}\n", app.maximized as u8));
+    s.push_str(&format!("font={}\nwrap={}\nspacing={}\ndark={}\n", app.font_size, app.wrap as u8, app.line_spacing, app.dark as u8));
+    for p in app.recents.iter().take(6) {
+        s.push_str(&format!("recent={}\n", p.display()));
+    }
+    if let Some(path) = settings_path() {
+        let _ = std::fs::write(path, s);
+    }
+}
+
+fn sanitize_filename(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
+impl App {
+    /// 定时自动备份未保存文档（崩溃保护）
+    fn auto_backup(&self) {
+        if !self.tabs.iter().any(|t| t.dirty) {
+            return;
+        }
+        let Some(dir) = backup_dir() else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        for (i, t) in self.tabs.iter().enumerate() {
+            if !t.dirty {
+                continue;
+            }
+            let name = sanitize_filename(&t.title);
+            let path = dir.join(format!("{:03}_{}.bak", i, name));
+            let _ = std::fs::write(path, t.editor.get_text());
+        }
+    }
+
+    /// 文档保存后清除对应备份
+    fn delete_backup(&self, idx: usize) {
+        let Some(dir) = backup_dir() else { return };
+        let Some(t) = self.tabs.get(idx) else { return };
+        let name = sanitize_filename(&t.title);
+        let _ = std::fs::remove_file(dir.join(format!("{:03}_{}.bak", idx, name)));
+    }
+}
+
+impl App {
+    /// 打开"跳转到行"小弹窗（Ctrl+G），编辑区上方居中
+    fn open_goto(&mut self) {
+        if let Ok(mut guard) = GOTO_STATE.try_lock() {
+            if *guard {
+                return;
+            }
+            *guard = true;
+        }
+        unsafe {
+            let (w, h) = self.size();
+            let gw = 300.min(w - 40);
+            let gh = 130;
+            let gx = (w - gw) / 2;
+            let gy = ((h - gh) / 2).max(100);
+            let popup = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                w!("CrabPadGoto"),
+                w!("跳转到行"),
+                WS_POPUP | WS_BORDER | WS_CAPTION,
+                gx,
+                gy,
+                gw,
+                gh,
+                self.hwnd,
+                std::ptr::null_mut(),
+                self.hinst,
+                std::ptr::null(),
+            );
+            if popup.is_null() {
+                if let Ok(mut guard) = GOTO_STATE.try_lock() {
+                    *guard = false;
+                }
+                return;
+            }
+            self.goto_hwnd = popup;
+            SetWindowLongPtrW(popup, GWLP_USERDATA, self.hwnd as isize);
+            let hint = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("行号（1 - 总行数）："),
+                WS_CHILD | WS_VISIBLE,
+                16,
+                14,
+                gw - 32,
+                20,
+                popup,
+                std::ptr::null_mut(),
+                self.hinst,
+                std::ptr::null(),
+            );
+            let edit = CreateWindowExW(
+                WS_EX_CLIENTEDGE,
+                w!("EDIT"),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+                14,
+                40,
+                gw - 28,
+                26,
+                popup,
+                std::ptr::null_mut(),
+                self.hinst,
+                std::ptr::null(),
+            );
+            SendMessageW(hint, WM_SETFONT, self.ui_font as WPARAM, 1);
+            SendMessageW(edit, WM_SETFONT, self.ui_font as WPARAM, 1);
+            SendMessageW(edit, 0x00CC /* EM_LIMITTEXT */, 10, 0);
+            let p: WndProc = goto_edit_proc;
+            let orig = SetWindowLongPtrW(edit, GWLP_WNDPROC, p as usize as isize);
+            set_orig(edit, std::mem::transmute::<isize, WndProc>(orig));
+            let foot = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("回车跳转 · Esc 关闭"),
+                WS_CHILD | WS_VISIBLE,
+                16,
+                76,
+                gw - 32,
+                18,
+                popup,
+                std::ptr::null_mut(),
+                self.hinst,
+                std::ptr::null(),
+            );
+            SendMessageW(foot, WM_SETFONT, self.status_font as WPARAM, 1);
+            ShowWindow(popup, SW_SHOW);
+            SetFocus(edit);
+        }
+    }
+}
+
+unsafe extern "system" fn goto_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let popup = GetParent(hwnd);
+    match msg {
+        WM_KEYDOWN if wp as u32 == 0x0D => {
+            let main = GetWindowLongPtrW(popup, GWLP_USERDATA) as HWND;
+            let app = GetWindowLongPtrW(main, GWLP_USERDATA) as *mut App;
+            if !app.is_null() {
+                let mut buf = [0u16; 32];
+                let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) as usize;
+                let s = String::from_utf16_lossy(&buf[..n]);
+                match s.trim().parse::<usize>() {
+                    Ok(line) => {
+                        if let Some(t) = (*app).active_tab() {
+                            t.editor.goto_line(line);
+                        }
+                        (*app).status = format!("已跳转到第 {line} 行");
+                        (*app).invalidate_status();
+                    }
+                    Err(_) => {
+                        (*app).status = format!("无效行号：{}", s.trim());
+                        (*app).invalidate_status();
+                    }
+                }
+            }
+            DestroyWindow(popup);
+            0
+        }
+        WM_KEYDOWN if wp as u32 == 0x1B => {
+            DestroyWindow(popup);
             0
         }
         WM_NCDESTROY => {
@@ -1754,6 +2485,59 @@ fn self_title(app: &App) -> String {
         .get(app.active)
         .map(|t| window_title_label(Some(&t.title), t.dirty))
         .unwrap_or_else(|| window_title_label(None, false))
+}
+
+/// 标题栏品牌区几何（DPI 自适应，文本宽度按实测）
+struct BrandLayout {
+    icon_x: i32,
+    icon_y: i32,
+    icon_w: i32,
+    text_x: i32,
+    text_w: i32,
+    right: i32,
+}
+
+fn title_brand(app: &App) -> BrandLayout {
+    let m = UiMetrics::from_dpi(app.dpi);
+    let px = |v: f32| (v * m.factor).round() as i32;
+    let icon_x = px(14.0);
+    let icon_w = px(26.0);
+    // 与标签药丸同一视觉带：底边留 4px（对齐药丸），而非标题栏严格居中
+    let icon_y = m.title_h - icon_w - px(4.0);
+    let text_x = icon_x + icon_w + px(8.0);
+    // "CrabPad" 实测宽度 + 余量，避免固定 68px 在高 DPI 下截断成省略号
+    let tw = text_width("CrabPad", app.ui_semibold) + px(12.0);
+    BrandLayout { icon_x, icon_y, icon_w, text_x, text_w: tw, right: text_x + tw }
+}
+
+/// 运行时用 GDI+ 生成 32x32 螃蟹窗口图标（无 .ico 资源，任务栏不再空白）
+fn make_crab_icon() -> HICON {
+    unsafe {
+        const SIZE: c_int = 32;
+        let mut bitmap: *mut c_void = std::ptr::null_mut();
+        // PixelFormat32bppARGB = 0x26200A
+        if GdipCreateBitmapFromScan0(SIZE, SIZE, 0, 0x26200A, std::ptr::null_mut(), &mut bitmap) != 0 {
+            return std::ptr::null_mut();
+        }
+        let mut g: *mut c_void = std::ptr::null_mut();
+        if GdipGetImageGraphicsContext(bitmap, &mut g) != 0 {
+            GdipDisposeImage(bitmap);
+            return std::ptr::null_mut();
+        }
+        let gfx = Gfx::from_graphics(g);
+        // 品牌底色圆角块 + 居中螃蟹
+        let bg = solid(0xFF2675E8);
+        gfx.fill_rounded(bg, 1.0, 1.0, 30.0, 30.0, 8.0);
+        GdipDeleteBrush(bg);
+        draw_crab(&gfx, 16.0, 16.0, 6.5);
+        GdipDeleteGraphics(g);
+        let mut hicon: *mut c_void = std::ptr::null_mut();
+        if GdipCreateHICONFromBitmap(bitmap, &mut hicon) != 0 {
+            hicon = std::ptr::null_mut();
+        }
+        GdipDisposeImage(bitmap);
+        hicon as HICON
+    }
 }
 
 fn draw_text_rect_center(hdc: HDC, font: HFONT, color: u32, mut r: RECT, s: &str) {
@@ -1847,11 +2631,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if right {
                 return HTRIGHT as LRESULT;
             }
-            // 标题栏右侧按钮区接收点击，其余区域按 Windows 习惯拖动窗口。
+            // 标题栏右侧按钮区 / 标签药丸区接收点击，其余区域按 Windows 习惯拖动窗口。
             let title_h = UiMetrics::from_dpi((*app).dpi).title_h;
             if y < title_h {
                 let buttons = UiLayout::calculate_for_dpi(w, h, (*app).dpi, (*app).find_visible).window_buttons;
                 if buttons.minimize.contains(x, y) || buttons.maximize.contains(x, y) || buttons.close.contains(x, y) {
+                    return HTCLIENT as LRESULT;
+                }
+                let tabs = (*app).title_tabs_layout();
+                let on_tab = tabs.visible.iter().any(|s| s.rect.contains(x, y))
+                    || tabs.plus.contains(x, y)
+                    || (tabs.overflow.width() > 0 && tabs.overflow.contains(x, y));
+                if on_tab {
                     return HTCLIENT as LRESULT;
                 }
                 return HTCAPTION as LRESULT;
@@ -1888,8 +2679,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_GETMINMAXINFO => {
             let info = lp as *mut MINMAXINFO;
             if !info.is_null() {
-                (*info).ptMinTrackSize.x = 520;
-                (*info).ptMinTrackSize.y = 320;
+                // 最小尺寸随 DPI 缩放，避免高缩放下按钮重叠
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let scale = |v: i32| ((v as f32 * dpi as f32 / 96.0).round() as i32).max(v);
+                (*info).ptMinTrackSize.x = scale(520);
+                (*info).ptMinTrackSize.y = scale(320);
+            }
+            0
+        }
+        WM_TIMER => {
+            if !app.is_null() && wp == 1 {
+                (*app).auto_backup();
             }
             0
         }
@@ -1921,8 +2721,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if !app.is_null() {
                 (*app).hover_menu = None;
                 (*app).hover_window_button = None;
+                (*app).hover_title_tab = None;
+                (*app).hover_title_close = None;
+                (*app).hover_title_plus = false;
+                (*app).hover_title_overflow = false;
                 (*app).hover_find_next = false;
                 (*app).hover_find_close = false;
+                (*app).hover_find_replace = false;
+                (*app).hover_find_replace_all = false;
+                (*app).hover_find_case = false;
+                (*app).hover_find_regex = false;
                 (*app).invalidate();
             }
             0
@@ -1958,11 +2766,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         return 0;
                     }
                 }
+                save_settings(&*app);
             }
             DestroyWindow(hwnd);
             0
         }
         WM_DESTROY => {
+            KillTimer(hwnd, 1);
+            if !app.is_null() {
+                save_settings(&*app);
+            }
             PostQuitMessage(0);
             0
         }
@@ -1983,24 +2796,86 @@ impl App {
             7 => self.run_action(Action::Redo),
             8 => self.run_action(Action::Find),
             9 => self.run_action(Action::Quit),
+            10 => self.run_action(Action::New), // Ctrl+T
             11 => self.run_action(Action::FontIncr),
             12 => self.run_action(Action::FontDecr),
+            13 => self.switch_tab(1),       // Ctrl+Tab
+            14 => self.switch_tab(-1),      // Ctrl+Shift+Tab
+            15 => self.open_goto(),         // Ctrl+G
+            20 => self.open_popup(MenuId::File),    // Alt+F
+            21 => self.open_popup(MenuId::Edit),    // Alt+E
+            22 => self.open_popup(MenuId::Format),  // Alt+O
+            23 => self.open_popup(MenuId::View),    // Alt+V
             _ => {}
+        }
+    }
+
+    /// 标题栏标签溢出：⋯ 弹出隐藏标签菜单
+    fn open_title_overflow(&mut self, layout: &TitleTabsLayout) {
+        if layout.hidden.is_empty() {
+            return;
+        }
+        unsafe {
+            let menu = CreatePopupMenu();
+            for (position, index) in layout.hidden.iter().enumerate() {
+                let label: Vec<u16> = self.tabs[*index].title.encode_utf16().chain(std::iter::once(0)).collect();
+                AppendMenuW(menu, MF_STRING, 4000 + position, label.as_ptr());
+            }
+            let mut pt = POINT { x: layout.overflow.left, y: layout.overflow.bottom };
+            ClientToScreen(self.hwnd, &mut pt);
+            let command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+            DestroyMenu(menu);
+            if command >= 4000 {
+                let position = (command - 4000) as usize;
+                if let Some(index) = layout.hidden.get(position).copied() {
+                    self.active = index;
+                    self.show_active_editor();
+                    self.layout();
+                    self.sync_window_text();
+                    self.refresh_find_highlights();
+                    self.invalidate();
+                }
+            }
         }
     }
 
     fn on_lbuttondown(&mut self, x: i32, y: i32) {
         self.close_popup();
-        // Windows 标题栏按钮：右上角最小化、最大化/还原、关闭。
         let title_h = UiMetrics::from_dpi(self.dpi).title_h;
         if y < title_h {
             let buttons = UiLayout::calculate_for_dpi(self.size().0, self.size().1, self.dpi, self.find_visible).window_buttons;
             if buttons.minimize.contains(x, y) {
                 unsafe { ShowWindow(self.hwnd, SW_MINIMIZE); }
+                return;
             } else if buttons.maximize.contains(x, y) {
                 unsafe { ShowWindow(self.hwnd, if self.maximized { SW_RESTORE } else { SW_MAXIMIZE }); }
+                return;
             } else if buttons.close.contains(x, y) {
                 unsafe { SendMessageW(self.hwnd, WM_CLOSE, 0, 0); }
+                return;
+            }
+            let tabs = self.title_tabs_layout();
+            if tabs.plus.contains(x, y) {
+                self.run_action(Action::New);
+                return;
+            }
+            if tabs.overflow.width() > 0 && tabs.overflow.contains(x, y) {
+                self.open_title_overflow(&tabs);
+                return;
+            }
+            if let Some(slot) = tabs.visible.iter().find(|s| s.rect.contains(x, y)) {
+                let i = slot.index;
+                if x >= slot.rect.right - 20 {
+                    self.close_tab(i);
+                } else if i != self.active {
+                    self.active = i;
+                    self.show_active_editor();
+                    self.layout();
+                    self.sync_window_text();
+                    self.refresh_find_highlights();
+                }
+                self.invalidate();
+                return;
             }
             return;
         }
@@ -2036,6 +2911,14 @@ impl App {
                         self.do_find();
                     } else if find.close.contains(x, y) {
                         self.toggle_find();
+                    } else if find.replace.contains(x, y) {
+                        self.do_replace_current();
+                    } else if find.replace_all.contains(x, y) {
+                        self.do_replace_all();
+                    } else if find.case_r.contains(x, y) {
+                        self.toggle_find_flag(0);
+                    } else if find.regex_r.contains(x, y) {
+                        self.toggle_find_flag(1);
                     }
                     return;
                 }
@@ -2072,6 +2955,32 @@ impl App {
             self.hover_window_button = window_button;
             changed = true;
         }
+        // 标题栏标签 hover。
+        let title_h = UiMetrics::from_dpi(self.dpi).title_h;
+        if y < title_h {
+            let tabs = self.title_tabs_layout();
+            let found = tabs.visible.iter().find(|s| s.rect.contains(x, y)).map(|s| s.index);
+            let close = tabs.visible.iter().find(|s| s.rect.contains(x, y) && x >= s.rect.right - 20).map(|s| s.index);
+            let plus = tabs.plus.contains(x, y);
+            let overflow = tabs.overflow.width() > 0 && tabs.overflow.contains(x, y);
+            if found != self.hover_title_tab
+                || close != self.hover_title_close
+                || plus != self.hover_title_plus
+                || overflow != self.hover_title_overflow
+            {
+                self.hover_title_tab = found;
+                self.hover_title_close = close;
+                self.hover_title_plus = plus;
+                self.hover_title_overflow = overflow;
+                changed = true;
+            }
+        } else if self.hover_title_tab.is_some() || self.hover_title_close.is_some() || self.hover_title_plus || self.hover_title_overflow {
+            self.hover_title_tab = None;
+            self.hover_title_close = None;
+            self.hover_title_plus = false;
+            self.hover_title_overflow = false;
+            changed = true;
+        }
         let hm = ui.menu_buttons.iter().enumerate().find(|(_, r)| r.contains(x, y)).map(|(i, _)| match i {
             0 => MenuId::File,
             1 => MenuId::Edit,
@@ -2087,9 +2996,23 @@ impl App {
             if let Some(find) = ui.find {
                 let nn = find.next.contains(x, y);
                 let nc = find.close.contains(x, y);
-                if nn != self.hover_find_next || nc != self.hover_find_close {
+                let nr = find.replace.contains(x, y);
+                let na = find.replace_all.contains(x, y);
+                let ncase = find.case_r.contains(x, y);
+                let nregex = find.regex_r.contains(x, y);
+                if nn != self.hover_find_next
+                    || nc != self.hover_find_close
+                    || nr != self.hover_find_replace
+                    || na != self.hover_find_replace_all
+                    || ncase != self.hover_find_case
+                    || nregex != self.hover_find_regex
+                {
                     self.hover_find_next = nn;
                     self.hover_find_close = nc;
+                    self.hover_find_replace = nr;
+                    self.hover_find_replace_all = na;
+                    self.hover_find_case = ncase;
+                    self.hover_find_regex = nregex;
                     changed = true;
                 }
             }
@@ -2117,43 +3040,138 @@ fn paint(app: &mut App) {
         FillRect(hdc, &r, bg);
         DeleteObject(bg);
         // 用 GDI 直接绘制基础层，避免 GDI+ 初始化/设备上下文差异导致标题栏退回浅色。
-        let title_bg = CreateSolidBrush(CHROME);
+        let title_bg = CreateSolidBrush(c_chrome);
         let title_r = RECT { left: 0, top: 0, right: w, bottom: ui.title.bottom };
         FillRect(hdc, &title_r, title_bg);
         DeleteObject(title_bg);
-        let toolbar_bg = CreateSolidBrush(WHITE);
+        let toolbar_bg = CreateSolidBrush(_c_white);
         let toolbar_r = RECT { left: 0, top: ui.toolbar.top, right: w, bottom: ui.toolbar.bottom };
         FillRect(hdc, &toolbar_r, toolbar_bg);
         DeleteObject(toolbar_bg);
         let gfx = Gfx::from_hdc(hdc);
 
         let metrics = UiMetrics::from_dpi(app.dpi);
-        // ===== 自绘 Windows 标题栏控制区，保留整体圆角与浅色视觉 =====
+        // ===== 自绘 Windows 窗口按钮（现代极简：悬浮圆角，与内容留白分隔） =====
         let buttons = ui.window_buttons;
         for (index, r) in [buttons.minimize, buttons.maximize, buttons.close].iter().enumerate() {
-            if app.hover_window_button == Some(index as u8) {
-                if let Some(g) = &gfx {
-                    let color = if index == 2 { 0xFFE81123 } else { a_hover };
+            let hovered = app.hover_window_button == Some(index as u8);
+            if let Some(g) = &gfx {
+                if hovered {
+                    let color = if index == 2 { 0xFFE5484D } else { a_hover };
                     let br = solid(color);
-                    g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 0.0);
+                    g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 7.0);
                     GdipDeleteBrush(br);
                 }
+                let cx = (r.left + r.width() / 2) as f32;
+                let cy = (r.top + r.height() / 2) as f32;
+                // 关闭 hover 白字形；其余灰色（已转 ARGB，不再透明消失）
+                let color = if index == 2 && hovered { 0xFFFFFFFF } else { argb(c_text2) };
+                let pn = pen(color, 1.2);
+                match index {
+                    0 => g.line(pn, cx - 6.0, cy, cx + 6.0, cy), // —
+                    1 => {
+                        if app.maximized {
+                            // 还原：后置上/左/下三边 + 前置窗格
+                            g.line(pn, cx - 6.0, cy - 4.0, cx + 1.0, cy - 4.0);
+                            g.line(pn, cx - 6.0, cy - 4.0, cx - 6.0, cy + 3.0);
+                            g.line(pn, cx - 6.0, cy + 3.0, cx + 1.0, cy + 3.0);
+                            g.stroke_rounded(pn, cx - 3.0, cy - 1.0, 9.0, 9.0, 1.5);
+                        } else {
+                            g.stroke_rounded(pn, cx - 5.5, cy - 5.5, 11.0, 11.0, 1.5); // 最大化
+                        }
+                    }
+                    _ => { // ×
+                        g.line(pn, cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0);
+                        g.line(pn, cx - 5.0, cy + 5.0, cx + 5.0, cy - 5.0);
+                    }
+                }
+                GdipDeletePen(pn);
             }
-            let glyph = if index == 0 { "—" } else if index == 1 { if app.maximized { "❐" } else { "□" } } else { "×" };
-            let color = if index == 2 && app.hover_window_button == Some(2) { 0xFFFFFF } else { c_text2 };
-            draw_text_rect_center(hdc, app.ui_font, color, *r, glyph);
         }
-        // 左侧品牌与当前文件名。
+        // ===== 左侧品牌区（DPI 自适应，不再截断）+ 标题栏内嵌标签 =====
+        let brand = title_brand(app);
         if let Some(g) = &gfx {
-            let brand = solid(0xFF5F67FF);
-            g.fill_rounded(brand, 14.0, 8.0, 25.0, 25.0, 7.0);
-            GdipDeleteBrush(brand);
-            draw_crab(g, 26.5, (ui.title.top + ui.title.height() / 2) as f32, 5.0);
+            let bg = solid(0xFF2675E8);
+            g.fill_rounded(bg, brand.icon_x as f32, brand.icon_y as f32, brand.icon_w as f32, brand.icon_w as f32, brand.icon_w as f32 * 0.28);
+            GdipDeleteBrush(bg);
+            draw_crab(g, (brand.icon_x + brand.icon_w / 2) as f32 + 1.0, (brand.icon_y + brand.icon_w / 2) as f32, brand.icon_w as f32 * 0.2);
         }
-        draw_text_rect(hdc, app.ui_semibold, c_text, 47, ui.title.top, 68, ui.title.height(), "CrabPad");
-        let title = self_title(app);
-        let title_text = rect(125, ui.title.top, buttons.minimize.left - 14, ui.title.bottom);
-        draw_text_rect_center(hdc, app.ui_font, c_text2, title_text, &title);
+        draw_text_rect(hdc, app.ui_semibold, c_text, brand.text_x, brand.icon_y, brand.text_w, brand.icon_w, "CrabPad");
+        let tabs = app.title_tabs_layout();
+        for slot in &tabs.visible {
+            let i = slot.index;
+            let tab = &app.tabs[i];
+            let r = slot.rect;
+            let sel = i == app.active;
+            let hovered = app.hover_title_tab == Some(i);
+            if let Some(g) = &gfx {
+                if sel {
+                    // 选中：纯色浮起药丸，无边框；底部中央一条品牌蓝短胶囊作激活签名
+                    let br = solid(a_editor);
+                    g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 7.0);
+                    GdipDeleteBrush(br);
+                    let bar_w = (r.width() as f32 * 0.34).max(10.0).min(24.0);
+                    let bar_x = r.left as f32 + (r.width() as f32 - bar_w) / 2.0;
+                    let bar = solid(a_accent);
+                    g.fill_rounded(bar, bar_x, (r.bottom - 3) as f32, bar_w, 2.0, 1.0);
+                    GdipDeleteBrush(bar);
+                } else if hovered {
+                    let br = solid(a_hover);
+                    g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 7.0);
+                    GdipDeleteBrush(br);
+                }
+                // 脏标记红点
+                let mut text_x = r.left + 8;
+                if tab.dirty {
+                    let dot = solid(0xFFE5484D);
+                    g.fill_ellipse(dot, (r.left + 8) as f32, (r.top + r.height() as i32 / 2 - 2) as f32, 5.0, 5.0);
+                    GdipDeleteBrush(dot);
+                    text_x += 9;
+                }
+                let close_zone = r.right - 20;
+                let show_close = sel || hovered;
+                let text_right = if show_close { close_zone - 4 } else { r.right - 8 };
+                draw_text_rect(hdc, app.ui_font, if sel { c_text } else { c_text2 }, text_x, r.top, (text_right - text_x).max(0), r.height(), &tab.title);
+                if show_close {
+                    let close_hover = app.hover_title_close == Some(i);
+                    if close_hover {
+                        let br = solid(0xFFE5484D);
+                        g.fill_rounded(br, (close_zone - 2) as f32, (r.top + (r.height() - 16) / 2) as f32, 16.0, 16.0, 4.0);
+                        GdipDeleteBrush(br);
+                    }
+                    let cx = close_zone + 6;
+                    let cy = r.top + r.height() / 2;
+                    let pn = pen(if close_hover { 0xFFFFFFFF } else { argb(c_text2) }, 1.3);
+                    g.line(pn, (cx - 4) as f32, (cy - 4) as f32, (cx + 4) as f32, (cy + 4) as f32);
+                    g.line(pn, (cx - 4) as f32, (cy + 4) as f32, (cx + 4) as f32, (cy - 4) as f32);
+                    GdipDeletePen(pn);
+                }
+            }
+        }
+        // ／⋯ 溢出按钮
+        if let Some(g) = &gfx {
+            if tabs.overflow.width() > 0 {
+                let r = tabs.overflow;
+                if app.hover_title_overflow {
+                    let br = solid(a_hover);
+                    g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 6.0);
+                    GdipDeleteBrush(br);
+                }
+                draw_text_rect_center(hdc, app.ui_font, c_text2, r, "⋯");
+            }
+            let r = tabs.plus;
+            if app.hover_title_plus {
+                let br = solid(a_hover);
+                g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 6.0);
+                GdipDeleteBrush(br);
+            }
+            let cy = (r.top + r.height() / 2) as f32;
+            let cx = (r.left + r.width() / 2) as f32;
+            let pn = pen(argb(c_text2), 1.6);
+            g.line(pn, cx - 6.0, cy, cx + 6.0, cy);
+            g.line(pn, cx, cy - 6.0, cx, cy + 6.0);
+            GdipDeletePen(pn);
+        }
 
         // ===== 工具栏（44px）：菜单 + 右侧图标 =====
         let toolbar_top = ui.toolbar.top as f32;
@@ -2184,7 +3202,7 @@ fn paint(app: &mut App) {
         if ui.tools.wrap.width() > 0 {
             let rx = ui.tools.wrap.left as f32;
             if let Some(g) = &gfx {
-                let pn = pen(c_text2, 1.8);
+                let pn = pen(argb(c_text2), 1.8);
                 g.line(pn, rx + 8.0, iy + 13.0, rx + 22.0, iy + 13.0);
                 g.line(pn, rx + 8.0, iy + 9.0, rx + 8.0, iy + 13.0);
                 g.line(pn, rx + 15.0, iy + 5.0, rx + 8.0, iy + 13.0);
@@ -2195,7 +3213,7 @@ fn paint(app: &mut App) {
         if ui.tools.font_incr.width() > 0 {
             let rx = ui.tools.font_incr.left as f32;
             if let Some(g) = &gfx {
-                let pn = pen(c_text2, 1.8);
+                let pn = pen(argb(c_text2), 1.8);
                 g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
                 g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
                 g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
@@ -2206,7 +3224,7 @@ fn paint(app: &mut App) {
         if ui.tools.font_decr.width() > 0 {
             let rx = ui.tools.font_decr.left as f32;
             if let Some(g) = &gfx {
-                let pn = pen(c_text2, 1.8);
+                let pn = pen(argb(c_text2), 1.8);
                 g.line(pn, rx + 14.0, iy + 2.0, rx + 22.0, iy + 15.0);
                 g.line(pn, rx + 9.0, iy + 15.0, rx + 17.0, iy + 2.0);
                 g.line(pn, rx + 10.0, iy + 12.0, rx + 20.0, iy + 12.0);
@@ -2217,7 +3235,7 @@ fn paint(app: &mut App) {
         if ui.tools.find.width() > 0 {
             let rx = ui.tools.find.left as f32;
             if let Some(g) = &gfx {
-                let pn = pen(c_text2, 1.8);
+                let pn = pen(argb(c_text2), 1.8);
                 g.stroke_rounded(pn, rx + 3.0, iy + 2.0, 13.0, 13.0, 6.5);
                 g.line(pn, rx + 13.0, iy + 12.0, rx + 22.0, iy + 20.0);
                 GdipDeletePen(pn);
@@ -2256,7 +3274,7 @@ fn paint(app: &mut App) {
                 GdipDeletePen(sep);
             }
             draw_text_rect(hdc, app.ui_font, c_text2, 16, fy, 70, metrics.find_h, "查找");
-            // 输入框：圆角边框 + 聚焦蓝晕
+            // 查找输入框：圆角边框 + 聚焦蓝晕
             if let Some(g) = &gfx {
                 let ix = find.input.left as f32;
                 let iy2 = find.input.top as f32;
@@ -2274,6 +3292,46 @@ fn paint(app: &mut App) {
                 g.stroke_rounded(bd, ix + 0.5, iy2 + 0.5, iw - 1.0, ih - 1.0, 7.0);
                 GdipDeletePen(bd);
             }
+            // 替换输入框
+            if let Some(g) = &gfx {
+                let ix = find.input_repl.left as f32;
+                let iy2 = find.input_repl.top as f32;
+                let iw = find.input_repl.width() as f32;
+                let ih = find.input_repl.height() as f32;
+                let fill = solid(if app.dark { 0xFF1E1E1E } else { 0xFFFFFFFF });
+                g.fill_rounded(fill, ix, iy2, iw, ih, 7.0);
+                GdipDeleteBrush(fill);
+                let bd = pen(a_border, 1.0);
+                g.stroke_rounded(bd, ix + 0.5, iy2 + 0.5, iw - 1.0, ih - 1.0, 7.0);
+                GdipDeletePen(bd);
+            }
+            // Aa ／ .* 开关
+            for (r, on, hover, label) in [
+                (find.case_r, app.find_match_case, app.hover_find_case, "Aa"),
+                (find.regex_r, app.find_regex, app.hover_find_regex, ".*"),
+            ] {
+                if let Some(g) = &gfx {
+                    let color = if on { a_accent } else if hover { a_hover } else { 0x0E000000 };
+                    let br = solid(color);
+                    g.fill_rounded(br, r.left as f32, r.top as f32, r.width() as f32, r.height() as f32, 7.0);
+                    GdipDeleteBrush(br);
+                }
+                draw_text_rect(hdc, app.ui_semibold, if on { 0xFFFFFF } else { c_text2 }, r.left, r.top, r.width(), r.height(), label);
+            }
+            // 替换（幽灵）
+            if let Some(g) = &gfx {
+                let br = solid(if app.hover_find_replace { 0x22000000 | (a_accent & 0xFFFFFF) } else { a_hover });
+                g.fill_rounded(br, find.replace.left as f32, find.replace.top as f32, find.replace.width() as f32, find.replace.height() as f32, 7.0);
+                GdipDeleteBrush(br);
+            }
+            draw_text_rect(hdc, app.ui_font, if app.hover_find_replace { ACCENT } else { c_text2 }, find.replace.left, find.replace.top, find.replace.width(), find.replace.height(), "替换");
+            // 全部替换（幽灵）
+            if let Some(g) = &gfx {
+                let br = solid(if app.hover_find_replace_all { 0x22000000 | (a_accent & 0xFFFFFF) } else { a_hover });
+                g.fill_rounded(br, find.replace_all.left as f32, find.replace_all.top as f32, find.replace_all.width() as f32, find.replace_all.height() as f32, 7.0);
+                GdipDeleteBrush(br);
+            }
+            draw_text_rect(hdc, app.ui_font, if app.hover_find_replace_all { ACCENT } else { c_text2 }, find.replace_all.left, find.replace_all.top, find.replace_all.width(), find.replace_all.height(), "全部");
             // 下一个（实心蓝）
             if let Some(g) = &gfx {
                 let br = solid(if app.hover_find_next { a_accent } else { 0xE6000000u32 | (a_accent & 0xFFFFFF) });
@@ -2300,7 +3358,7 @@ fn paint(app: &mut App) {
             let title_r = rect(0, cy, w, cy + 30);
             let hint_r = rect(0, cy + 32, w, cy + 54);
             draw_text_rect_center(hdc, app.ui_semibold, c_text, title_r, "新建文档");
-            draw_text_rect_center(hdc, app.status_font, c_text2, hint_r, "开始输入，或拖入文件到窗口打开 · Ctrl+S 保存");
+            draw_text_rect_center(hdc, app.status_font, c_text2, hint_r, "开始输入，或拖入文件到窗口打开 · Ctrl+T 新建标签 · Ctrl+S 保存");
         }
 
         // ===== 状态栏（右侧状态组）=====
@@ -2349,6 +3407,7 @@ fn paint(app: &mut App) {
 const FVIRTKEY: u8 = 0x01;
 const FCONTROL: u8 = 0x08;
 const FSHIFT: u8 = 0x04;
+const FALT: u8 = 0x10;
 
 // ---------- 入口 ----------
 fn main() {
@@ -2367,13 +3426,14 @@ fn main() {
         };
         GdiplusStartup(&mut token, &input, std::ptr::null_mut());
 
+        let icon = make_crab_icon();
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
+            hIcon: icon,
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: CreateSolidBrush(CHROME),
             lpszMenuName: std::ptr::null(),
@@ -2381,16 +3441,29 @@ fn main() {
         };
         RegisterClassW(&wc);
 
+        // 跳转到行弹窗类
+        let mut goto_wc: WNDCLASSW = std::mem::zeroed();
+        goto_wc.style = CS_HREDRAW | CS_VREDRAW;
+        goto_wc.lpfnWndProc = Some(goto_proc);
+        goto_wc.hInstance = hinst;
+        goto_wc.hCursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
+        goto_wc.hbrBackground = (COLOR_WINDOW + 1) as HBRUSH;
+        goto_wc.lpszClassName = w!("CrabPadGoto");
+        RegisterClassW(&goto_wc);
+
+        // 读取上次设置
+        let (sx, sy, sw, sh, smax, sfont, swrap, sspacing, sdark, srecents) = load_settings();
+
         let hwnd = CreateWindowExW(
             0,
             w!("CrabPad"),
             w!("CrabPad"),
             // 无系统标题栏，保留缩放边框/最小/最大化（自绘苹果标题栏）
             WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            1100,
-            760,
+            if sx == 0 && sy == 0 { CW_USEDEFAULT } else { sx },
+            if sx == 0 && sy == 0 { CW_USEDEFAULT } else { sy },
+            sw,
+            sh,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -2413,24 +3486,41 @@ fn main() {
             ui_font,
             ui_semibold,
             status_font,
-            wrap: true,
-            line_spacing: 1,
-            dark: false,
+            wrap: swrap,
+            line_spacing: sspacing,
+            dark: sdark,
             maximized: false,
             find_focused: false,
             find_failed: false,
-            font_size: 14,
+            font_size: sfont,
             find_visible: false,
             find_edit: std::ptr::null_mut(),
+            find_edit_repl: std::ptr::null_mut(),
+            find_match_case: false,
+            find_regex: false,
+            goto_hwnd: std::ptr::null_mut(),
+            recents: srecents.into_iter().map(PathBuf::from).collect(),
             popup_menu: None,
             hover_menu: None,
             hover_window_button: None,
+            hover_title_tab: None,
+            hover_title_close: None,
+            hover_title_plus: false,
+            hover_title_overflow: false,
             hover_find_next: false,
             hover_find_close: false,
+            hover_find_replace: false,
+            hover_find_replace_all: false,
+            hover_find_case: false,
+            hover_find_regex: false,
             status: String::new(),
             _gdi_token: token,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut app as *mut App as isize);
+
+        // 任务栏图标（大/小同时设置）
+        SendMessageW(hwnd, WM_SETICON, 1, icon as isize); // ICON_BIG
+        SendMessageW(hwnd, WM_SETICON, 0, icon as isize); // ICON_SMALL
 
         DragAcceptFiles(hwnd, 1);
 
@@ -2444,18 +3534,32 @@ fn main() {
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'Y' as u16, cmd: 7 },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'F' as u16, cmd: 8 },
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'Q' as u16, cmd: 9 },
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'T' as u16, cmd: 10 }, // Ctrl+T 新建标签
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: 0xBB, cmd: 11 }, // Ctrl + '+'
             ACCEL { fVirt: FVIRTKEY | FCONTROL, key: 0xBD, cmd: 12 }, // Ctrl + '-'
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: 0x09, cmd: 13 }, // Ctrl+Tab 下一个标签
+            ACCEL { fVirt: FVIRTKEY | FCONTROL | FSHIFT, key: 0x09, cmd: 14 }, // Ctrl+Shift+Tab
+            ACCEL { fVirt: FVIRTKEY | FCONTROL, key: b'G' as u16, cmd: 15 }, // Ctrl+G 跳转行
+            ACCEL { fVirt: FVIRTKEY | FALT, key: b'F' as u16, cmd: 20 }, // Alt+F 文件
+            ACCEL { fVirt: FVIRTKEY | FALT, key: b'E' as u16, cmd: 21 }, // Alt+E 编辑
+            ACCEL { fVirt: FVIRTKEY | FALT, key: b'O' as u16, cmd: 22 }, // Alt+O 格式
+            ACCEL { fVirt: FVIRTKEY | FALT, key: b'V' as u16, cmd: 23 }, // Alt+V 查看
         ];
         let hacc = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
-        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, if smax { SW_MAXIMIZE } else { SW_SHOW });
         UpdateWindow(hwnd); // 首帧立即绘制，避免黑屏闪烁
         app.new_tab("未命名".into(), None, Format::Plain, "", false, Encoding::Utf8, Vec::new(), false);
         for arg in std::env::args().skip(1) {
             app.open_path(PathBuf::from(arg));
         }
         app.layout();
+        app.sync_window_text();
+        if smax {
+            app.maximized = true;
+        }
+        // 未保存自动备份定时器（30 秒）
+        SetTimer(hwnd, 1, 30000, None);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {

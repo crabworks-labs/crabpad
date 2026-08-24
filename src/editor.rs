@@ -76,6 +76,32 @@ pub const SCLEX_CONTAINER: usize = 0;
 pub const STYLE_DEFAULT: usize = 32;
 pub const STYLE_LINENUMBER: usize = 33;
 
+// ---- 搜索/替换（target 系列，支持大小写与正则标志） ----
+pub const SCI_SETSEARCHFLAGS: usize = 2198;
+pub const SCI_SETTARGETRANGE: usize = 2686;
+pub const SCI_SEARCHINTARGET: usize = 2197;
+pub const SCI_GETTARGETSTART: usize = 2194;
+pub const SCI_GETTARGETEND: usize = 2195;
+pub const SCI_REPLACETARGET: usize = 2190;
+pub const SCI_REPLACETARGETRE: usize = 2191;
+pub const SCFIND_MATCHCASE: usize = 4;
+pub const SCFIND_REGEXP: usize = 0x0020_0000;
+// ---- 命中高亮（indicator） ----
+pub const SCI_INDICSETSTYLE: usize = 2080;
+pub const SCI_INDICSETFORE: usize = 2082;
+pub const SCI_INDICSETALPHA: usize = 2408;
+pub const SCI_INDICATORFILLRANGE: usize = 2616;
+pub const SCI_INDICATORCLEARRANGE: usize = 2617;
+pub const INDIC_ROUNDBOX: isize = 7;
+// ---- 括号匹配 / 缩进参考线 / 跳行 ----
+pub const SCI_BRACEHIGHLIGHT: usize = 2498;
+pub const SCI_BRACEBADLIGHT: usize = 2499;
+pub const SCI_BRACEMATCH: usize = 2353;
+pub const SCI_GETCHARAT: usize = 2007;
+pub const SCI_SETINDENTATIONGUIDES: usize = 2126;
+pub const SC_IV_LOOKBOTH: isize = 3;
+pub const SCI_GOTOLINE: usize = 2028;
+
 /// Scintilla 子窗口句柄封装
 #[derive(Clone, Copy)]
 pub struct Editor {
@@ -129,6 +155,7 @@ impl Editor {
             ed.send(SCI_STYLESETFONT, STYLE_DEFAULT, font_name.as_ptr() as isize);
             ed.send(SCI_STYLESETSIZE, STYLE_DEFAULT, 14);
             ed.send(SCI_STYLECLEARALL, 0, 0);
+            ed.set_indent_guides(true);
             Some(ed)
         }
     }
@@ -298,29 +325,207 @@ impl Editor {
         (line, col)
     }
 
-    /// 查找下一个（从当前位置向后，循环）；命中则选中
-    pub fn find_next(&self, needle: &str) -> bool {
+    /// 查找下一个（从当前位置向后，循环）；命中则选中。
+    /// needle 按 UTF-8 传递（Scintilla 代码页 65001），case/regex 为搜索标志。
+    pub fn find_next_ex(&self, needle: &str, case: bool, regex: bool) -> bool {
         if needle.is_empty() {
             return false;
         }
-        let mut nbuf: Vec<u16> = needle.encode_utf16().collect();
-        nbuf.push(0);
-        let ptr = nbuf.as_ptr() as isize;
-        let start = self.send(SCI_GETCURRENTPOS, 0, 0) as usize;
-        self.send(SCI_SEARCHANCHOR, start, 0);
-        let hit = self.send(SCI_SEARCHNEXT, 0, ptr);
-        if hit >= 0 {
-            self.select_range(hit as usize, needle.len());
-            return true;
+        let flags = (if case { SCFIND_MATCHCASE } else { 0 }) | (if regex { SCFIND_REGEXP } else { 0 });
+        self.send(SCI_SETSEARCHFLAGS, flags, 0);
+        let c = std::ffi::CString::new(needle).unwrap_or_default();
+        let ptr = c.as_ptr() as isize;
+        let len = self.send(SCI_GETLENGTH, 0, 0);
+        let sel_end = self.send(SCI_GETTARGETEND, 0, 0); // 占位，实际用当前光标
+        let _ = sel_end;
+        let cur = self.send(SCI_GETCURRENTPOS, 0, 0);
+        // 先从光标向后找，找不到再回绕到开头
+        self.send(SCI_SETTARGETRANGE, cur as usize, len);
+        let mut hit = self.send(SCI_SEARCHINTARGET, c.as_bytes().len(), ptr);
+        if hit < 0 {
+            self.send(SCI_SETTARGETRANGE, 0, len);
+            hit = self.send(SCI_SEARCHINTARGET, c.as_bytes().len(), ptr);
         }
-        // 循环回绕
-        self.send(SCI_SEARCHANCHOR, 0, 0);
-        let hit = self.send(SCI_SEARCHNEXT, 0, ptr);
         if hit >= 0 {
-            self.select_range(hit as usize, needle.len());
-            return true;
+            let start = self.send(SCI_GETTARGETSTART, 0, 0);
+            let end = self.send(SCI_GETTARGETEND, 0, 0);
+            self.send(SCI_SETSEL, start as usize, end);
+            true
+        } else {
+            false
         }
-        false
+    }
+
+    /// 兼容旧签名：不区分大小写的普通查找
+    pub fn find_next(&self, needle: &str) -> bool {
+        self.find_next_ex(needle, false, false)
+    }
+
+    /// 替换当前命中（选中区间即命中）并跳到下一个；返回是否发生了替换
+    pub fn replace_current(&self, needle: &str, repl: &str, case: bool, regex: bool) -> bool {
+        let (start, end) = self.selection_range();
+        if start == end {
+            // 无选中：先找下一个供用户确认
+            return false;
+        }
+        let flags = (if case { SCFIND_MATCHCASE } else { 0 }) | (if regex { SCFIND_REGEXP } else { 0 });
+        self.send(SCI_SETSEARCHFLAGS, flags, 0);
+        // 校验选中文本确实匹配 needle
+        let sel_text = self.selection_text();
+        let matched = if regex {
+            // 用 target 搜索验证：把目标设为选区本身
+            self.send(SCI_SETTARGETRANGE, start as usize, end);
+            let c = std::ffi::CString::new(needle).unwrap_or_default();
+            self.send(SCI_SEARCHINTARGET, c.as_bytes().len(), c.as_ptr() as isize) >= 0
+        } else {
+            let eq = |a: &str, b: &str| if case { a == b } else { a.eq_ignore_ascii_case(b) };
+            eq(&sel_text, needle)
+        };
+        let _ = sel_text;
+        if !matched {
+            return false;
+        }
+        let r = std::ffi::CString::new(repl).unwrap_or_default();
+        self.send(SCI_BEGINUNDOACTION, 0, 0);
+        self.send(SCI_SETTARGETRANGE, start as usize, end);
+        if regex {
+            self.send(SCI_REPLACETARGETRE, r.as_bytes().len(), r.as_ptr() as isize);
+        } else {
+            self.send(SCI_REPLACETARGET, r.as_bytes().len(), r.as_ptr() as isize);
+        }
+        self.send(SCI_ENDUNDOACTION, 0, 0);
+        true
+    }
+
+    /// 全部替换（Scintilla 正则支持 \1 反向引用）；返回替换次数
+    pub fn replace_all_ex(&self, needle: &str, repl: &str, case: bool, regex: bool) -> usize {
+        if needle.is_empty() {
+            return 0;
+        }
+        let flags = (if case { SCFIND_MATCHCASE } else { 0 }) | (if regex { SCFIND_REGEXP } else { 0 });
+        self.send(SCI_SETSEARCHFLAGS, flags, 0);
+        let n = std::ffi::CString::new(needle).unwrap_or_default();
+        let r = std::ffi::CString::new(repl).unwrap_or_default();
+        let mut count = 0usize;
+        self.send(SCI_BEGINUNDOACTION, 0, 0);
+        let mut pos: isize = 0;
+        loop {
+            let len = self.send(SCI_GETLENGTH, 0, 0);
+            self.send(SCI_SETTARGETRANGE, pos as usize, len);
+            if self.send(SCI_SEARCHINTARGET, n.as_bytes().len(), n.as_ptr() as isize) < 0 {
+                break;
+            }
+            let tstart = self.send(SCI_GETTARGETSTART, 0, 0);
+            let tend = self.send(SCI_GETTARGETEND, 0, 0);
+            let replaced_len = if regex {
+                self.send(SCI_REPLACETARGETRE, r.as_bytes().len(), r.as_ptr() as isize)
+            } else {
+                self.send(SCI_REPLACETARGET, r.as_bytes().len(), r.as_ptr() as isize)
+            };
+            count += 1;
+            // 防零长度死循环
+            pos = if tend > tstart { tend } else { tstart + replaced_len.max(1) };
+            if count > 1_000_000 {
+                break;
+            }
+        }
+        self.send(SCI_ENDUNDOACTION, 0, 0);
+        count
+    }
+
+    /// 高亮全部命中（indicator 0）；返回命中数。needle 为空时仅清除。
+    pub fn highlight_all(&self, needle: &str, case: bool, regex: bool) -> usize {
+        let len = self.send(SCI_GETLENGTH, 0, 0) as usize;
+        self.send(SCI_INDICATORCLEARRANGE, 0, len as isize);
+        if needle.is_empty() {
+            return 0;
+        }
+        let flags = (if case { SCFIND_MATCHCASE } else { 0 }) | (if regex { SCFIND_REGEXP } else { 0 });
+        self.send(SCI_SETSEARCHFLAGS, flags, 0);
+        let c = std::ffi::CString::new(needle).unwrap_or_default();
+        let mut count = 0usize;
+        let mut pos: isize = 0;
+        loop {
+            self.send(SCI_SETTARGETRANGE, pos as usize, len as isize);
+            if self.send(SCI_SEARCHINTARGET, c.as_bytes().len(), c.as_ptr() as isize) < 0 {
+                break;
+            }
+            let tstart = self.send(SCI_GETTARGETSTART, 0, 0);
+            let tend = self.send(SCI_GETTARGETEND, 0, 0);
+            self.send(SCI_INDICATORFILLRANGE, tstart as usize, (tend - tstart).max(1) as isize);
+            count += 1;
+            pos = if tend > tstart { tend } else { tend + 1 };
+            if pos >= len as isize || count > 1_000_000 {
+                break;
+            }
+        }
+        count
+    }
+
+    pub fn clear_highlights(&self) {
+        let len = self.send(SCI_GETLENGTH, 0, 0) as usize;
+        self.send(SCI_INDICATORCLEARRANGE, 0, len as isize);
+    }
+
+    /// 配置命中高亮外观（主题色）
+    pub fn setup_indicators(&self, accent_bgr: isize) {
+        self.send(SCI_INDICSETSTYLE, 0, INDIC_ROUNDBOX);
+        self.send(SCI_INDICSETFORE, 0, accent_bgr);
+        self.send(SCI_INDICSETALPHA, 0, 70);
+    }
+
+    /// 括号匹配（光标处为 ()[]{} 之一时高亮对侧）
+    pub fn update_braces(&self) {
+        let pos = self.send(SCI_GETCURRENTPOS, 0, 0);
+        let is_brace = |ch: isize| {
+            matches!(ch, 0x28 | 0x29 | 0x5B | 0x5D | 0x7B | 0x7D)
+        };
+        let ch_before = self.send(SCI_GETCHARAT, (pos - 1).max(0) as usize, 0);
+        let ch_at = self.send(SCI_GETCHARAT, pos as usize, 0);
+        let (p1, _ch) = if is_brace(ch_before) {
+            (pos - 1, ch_before)
+        } else if is_brace(ch_at) {
+            (pos, ch_at)
+        } else {
+            self.send(SCI_BRACEHIGHLIGHT, usize::MAX, usize::MAX as isize); // 取消高亮
+            return;
+        };
+        let match_pos = self.send(SCI_BRACEMATCH, p1 as usize, 0);
+        if match_pos >= 0 {
+            self.send(SCI_BRACEHIGHLIGHT, p1 as usize, match_pos);
+        } else {
+            self.send(SCI_BRACEBADLIGHT, p1 as usize, 0);
+        }
+    }
+
+    /// 缩进参考线（同时向前/向后推断层级）
+    pub fn set_indent_guides(&self, on: bool) {
+        self.send(SCI_SETINDENTATIONGUIDES, if on { SC_IV_LOOKBOTH as usize } else { 0 }, 0);
+    }
+
+    /// 跳转到 1-based 行号并滚动到可见
+    pub fn goto_line(&self, line_1based: usize) {
+        self.send(SCI_GOTOLINE, line_1based.saturating_sub(1), 0);
+        self.send(SCI_SCROLLCARET, 0, 0);
+    }
+
+    pub fn selection_range(&self) -> (isize, isize) {
+        // SCI_GETSELECTIONSTART=2413, SCI_GETSELECTIONEND=2414（避免再添常量直接用数字内联）
+        let s = self.send(2413, 0, 0);
+        let e = self.send(2414, 0, 0);
+        (s, e)
+    }
+
+    pub fn selection_text(&self) -> String {
+        // SCI_GETSELTEXT：wParam 缓冲长度，lParam 缓冲；返回含结尾 NUL 的字节数
+        let need = self.send(SCI_GETSELTEXT, 0, 0);
+        if need <= 1 {
+            return String::new();
+        }
+        let mut buf = vec![0u8; need as usize];
+        self.send(SCI_GETSELTEXT, buf.len(), buf.as_mut_ptr() as isize);
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[..end]).into_owned()
     }
 
     fn select_range(&self, start: usize, len: usize) {
