@@ -788,7 +788,6 @@ unsafe extern "system" {
     fn GdipDeletePen(pen: *mut c_void) -> c_int;
     fn GdipDrawLine(g: *mut c_void, pen: *mut c_void, x1: f32, y1: f32, x2: f32, y2: f32) -> c_int;
     fn GdipDrawArc(g: *mut c_void, pen: *mut c_void, x: f32, y: f32, width: f32, height: f32, start_angle: f32, sweep_angle: f32) -> c_int;
-    fn GdipFillEllipse(g: *mut c_void, brush: *mut c_void, x: f32, y: f32, w: f32, h: f32) -> c_int;
     fn GdipCreatePath(brush_mode: c_int, path: *mut *mut c_void) -> c_int;
     fn GdipDeletePath(path: *mut c_void) -> c_int;
     fn GdipAddPathArc(path: *mut c_void, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> c_int;
@@ -859,9 +858,6 @@ impl Gfx {
         let path = Self::rounded_path(x, y, w, h, r);
         unsafe { GdipFillPath(self.g, brush, path); }
         unsafe { GdipDeletePath(path); }
-    }
-    fn fill_ellipse(&self, brush: *mut c_void, x: f32, y: f32, w: f32, h: f32) {
-        unsafe { GdipFillEllipse(self.g, brush, x, y, w, h); }
     }
     fn stroke_rounded(&self, p: *mut c_void, x: f32, y: f32, w: f32, h: f32, r: f32) {
         let path = Self::rounded_path(x, y, w, h, r);
