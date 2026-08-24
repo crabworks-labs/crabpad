@@ -1035,6 +1035,7 @@ unsafe extern "system" {
     fn GdipDeletePen(pen: *mut c_void) -> c_int;
     fn GdipDrawLine(g: *mut c_void, pen: *mut c_void, x1: f32, y1: f32, x2: f32, y2: f32) -> c_int;
     fn GdipDrawArc(g: *mut c_void, pen: *mut c_void, x: f32, y: f32, width: f32, height: f32, start_angle: f32, sweep_angle: f32) -> c_int;
+    fn GdipFillEllipse(g: *mut c_void, brush: *mut c_void, x: f32, y: f32, w: f32, h: f32) -> c_int;
     fn GdipCreatePath(brush_mode: c_int, path: *mut *mut c_void) -> c_int;
     fn GdipDeletePath(path: *mut c_void) -> c_int;
     fn GdipAddPathArc(path: *mut c_void, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> c_int;
@@ -1120,6 +1121,9 @@ impl Gfx {
     }
     fn line(&self, pen: *mut c_void, x1: f32, y1: f32, x2: f32, y2: f32) {
         unsafe { GdipDrawLine(self.g, pen, x1, y1, x2, y2); }
+    }
+    fn fill_ellipse(&self, brush: *mut c_void, x: f32, y: f32, w: f32, h: f32) {
+        unsafe { GdipFillEllipse(self.g, brush, x, y, w, h); }
     }
 }
 
@@ -2523,7 +2527,7 @@ fn title_brand(app: &App) -> BrandLayout {
     BrandLayout { icon_x, icon_y, icon_w, text_x, text_w: tw, right: text_x + tw }
 }
 
-/// 运行时用 GDI+ 生成 32x32 螃蟹窗口图标（无 .ico 资源，任务栏不再空白）
+/// 运行时用 GDI+ 生成 32x32 CrabPad 窗口图标。
 fn make_crab_icon() -> HICON {
     unsafe {
         const SIZE: c_int = 32;
@@ -2538,11 +2542,7 @@ fn make_crab_icon() -> HICON {
             return std::ptr::null_mut();
         }
         let gfx = Gfx::from_graphics(g);
-        // 品牌底色圆角块 + 居中螃蟹
-        let bg = solid(0xFF2675E8);
-        gfx.fill_rounded(bg, 1.0, 1.0, 30.0, 30.0, 8.0);
-        GdipDeleteBrush(bg);
-        draw_crab(&gfx, 16.0, 16.0, 6.5);
+        draw_crabpad_mark(&gfx, 0.0, 0.0, SIZE as f32);
         GdipDeleteGraphics(g);
         let mut hicon: *mut c_void = std::ptr::null_mut();
         if GdipCreateHICONFromBitmap(bitmap, &mut hicon) != 0 {
