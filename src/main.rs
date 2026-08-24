@@ -133,8 +133,6 @@ fn line_spacing_label(index: usize) -> &'static str {
         _ => "2 倍行距",
     }
 }
-// 品牌色
-const CRAB: u32 = 0xFFFF5E3A; // 蟹珊瑚色 (ARGB)
 
 const EDIT_MAX: u64 = 16 * 1024 * 1024;
 
