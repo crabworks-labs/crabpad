@@ -2,9 +2,6 @@
 /.cache
 .idea
 .cargo
-tedit.exe
-crabpad.exe
-scintilla_poc.exe
 
 .worktrees/
 
@@ -12,3 +9,4 @@ scintilla_poc.exe
 /shot.png
 .superpowers
 docs
+*.exe
