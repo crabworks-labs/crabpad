@@ -1669,6 +1669,85 @@ mod ui_layout_tests {
             GdiplusShutdown(token);
         }
     }
+
+    #[test]
+    fn dwrite_gfx_renders_offscreen_and_pixels_are_readable() {
+        // D2D/DirectWrite 离屏探针：验证 Gfx::begin 可绑定内存 DC、fill_rounded 可绘制、
+        // end() 提交后 GetPixel 可读回像素——这是真实 UI 元素像素断言的可行性地基。
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let hdc = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, 64, 64);
+            let old = SelectObject(hdc, bmp);
+            let area = rect(0, 0, 64, 64);
+            // 黑底（模拟标题栏底色）
+            let black = CreateSolidBrush(0x0000_0000);
+            FillRect(hdc, &area, black);
+            DeleteObject(black);
+
+            let Some(mut g) = dwrite::Gfx::begin(hdc, area, 13.0, 11.0) else {
+                SelectObject(hdc, old);
+                DeleteObject(bmp);
+                DeleteDC(hdc);
+                ReleaseDC(std::ptr::null_mut(), screen);
+                panic!("dwrite::Gfx::begin 无法绑定内存 DC");
+            };
+            // 白色圆角矩形铺满
+            g.fill_rounded(0xFFFF_FFFF, 0.0, 0.0, 64.0, 64.0, 8.0);
+            g.end();
+
+            let center = GetPixel(hdc, 32, 32);
+            let corner = GetPixel(hdc, 1, 1);
+            assert_eq!(center, 0x00FF_FFFF, "D2D 圆角矩形中心应为白色");
+            assert_eq!(corner, 0x0000_0000, "D2D 圆角外角部应露出黑底");
+
+            SelectObject(hdc, old);
+            DeleteObject(bmp);
+            DeleteDC(hdc);
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
+    }
+
+    #[test]
+    fn active_tab_extends_seamlessly_below_title_bar() {
+        // 真实 UI 元素像素断言：激活标签白色药丸须向下越界延伸、与编辑卡片同色融合（无灰缝），
+        // 底部压 accent 签名线。直接调用与 paint 同源的 draw_active_tab。
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let hdc = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, 200, 60);
+            let old = SelectObject(hdc, bmp);
+            let area = rect(0, 0, 200, 60);
+            // 标题栏灰底（浅色 chrome）
+            let chrome_brush = CreateSolidBrush(CHROME);
+            FillRect(hdc, &area, chrome_brush);
+            DeleteObject(chrome_brush);
+
+            let Some(mut g) = dwrite::Gfx::begin(hdc, area, 13.0, 11.0) else {
+                SelectObject(hdc, old);
+                DeleteObject(bmp);
+                DeleteDC(hdc);
+                ReleaseDC(std::ptr::null_mut(), screen);
+                panic!("dwrite::Gfx::begin 失败");
+            };
+            let (_a_chrome, _a_white, _a_hover, _a_border, a_accent, a_editor) = chrome_a(false);
+            let tab = rect(20, 14, 120, 40); // 药丸 top=14, height=26
+            let title_bottom = 44;
+            draw_active_tab(&mut g, tab, title_bottom, a_editor, a_accent);
+            g.end();
+
+            // COLORREF = 0x00BBGGRR；白=0x00FFFFFF，浅灰chrome=0x00F6F2EE，浅蓝accent=0x00E87526
+            assert_eq!(GetPixel(hdc, 70, 20), 0x00FF_FFFF, "激活标签体应为白色");
+            assert_eq!(GetPixel(hdc, 70, 48), 0x00FF_FFFF, "激活标签应向下无缝延伸（越过标题栏底）");
+            assert_eq!(GetPixel(hdc, 70, 55), 0x00F6_F2EE, "延伸范围之外应为灰底");
+            assert_eq!(GetPixel(hdc, 70, 42), 0x00E8_7526, "激活标签底部签名线应为强调色");
+
+            SelectObject(hdc, old);
+            DeleteObject(bmp);
+            DeleteDC(hdc);
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
+    }
 }
 
 // ---------- 菜单与动作 ----------
@@ -4881,6 +4960,23 @@ impl App {
     }
 }
 
+/// 激活标签：白色药丸向下延伸 7px 越过标题栏底边，与下方编辑卡片（同色 a_editor）融合形成"无缝"；
+/// 底部再压一条 accent 签名线。抽出为独立函数以便离屏像素断言。
+fn draw_active_tab(gfx: &mut dwrite::Gfx, tab: RECT, title_bottom: i32, editor_bg: u32, accent: u32) {
+    let sel_h = (title_bottom - tab.top + 7) as f32;
+    gfx.fill_rounded(
+        editor_bg,
+        tab.left as f32,
+        tab.top as f32,
+        tab.width() as f32,
+        sel_h,
+        7.0,
+    );
+    let bar_w = (tab.width() as f32 * 0.34).max(10.0).min(24.0);
+    let bar_x = tab.left as f32 + (tab.width() as f32 - bar_w) / 2.0;
+    gfx.fill_rounded(accent, bar_x, (title_bottom - 3) as f32, bar_w, 2.0, 1.0);
+}
+
 fn paint(app: &mut App) {
     unsafe {
         let (c_chrome, c_text, c_text2, _c_accent, c_danger, _c_border, _c_white) =
@@ -5016,18 +5112,7 @@ fn paint(app: &mut App) {
             if sel {
                 // 选中：白色药丸向下延伸至标题栏底部并融入工具栏白色区（消除底部灰色缝隙），
                 // 底部圆角溢出到工具栏白底（同色融合不可见），形成「上圆下直」的浏览器式标签
-                let sel_h = (ui.title.bottom - r.top + 7) as f32;
-                gfx.fill_rounded(
-                    a_editor,
-                    r.left as f32,
-                    r.top as f32,
-                    r.width() as f32,
-                    sel_h,
-                    7.0,
-                );
-                let bar_w = (r.width() as f32 * 0.34).max(10.0).min(24.0);
-                let bar_x = r.left as f32 + (r.width() as f32 - bar_w) / 2.0;
-                gfx.fill_rounded(a_accent, bar_x, (ui.title.bottom - 3) as f32, bar_w, 2.0, 1.0);
+                draw_active_tab(&mut gfx, r, ui.title.bottom, a_editor, a_accent);
             } else if hovered {
                 gfx.fill_rounded(
                     a_hover,
