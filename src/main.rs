@@ -42,6 +42,11 @@ type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 /// 子类化窗口的原始 wndproc 注册表（单线程应用，安全）
 static ORIG: Mutex<Vec<(usize, WndProc)>> = Mutex::new(Vec::new());
 
+/// `--ui-dump` 截图导出目标路径（None 表示非导出模式）。
+static UI_DUMP_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// 内容就绪标志：dump 模式下仅当为 true 的那一帧才导出并退出（避免导出到空的首帧）。
+static UI_DUMP_READY: Mutex<bool> = Mutex::new(false);
+
 fn set_orig(h: HWND, p: WndProc) {
     if let Ok(mut v) = ORIG.lock() {
         v.push((h as usize, p));
@@ -3165,15 +3170,20 @@ impl App {
                     1,
                 );
                 let r = find.input;
-                // EDIT 内缩垂直居中：上下留 padding，文字自然居中且不压边框
+                // EDIT 内缩垂直居中：上下留 padding，文字垂直居中且不压边框
                 let pad = (5.0 * self.dpi as f32 / 96.0).round() as i32;
                 let eh = (r.height() - 2 * pad).max(16);
                 let ey = r.top + (r.height() - eh) / 2;
+                // 水平同样内缩：EDIT 无 WS_BORDER、背景不透明，横贯会盖住主窗口绘制的左右边框线，
+                // 因此左右各收进 pad_h，让圆角边框线保留在 EDIT 之外可见。
+                let pad_h = (2.0 * self.dpi as f32 / 96.0).round() as i32;
+                let ew = (r.width() - 2 * pad_h).max(16);
+                let ex = r.left + (r.width() - ew) / 2;
                 MoveWindow(
                     self.find_edit,
-                    r.left - panel.left,
+                    ex - panel.left,
                     ey - panel.top,
-                    r.width(),
+                    ew,
                     eh,
                     1,
                 );
@@ -3183,12 +3193,15 @@ impl App {
                 let pad = (5.0 * self.dpi as f32 / 96.0).round() as i32;
                 let eh = (r2.height() - 2 * pad).max(16);
                 let ey = r2.top + (r2.height() - eh) / 2;
+                let pad_h = (2.0 * self.dpi as f32 / 96.0).round() as i32;
+                let ew = (r2.width() - 2 * pad_h).max(16);
+                let ex = r2.left + (r2.width() - ew) / 2;
                 unsafe {
                     MoveWindow(
                         self.find_edit_repl,
-                        r2.left - panel.left,
+                        ex - panel.left,
                         ey - panel.top,
-                        r2.width(),
+                        ew,
                         eh,
                         1,
                     );
@@ -4977,6 +4990,55 @@ fn draw_active_tab(gfx: &mut dwrite::Gfx, tab: RECT, title_bottom: i32, editor_b
     gfx.fill_rounded(accent, bar_x, (title_bottom - 3) as f32, bar_w, 2.0, 1.0);
 }
 
+/// 把内存 DC 中的位图导出为 24-bit BMP（手写文件头，零外部依赖）。
+fn dump_dc_to_bmp(hdc: HDC, hbmp: HBITMAP, w: i32, h: i32, path: &std::path::Path) -> std::io::Result<()> {
+    if w <= 0 || h <= 0 {
+        return Ok(());
+    }
+    unsafe {
+        let row_bytes = ((w * 3 + 3) / 4) * 4; // 24-bit 行 4 字节对齐
+        let img_size = (row_bytes * h) as usize;
+        let mut pixels = vec![0u8; img_size];
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // 负值 = top-down 行序
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 24;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let got = GetDIBits(
+            hdc,
+            hbmp,
+            0,
+            h as u32,
+            pixels.as_mut_ptr() as *mut c_void,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        if got == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(54 + img_size);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(54u32 + img_size as u32).to_le_bytes()); // bfSize
+        out.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        out.extend_from_slice(&54u32.to_le_bytes()); // bfOffBits
+        out.extend_from_slice(&40u32.to_le_bytes()); // biSize
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&(-h).to_le_bytes()); // top-down
+        out.extend_from_slice(&1u16.to_le_bytes()); // planes
+        out.extend_from_slice(&24u16.to_le_bytes()); // bitcount
+        out.extend_from_slice(&BI_RGB.to_le_bytes()); // compression
+        out.extend_from_slice(&(img_size as u32).to_le_bytes()); // biSizeImage
+        out.extend_from_slice(&0i32.to_le_bytes()); // x ppm
+        out.extend_from_slice(&0i32.to_le_bytes()); // y ppm
+        out.extend_from_slice(&0u32.to_le_bytes()); // clr used
+        out.extend_from_slice(&0u32.to_le_bytes()); // clr important
+        out.extend_from_slice(&pixels);
+        std::fs::write(path, out)
+    }
+}
+
 fn paint(app: &mut App) {
     unsafe {
         let (c_chrome, c_text, c_text2, _c_accent, c_danger, _c_border, _c_white) =
@@ -5339,6 +5401,19 @@ fn paint(app: &mut App) {
             copy.top,
             SRCCOPY,
         );
+        // --ui-dump：内容就绪帧把离屏位图导出为 BMP 后退出（首帧内容未就绪不导出）
+        let dump_path = UI_DUMP_PATH.lock().ok().and_then(|g| g.clone());
+        if let Some(path) = dump_path {
+            let ready = UI_DUMP_READY.lock().map(|r| *r).unwrap_or(false);
+            if ready {
+                if dump_dc_to_bmp(buffer_dc, buffer_bitmap, w, h, &path).is_ok() {
+                    if let Ok(mut g) = UI_DUMP_PATH.lock() {
+                        *g = None; // 标记完成，避免重复导出
+                    }
+                }
+                PostQuitMessage(0);
+            }
+        }
         SelectObject(buffer_dc, previous_bitmap);
         DeleteObject(buffer_bitmap);
         DeleteDC(buffer_dc);
@@ -5591,6 +5666,26 @@ fn main() {
         ];
         let hacc = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
 
+        // --ui-dump 解析：<out.bmp> [--dark]，其余参数按文件打开
+        let mut dump_path: Option<PathBuf> = None;
+        let mut dump_dark = false;
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut cli_args = std::env::args().skip(1);
+        while let Some(a) = cli_args.next() {
+            match a.as_str() {
+                "--ui-dump" => dump_path = cli_args.next().map(PathBuf::from),
+                "--dark" => dump_dark = true,
+                _ => files.push(PathBuf::from(a)),
+            }
+        }
+        if let Some(p) = dump_path {
+            if let Ok(mut g) = UI_DUMP_PATH.lock() {
+                *g = Some(p);
+            }
+            if dump_dark {
+                app.dark = true;
+            }
+        }
         ShowWindow(hwnd, if smax { SW_MAXIMIZE } else { SW_SHOW });
         UpdateWindow(hwnd); // 首帧立即绘制，避免黑屏闪烁
         app.new_tab(
@@ -5604,8 +5699,8 @@ fn main() {
             Vec::new(),
             false,
         );
-        for arg in std::env::args().skip(1) {
-            app.open_path(PathBuf::from(arg));
+        for f in files {
+            app.open_path(f);
         }
         app.layout();
         app.sync_window_text();
@@ -5613,6 +5708,18 @@ fn main() {
             app.maximized = true;
         }
         // 未保存自动备份定时器（30 秒）
+        // dump：内容就绪，标记后强制重绘一帧用于导出（该帧 paint 内导出 BMP 并退出）
+        if UI_DUMP_PATH.lock().map(|g| g.is_some()).unwrap_or(false) {
+            if let Ok(mut r) = UI_DUMP_READY.lock() {
+                *r = true;
+            }
+            RedrawWindow(
+                hwnd,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_UPDATENOW,
+            );
+        }
         SetTimer(hwnd, 1, 30000, None);
 
         let mut msg = MSG::default();
