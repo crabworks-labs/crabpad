@@ -8,9 +8,12 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
 // ---- SCI_* 消息（仅用到的子集） ----
+pub const SCI_SETTECHNOLOGY: usize = 2630;
+pub const SC_TECHNOLOGY_DIRECTWRITE: isize = 1;
 pub const SCI_SETCODEPAGE: usize = 2037;
 pub const SCI_SETTEXT: usize = 2181;
 pub const SCI_GETTEXT: usize = 2182;
+pub const SCI_COPY: usize = 2178;
 pub const SCI_GETLENGTH: usize = 2183;
 pub const SCI_GETCHARACTERPOINTER: usize = 2525;
 pub const SCI_GOTOPOS: usize = 2025;
@@ -80,10 +83,10 @@ pub const STYLE_LINENUMBER: usize = 33;
 pub const SCI_SETSEARCHFLAGS: usize = 2198;
 pub const SCI_SETTARGETRANGE: usize = 2686;
 pub const SCI_SEARCHINTARGET: usize = 2197;
-pub const SCI_GETTARGETSTART: usize = 2194;
-pub const SCI_GETTARGETEND: usize = 2195;
-pub const SCI_REPLACETARGET: usize = 2190;
-pub const SCI_REPLACETARGETRE: usize = 2191;
+pub const SCI_GETTARGETSTART: usize = 2191;
+pub const SCI_GETTARGETEND: usize = 2193;
+pub const SCI_REPLACETARGET: usize = 2194;
+pub const SCI_REPLACETARGETRE: usize = 2195;
 pub const SCFIND_MATCHCASE: usize = 4;
 pub const SCFIND_REGEXP: usize = 0x0020_0000;
 // ---- 命中高亮（indicator） ----
@@ -135,6 +138,8 @@ impl Editor {
                 return None;
             }
             let ed = Editor { hwnd };
+            // DirectWrite 渲染：ClearType 抗锯齿 + 亚像素定位（须在载入文本/样式前设置）
+            ed.send(SCI_SETTECHNOLOGY, SC_TECHNOLOGY_DIRECTWRITE as usize, 0);
             ed.send(SCI_SETCODEPAGE, 65001, 0);
             ed.send(SCI_SETSCROLLWIDTH, 1, 0);
             ed.send(SCI_SETSCROLLWIDTHTRACKING, 1, 0);
@@ -287,17 +292,16 @@ impl Editor {
         self.send(SCI_GOTOPOS, 0, 0);
     }
 
-    /// 取出全部文本（零拷贝取指针，复制到 String）
+    /// 取出全部文本（通过 Scintilla 缓冲区接口，避免字符指针失效）
     pub fn get_text(&self) -> String {
         let len = self.send(SCI_GETLENGTH, 0, 0) as usize;
-        let ptr = self.send(SCI_GETCHARACTERPOINTER, 0, 0) as *const u8;
-        if ptr.is_null() || len == 0 {
+        if len == 0 {
             return String::new();
         }
-        unsafe {
-            let slice = std::slice::from_raw_parts(ptr, len);
-            String::from_utf8_lossy(slice).into_owned()
-        }
+        let mut buf = vec![0u8; len + 1];
+        self.send(SCI_GETTEXT, buf.len(), buf.as_mut_ptr() as isize);
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(len);
+        String::from_utf8_lossy(&buf[..end]).into_owned()
     }
 
     /// 撤销/重做/脏标记
