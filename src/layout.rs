@@ -700,3 +700,7 @@ impl UiLayout {
         }
     }
 }
+
+pub(crate) fn offset_rect(r: RECT, dx: i32, dy: i32) -> RECT {
+    rect(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy)
+}
