@@ -8,7 +8,7 @@ mod ffi;
 mod lang;
 mod assets;
 mod webview2;
-// mod bridge;      // Task 7
+mod bridge;
 
 use std::ffi::c_void;
 
