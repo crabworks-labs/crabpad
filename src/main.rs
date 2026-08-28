@@ -14,6 +14,7 @@ use std::ffi::c_void;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -157,6 +158,12 @@ fn main() {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        // WebView2 官方要求：CreateCoreWebView2EnvironmentWithOptions 之前，调用线程须完成
+        // STA COM 初始化（ICoreWebView2Environment 单线程且依赖 COM 组件；缺失会导致环境
+        // 创建失败，文档示例即 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)）。
+        // S_OK/S_FALSE 均可接受；异常模式由 WebView2 自身错误码暴露，不在此重复判断。
+        let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
 
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
