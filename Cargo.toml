@@ -14,15 +14,16 @@ strip = true
 panic = "abort"
 
 [dependencies]
-# Scintilla 5.5 编辑器内核（vendored，容器词法 + 原生行号/横向滚动/大文件）
-crabpad-scintilla = { path = "vendor/scintilla-build" }
+# 编码自动检测（宿主文件 IO 用，P1 接线）
 chardetng = "0.1"
 encoding_rs = "0.8"
+# 文件对话框（P1 接线）
 rfd = "0.17.2"
 serde_json = "1.0.151"
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_LibraryLoader",
+    "Win32_System_Com",
     "Win32_Graphics_Gdi",
 ] }

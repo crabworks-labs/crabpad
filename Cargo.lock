@@ -55,18 +55,10 @@ name = "crabpad"
 version = "2.0.0"
 dependencies = [
  "chardetng",
- "crabpad-scintilla",
  "encoding_rs",
  "rfd",
  "serde_json",
  "windows-sys 0.60.2",
-]
-
-[[package]]
-name = "crabpad-scintilla"
-version = "0.1.0"
-dependencies = [
- "cc",
 ]
 
 [[package]]
