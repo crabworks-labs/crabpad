@@ -14,6 +14,7 @@ mod editor;
 mod ffi;
 mod lang;
 mod layout;
+mod markdown;
 mod menus;
 mod paint;
 mod theme;
