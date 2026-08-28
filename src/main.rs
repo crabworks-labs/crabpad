@@ -16,6 +16,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows_sys::core::w;
 
 use ffi::*;
@@ -109,6 +110,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             0
         }
+        WM_SIZE => {
+            apply_webview_bounds(hwnd);
+            0
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             0
@@ -126,6 +131,26 @@ unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
     };
     GetClientRect(hwnd, &mut rc);
     (rc.right - rc.left, rc.bottom - rc.top)
+}
+
+unsafe fn main_hwnd() -> HWND {
+    // 仅 UI 线程读，创建期单线程写入已同步（见 Task 1 约定）
+    std::ptr::addr_of!(MAIN_HWND).read()
+}
+
+/// WebView2 边界：非最大化时四边内缩 5px 露出宿主缩放边框；最大化铺满
+unsafe fn apply_webview_bounds(hwnd: HWND) {
+    if let Some(wv) = webview2::instance() {
+        let (w, h) = client_size(hwnd);
+        let inset = if IsZoomed(hwnd) != 0 { 0 } else { 5 };
+        wv.resize(RECT {
+            left: inset,
+            top: inset,
+            right: (w - inset).max(inset),
+            bottom: (h - inset).max(inset),
+        });
+        webview2::put_back(wv);
+    }
 }
 
 fn main() {
@@ -175,7 +200,57 @@ fn main() {
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
 
-        // Task 8 在此处插入：WebView2 创建 + 桥接线
+        // WebView2 创建失败：runtime 缺失给引导，其余给错误码
+        if let Err(e) = webview2::create(hwnd) {
+            let msg = match &e {
+                webview2::Wv2Error::NoRuntime => {
+                    "未检测到 WebView2 Runtime。\n\nCrabPad 需要 Microsoft Edge WebView2 Evergreen 运行时。\n下载安装后重试：\nhttps://developer.microsoft.com/microsoft-edge/webview2/".to_string()
+                }
+                other => format!("WebView2 初始化失败：{other}"),
+            };
+            let wmsg: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+            MessageBoxW(hwnd, wmsg.as_ptr(), w!("CrabPad"), MB_ICONERROR);
+            return;
+        }
+        apply_webview_bounds(hwnd);
+
+        // 桥消息分发（UI 线程回调）
+        webview2::set_message_sink(|raw| {
+            let Ok(msg) = bridge::parse_inbound(raw) else { return }; // 白名单外忽略
+            match bridge::handle(msg) {
+                bridge::HostAction::Init => {
+                    if let Some(wv) = webview2::instance() {
+                        wv.post_json(&bridge::outbound_init());
+                        webview2::put_back(wv);
+                    }
+                }
+                bridge::HostAction::WindowMin => unsafe {
+                    ShowWindow(main_hwnd(), SW_MINIMIZE);
+                },
+                bridge::HostAction::WindowMax => unsafe {
+                    if IsZoomed(main_hwnd()) != 0 {
+                        ShowWindow(main_hwnd(), SW_RESTORE);
+                    } else {
+                        ShowWindow(main_hwnd(), SW_MAXIMIZE);
+                    }
+                },
+                bridge::HostAction::WindowClose => unsafe {
+                    SendMessageW(main_hwnd(), WM_CLOSE, 0, 0);
+                },
+                bridge::HostAction::WindowDrag => unsafe {
+                    ReleaseCapture();
+                    SendMessageW(main_hwnd(), WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                },
+                bridge::HostAction::ShellOpen(url) => ffi::shell_open_url(&url),
+                bridge::HostAction::EchoReply(t) => {
+                    if let Some(wv) = webview2::instance() {
+                        wv.post_json(&bridge::outbound_echo_reply(&t));
+                        webview2::put_back(wv);
+                    }
+                }
+                bridge::HostAction::None => {}
+            }
+        });
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
