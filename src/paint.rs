@@ -863,6 +863,36 @@ pub(crate) fn paint(app: &mut App) {
         }
 
         gfx.end();
+        // GDI+ 贴图（预览态：把本地图片画进缓冲 DC，必须在 BitBlt 前、D2D 提交后）
+        if app.preview_mode && !preview_images.is_empty() {
+            unsafe {
+                use crate::ffi::*;
+                let mut g: *mut std::ffi::c_void = std::ptr::null_mut();
+                if GdipCreateFromHDC(buffer_dc, &mut g) == 0 {
+                    for (url, r) in &preview_images {
+                        if let Some((_, img, _, _)) = app.images.iter().find(|(p, _, _, _)| p == url) {
+                            GdipDrawImageRectRectI(
+                                g,
+                                *img as *mut std::ffi::c_void,
+                                r.left,
+                                r.top,
+                                r.width(),
+                                r.height(),
+                                0,
+                                0,
+                                0xFFFF,
+                                0xFFFF,
+                                2,
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                            );
+                        }
+                    }
+                    GdipDeleteGraphics(g);
+                }
+            }
+        }
         let copy = paint_copy_rect(ps.rcPaint, w, h);
         BitBlt(
             paint_hdc,

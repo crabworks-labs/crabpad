@@ -1999,6 +1999,7 @@ fn main() {
             preview_zoom: None,
             pv_last_click: (0, 0, 0),
             hover_pv_link: None,
+            images: Vec::new(),
             _gdi_token: token,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut app as *mut App as isize);
@@ -2180,6 +2181,12 @@ fn main() {
         DeleteObject(app.ui_font);
         DeleteObject(app.ui_semibold);
         DeleteObject(app.status_font);
+        // 释放预览图片 GDI+ 句柄
+        for (_, img, _, _) in &app.images {
+            unsafe {
+                crate::ffi::GdipDisposeImage(*img as *mut std::ffi::c_void);
+            }
+        }
         if !hacc.is_null() {
             DestroyAcceleratorTable(hacc);
         }

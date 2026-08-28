@@ -71,6 +71,28 @@ unsafe extern "system" {
     pub(crate) fn GdipGetImageGraphicsContext(image: *mut c_void, graphics: *mut *mut c_void) -> c_int;
     pub(crate) fn GdipCreateHICONFromBitmap(bitmap: *mut c_void, hicon: *mut *mut c_void) -> c_int;
     pub(crate) fn GdipDisposeImage(image: *mut c_void) -> c_int;
+    pub(crate) fn GdipCreateBitmapFromFile(
+        filename: *const u16,
+        bitmap: *mut *mut c_void,
+    ) -> c_int;
+    pub(crate) fn GdipGetImageWidth(image: *mut c_void, width: *mut u32) -> c_int;
+    pub(crate) fn GdipGetImageHeight(image: *mut c_void, height: *mut u32) -> c_int;
+    pub(crate) fn GdipDrawImageRectRectI(
+        graphics: *mut c_void,
+        image: *mut c_void,
+        dstx: c_int,
+        dsty: c_int,
+        dstw: c_int,
+        dsth: c_int,
+        srcx: c_int,
+        srcy: c_int,
+        srcw: c_int,
+        srch: c_int,
+        srcunit: c_int,
+        attrs: *mut c_void,
+        callback: *mut c_void,
+        callbackdata: *mut c_void,
+    ) -> c_int;
 }
 
 #[link(name = "dwmapi")]

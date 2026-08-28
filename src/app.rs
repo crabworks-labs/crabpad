@@ -267,6 +267,7 @@ pub(crate) struct App {
     pub(crate) preview_zoom: Option<String>,
     pub(crate) pv_last_click: (u32, i32, i32),
     pub(crate) hover_pv_link: Option<RECT>,
+    pub(crate) images: Vec<(String, isize, i32, i32)>, // 路径 → GPIMAGE 句柄 + 原始宽高
     pub(crate) _gdi_token: usize,
 }
 
@@ -1312,6 +1313,10 @@ impl App {
         let text = t.editor.get_text();
         drop(t);
         let doc = crate::markdown::parse(&text);
+        // 先解码本地图片入缓存，再布局（布局期 image_size 读取 images 表）
+        for url in crate::markdown::collect_images(&doc) {
+            self.decode_image(&url);
+        }
         let (w, h) = self.size();
         let ui = UiLayout::calculate_for_dpi(w, h, self.dpi, self.find_visible);
         let m = crate::preview::PreviewMetrics::from_dpi(self.dpi, ui.editor.width());
@@ -1335,9 +1340,61 @@ impl App {
         });
     }
 
-    /// 图片尺寸表（Task 1.10 前为占位）
-    fn image_size(&self, _url: &str) -> Option<(i32, i32)> {
+    /// 图片尺寸（布局期查询；本地相对 tab 目录解析，http 一律 None 占位）
+    pub(crate) fn image_size(&self, url: &str) -> Option<(i32, i32)> {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            return None; // P1 范围声明：远程图片占位
+        }
+        let path = self.resolve_image_path(url)?;
+        for (p, _, w, h) in &self.images {
+            if *p == path {
+                return Some((*w, *h));
+            }
+        }
         None
+    }
+
+    fn resolve_image_path(&self, url: &str) -> Option<PathBuf> {
+        let p = PathBuf::from(url.trim_start_matches("./"));
+        if p.is_absolute() {
+            return Some(p);
+        }
+        let dir = self.tabs.get(self.active)?.path.as_ref()?.parent()?.to_path_buf();
+        Some(dir.join(p))
+    }
+
+    /// 解码本地图片并缓存（GDI+）；已缓存则跳过
+    pub(crate) fn decode_image(&mut self, url: &str) {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            return;
+        }
+        let Some(path) = self.resolve_image_path(url) else {
+            return;
+        };
+        if self.images.iter().any(|(p, _, _, _)| *p == path) {
+            return;
+        }
+        if !path.is_file() {
+            return;
+        }
+        unsafe {
+            use crate::ffi::*;
+            use std::os::windows::ffi::OsStrExt;
+            let mut bmp: *mut std::ffi::c_void = std::ptr::null_mut();
+            let wstr: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            if GdipCreateBitmapFromFile(wstr.as_ptr(), &mut bmp) == 0 && !bmp.is_null() {
+                let mut w: u32 = 0;
+                let mut h: u32 = 0;
+                GdipGetImageWidth(bmp, &mut w);
+                GdipGetImageHeight(bmp, &mut h);
+                if w > 0 && h > 0 {
+                    self.images
+                        .push((path.to_string_lossy().into_owned(), bmp as isize, w as i32, h as i32));
+                } else {
+                    GdipDisposeImage(bmp);
+                }
+            }
+        }
     }
 
     /// 预览态滚轮滚动（规格 5.4）
