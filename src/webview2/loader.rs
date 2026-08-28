@@ -23,6 +23,19 @@ pub(crate) struct Loader {
 
 static mut LOADER: Option<Loader> = None;
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryW(path: *const u16) -> isize;
+    fn GetProcAddress(module: isize, name: *const u8) -> *mut c_void;
+}
+
+/// 按导出名解析符号。GetProcAddress 要求 NUL 结尾的 ANSI 串；
+/// `&str` 字面量尾部无 `\0` 保证（release LTO 紧凑布局下必翻车），必须显式补零。
+unsafe fn get_proc(lib: isize, name: &str) -> *mut c_void {
+    let cname = format!("{name}\0");
+    GetProcAddress(lib, cname.as_ptr())
+}
+
 const LOADER_DLL: &[u8] = include_bytes!("../../assets/webview2/WebView2Loader.dll");
 
 /// 释放目标路径：%LOCALAPPDATA%\CrabPad\runtime\WebView2Loader.dll（纯函数，可测）
@@ -57,17 +70,12 @@ pub(crate) fn ensure() -> Result<&'static Loader, String> {
         extract_to(&dest).map_err(|e| format!("释放 WebView2Loader 失败: {e}"))?;
         use std::os::windows::ffi::OsStrExt; // encode_wide 需要
         let wpath: Vec<u16> = dest.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn LoadLibraryW(path: *const u16) -> isize;
-            fn GetProcAddress(module: isize, name: *const u8) -> *mut c_void;
-        }
         let lib = LoadLibraryW(wpath.as_ptr());
         if lib == 0 {
             return Err("LoadLibraryW(WebView2Loader.dll) 失败".into());
         }
         let sym = |name: &str| -> Result<*mut c_void, String> {
-            let p = GetProcAddress(lib, name.as_ptr());
+            let p = get_proc(lib, name);
             if p.is_null() {
                 Err(format!("缺少导出符号 {name}"))
             } else {
@@ -125,5 +133,30 @@ mod tests {
         let pe_off = u32::from_le_bytes(LOADER_DLL[0x3c..0x40].try_into().unwrap()) as usize;
         assert_eq!(&LOADER_DLL[pe_off..pe_off + 4], b"PE\0\0");
         assert!(LOADER_DLL.len() > 100_000);
+    }
+
+    /// 回归（2026-08-29 真机冒烟事故）：GetProcAddress 需要 NUL 结尾 ANSI 名，
+    /// 曾经 `&str::as_ptr()` 直传导致 release LTO 下符号解析失败。
+    /// 本测试真实装载 dll 并走 get_proc（生产代码路径）解析两个必需导出。
+    #[test]
+    fn loader_exports_resolve_via_get_proc() {
+        use std::os::windows::ffi::OsStrExt;
+        unsafe {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets")
+                .join("webview2")
+                .join("WebView2Loader.dll");
+            let w: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let lib = LoadLibraryW(w.as_ptr());
+            assert_ne!(lib, 0, "装载仓库内 WebView2Loader.dll 失败");
+            assert!(
+                !get_proc(lib, "CreateCoreWebView2EnvironmentWithOptions").is_null(),
+                "必须能解析 CreateCoreWebView2EnvironmentWithOptions"
+            );
+            assert!(
+                !get_proc(lib, "GetAvailableCoreWebView2BrowserVersionString").is_null(),
+                "必须能解析 GetAvailableCoreWebView2BrowserVersionString"
+            );
+        }
     }
 }
