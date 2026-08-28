@@ -447,6 +447,7 @@ pub(crate) fn paint(app: &mut App) {
             bottom: h,
         };
         let metrics = UiMetrics::from_dpi(app.dpi);
+        let mut preview_images: Vec<(String, RECT)> = Vec::new();
         // 主窗口整体 D2D 渲染：形状+文字统一由 Direct2D/DirectWrite 绘制（独占内存 DC），
         // EndDraw 提交后再由 GDI BitBlt 上屏，杜绝 D2D 与 GDI+ 混用导致的整块覆盖。
         let Some(mut gfx) = dwrite::Gfx::begin(
@@ -682,6 +683,37 @@ pub(crate) fn paint(app: &mut App) {
             let mr = rect(x, my, x + metrics.menu_bw, my + metrics.menu_bh);
             gfx.text(mr, &label, dwrite::Style::UiSemibold, c_text, true);
         }
+        // ===== 工具栏眼睛按钮（Markdown 预览切换）=====
+        {
+            let r = ui.pv_toggle;
+            let is_md = app
+                .tabs
+                .get(app.active)
+                .map(|t| t.fmt == Format::Markdown)
+                .unwrap_or(false);
+            let hovered = app.hover_pv_toggle;
+            if app.preview_mode || (hovered && is_md) {
+                gfx.fill_rounded(
+                    a_hover,
+                    r.left as f32,
+                    r.top as f32,
+                    r.width() as f32,
+                    r.height() as f32,
+                    7.0,
+                );
+            }
+            let color = if !is_md {
+                argb(c_text2) & 0x33FFFFFF // 置灰（非 md 标签）
+            } else if app.preview_mode || hovered {
+                a_accent
+            } else {
+                argb(c_text2)
+            };
+            let cx = r.left as f32 + r.width() as f32 / 2.0;
+            let cy = r.top as f32 + r.height() as f32 / 2.0;
+            gfx.stroke_rounded(color, 1.4, cx - 8.0, cy - 5.0, 16.0, 10.0, 5.0);
+            gfx.fill_ellipse(color, cx - 1.5, cy - 1.5, 3.0, 3.0);
+        }
         // ===== 白色编辑卡片（空状态同样保持卡片结构）=====
         {
             let card_top = ui.toolbar.bottom as f32;
@@ -694,6 +726,31 @@ pub(crate) fn paint(app: &mut App) {
                 card_bottom - card_top,
                 8.0,
             );
+        }
+
+        // ===== 预览分支（Markdown 预览模式覆盖编辑区） =====
+        if app.preview_mode && app.preview_cache.is_some() {
+            let cache = app.preview_cache.as_ref().unwrap();
+            // 编辑区底色
+            gfx.fill_rect(
+                argb(c_chrome),
+                ui.editor.left as f32,
+                ui.editor.top as f32,
+                ui.editor.width() as f32,
+                ui.editor.height() as f32,
+            );
+            let th = crate::preview::PreviewTheme::from_dark(app.dark);
+            let pm = crate::preview::PreviewMetrics::from_dpi(app.dpi, ui.editor.width());
+            let mut links = crate::preview::draw(
+                &mut gfx,
+                &cache.laid,
+                ui.editor,
+                app.preview_scroll_y,
+                &th,
+                &pm,
+                &mut preview_images,
+            );
+            let _ = &mut links;
         }
 
         // ===== 空状态 =====
@@ -806,5 +863,9 @@ pub(crate) fn paint(app: &mut App) {
         DeleteObject(buffer_bitmap);
         DeleteDC(buffer_dc);
         EndPaint(app.hwnd, &ps);
+        // 占位：Task 1.10 将用 GDI+ 在 preview_images 位置贴图（当前仅消费以避免未使用警告）
+        for slot in &preview_images {
+            let _ = slot;
+        }
     }
 }

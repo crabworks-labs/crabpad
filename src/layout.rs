@@ -49,6 +49,8 @@ pub(crate) struct UiMetrics {
     pub(crate) win_btn_margin: i32,
     pub(crate) ui_font_h: i32,
     pub(crate) status_font_h: i32,
+    pub(crate) pv_btn_w: i32,
+    pub(crate) pv_btn_h: i32,
 }
 
 impl UiMetrics {
@@ -74,6 +76,8 @@ impl UiMetrics {
             win_btn_margin: px(12.0),
             ui_font_h: -px(13.0),
             status_font_h: -px(11.0),
+            pv_btn_w: px(34.0),
+            pv_btn_h: px(28.0),
         }
     }
 }
@@ -365,6 +369,7 @@ pub(crate) struct UiLayout {
     pub(crate) status_parts: StatusLayout,
     pub(crate) menu_buttons: [RECT; 4],
     pub(crate) window_buttons: WindowButtons,
+    pub(crate) pv_toggle: RECT,
 }
 
 pub(crate) fn document_state_label(
@@ -686,6 +691,12 @@ impl UiLayout {
         Self {
             title: rect(0, 0, width, title_bottom),
             toolbar: rect(0, title_bottom, width, toolbar_bottom),
+            // 工具栏最右：预览切换眼睛按钮（右侧留 editor_inset 边距）
+            pv_toggle: {
+                let bx = width - metrics.editor_inset - metrics.pv_btn_w;
+                let by = title_bottom + (metrics.toolbar_h - metrics.pv_btn_h) / 2;
+                rect(bx, by, bx + metrics.pv_btn_w, by + metrics.pv_btn_h)
+            },
             find,
             editor: rect(
                 metrics.editor_inset.min(width),

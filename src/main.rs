@@ -1943,6 +1943,11 @@ fn main() {
             hover_find_regex: false,
             status: String::new(),
             preview_text_version: 0,
+            preview_mode: false,
+            preview_cache: None,
+            preview_scroll_y: 0,
+            hover_pv_toggle: false,
+            preview_zoom: None,
             _gdi_token: token,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut app as *mut App as isize);
@@ -2029,6 +2034,11 @@ fn main() {
                 key: b'G' as u16,
                 cmd: 15,
             }, // Ctrl+G 跳转行
+            ACCEL {
+                fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+                key: b'P' as u16,
+                cmd: 16,
+            }, // Ctrl+Shift+P Markdown 预览
             ACCEL {
                 fVirt: FVIRTKEY | FALT,
                 key: b'F' as u16,

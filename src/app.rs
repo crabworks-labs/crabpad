@@ -61,6 +61,7 @@ pub(crate) enum Action {
     LineSpacing15,
     LineSpacing2,
     DarkMode,
+    MdPreview,
     Sep,
 }
 
@@ -103,6 +104,7 @@ pub(crate) const ALL_FORMAT_MENU: &[(&str, Action)] = &[
 pub(crate) const VIEW_MENU: &[(&str, Action)] = &[
     ("自动换行", Action::Wrap),
     ("深色模式", Action::DarkMode),
+    ("Markdown 预览", Action::MdPreview),
     ("-", Action::Sep),
     ("1 倍行距", Action::LineSpacing1),
     ("1.5 倍行距", Action::LineSpacing15),
@@ -212,6 +214,12 @@ pub(crate) struct Tab {
     pub(crate) had_bom: bool,
 }
 
+pub(crate) struct PreviewState {
+    pub text_version: u64,
+    pub doc: crate::markdown::Doc,
+    pub laid: crate::preview::LaidDoc,
+}
+
 pub(crate) struct App {
     pub(crate) hwnd: HWND,
     pub(crate) hinst: windows_sys::Win32::Foundation::HINSTANCE,
@@ -252,6 +260,11 @@ pub(crate) struct App {
     pub(crate) hover_find_regex: bool,
     pub(crate) status: String,
     pub(crate) preview_text_version: u64,
+    pub(crate) preview_mode: bool,
+    pub(crate) preview_cache: Option<PreviewState>,
+    pub(crate) preview_scroll_y: i32,
+    pub(crate) hover_pv_toggle: bool,
+    pub(crate) preview_zoom: Option<String>,
     pub(crate) _gdi_token: usize,
 }
 
@@ -633,6 +646,12 @@ impl App {
     }
 
     pub(crate) fn show_active_editor(&mut self) {
+        // 预览态只针对当前激活文档；激活文档变化时强制退出预览并清缓存（规格 3.3）
+        if self.preview_mode {
+            self.preview_mode = false;
+            self.preview_cache = None;
+            self.preview_zoom = None;
+        }
         let empty = self.tab_empty();
         unsafe {
             for (i, t) in self.tabs.iter().enumerate() {
@@ -764,6 +783,7 @@ impl App {
                 }
                 self.invalidate();
             }
+            Action::MdPreview => self.toggle_preview(),
             Action::Sep => {}
         }
     }
@@ -1235,6 +1255,89 @@ impl App {
         (r.right, r.bottom)
     }
 
+    fn toggle_preview(&mut self) {
+        let is_md = self
+            .tabs
+            .get(self.active)
+            .map(|t| t.fmt == Format::Markdown)
+            .unwrap_or(false);
+        if !is_md {
+            return;
+        }
+        self.preview_mode = !self.preview_mode;
+        if self.preview_mode {
+            self.enter_preview();
+        } else {
+            self.exit_preview();
+        }
+    }
+
+    fn enter_preview(&mut self) {
+        self.rebuild_preview();
+        if let Some(t) = self.tabs.get(self.active) {
+            unsafe {
+                ShowWindow(t.editor.hwnd, 0); // SW_HIDE
+            }
+        }
+        unsafe {
+            SetFocus(self.hwnd);
+        }
+        self.invalidate();
+    }
+
+    fn exit_preview(&mut self) {
+        if let Some(t) = self.tabs.get(self.active) {
+            unsafe {
+                ShowWindow(t.editor.hwnd, 5); // SW_SHOW
+                SetFocus(t.editor.hwnd);
+            }
+        }
+        self.preview_zoom = None;
+        self.invalidate();
+    }
+
+    /// 文本版本变化或无缓存时重解析重布局（规则 3.2 数据流）
+    pub(crate) fn rebuild_preview(&mut self) {
+        let version = self.preview_text_version;
+        if let Some(c) = &self.preview_cache {
+            if c.text_version == version {
+                return;
+            }
+        }
+        let Some(t) = self.tabs.get(self.active) else {
+            return;
+        };
+        let text = t.editor.get_text();
+        drop(t);
+        let doc = crate::markdown::parse(&text);
+        let (w, h) = self.size();
+        let ui = UiLayout::calculate_for_dpi(w, h, self.dpi, self.find_visible);
+        let m = crate::preview::PreviewMetrics::from_dpi(self.dpi, ui.editor.width());
+        let img_map: Vec<(String, (i32, i32))> = crate::markdown::collect_images(&doc)
+            .into_iter()
+            .filter_map(|url| self.image_size(&url).map(|s| (url, s)))
+            .collect();
+        let measure = |s: &str, f: &crate::dwrite::MdFont, max: i32| {
+            crate::dwrite::md_measure(s, *f, max).unwrap_or((
+                (s.chars().count() as i32) * 8,
+                f.px as i32 * 2,
+            ))
+        };
+        let img_size = |url: &str| img_map.iter().find(|(u, _)| u == url).map(|(_, s)| *s);
+        let laid = crate::preview::layout(&doc, &m, &measure, &img_size);
+        self.preview_scroll_y = self.preview_scroll_y.min(laid.height.max(1));
+        self.preview_cache = Some(PreviewState {
+            text_version: version,
+            doc,
+            laid,
+        });
+    }
+
+    /// 图片尺寸表（Task 1.10 前为占位）
+    fn image_size(&self, _url: &str) -> Option<(i32, i32)> {
+        None
+    }
+
     pub(crate) fn layout(&mut self) {
         let (w, h) = self.size();
         let ui = UiLayout::calculate_for_dpi_with_find_offset(
@@ -1635,6 +1738,7 @@ impl App {
             13 => self.switch_tab(1),              // Ctrl+Tab
             14 => self.switch_tab(-1),             // Ctrl+Shift+Tab
             15 => self.open_goto(),                // Ctrl+G
+            16 => self.run_action(Action::MdPreview), // Ctrl+Shift+P Markdown 预览
             20 => self.open_popup(MenuId::File),   // Alt+F
             21 => self.open_popup(MenuId::Edit),   // Alt+E
             22 => self.open_popup(MenuId::Format), // Alt+O
@@ -1768,6 +1872,10 @@ impl App {
                 self.open_popup(menu);
                 return;
             }
+            if ui.pv_toggle.contains(x, y) {
+                self.run_action(Action::MdPreview);
+                return;
+            }
             return;
         }
         // 空状态点击 → 显示编辑区并获焦，进入编辑
@@ -1852,6 +1960,11 @@ impl App {
             });
         if hm != self.hover_menu {
             self.hover_menu = hm;
+            changed = true;
+        }
+        let pv_hover = ui.pv_toggle.contains(x, y);
+        if pv_hover != self.hover_pv_toggle {
+            self.hover_pv_toggle = pv_hover;
             changed = true;
         }
         if changed {
