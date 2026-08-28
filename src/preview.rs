@@ -2,8 +2,10 @@
 //! 布局与 hit-testing 为纯计算（测量函数注入，可单测）；绘制走 Gfx。
 
 use windows_sys::Win32::Foundation::RECT;
-use crate::dwrite::MdFont;
+use crate::dwrite::{MdAlign, MdFont, Gfx};
+use crate::layout::RectExt;
 use crate::markdown::{Align, Block, Doc, Inline, ListItem};
+use crate::theme::argb;
 
 pub struct PreviewMetrics {
     pub base: f32,
@@ -560,6 +562,291 @@ pub fn scrollbar_thumb(viewport_h: i32, doc_h: i32, scroll_y: i32) -> RECT {
         top: ty.clamp(0, viewport_h - th),
         right: 6,
         bottom: (ty + th).clamp(0, viewport_h),
+    }
+}
+
+// ---------- 预览主题与绘制 ----------
+
+/// 预览主题（全部 GDI BGR）
+pub struct PreviewTheme {
+    pub text: u32,
+    pub text2: u32,
+    pub accent: u32,
+    pub border: u32,
+    pub code_bg: u32,
+    pub pill_bg: u32,
+    pub quote_bg: u32,
+    pub chrome: u32,
+}
+
+impl PreviewTheme {
+    pub fn from_dark(dark: bool) -> Self {
+        let (chrome, text, text2, accent, _danger, border, _white) = crate::theme::chrome(dark);
+        let code_bg = if dark { 0x1C1C1E } else { 0xF7F8FA };
+        let pill_bg = if dark { 0x4A2E14 } else { 0xE8D6C4 };
+        let quote_bg = if dark { 0x242226 } else { 0xF4F6F8 };
+        Self {
+            text,
+            text2,
+            accent,
+            border,
+            code_bg,
+            pill_bg,
+            quote_bg,
+            chrome,
+        }
+    }
+}
+
+/// 代码块 span 样式 id -> GDI BGR（镜像 editor.setup_styles 的 0..=18 映射）
+fn span_color(id: u8, dark: bool) -> u32 {
+    let p = if dark {
+        crate::lang::Palette::dark()
+    } else {
+        crate::lang::Palette::light()
+    };
+    let c = match id {
+        0 => p.default,
+        1 => p.string,
+        2 => p.number,
+        3 => p.key,
+        4 => p.keyword,
+        5 => p.punct,
+        6 => p.comment,
+        7 => p.func,
+        8 => p.md_heading,
+        9 => p.md_code,
+        10 => p.md_quote,
+        11 => p.md_list,
+        12 => p.md_link,
+        13 => p.log_error,
+        14 => p.log_warn,
+        15 => p.log_info,
+        16 => p.log_debug,
+        17 => p.log_trace,
+        _ => p.log_time,
+    };
+    ((c.2 as u32) << 16) | ((c.1 as u32) << 8) | (c.0 as u32)
+}
+
+/// 代码块语言标记 -> Format（用于 style_spans 着色）
+fn code_format(lang: &str) -> crate::lang::Format {
+    match lang.to_ascii_lowercase().as_str() {
+        "json" => crate::lang::Format::Json,
+        "sql" => crate::lang::Format::Sql,
+        "log" => crate::lang::Format::Log,
+        "md" | "markdown" => crate::lang::Format::Markdown,
+        _ => crate::lang::Format::Plain,
+    }
+}
+
+/// 绘制预览文档；返回链接矩形（悬停手型判断），图片推入 images 以便 GDI+ 后置贴图
+pub fn draw(
+    gfx: &mut Gfx,
+    doc: &LaidDoc,
+    viewport: RECT,
+    scroll_y: i32,
+    th: &PreviewTheme,
+    m: &PreviewMetrics,
+    images: &mut Vec<(String, RECT)>,
+) -> Vec<RECT> {
+    let mut links = Vec::new();
+    let vy = viewport.top;
+    let vh = viewport.height();
+    for b in &doc.blocks {
+        let top = b.y - scroll_y;
+        if top + b.h < vy || top > vy + vh {
+            continue;
+        }
+        draw_block(gfx, b, scroll_y, viewport, th, m, images, &mut links);
+    }
+    if doc.height > vh {
+        let t = scrollbar_thumb(vh, doc.height, scroll_y);
+        let sx = viewport.right - (10.0 * m.factor) as i32;
+        gfx.fill_rounded(0x66808080, sx as f32, (vy + t.top) as f32, 6.0, (t.bottom - t.top) as f32, 3.0);
+    }
+    links
+}
+
+fn block_y(b: &LaidBlock, scroll_y: i32, viewport: RECT) -> i32 {
+    viewport.top + b.y - scroll_y
+}
+
+/// 测量文本像素宽（DWrite 失败回退：字符数×8）
+fn measure_w(s: &str, f: MdFont) -> i32 {
+    crate::dwrite::md_measure(s, f, 10000)
+        .map(|(w, _)| w)
+        .unwrap_or((s.chars().count() as i32) * 8)
+}
+
+/// 递归绘制内层 LaidDoc（引用/列表）：以 oy_abs 作为内层内容原点做 y 平移
+#[allow(clippy::too_many_arguments)]
+fn draw_doc_into(
+    gfx: &mut Gfx,
+    doc: &LaidDoc,
+    viewport: RECT,
+    _ox: i32,
+    oy_abs: i32,
+    scroll_y: i32,
+    th: &PreviewTheme,
+    m: &PreviewMetrics,
+    images: &mut Vec<(String, RECT)>,
+    links: &mut Vec<RECT>,
+) {
+    let vy = viewport.top;
+    let vh = viewport.height();
+    for bi in &doc.blocks {
+        let top = oy_abs + bi.y - scroll_y;
+        if top + bi.h < vy || top > vy + vh {
+            continue;
+        }
+        draw_block(gfx, bi, scroll_y - oy_abs, viewport, th, m, images, links);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_block(
+    gfx: &mut Gfx,
+    b: &LaidBlock,
+    scroll_y: i32,
+    viewport: RECT,
+    th: &PreviewTheme,
+    m: &PreviewMetrics,
+    images: &mut Vec<(String, RECT)>,
+    links: &mut Vec<RECT>,
+) {
+    let y0 = block_y(b, scroll_y, viewport);
+    match &b.kind {
+        LaidKind::Text { level, runs } => {
+            for r in runs {
+                let tx = r.x;
+                let ty = y0 + r.y;
+                let f = r.font;
+                let line_h = (f.px as f32 * 1.4) as i32;
+                let w = measure_w(&r.text, f);
+                let rect = RECT {
+                    left: tx,
+                    top: ty,
+                    right: tx + w,
+                    bottom: ty + line_h,
+                };
+                let color = if f.mono || r.link.is_some() {
+                    th.accent
+                } else if *level == 7 {
+                    th.text2
+                } else {
+                    th.text
+                };
+                if f.mono {
+                    gfx.fill_rounded(argb(th.pill_bg) as u32, tx as f32 - 2.0, ty as f32, w as f32 + 4.0, line_h as f32, 4.0);
+                }
+                gfx.md_text(rect, &r.text, f, color, MdAlign::Left);
+                if let Some(_url) = &r.link {
+                    gfx.line(th.accent, 1.0, tx as f32, (ty + line_h - 2) as f32, (tx + w) as f32, (ty + line_h - 2) as f32);
+                    links.push(RECT { left: tx, top: ty, right: tx + w, bottom: ty + line_h });
+                }
+            }
+        }
+        LaidKind::Code { lang, lines } => {
+            let fmt = code_format(lang);
+            let top = y0 + m.em(0.4);
+            let line_h = (m.mono * 1.6) as i32;
+            let left = m.x0;
+            gfx.fill_rounded(argb(th.code_bg), left as f32, top as f32, m.content_w as f32, b.h as f32, 8.0);
+            gfx.stroke_rounded(argb(th.border), 1.0, left as f32, top as f32, m.content_w as f32, b.h as f32, 8.0);
+            let cx = left + m.em(0.9);
+            let cw = m.content_w - m.em(2.0) - m.em(0.9);
+            let mut ly = top;
+            for line in lines {
+                ly += line_h;
+                let s = line;
+                // 短代码块（无语言标记）也按需求着淡色，这里 dark=false 由调用方控制，回退用 th.text
+                let spans = if lang.is_empty() {
+                    Vec::new()
+                } else {
+                    crate::lang::style_spans(s, fmt, false)
+                };
+                let x0 = cx;
+                let mut px = x0;
+                let mut prev = 0usize;
+                let mono = MdFont { px: m.mono as u16, bold: false, italic: false, mono: true };
+                for (rng, id) in spans {
+                    if rng.start > prev {
+                        let seg = &s[prev..rng.start];
+                        let w = measure_w(seg, mono);
+                        gfx.md_text(RECT { left: px, top: ly - line_h, right: px + w, bottom: ly }, seg, mono, th.text, MdAlign::Left);
+                        px += w;
+                    }
+                    if rng.end > rng.start {
+                        let seg = &s[rng.start..rng.end];
+                        let w = measure_w(seg, mono);
+                        gfx.md_text(RECT { left: px, top: ly - line_h, right: px + w, bottom: ly }, seg, mono, span_color(id, false), MdAlign::Left);
+                        px += w;
+                    }
+                    prev = rng.end;
+                }
+                if prev < s.len() {
+                    let seg = &s[prev..];
+                    let w = measure_w(seg, mono);
+                    gfx.md_text(RECT { left: px, top: ly - line_h, right: px + w, bottom: ly }, seg, mono, th.text, MdAlign::Left);
+                }
+                let _ = (x0, cw, px);
+            }
+            // 语言角标
+            if !lang.is_empty() {
+                let lt = MdFont { px: (m.base * 0.55) as u16, bold: false, italic: false, mono: true };
+                let lw = measure_w(lang, lt);
+                gfx.md_text(
+                    RECT { left: left + m.content_w - lw, top: top, right: left + m.content_w, bottom: top + m.em(1.6) },
+                    lang,
+                    lt,
+                    th.text2,
+                    MdAlign::Right,
+                );
+            }
+        }
+        LaidKind::Quote { inner } => {
+            gfx.fill_rounded(argb(th.quote_bg), m.x0 as f32, y0 as f32, m.content_w as f32, b.h as f32, 8.0);
+            gfx.fill_rect(argb(th.accent), m.x0 as f32, y0 as f32, 3.0, b.h as f32);
+            // 递归绘制内部（inner 坐标基于内容原点，需叠加外边距）
+            draw_doc_into(gfx, inner, viewport, m.em(1.0), y0 + m.em(0.3), scroll_y, th, m, images, links);
+        }
+        LaidKind::List { items } => {
+            let mut iy = y0 + m.em(0.3);
+            for item in items {
+                let box_sz = (14.0 * m.factor) as i32;
+                match item.task {
+Some(checked) => {
+                        let bx = m.x0;
+                        let by = iy;
+                        gfx.fill_rounded(argb(th.pill_bg), bx as f32, by as f32, box_sz as f32, box_sz as f32, 4.0);
+                        gfx.stroke_rounded(argb(th.border), 1.0, bx as f32, by as f32, box_sz as f32, box_sz as f32, 4.0);
+                        if checked {
+                            gfx.fill_rounded(argb(th.accent), bx as f32, by as f32, box_sz as f32, box_sz as f32, 4.0);
+                            gfx.line(0xFFFFFFFFu32, 2.0, bx as f32 + 3.0, by as f32 + box_sz as f32 / 2.0, bx as f32 + 6.0, by as f32 + box_sz as f32 - 3.0);
+                            gfx.line(0xFFFFFFFFu32, 2.0, bx as f32 + 6.0, by as f32 + box_sz as f32 - 3.0, bx as f32 + box_sz as f32 - 2.0, by as f32 + 2.0);
+                        }
+                    }
+                    None => {
+                        gfx.fill_ellipse(argb(th.text2), m.x0 as f32 + m.em(0.9) as f32, iy as f32 + m.em(0.2) as f32, 5.0, 5.0);
+                    }
+                }
+                // 递归内容
+                draw_doc_into(gfx, &item.content, viewport, m.em(1.8), iy, scroll_y, th, m, images, links);
+                iy += item.content.height + m.em(0.25);
+            }
+        }
+        LaidKind::Table { .. } => {
+            gfx.fill_rect(argb(th.chrome), m.x0 as f32, y0 as f32, m.content_w as f32, m.em(1.2) as f32);
+        }
+        LaidKind::Hr => {
+            gfx.line(argb(th.border), 1.0, m.x0 as f32, (y0 + b.h / 2) as f32, (m.x0 + m.content_w) as f32, (y0 + b.h / 2) as f32);
+        }
+        LaidKind::Image { url, w, h } => {
+            let rect = RECT { left: m.x0, top: y0, right: m.x0 + *w, bottom: y0 + *h };
+            gfx.stroke_rounded(argb(th.border), 1.0, rect.left as f32, rect.top as f32, (*w) as f32, (*h) as f32, 6.0);
+            images.push((url.clone(), rect));
+        }
     }
 }
 
