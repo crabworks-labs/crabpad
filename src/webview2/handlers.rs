@@ -18,8 +18,12 @@ unsafe impl Send for RawPtr {}
 unsafe impl Sync for RawPtr {}
 impl RawPtr {
     #[inline]
-    fn new(p: *mut c_void) -> Self {
+    pub(crate) fn new(p: *mut c_void) -> Self {
         RawPtr(p)
+    }
+    #[inline]
+    pub(crate) fn as_ptr(self) -> *mut c_void {
+        self.0
     }
 }
 
