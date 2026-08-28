@@ -82,6 +82,8 @@ pub const STYLE_LINENUMBER: usize = 33;
 // ---- 搜索/替换（target 系列，支持大小写与正则标志） ----
 pub const SCI_SETSEARCHFLAGS: usize = 2198;
 pub const SCI_SETTARGETRANGE: usize = 2686;
+pub const SCI_SETTARGETSTART: usize = 2190;
+pub const SCI_SETTARGETEND: usize = 2192;
 pub const SCI_SEARCHINTARGET: usize = 2197;
 pub const SCI_GETTARGETSTART: usize = 2191;
 pub const SCI_GETTARGETEND: usize = 2193;
@@ -114,6 +116,14 @@ pub struct Editor {
 impl Editor {
     pub fn send(&self, msg: usize, wparam: usize, lparam: isize) -> isize {
         unsafe { SendMessageW(self.hwnd, msg as u32, wparam as WPARAM, lparam as LPARAM) as isize }
+    }
+
+    /// 替换 [start, end) 字节范围的文本（任务勾选回写用，走 SCI 目标替换）
+    pub fn replace_range(&self, start: usize, end: usize, text: &str) {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        self.send(SCI_SETTARGETSTART, start, 0);
+        self.send(SCI_SETTARGETEND, end, 0);
+        self.send(SCI_REPLACETARGET, wide.len() - 1, wide.as_ptr() as isize);
     }
 
     /// 创建子窗口并完成基础配置

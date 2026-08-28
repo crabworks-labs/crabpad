@@ -1941,6 +1941,7 @@ fn main() {
             hover_find_case: false,
             hover_find_regex: false,
             status: String::new(),
+            preview_text_version: 0,
             _gdi_token: token,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut app as *mut App as isize);

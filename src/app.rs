@@ -194,6 +194,8 @@ pub(crate) const SCN_SAVEPOINTLEFT: u32 = 2003;
 
 pub(crate) const SCN_UPDATEUI: u32 = 2007;
 
+pub(crate) const SCN_MODIFIED: u32 = 2008;
+
 pub(crate) struct Tab {
     pub(crate) path: Option<PathBuf>,
     pub(crate) title: String,
@@ -249,6 +251,7 @@ pub(crate) struct App {
     pub(crate) hover_find_case: bool,
     pub(crate) hover_find_regex: bool,
     pub(crate) status: String,
+    pub(crate) preview_text_version: u64,
     pub(crate) _gdi_token: usize,
 }
 
@@ -1064,6 +1067,9 @@ impl App {
             return;
         };
         match code {
+            SCN_MODIFIED => {
+                self.preview_text_version += 1;
+            }
             SCN_STYLENEEDED => {
                 let start = self.tabs[idx].editor.send(editor::SCI_GETENDSTYLED, 0, 0) as usize;
                 let end = position as usize;
