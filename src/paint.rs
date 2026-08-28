@@ -429,7 +429,7 @@ pub(crate) fn dump_dc_to_bmp(hdc: HDC, hbmp: HBITMAP, w: i32, h: i32, path: &std
 
 pub(crate) fn paint(app: &mut App) {
     unsafe {
-        let (c_chrome, c_text, c_text2, _c_accent, c_danger, _c_border, _c_white) =
+        let (c_chrome, c_text, c_text2, c_accent, c_danger, _c_border, _c_white) =
             chrome(app.dark);
         let (_a_chrome, _a_white, a_hover, a_border, a_accent, a_editor) = chrome_a(app.dark);
         let mut ps = PAINTSTRUCT::default();
@@ -801,31 +801,37 @@ pub(crate) fn paint(app: &mut App) {
                 false,
             );
         }
-        for s in [
-            wrap_s.as_str(),
-            spacing_s.as_str(),
-            ro.as_str(),
-            pos.as_str(),
-            format_s.as_str(),
-            saved_s,
-        ] {
+        // 右组：预览态在首位插入「预览」accent 指示，其余依次排列
+        let mut segments: Vec<(String, u32)> = Vec::new();
+        if app.preview_mode {
+            segments.push(("预览".to_string(), c_accent));
+        }
+        segments.push((wrap_s.clone(), c_text2));
+        segments.push((spacing_s.clone(), c_text2));
+        segments.push((ro.clone(), c_text2));
+        segments.push((pos.clone(), c_text2));
+        segments.push((format_s.clone(), c_text2));
+        let saved_color = if saved_s == "已保存" {
+            if app.dark {
+                0x9AC162
+            } else {
+                0x688B2E
+            }
+        } else if saved_s == "未保存" {
+            c_danger
+        } else {
+            c_text2
+        };
+        segments.push((saved_s.to_string(), saved_color));
+        for (s, color) in segments {
             if s.is_empty() {
                 continue;
             }
-            let tw = ui_text_width(s, app.status_font, dwrite::Style::Status, app.dpi) + 18;
+            let tw = ui_text_width(&s, app.status_font, dwrite::Style::Status, app.dpi) + 18;
             let next = (rx - tw).max(metrics.editor_inset);
-            let color = if s != saved_s {
-                c_text2
-            } else if saved_s == "已保存" {
-                if app.dark { 0x9AC162 } else { 0x688B2E }
-            } else if saved_s == "未保存" {
-                c_danger
-            } else {
-                c_text2
-            };
             gfx.text(
                 rect(next, sy, rx, sy + metrics.status_h - 10),
-                s,
+                &s,
                 dwrite::Style::Status,
                 color,
                 false,

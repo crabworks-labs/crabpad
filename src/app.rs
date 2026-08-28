@@ -1338,6 +1338,21 @@ impl App {
         None
     }
 
+    /// 预览态滚轮滚动（规格 5.4）
+    pub(crate) fn preview_scroll(&mut self, delta: i32) {
+        let Some(c) = &self.preview_cache else {
+            return;
+        };
+        let (w, h) = self.size();
+        let ui = UiLayout::calculate_for_dpi(w, h, self.dpi, self.find_visible);
+        let vh = ui.editor.height();
+        let step = 3 * ((13.5 * self.dpi.max(96) as f32 / 96.0 * 1.65) as i32); // 3 行
+        self.preview_scroll_y = (self.preview_scroll_y - (delta / 120) * step)
+            .max(0)
+            .min((c.laid.height - vh).max(0));
+        self.invalidate();
+    }
+
     pub(crate) fn layout(&mut self) {
         let (w, h) = self.size();
         let ui = UiLayout::calculate_for_dpi_with_find_offset(
@@ -1410,6 +1425,11 @@ impl App {
                     );
                 }
             }
+        }
+        // 预览态：视口宽变化需重新布局（清缓存强制重建，滚动归零可接受）
+        if self.preview_mode {
+            self.preview_cache = None;
+            self.rebuild_preview();
         }
     }
 

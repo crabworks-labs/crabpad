@@ -1731,6 +1731,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             0
         }
+        WM_MOUSEWHEEL => {
+            if !app.is_null() && (*app).preview_mode {
+                let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+                (*app).preview_scroll(delta);
+            }
+            0
+        }
+        WM_KEYDOWN if wp as u32 == 0x1B && !app.is_null() && (*app).preview_mode => {
+            // ESC：放大图 → 退出预览 → 现有逻辑
+            if (*app).preview_zoom.is_some() {
+                (*app).preview_zoom = None;
+            } else {
+                (*app).run_action(Action::MdPreview);
+            }
+            (*app).invalidate();
+            0
+        }
         // WM_MOUSELEAVE = 0x02A3（windows-sys 未定义该常量）
         0x02A3 => {
             if !app.is_null() {
