@@ -6,7 +6,7 @@
 
 mod ffi;
 mod lang;
-// mod assets;      // Task 2
+mod assets;
 // mod webview2;    // Task 3-6
 // mod bridge;      // Task 7
 
