@@ -17,6 +17,7 @@ mod layout;
 mod markdown;
 mod menus;
 mod paint;
+mod preview;
 mod theme;
 
 use std::ffi::c_void;
