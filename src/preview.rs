@@ -922,4 +922,17 @@ mod tests {
         let t2 = scrollbar_thumb(400, 200, 0);
         assert_eq!(t2.bottom - t2.top, 400, "内容不足一屏时拇指占满");
     }
+
+    #[test]
+    fn scrollbar_width_contract() {
+        // 规格 5.4：6px 浮层（悬停扩张到 10，hover 状态换算；布局期固定 6）
+        let t = scrollbar_thumb(400, 800, 0);
+        assert_eq!(t.right - t.left, 6);
+    }
+
+    #[test]
+    fn metrics_dpi_scale() {
+        let m144 = PreviewMetrics::from_dpi(144, 1200);
+        assert_eq!(m144.content_w, 680 * 144 / 96, "版心宽按 DPI 等比");
+    }
 }

@@ -2117,12 +2117,14 @@ fn main() {
         // --ui-dump 解析：<out.bmp> [--dark]，其余参数按文件打开
         let mut dump_path: Option<PathBuf> = None;
         let mut dump_dark = false;
+        let mut dump_preview = false;
         let mut files: Vec<PathBuf> = Vec::new();
         let mut cli_args = std::env::args().skip(1);
         while let Some(a) = cli_args.next() {
             match a.as_str() {
                 "--ui-dump" => dump_path = cli_args.next().map(PathBuf::from),
                 "--dark" => dump_dark = true,
+                "--preview" => dump_preview = true,
                 _ => files.push(PathBuf::from(a)),
             }
         }
@@ -2154,6 +2156,17 @@ fn main() {
         app.sync_window_text();
         if smax {
             app.maximized = true;
+        }
+        // --preview：激活标签为 Markdown 时进入预览（须在 UI_DUMP_READY 置位前）
+        if dump_preview {
+            let is_md = app
+                .tabs
+                .get(app.active)
+                .map(|t| t.fmt == Format::Markdown)
+                .unwrap_or(false);
+            if is_md {
+                app.run_action(Action::MdPreview);
+            }
         }
         // 未保存自动备份定时器（30 秒）
         // dump：内容就绪，标记后强制重绘一帧用于导出（该帧 paint 内导出 BMP 并退出）
