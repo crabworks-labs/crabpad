@@ -436,8 +436,65 @@ fn parse_link_parts(s: &str, start: usize) -> Option<(String, String, usize)> {
     if !s[close..].starts_with("](") {
         return None;
     }
-    let end = s[close + 1..].find(')')? + close + 1;
+let end = s[close + 1..].find(')')? + close + 1;
     Some((text, s[close + 2..end].to_string(), end + 1))
+}
+
+/// 定位第 src_line 行（0 起始）任务勾选框 [ ]/[x]/[X] 的文档级字节范围
+pub fn task_span(text: &str, src_line: usize) -> Option<std::ops::Range<usize>> {
+    let mut off = 0usize;
+    for (i, line) in text.lines().enumerate() {
+        if i == src_line {
+            let pos = ["[ ]", "[x]", "[X]"].iter().find_map(|m| line.find(m))?;
+            return Some(off + pos..off + pos + 3);
+        }
+        off += line.len() + 1;
+    }
+    None
+}
+
+/// 递归收集文档全部图片 url（去重）
+pub fn collect_images(doc: &Doc) -> Vec<String> {
+    fn walk(blocks: &[Block], out: &mut Vec<String>) {
+        for b in blocks {
+            match b {
+                Block::Paragraph { inlines, .. }
+                | Block::Heading { inlines, .. }
+                | Block::FootnoteDef { inlines, .. } => {
+                    walk_inline(inlines, out);
+                }
+                Block::Quote { children, .. } => walk(children, out),
+                Block::List { items, .. } => {
+                    for item in items {
+                        walk(item, out);
+                    }
+                }
+                Block::Table { head, rows, .. } => {
+                    for cell in head.iter().chain(rows.iter().flatten()) {
+                        walk_inline(cell, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn walk_inline(inlines: &[Inline], out: &mut Vec<String>) {
+        for i in inlines {
+            match i {
+                Inline::Image { url, .. } => {
+                    if !out.iter().any(|u| u == url) {
+                        out.push(url.clone());
+                    }
+                }
+                Inline::Bold(v) | Inline::Italic(v) => walk_inline(v, out),
+                Inline::Link { text: v, .. } => walk_inline(v, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&doc.blocks, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -504,5 +561,23 @@ mod tests {
             _ => panic!("应为段落"),
         }
 assert!(matches!(&d.blocks[1], Block::FootnoteDef { label, .. } if label == "1"));
+    }
+
+    #[test]
+    fn task_span_locates_checkbox_bytes() {
+        let text = "# T\n\n- [ ] 第一项\n- [x] 第二项\n";
+        let r = task_span(text, 2).unwrap();
+        assert_eq!(&text[r.clone()], "[ ]");
+        let r2 = task_span(text, 3).unwrap();
+        assert_eq!(&text[r2.clone()], "[x]");
+        assert!(task_span(text, 0).is_none());
+    }
+
+    #[test]
+    fn collect_images_dedups_nested() {
+        let doc = parse("![a](x.png)\n\n> ![b](y.png) ![c](x.png)\n");
+        let mut urls = collect_images(&doc);
+        urls.sort();
+        assert_eq!(urls, vec!["x.png".to_string(), "y.png".to_string()]);
     }
 }
