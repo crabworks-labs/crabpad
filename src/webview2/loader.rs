@@ -66,7 +66,7 @@ pub(crate) fn ensure() -> Result<&'static Loader, String> {
         if lib == 0 {
             return Err("LoadLibraryW(WebView2Loader.dll) 失败".into());
         }
-        let mut sym = |name: &str| -> Result<*mut c_void, String> {
+        let sym = |name: &str| -> Result<*mut c_void, String> {
             let p = GetProcAddress(lib, name.as_ptr());
             if p.is_null() {
                 Err(format!("缺少导出符号 {name}"))
