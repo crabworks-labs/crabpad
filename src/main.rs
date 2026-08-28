@@ -43,6 +43,36 @@ const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 
 pub(crate) type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(
+        hwnd: isize,
+        verb: *const u16,
+        file: *const u16,
+        params: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> isize;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetTickCount() -> u32;
+}
+
+/// 用默认浏览器/关联程序打开 URL（任务 1.9 链接交互）
+pub(crate) fn shell_open_url(url: &str) {
+    let file: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        ShellExecuteW(0, std::ptr::null(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
+    }
+}
+
+/// 单调毫秒数（双击检测）
+pub(crate) fn ticks_now() -> u32 {
+    unsafe { GetTickCount() }
+}
+
 pub(crate) static ORIG: Mutex<Vec<(usize, WndProc)>> = Mutex::new(Vec::new());
 
 pub(crate) static UI_DUMP_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -1763,6 +1793,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 (*app).hover_find_replace_all = false;
                 (*app).hover_find_case = false;
                 (*app).hover_find_regex = false;
+                (*app).hover_pv_toggle = false;
+                (*app).hover_pv_link = None;
                 (*app).invalidate();
             }
             0
@@ -1965,6 +1997,8 @@ fn main() {
             preview_scroll_y: 0,
             hover_pv_toggle: false,
             preview_zoom: None,
+            pv_last_click: (0, 0, 0),
+            hover_pv_link: None,
             _gdi_token: token,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut app as *mut App as isize);

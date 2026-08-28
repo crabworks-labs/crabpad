@@ -77,6 +77,7 @@ pub struct HitRect {
     pub target: HitTarget,
 }
 
+#[derive(Clone)]
 pub enum HitTarget {
     Link { url: String },
     Image { url: String },

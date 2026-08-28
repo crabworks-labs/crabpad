@@ -750,6 +750,29 @@ pub(crate) fn paint(app: &mut App) {
                 &pm,
                 &mut preview_images,
             );
+            // 悬停链接高亮：accent 下划线
+            if let Some(lr) = app.hover_pv_link {
+                gfx.line(
+                    a_accent,
+                    1.0,
+                    lr.left as f32,
+                    (lr.bottom) as f32,
+                    lr.right as f32,
+                    (lr.bottom) as f32,
+                );
+            }
+            // 图片放大浮层：半透明遮罩 + 居中占位框（Task 1.10 前仅画边框）
+            if let Some(_zoom_url) = &app.preview_zoom {
+                gfx.fill_rect(0x80000000, ui.editor.left as f32, ui.editor.top as f32, ui.editor.width() as f32, ui.editor.height() as f32);
+                let bw = (ui.editor.width() as f32 * 0.8).max(80.0);
+                let bh = (ui.editor.height() as f32 * 0.8).max(60.0);
+                let bx = ui.editor.left as f32 + (ui.editor.width() as f32 - bw) / 2.0;
+                let by = ui.editor.top as f32 + (ui.editor.height() as f32 - bh) / 2.0;
+                gfx.fill_rounded(argb(_c_white), bx, by, bw, bh, 8.0);
+                gfx.stroke_rounded(a_accent, 2.0, bx, by, bw, bh, 8.0);
+                let zt = rect(bx as i32, by as i32 + 12, (bx + bw) as i32, by as i32 + 40);
+                gfx.text(zt, "（图片占位 · Task 1.10 GDI+ 贴图）", dwrite::Style::Status, c_text2, true);
+            }
             let _ = &mut links;
         }
 

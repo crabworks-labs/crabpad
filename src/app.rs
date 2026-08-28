@@ -265,6 +265,8 @@ pub(crate) struct App {
     pub(crate) preview_scroll_y: i32,
     pub(crate) hover_pv_toggle: bool,
     pub(crate) preview_zoom: Option<String>,
+    pub(crate) pv_last_click: (u32, i32, i32),
+    pub(crate) hover_pv_link: Option<RECT>,
     pub(crate) _gdi_token: usize,
 }
 
@@ -1353,6 +1355,69 @@ impl App {
         self.invalidate();
     }
 
+    /// 预览命中：屏幕坐标 → 文档坐标 → 最近命中的 HitTarget
+    fn preview_hit(&self, x: i32, y: i32) -> Option<crate::preview::HitTarget> {
+        let c = self.preview_cache.as_ref()?;
+        let (w, h) = self.size();
+        let ui = UiLayout::calculate_for_dpi(w, h, self.dpi, self.find_visible);
+        if !ui.editor.contains(x, y) {
+            return None;
+        }
+        let vy = y - ui.editor.top + self.preview_scroll_y; // hit 矩形用文档坐标
+        for hit in &c.laid.hits {
+            if x >= hit.rect.left
+                && x <= hit.rect.right
+                && vy >= hit.rect.top
+                && vy <= hit.rect.bottom
+            {
+                return Some(hit.target.clone());
+            }
+        }
+        None
+    }
+
+    /// 预览命中链接的屏幕坐标矩形（供油漆层高亮）
+    fn preview_hit_rect(&self, x: i32, y: i32) -> Option<RECT> {
+        let c = self.preview_cache.as_ref()?;
+        let (w, h) = self.size();
+        let ui = UiLayout::calculate_for_dpi(w, h, self.dpi, self.find_visible);
+        let vy = y - ui.editor.top + self.preview_scroll_y;
+        for hit in &c.laid.hits {
+            if matches!(hit.target, crate::preview::HitTarget::Link { .. })
+                && x >= hit.rect.left
+                && x <= hit.rect.right
+                && vy >= hit.rect.top
+                && vy <= hit.rect.bottom
+            {
+                return Some(rect(
+                    hit.rect.left,
+                    hit.rect.top - self.preview_scroll_y + ui.editor.top,
+                    hit.rect.right,
+                    hit.rect.bottom - self.preview_scroll_y + ui.editor.top,
+                ));
+            }
+        }
+        None
+    }
+
+    /// 任务勾选回写（规格 6.2）：[ ] ↔ [x]，SCN_MODIFIED 触发重建
+    fn toggle_task(&mut self, src_line: usize) {
+        let Some(t) = self.tabs.get(self.active) else {
+            return;
+        };
+        let text = t.editor.get_text();
+        let Some(range) = crate::markdown::task_span(&text, src_line) else {
+            return;
+        };
+        let checked = &text[range.clone()] == "[x]";
+        let repl = if checked { "[ ]" } else { "[x]" };
+        if let Some(t) = self.tabs.get(self.active) {
+            t.editor.replace_range(range.start, range.end, repl);
+        }
+        self.rebuild_preview();
+        self.invalidate();
+    }
+
     pub(crate) fn layout(&mut self) {
         let (w, h) = self.size();
         let ui = UiLayout::calculate_for_dpi_with_find_offset(
@@ -1813,6 +1878,41 @@ impl App {
 
     pub(crate) fn on_lbuttondown(&mut self, x: i32, y: i32) {
         self.close_popup();
+        // 预览态：编辑区命中交给预览交互（最优先，放大层点击任意处关闭）
+        let ui_pv = UiLayout::calculate_for_dpi(self.size().0, self.size().1, self.dpi, self.find_visible);
+        if self.preview_mode && ui_pv.editor.contains(x, y) {
+            if self.preview_zoom.is_some() {
+                self.preview_zoom = None;
+                self.invalidate();
+                return;
+            }
+            match self.preview_hit(x, y) {
+                Some(crate::preview::HitTarget::Link { url }) => {
+                    crate::shell_open_url(&url);
+                    return;
+                }
+                Some(crate::preview::HitTarget::Image { url }) => {
+                    self.preview_zoom = Some(url);
+                    self.invalidate();
+                    return;
+                }
+                Some(crate::preview::HitTarget::Task { src_line, .. }) => {
+                    self.toggle_task(src_line);
+                    return;
+                }
+                None => {
+                    // 双击空白退出预览：500ms 内同点双击
+                    let now = crate::ticks_now();
+                    let (t, lx, ly) = self.pv_last_click;
+                    if now.wrapping_sub(t) < 500 && (lx - x).abs() < 4 && (ly - y).abs() < 4 {
+                        self.run_action(Action::MdPreview);
+                    } else {
+                        self.pv_last_click = (now, x, y);
+                    }
+                    return;
+                }
+            }
+        }
         let title_h = UiMetrics::from_dpi(self.dpi).title_h;
         if y < title_h {
             let buttons = UiLayout::calculate_for_dpi(
@@ -1914,6 +2014,49 @@ impl App {
         let mut changed = false;
         let (w, h) = self.size();
         let ui = UiLayout::calculate_for_dpi(w, h, self.dpi, self.find_visible);
+        // 预览态：编辑区内悬停 → 手型光标 + URL 状态栏 + 链接高亮
+        if self.preview_mode && ui.editor.contains(x, y) {
+            let hit = self.preview_hit(x, y);
+            let url = match &hit {
+                Some(crate::preview::HitTarget::Link { url }) => Some(url.clone()),
+                _ => None,
+            };
+            let hand = matches!(
+                hit,
+                Some(crate::preview::HitTarget::Link { .. }) | Some(crate::preview::HitTarget::Image { .. })
+            );
+            unsafe {
+                SetCursor(if hand {
+                    LoadCursorW(std::ptr::null_mut(), IDC_HAND)
+                } else {
+                    LoadCursorW(std::ptr::null_mut(), IDC_ARROW)
+                });
+            }
+            let new_status = url.map(|u| format!("链接：{u}")).unwrap_or_default();
+            if new_status != self.status {
+                self.status = new_status;
+                self.invalidate_status();
+            }
+            // 链接高亮矩形（Step 6 绘制用）
+            let link_rect = match &hit {
+                Some(crate::preview::HitTarget::Link { .. }) => {
+                    self.preview_hit_rect(x, y)
+                }
+                _ => None,
+            };
+            let same_rect = match (&link_rect, &self.hover_pv_link) {
+                (Some(a), Some(b)) => {
+                    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            if !same_rect {
+                self.hover_pv_link = link_rect;
+                self.invalidate();
+            }
+            return;
+        }
         // Windows 标题栏按钮 hover。
         let buttons = ui.window_buttons;
         let window_button = if buttons.minimize.contains(x, y) {
