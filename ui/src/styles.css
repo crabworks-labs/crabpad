@@ -69,13 +69,81 @@ body {
   color: var(--text2);
   font-size: 13px;
 }
-
 .statusbar {
   height: 26px;
-  display: flex; align-items: center; gap: 16px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
   background: var(--surface);
   border-top: 1px solid var(--border);
   padding: 0 12px;
   color: var(--text2);
   font-size: 11px;
 }
+
+/* ---- P1：工具栏禁用态 / 空态按钮 ---- */
+.toolbar button:disabled { opacity: 0.45; cursor: default; }
+.toolbar button:disabled:hover { background: #e8e8ed; }
+.main-area { flex-direction: column; gap: 12px; }
+.main-area button {
+  border: 0; border-radius: 6px; padding: 6px 18px;
+  font-size: 12px; cursor: pointer;
+  background: #e8e8ed; color: var(--text);
+}
+.main-area button.primary { background: var(--accent); color: #fff; }
+.main-area button:hover { background: #dcdce1; }
+.main-area button.primary:hover { background: var(--accent); }
+
+/* ---- P1：标签栏 ---- */
+.tabbar {
+  display: flex;
+  align-items: flex-end;
+  height: 34px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+  padding: 4px 8px 0;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+}
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px 6px 0 0;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  cursor: pointer;
+  color: var(--text2);
+  font-size: 12px;
+  background: transparent;
+  max-width: 200px;
+  flex-shrink: 0;
+}
+.tab:hover { background: #ececf1; }
+.tab.active { background: var(--surface); border-color: var(--border); color: var(--text); }
+.tab .dirty-dot { color: var(--accent); font-size: 9px; line-height: 1; }
+.tab .tab-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab .tab-close {
+  display: flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 4px;
+  color: var(--text2); font-size: 11px; line-height: 1;
+}
+.tab .tab-close:hover { background: #dcdce1; color: var(--text); }
+
+/* ---- P1：编辑器宿主 ---- */
+.editor-area { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.editor-host { flex: 1; min-height: 0; }
+
+/* ---- P1：状态栏扩展 ---- */
+.statusbar .sb-path {
+  max-width: 36%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.statusbar .sb-spacer { flex: 1; }
+.statusbar .sb-dirty { color: var(--accent); }

@@ -1,0 +1,95 @@
+/**
+ * 桥客户端：postMessage 发送 + 宿主消息订阅。
+ * 无宿主（纯浏览器打开，如 vite dev 裸跑）时发送仅告警，保证页面可独立调试。
+ */
+
+import { parseHostMessage, type ClientMessage, type EditorSettings, type HostMessage } from './protocol'
+
+type HostMessageHandler = (msg: HostMessage) => void
+
+const handlers = new Set<HostMessageHandler>()
+let listening = false
+
+/** 发送消息到宿主；无宿主时仅告警（不抛错，P1 骨架页可在浏览器独立打开） */
+export function send(msg: ClientMessage): void {
+  const wv = window.chrome?.webview
+  if (wv) wv.postMessage(msg)
+  else console.warn('[bridge] 宿主不存在，丢弃消息:', msg.t)
+}
+
+/** 订阅宿主消息（已做白名单+字段校验）；返回退订函数 */
+export function onHostMessage(handler: HostMessageHandler): () => void {
+  handlers.add(handler)
+  ensureListening()
+  return () => {
+    handlers.delete(handler)
+  }
+}
+
+function ensureListening(): void {
+  if (listening || !window.chrome?.webview) return
+  listening = true
+  window.chrome.webview.addEventListener('message', (ev: MessageEvent) => {
+    const msg = parseHostMessage(ev.data)
+    if (msg === null) {
+      console.warn('[bridge] 忽略非法宿主消息:', ev.data)
+      return
+    }
+    for (const h of handlers) h(msg)
+  })
+}
+
+/* ---------- 类型化发送助记（与 ClientMessage 形状一一对应） ---------- */
+
+export function sendReady(): void {
+  send({ t: 'ready' })
+}
+
+export function sendWindowMin(): void {
+  send({ t: 'windowMin' })
+}
+
+export function sendWindowMax(): void {
+  send({ t: 'windowMax' })
+}
+
+export function sendWindowClose(): void {
+  send({ t: 'windowClose' })
+}
+
+export function sendWindowDrag(): void {
+  send({ t: 'windowDrag' })
+}
+
+export function sendShellOpen(url: string): void {
+  send({ t: 'shellOpen', url })
+}
+
+export function sendEcho(text: string): void {
+  send({ t: 'echo', text })
+}
+
+/** 无 path = 宿主弹系统打开对话框 */
+export function sendFileOpen(path?: string): void {
+  send(path === undefined ? { t: 'fileOpen' } : { t: 'fileOpen', path })
+}
+
+export function sendFileSave(path: string, text: string, encoding?: string): void {
+  send(encoding === undefined ? { t: 'fileSave', path, text } : { t: 'fileSave', path, text, encoding })
+}
+
+export function sendFileSaveAs(text: string, encoding?: string): void {
+  send(encoding === undefined ? { t: 'fileSaveAs', text } : { t: 'fileSaveAs', text, encoding })
+}
+
+export function sendSettingsGet(): void {
+  send({ t: 'settingsGet' })
+}
+
+export function sendSettingsPut(editor: EditorSettings): void {
+  send({ t: 'settingsPut', editor })
+}
+
+export function sendRecentFiles(): void {
+  send({ t: 'recentFiles' })
+}

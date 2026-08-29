@@ -1,0 +1,71 @@
+/**
+ * Monaco 0.56（AMD vendored，ui/public/vendor/monaco/）极简类型声明。
+ * 仅声明本项目使用的 API 面；禁止引入 monaco-editor npm 包 / @types/monaco。
+ */
+
+declare interface MonacoUri {
+  toString(): string
+}
+
+declare interface MonacoDisposable {
+  dispose(): void
+}
+
+declare interface MonacoTextModel extends MonacoDisposable {
+  readonly uri: MonacoUri
+  getValue(): string
+  onDidChangeContent(listener: () => void): MonacoDisposable
+}
+
+declare interface MonacoCursorPosition {
+  lineNumber: number
+  column: number
+}
+
+declare interface MonacoEditorOptions {
+  model?: MonacoTextModel | null
+  fontSize?: number
+  lineHeight?: number
+  automaticLayout?: boolean
+  wordWrap?: 'off' | 'on' | 'wordWrapColumn' | 'bounded'
+  minimap?: { enabled: boolean }
+  theme?: string
+}
+
+declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
+  setModel(model: MonacoTextModel | null): void
+  getModel(): MonacoTextModel | null
+  updateOptions(options: Pick<MonacoEditorOptions, 'fontSize' | 'lineHeight' | 'wordWrap' | 'minimap'>): void
+  addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
+  onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
+}
+
+/** monaco 全局对象（editor.main 加载后由构建挂到 globalThis.monaco） */
+declare interface MonacoApi {
+  editor: {
+    create(domElement: HTMLElement, options?: MonacoEditorOptions): MonacoStandaloneCodeEditor
+    createModel(value: string, language?: string, uri?: MonacoUri): MonacoTextModel
+    setModelLanguage(model: MonacoTextModel, languageId: string): void
+  }
+  Uri: { parse(value: string): MonacoUri }
+  KeyMod: { CtrlCmd: number; WinCtrl: number; chord(firstPart: number, secondPart: number): number }
+  KeyCode: { KeyS: number }
+}
+
+/** vs/loader.js 暴露的 AMD require */
+declare interface MonacoAmdRequire {
+  (dependencies: string[], callback: (...modules: unknown[]) => void, errorCallback?: (err: unknown) => void): void
+  config(options: { paths?: Record<string, string>; ignoreDuplicateModules?: string[] }): void
+}
+
+/** Monaco worker 装载钩子（0.56 min 构建在 editor.main.js 内自带 getWorker，此处仅声明类型） */
+declare interface MonacoEnvironmentConfig {
+  getWorkerUrl?(workerId: string, label: string): string
+  getWorker?(workerId: string, label: string): Worker
+}
+
+interface Window {
+  monaco?: MonacoApi
+  require?: MonacoAmdRequire
+  MonacoEnvironment?: MonacoEnvironmentConfig
+}
