@@ -32,6 +32,8 @@ export const useDocuments = defineStore('documents', {
     activeIndex: -1,
     /** 另存为发起时记录的原路径（fileSaved 回包据此替换标签路径） */
     saveAsOldPath: null as string | null,
+    /** 最近文件（宿主 recentFiles 回包；文件菜单子菜单消费） */
+    recentFiles: [] as string[],
   }),
   getters: {
     activeTab(state): DocTab | null {
@@ -90,6 +92,11 @@ export const useDocuments = defineStore('documents', {
 
     setActive(i: number): void {
       if (i >= 0 && i < this.tabs.length) this.activeIndex = i
+    },
+
+    /** recentFiles 回包 → 刷新文件菜单子菜单数据 */
+    setRecentFiles(files: string[]): void {
+      this.recentFiles = files
     },
 
     /** Ctrl+S / 工具栏保存：当前内容 + 原编码写回 */

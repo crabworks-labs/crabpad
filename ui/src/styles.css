@@ -19,8 +19,8 @@ body {
   user-select: none;
 }
 
-/* ---- 布局骨架：标题栏 / 工具栏 / 主区 / 状态栏 ---- */
-.app-shell { display: flex; flex-direction: column; height: 100%; }
+/* ---- 布局骨架：标题栏 / 菜单栏 / 主区 / 状态栏 ---- */
+.app-shell { display: flex; flex-direction: column; height: 100%; position: relative; }
 
 .titlebar {
   height: 44px;
@@ -47,28 +47,71 @@ body {
 .window-controls button:hover { background: #e8e8ed; color: var(--text); }
 .window-controls button.close:hover { background: #ff5f57; color: #fff; }
 
-.toolbar {
-  height: 38px;
-  display: flex; align-items: center; gap: 8px;
+/* ---- P2：菜单栏（下拉 + 最近文件子菜单） ---- */
+.menubar {
+  height: 32px;
+  display: flex;
+  align-items: center;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 0 12px;
+  padding: 0 4px;
 }
-.toolbar button {
-  border: 0; border-radius: 6px; padding: 5px 14px;
-  font-size: 12px; cursor: pointer;
-  background: #e8e8ed; color: var(--text);
+.menu-root { position: relative; }
+.menu-title {
+  border: 0; background: transparent; cursor: pointer;
+  padding: 8px 12px; border-radius: 6px;
+  font-size: 13px; color: var(--text);
 }
-.toolbar button:hover { background: #dcdce1; }
-.toolbar button.primary { background: var(--accent); color: #fff; }
+.menu-title:hover, .menu-title.open { background: #e8e8ed; }
+.dropdown {
+  position: absolute; top: 100%; left: 0; z-index: 60;
+  min-width: 220px; padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.menu-item {
+  display: flex; align-items: center; gap: 24px;
+  width: 100%; padding: 6px 10px;
+  border: 0; background: transparent; border-radius: 5px;
+  font-size: 13px; color: var(--text); text-align: left;
+  cursor: pointer;
+}
+.menu-item:hover:not(.disabled):not(:disabled) { background: #e8e8ed; }
+.menu-item:disabled, .menu-item.disabled { color: var(--text2); cursor: default; }
+.mi-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mi-shortcut { color: var(--text2); font-size: 12px; flex-shrink: 0; }
+.mi-arrow { color: var(--text2); font-size: 11px; flex-shrink: 0; }
+.menu-sep { height: 1px; background: var(--border); margin: 4px 8px; }
+.has-sub { position: relative; }
+.submenu {
+  display: none; position: absolute; left: calc(100% - 4px); top: -5px; z-index: 1;
+  min-width: 260px; max-width: 340px; padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.has-sub:hover .submenu { display: block; }
 
+/* ---- P2：主区空态（覆盖在常驻编辑器之上的遮罩） ---- */
 .main-area {
-  flex: 1;
-  display: flex; align-items: center; justify-content: center;
+  position: absolute; inset: 0; z-index: 5;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px;
   background: var(--chrome);
   color: var(--text2);
   font-size: 13px;
 }
+.main-area button {
+  border: 0; border-radius: 6px; padding: 6px 18px;
+  font-size: 12px; cursor: pointer;
+  background: #e8e8ed; color: var(--text);
+}
+.main-area button.primary { background: var(--accent); color: #fff; }
+.main-area button:hover { background: #dcdce1; }
+.main-area button.primary:hover { background: var(--accent); }
 .statusbar {
   height: 26px;
   display: flex;
@@ -81,18 +124,28 @@ body {
   font-size: 11px;
 }
 
-/* ---- P1：工具栏禁用态 / 空态按钮 ---- */
-.toolbar button:disabled { opacity: 0.45; cursor: default; }
-.toolbar button:disabled:hover { background: #e8e8ed; }
-.main-area { flex-direction: column; gap: 12px; }
-.main-area button {
-  border: 0; border-radius: 6px; padding: 6px 18px;
-  font-size: 12px; cursor: pointer;
-  background: #e8e8ed; color: var(--text);
+/* ---- P2：启动加载层 + 淡出 ---- */
+.splash {
+  position: absolute; inset: 0; z-index: 100;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px;
+  background: var(--chrome);
 }
-.main-area button.primary { background: var(--accent); color: #fff; }
-.main-area button:hover { background: #dcdce1; }
-.main-area button.primary:hover { background: var(--accent); }
+.splash-brand { display: flex; align-items: center; gap: 10px; }
+.splash-logo { font-size: 30px; line-height: 1; }
+.splash-word { font-size: 28px; font-weight: 600; color: var(--text); letter-spacing: 0.5px; }
+.splash-bar { width: 120px; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.splash-bar-fill {
+  width: 40%; height: 100%; border-radius: 2px; background: var(--accent);
+  animation: splash-slide 1.1s ease-in-out infinite;
+}
+@keyframes splash-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+.splash-text { font-size: 12px; color: var(--text2); }
+.splash-leave-active { transition: opacity 0.3s ease; }
+.splash-leave-to { opacity: 0; }
 
 /* ---- P1：标签栏 ---- */
 .tabbar {
@@ -134,8 +187,9 @@ body {
 }
 .tab .tab-close:hover { background: #dcdce1; color: var(--text); }
 
-/* ---- P1：编辑器宿主 ---- */
+/* ---- P1：编辑器宿主（editor-stack 提供定位上下文给空态遮罩） ---- */
 .editor-area { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.editor-stack { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .editor-host { flex: 1; min-height: 0; }
 
 /* ---- P1：状态栏扩展 ---- */

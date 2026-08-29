@@ -1,11 +1,14 @@
 <script setup lang="ts">
-/** Monaco 宿主：单编辑器实例 + 激活标签 model 切换 + Ctrl+S + 光标采集 */
+/** Monaco 宿主：单编辑器实例 + 激活标签 model 切换 + 光标采集 + ready 上报。
+ * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理（编辑器内按键经冒泡到达）。 */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { loadMonaco } from '../monaco'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
+
+const emit = defineEmits<{ ready: [] }>()
 
 const docs = useDocuments()
 const settings = useSettings()
@@ -15,7 +18,14 @@ const container = ref<HTMLElement | null>(null)
 let editor: MonacoStandaloneCodeEditor | null = null
 
 onMounted(async () => {
-  const monaco = await loadMonaco()
+  let monaco: MonacoApi
+  try {
+    monaco = await loadMonaco()
+  } catch (err) {
+    console.error('[monaco] 装载失败，编辑器不可用', err)
+    emit('ready') // 失败也放行，避免启动加载层永久停留
+    return
+  }
   if (!container.value) return
   editor = monaco.editor.create(container.value, {
     model: null,
@@ -26,19 +36,9 @@ onMounted(async () => {
     wordWrap: 'on',
   })
   editor.setModel(docs.activeTab?.model ?? null)
-  // 编辑器内 Ctrl+S（KeyMod.CtrlCmd 在 Windows = Ctrl）
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => docs.saveActive())
   editor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
-  window.addEventListener('keydown', onKeydown)
+  emit('ready')
 })
-
-/** 焦点在编辑器外（标签栏/工具栏等）时的 Ctrl+S 兜底；已被处理的按键不重复触发 */
-function onKeydown(ev: KeyboardEvent): void {
-  if (ev.defaultPrevented) return
-  if (ev.code !== 'KeyS' || !(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey) return
-  ev.preventDefault()
-  docs.saveActive()
-}
 
 // sync：closeTab 摘除标签后立即切走 model，再 dispose 旧 model
 watch(
@@ -55,7 +55,6 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown)
   editor?.dispose()
   editor = null
 })

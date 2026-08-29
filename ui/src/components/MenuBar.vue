@@ -1,0 +1,183 @@
+<script setup lang="ts">
+/** 菜单栏（P2 Task 1）：文件/编辑/视图/格式化/帮助五组下拉。
+ * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
+ * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），其余项为后续任务占位禁用。
+ */
+
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { sendFileOpen, sendRecentFiles, sendWindowClose } from '../bridge/client'
+import { basename, useDocuments } from '../stores/documents'
+
+/** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单） */
+interface MenuEntry {
+  kind: 'item' | 'sep' | 'recent'
+  label?: string
+  shortcut?: string
+  disabled?: boolean
+  action?: () => void
+}
+
+interface MenuDef {
+  id: string
+  label: string
+  entries: MenuEntry[]
+}
+
+const docs = useDocuments()
+const root = ref<HTMLElement | null>(null)
+/** 当前展开的菜单 id（null=全部收起） */
+const openId = ref<string | null>(null)
+
+const menus = computed<MenuDef[]>(() => [
+  {
+    id: 'file',
+    label: '文件',
+    entries: [
+      { kind: 'item', label: '打开…', shortcut: 'Ctrl+O', action: () => sendFileOpen() },
+      {
+        kind: 'item',
+        label: '保存',
+        shortcut: 'Ctrl+S',
+        disabled: !docs.activeTab,
+        action: () => docs.saveActive(),
+      },
+      {
+        kind: 'item',
+        label: '另存为…',
+        shortcut: 'Ctrl+Shift+S',
+        disabled: !docs.activeTab,
+        action: () => docs.saveAsActive(),
+      },
+      { kind: 'sep' },
+      { kind: 'recent' },
+      { kind: 'sep' },
+      { kind: 'item', label: '退出', action: () => sendWindowClose() },
+    ],
+  },
+  {
+    id: 'edit',
+    label: '编辑',
+    entries: [{ kind: 'item', label: '查找…', shortcut: 'Ctrl+F', disabled: true }],
+  },
+  {
+    id: 'view',
+    label: '视图',
+    entries: [
+      { kind: 'item', label: '字体大小', disabled: true },
+      { kind: 'item', label: '行间距', disabled: true },
+    ],
+  },
+  {
+    id: 'format',
+    label: '格式化',
+    entries: [{ kind: 'item', label: '格式化 JSON', shortcut: 'Ctrl+Alt+J', disabled: true }],
+  },
+  {
+    id: 'help',
+    label: '帮助',
+    entries: [{ kind: 'item', label: '关于 CrabPad', disabled: true }],
+  },
+])
+
+function open(id: string): void {
+  openId.value = id
+  if (id === 'file') sendRecentFiles() // 展开文件菜单时刷新最近文件（宿主回包后响应式更新）
+}
+
+/** 标题按下开/收；mousedown 阻止默认，避免菜单抢走编辑器焦点 */
+function toggle(id: string): void {
+  if (openId.value === id) {
+    openId.value = null
+  } else {
+    open(id)
+  }
+}
+
+/** 已有菜单展开时，hover 其他标题即切换 */
+function hoverSwitch(id: string): void {
+  if (openId.value !== null && openId.value !== id) open(id)
+}
+
+function choose(entry: MenuEntry): void {
+  if (entry.disabled) return
+  entry.action?.()
+  openId.value = null
+}
+
+function openRecent(path: string): void {
+  sendFileOpen(path)
+  openId.value = null
+}
+
+function onDocMousedown(ev: MouseEvent): void {
+  if (root.value && !root.value.contains(ev.target as Node)) openId.value = null
+}
+
+function onDocKeydown(ev: KeyboardEvent): void {
+  if (ev.key === 'Escape' && openId.value !== null) openId.value = null
+}
+
+onMounted(() => {
+  document.addEventListener('mousedown', onDocMousedown)
+  document.addEventListener('keydown', onDocKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocMousedown)
+  document.removeEventListener('keydown', onDocKeydown)
+})
+</script>
+
+<template>
+  <nav ref="root" class="menubar">
+    <div v-for="m in menus" :key="m.id" class="menu-root">
+      <button
+        class="menu-title"
+        :class="{ open: openId === m.id }"
+        type="button"
+        @mousedown.prevent="toggle(m.id)"
+        @mouseenter="hoverSwitch(m.id)"
+      >
+        {{ m.label }}
+      </button>
+
+      <div v-if="openId === m.id" class="dropdown">
+        <template v-for="(entry, i) in m.entries" :key="i">
+          <div v-if="entry.kind === 'sep'" class="menu-sep"></div>
+
+          <div v-else-if="entry.kind === 'recent'" class="menu-item has-sub">
+            <span class="mi-label">最近文件</span>
+            <span class="mi-arrow">&#x25B8;</span>
+            <div class="submenu">
+              <button
+                v-for="f in docs.recentFiles"
+                :key="f"
+                class="menu-item"
+                type="button"
+                :title="f"
+                @click="openRecent(f)"
+              >
+                <span class="mi-label">{{ basename(f) }}</span>
+              </button>
+              <div v-if="docs.recentFiles.length === 0" class="menu-item disabled">
+                <span class="mi-label">暂无最近文件</span>
+              </div>
+            </div>
+          </div>
+
+          <button
+            v-else
+            class="menu-item"
+            :class="{ disabled: entry.disabled }"
+            type="button"
+            :disabled="entry.disabled"
+            @click="choose(entry)"
+          >
+            <span class="mi-label">{{ entry.label }}</span>
+            <span v-if="entry.shortcut" class="mi-shortcut">{{ entry.shortcut }}</span>
+          </button>
+        </template>
+      </div>
+    </div>
+  </nav>
+</template>
