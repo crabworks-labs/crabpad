@@ -110,7 +110,10 @@ unsafe extern "system" fn env_completed_invoke(_: *mut c_void, error_code: HRESU
         let v = super::com::vtbl::<super::com::ICoreWebView2EnvironmentVtbl>(env);
         ((*v).add_ref)(env);
     }
-    *ENV_SLOT.lock().unwrap() = Some(if error_code == S_OK { Ok(RawPtr::new(env)) } else { Err(error_code) });
+    // FFI 边界不得 panic（release panic=abort 会直接终止进程）；lock poison 时静默放弃本次写入
+    if let Ok(mut slot) = ENV_SLOT.lock() {
+        *slot = Some(if error_code == S_OK { Ok(RawPtr::new(env)) } else { Err(error_code) });
+    }
     S_OK
 }
 
@@ -130,7 +133,10 @@ unsafe extern "system" fn controller_completed_invoke(_: *mut c_void, error_code
         let v = super::com::vtbl::<super::com::ICoreWebView2ControllerVtbl>(controller);
         ((*v).add_ref)(controller);
     }
-    *CONTROLLER_SLOT.lock().unwrap() = Some(if error_code == S_OK { Ok(RawPtr::new(controller)) } else { Err(error_code) });
+    // FFI 边界不得 panic；lock poison 时静默放弃
+    if let Ok(mut slot) = CONTROLLER_SLOT.lock() {
+        *slot = Some(if error_code == S_OK { Ok(RawPtr::new(controller)) } else { Err(error_code) });
+    }
     S_OK
 }
 
@@ -151,8 +157,11 @@ unsafe extern "system" fn wmr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
         if !json.is_null() {
             let s = pcwstr_to_string(json);
             CoTaskMemFree(json as *mut c_void);
-            if let Some(f) = *MESSAGE_SINK.lock().unwrap() {
-                f(&s);
+            // FFI 边界不得 panic；lock poison 时静默放弃本消息
+            if let Ok(sink) = MESSAGE_SINK.lock() {
+                if let Some(f) = *sink {
+                    f(&s);
+                }
             }
         }
     }
@@ -187,7 +196,10 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
         let uri_s = pcwstr_to_string(uri);
         CoTaskMemFree(uri as *mut c_void);
 
-        let Some(RawPtr(env)) = *ENV_PTR.lock().unwrap() else { return S_OK };
+        // FFI 边界不得 panic；lock poison 时本次请求走 404 分支（不响应资源）
+        let Ok(env_guard) = ENV_PTR.lock() else { return S_OK };
+        let Some(RawPtr(env)) = *env_guard else { return S_OK };
+        drop(env_guard);
         let env_vtbl = vtbl::<ICoreWebView2EnvironmentVtbl>(env);
 
         let mut resp: *mut c_void = std::ptr::null_mut();

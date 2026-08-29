@@ -141,7 +141,7 @@ unsafe fn main_hwnd() -> HWND {
 
 /// WebView2 边界：非最大化时四边内缩 5px 露出宿主缩放边框；最大化铺满
 unsafe fn apply_webview_bounds(hwnd: HWND) {
-    if let Some(wv) = webview2::instance() {
+    webview2::with_instance(|wv| {
         let (w, h) = client_size(hwnd);
         let inset = if IsZoomed(hwnd) != 0 { 0 } else { 5 };
         wv.resize(RECT {
@@ -150,8 +150,7 @@ unsafe fn apply_webview_bounds(hwnd: HWND) {
             right: (w - inset).max(inset),
             bottom: (h - inset).max(inset),
         });
-        webview2::put_back(wv);
-    }
+    });
 }
 
 fn main() {
@@ -227,10 +226,7 @@ fn main() {
             let Ok(msg) = bridge::parse_inbound(raw) else { return }; // 白名单外忽略
             match bridge::handle(msg) {
                 bridge::HostAction::Init => {
-                    if let Some(wv) = webview2::instance() {
-                        wv.post_json(&bridge::outbound_init());
-                        webview2::put_back(wv);
-                    }
+                    webview2::with_instance(|wv| wv.post_json(&bridge::outbound_init()));
                 }
                 bridge::HostAction::WindowMin => {
                     ShowWindow(main_hwnd(), SW_MINIMIZE);
@@ -251,10 +247,7 @@ fn main() {
                 }
                 bridge::HostAction::ShellOpen(url) => ffi::shell_open_url(&url),
                 bridge::HostAction::EchoReply(t) => {
-                    if let Some(wv) = webview2::instance() {
-                        wv.post_json(&bridge::outbound_echo_reply(&t));
-                        webview2::put_back(wv);
-                    }
+                    webview2::with_instance(|wv| wv.post_json(&bridge::outbound_echo_reply(&t)));
                 }
                 bridge::HostAction::None => {}
             }

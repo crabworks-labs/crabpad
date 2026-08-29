@@ -48,13 +48,14 @@ unsafe impl Sync for WebView2 {}
 /// 单实例（UI 线程独占）
 static INSTANCE: Mutex<Option<WebView2>> = Mutex::new(None);
 
-pub(crate) fn instance() -> Option<WebView2> {
-    INSTANCE.lock().unwrap().take()
-}
-
-/// 把实例放回（instance() 取走调用后归还；简化借用语义）
-pub(crate) fn put_back(w: WebView2) {
-    *INSTANCE.lock().unwrap() = Some(w);
+/// 持锁借用实例执行操作（RAII：Mutex guard 作用域结束自动归还，panic 安全）。
+/// 实例未创建或锁 poison 时静默跳过。
+pub(crate) fn with_instance<F: FnOnce(&WebView2)>(f: F) {
+    if let Ok(guard) = INSTANCE.lock() {
+        if let Some(wv) = guard.as_ref() {
+            f(wv);
+        }
+    }
 }
 
 pub(crate) fn set_message_sink(f: fn(&str)) {
