@@ -9,6 +9,8 @@ mod lang;
 mod assets;
 mod webview2;
 mod bridge;
+mod host;
+mod settings;
 
 use std::ffi::c_void;
 
@@ -28,6 +30,8 @@ const INIT_W: i32 = 1100;
 const INIT_H: i32 = 720;
 /// 主窗口句柄（UI 线程独占写一次，桥回调在 UI 线程读）
 static mut MAIN_HWND: HWND = std::ptr::null_mut();
+/// 运行期设置（UI 线程独占；启动加载，关闭/更新时落盘）
+static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex::new(None);
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -116,6 +120,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_DESTROY => {
+            save_settings_on_close(hwnd);
             PostQuitMessage(0);
             0
         }
@@ -179,16 +184,23 @@ fn main() {
         };
         RegisterClassW(&wc);
 
+        // 设置加载：窗口几何恢复（无记录→默认位置与 P0 固定初始尺寸）
+        let cfg = settings::load();
+        let geom = cfg.window;
+        let (x, y, w, h) = match geom {
+            Some(g) => (g.x, g.y, g.w, g.h),
+            None => (CW_USEDEFAULT, CW_USEDEFAULT, INIT_W, INIT_H),
+        };
         let hwnd = CreateWindowExW(
             0,
             w!("CrabPad"),
             w!("CrabPad"),
             // 无系统标题栏，保留缩放边框/最小/最大化；WS_CLIPCHILDREN 防子窗口闪烁
             WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            INIT_W,
-            INIT_H,
+            x,
+            y,
+            w,
+            h,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -204,7 +216,12 @@ fn main() {
             4,
         );
 
-        ShowWindow(hwnd, SW_SHOW);
+        // 上次以最大化退出 → 恢复最大化
+        if geom.map(|g| g.maximized).unwrap_or(false) {
+            ShowWindow(hwnd, SW_MAXIMIZE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
         UpdateWindow(hwnd);
 
         // WebView2 创建失败：runtime 缺失给引导，其余给错误码
@@ -227,6 +244,7 @@ fn main() {
             return;
         }
         apply_webview_bounds(hwnd);
+        *SETTINGS.lock().unwrap() = Some(cfg); // WebView2 就绪后设置才生效（失败路径不落盘）
 
         // 桥消息分发（UI 线程回调）
         webview2::set_message_sink(|raw| {
@@ -256,6 +274,38 @@ fn main() {
                 bridge::HostAction::EchoReply(t) => {
                     webview2::with_instance(|wv| wv.post_json(&bridge::outbound_echo_reply(&t)));
                 }
+                bridge::HostAction::FileOpen(path) => {
+                    let reply = flow_open(path.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::FileSave { path, text, encoding } => {
+                    let reply = flow_save(&path, &text, encoding.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::FileSaveAs { text, encoding } => {
+                    let reply = flow_save_as(&text, encoding.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::SettingsGet => {
+                    let reply = match SETTINGS.lock().unwrap().as_ref() {
+                        Some(s) => bridge::outbound_settings_loaded(&s.editor),
+                        None => bridge::outbound_settings_loaded(&serde_json::json!({})),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::SettingsPut(editor) => {
+                    if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                        s.editor = editor;
+                        settings::save(s);
+                    }
+                }
+                bridge::HostAction::RecentFiles => {
+                    let reply = match SETTINGS.lock().unwrap().as_ref() {
+                        Some(s) => bridge::outbound_recent_files(&s.recent),
+                        None => bridge::outbound_recent_files(&[]),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -265,5 +315,78 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+// ---------- 文件 IO 编排（host 纯文件层 + settings 状态 + 桥回发构造） ----------
+
+/// fileOpen：None 路径→弹对话框；成功读入并记录 recent
+fn flow_open(path: Option<&str>) -> String {
+    let path = match path {
+        Some(p) => p.to_string(),
+        None => match host::prompt_open() {
+            Some(p) => p.to_string_lossy().into_owned(),
+            None => return bridge::outbound_file_open_cancelled(),
+        },
+    };
+    match host::read_file(&path) {
+        Ok(fc) => {
+            if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                settings::push_recent(s, &path);
+                settings::save(s);
+            }
+            bridge::outbound_file_opened(&path, &fc.text, &fc.encoding, &fc.format)
+        }
+        Err(e) => bridge::outbound_file_io_error("open", &e),
+    }
+}
+
+/// fileSave：写回既有路径（保码）
+fn flow_save(path: &str, text: &str, encoding: Option<&str>) -> String {
+    match host::write_file(path, text, encoding) {
+        Ok(_) => bridge::outbound_file_saved(path),
+        Err(e) => bridge::outbound_file_io_error("save", &e),
+    }
+}
+
+/// fileSaveAs：弹另存对话框（预填名 = 传入路径的文件名或"未命名.txt"）→ 写入 → 记 recent
+fn flow_save_as(text: &str, encoding: Option<&str>) -> String {
+    let Some(p) = host::prompt_save("未命名.txt") else {
+        return bridge::outbound_file_open_cancelled();
+    };
+    let path = p.to_string_lossy().into_owned();
+    match host::write_file(&path, text, encoding) {
+        Ok(_) => {
+            if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                settings::push_recent(s, &path);
+                settings::save(s);
+            }
+            bridge::outbound_file_saved(&path)
+        }
+        Err(e) => bridge::outbound_file_io_error("saveAs", &e),
+    }
+}
+
+/// 关闭时保存窗口几何（还原态矩形 + 最大化标志）与设置
+unsafe fn save_settings_on_close(hwnd: HWND) {
+    let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+    wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    let geom = if GetWindowPlacement(hwnd, &mut wp) != 0 {
+        let r = wp.rcNormalPosition;
+        Some(settings::WindowGeom {
+            x: r.left,
+            y: r.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+            maximized: IsZoomed(hwnd) != 0,
+        })
+    } else {
+        None
+    };
+    if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+        if let Some(g) = geom {
+            s.window = Some(g);
+        }
+        settings::save(s);
     }
 }

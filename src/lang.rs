@@ -34,6 +34,17 @@ impl Encoding {
         }
     }
 
+    /// 按名称解析（与 name() 互逆；桥协议 fileSave 的 encoding 字段往返用）
+    pub fn from_name(name: &str) -> Option<Encoding> {
+        match name {
+            "UTF-8" => Some(Encoding::Utf8),
+            "GBK" => Some(Encoding::Gbk),
+            "UTF-16LE" => Some(Encoding::Utf16Le),
+            "UTF-16BE" => Some(Encoding::Utf16Be),
+            _ => None,
+        }
+    }
+
     /// 自动检测编码：BOM 优先，其次 chardetng 内容启发式，兜底 UTF-8。
     /// 返回 (编码, 是否带 BOM)
     pub fn detect(bytes: &[u8]) -> (Encoding, bool) {

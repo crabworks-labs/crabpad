@@ -1,6 +1,8 @@
-//! 桥协议：JS ↔ Rust 的 postMessage JSON 消息（规格 §4）。
+//! 桥协议：JS ↔ Rust 的 postMessage JSON 消息（规格 §4，P1 扩展）。
 //! P0 子集：ready/windowMin/windowMax/windowClose/windowDrag/shellOpen/echo。
+//! P1 新增：fileOpen/fileSave/fileSaveAs/settingsGet/settingsPut/recentFiles。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
+//! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
 use serde_json::Value;
 
@@ -12,6 +14,18 @@ pub(crate) enum Inbound {
     WindowDrag,
     ShellOpen { url: String },
     Echo { text: String },
+    /// 打开文件；None = 宿主弹系统对话框
+    FileOpen { path: Option<String> },
+    /// 保存到既有路径（encoding 省略 = UTF-8 无 BOM）
+    FileSave { path: String, text: String, encoding: Option<String> },
+    /// 另存为（弹对话框）
+    FileSaveAs { text: String, encoding: Option<String> },
+    /// 请求 editor 设置子树
+    SettingsGet,
+    /// 更新 editor 设置子树（合并落盘）
+    SettingsPut { editor: Value },
+    /// 请求最近文件列表
+    RecentFiles,
 }
 
 pub(crate) enum HostAction {
@@ -23,6 +37,12 @@ pub(crate) enum HostAction {
     WindowDrag,
     ShellOpen(String),
     EchoReply(String),
+    FileOpen(Option<String>),
+    FileSave { path: String, text: String, encoding: Option<String> },
+    FileSaveAs { text: String, encoding: Option<String> },
+    SettingsGet,
+    SettingsPut(Value),
+    RecentFiles,
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -59,6 +79,43 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .ok_or_else(|| "echo 缺少 text".to_string())?;
             Ok(Inbound::Echo { text: text.to_string() })
         }
+        "fileOpen" => Ok(Inbound::FileOpen {
+            path: v.get("path").and_then(Value::as_str).map(str::to_string),
+        }),
+        "fileSave" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "fileSave 缺少 path".to_string())?;
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "fileSave 缺少 text".to_string())?;
+            Ok(Inbound::FileSave {
+                path: path.to_string(),
+                text: text.to_string(),
+                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+            })
+        }
+        "fileSaveAs" => {
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "fileSaveAs 缺少 text".to_string())?;
+            Ok(Inbound::FileSaveAs {
+                text: text.to_string(),
+                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+            })
+        }
+        "settingsGet" => Ok(Inbound::SettingsGet),
+        "settingsPut" => {
+            let editor = v
+                .get("editor")
+                .cloned()
+                .ok_or_else(|| "settingsPut 缺少 editor".to_string())?;
+            Ok(Inbound::SettingsPut { editor })
+        }
+        "recentFiles" => Ok(Inbound::RecentFiles),
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -78,6 +135,14 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
             }
         }
         Inbound::Echo { text } => HostAction::EchoReply(text),
+        Inbound::FileOpen { path } => HostAction::FileOpen(path),
+        Inbound::FileSave { path, text, encoding } => {
+            HostAction::FileSave { path, text, encoding }
+        }
+        Inbound::FileSaveAs { text, encoding } => HostAction::FileSaveAs { text, encoding },
+        Inbound::SettingsGet => HostAction::SettingsGet,
+        Inbound::SettingsPut { editor } => HostAction::SettingsPut(editor),
+        Inbound::RecentFiles => HostAction::RecentFiles,
     }
 }
 
@@ -87,6 +152,36 @@ pub(crate) fn outbound_init() -> String {
 
 pub(crate) fn outbound_echo_reply(text: &str) -> String {
     serde_json::json!({ "t": "echoReply", "text": text }).to_string()
+}
+
+/// 文件打开成功（text/encoding/format 供 Monaco 建模）
+pub(crate) fn outbound_file_opened(path: &str, text: &str, encoding: &str, format: &str) -> String {
+    serde_json::json!({ "t": "fileOpened", "path": path, "text": text, "encoding": encoding, "format": format }).to_string()
+}
+
+/// 文件打开取消（对话框被关掉）
+pub(crate) fn outbound_file_open_cancelled() -> String {
+    r#"{"t":"fileOpenCancelled"}"#.to_string()
+}
+
+/// 文件保存成功
+pub(crate) fn outbound_file_saved(path: &str) -> String {
+    serde_json::json!({ "t": "fileSaved", "path": path }).to_string()
+}
+
+/// 文件 IO 错误（op: "open" | "save" | "saveAs"）
+pub(crate) fn outbound_file_io_error(op: &str, error: &str) -> String {
+    serde_json::json!({ "t": "fileIOError", "op": op, "error": error }).to_string()
+}
+
+/// 设置加载（editor 子树）
+pub(crate) fn outbound_settings_loaded(editor: &Value) -> String {
+    serde_json::json!({ "t": "settingsLoaded", "editor": editor }).to_string()
+}
+
+/// 最近文件列表
+pub(crate) fn outbound_recent_files(files: &[String]) -> String {
+    serde_json::json!({ "t": "recentFiles", "files": files }).to_string()
 }
 
 #[cfg(test)]
@@ -137,5 +232,71 @@ mod tests {
             outbound_echo_reply("hi"),
             r#"{"t":"echoReply","text":"hi"}"#
         );
+    }
+
+    #[test]
+    fn parses_p1_file_messages() {
+        // fileOpen 无 path（宿主弹对话框）
+        assert!(matches!(parse_inbound(r#"{"t":"fileOpen"}"#).unwrap(), Inbound::FileOpen { path: None }));
+        // fileOpen 带 path
+        match parse_inbound(r#"{"t":"fileOpen","path":"C:/a.md"}"#).unwrap() {
+            Inbound::FileOpen { path: Some(p) } => assert_eq!(p, "C:/a.md"),
+            _ => panic!("fileOpen 解析错误"),
+        }
+        // fileSave 完整 + 可选 encoding
+        match parse_inbound(r#"{"t":"fileSave","path":"C:/a.md","text":"x"}"#).unwrap() {
+            Inbound::FileSave { path, text, encoding } => {
+                assert_eq!(path, "C:/a.md");
+                assert_eq!(text, "x");
+                assert!(encoding.is_none());
+            }
+            _ => panic!("fileSave 解析错误"),
+        }
+        assert!(matches!(
+            parse_inbound(r#"{"t":"fileSave","path":"C:/a","text":"x","encoding":"GBK"}"#).unwrap(),
+            Inbound::FileSave { encoding: Some(ref e), .. } if e == "GBK"
+        ));
+        // fileSave 缺字段拒绝
+        assert!(parse_inbound(r#"{"t":"fileSave","path":"C:/a"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"fileSaveAs"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_p1_settings_and_recent() {
+        assert!(matches!(parse_inbound(r#"{"t":"settingsGet"}"#).unwrap(), Inbound::SettingsGet));
+        match parse_inbound(r#"{"t":"settingsPut","editor":{"fontSize":14}}"#).unwrap() {
+            Inbound::SettingsPut { editor } => assert_eq!(editor["fontSize"], 14),
+            _ => panic!("settingsPut 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"settingsPut"}"#).is_err());
+        assert!(matches!(parse_inbound(r#"{"t":"recentFiles"}"#).unwrap(), Inbound::RecentFiles));
+    }
+
+    #[test]
+    fn outbound_p1_shapes() {
+        // serde_json 的 json! 输出键序不稳定，一律解析回 Value 比较
+        let opened = outbound_file_opened("C:/a.md", "内容", "UTF-8", "markdown");
+        let v: Value = serde_json::from_str(&opened).unwrap();
+        assert_eq!(v["t"], "fileOpened");
+        assert_eq!(v["encoding"], "UTF-8");
+        assert_eq!(v["format"], "markdown");
+
+        let v: Value = serde_json::from_str(&outbound_file_open_cancelled()).unwrap();
+        assert_eq!(v["t"], "fileOpenCancelled");
+
+        let v: Value = serde_json::from_str(&outbound_file_saved("C:/a.md")).unwrap();
+        assert_eq!(v["t"], "fileSaved");
+        assert_eq!(v["path"], "C:/a.md");
+
+        let v: Value = serde_json::from_str(&outbound_file_io_error("save", "拒绝访问")).unwrap();
+        assert_eq!(v["t"], "fileIOError");
+        assert_eq!(v["op"], "save");
+        assert_eq!(v["error"], "拒绝访问");
+
+        let v: Value = serde_json::from_str(&outbound_recent_files(&["a.md".into(), "b.json".into()])).unwrap();
+        assert_eq!(v["files"].as_array().map(Vec::len), Some(2));
+
+        let v: Value = serde_json::from_str(&outbound_settings_loaded(&serde_json::json!({"fontSize": 14}))).unwrap();
+        assert_eq!(v["editor"]["fontSize"], 14);
     }
 }
