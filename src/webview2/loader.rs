@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use windows_sys::core::PCWSTR;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -21,7 +22,8 @@ pub(crate) struct Loader {
     _lib: isize, // HMODULE，持有防卸载
 }
 
-static mut LOADER: Option<Loader> = None;
+/// 装载结果（OnceLock：装载一次后进程级复用，HMODULE 持有至进程退出不卸载）
+static LOADER: OnceLock<Loader> = OnceLock::new();
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -59,19 +61,23 @@ pub(crate) fn extract_to(dest: &std::path::Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// 装载 loader（UI 线程调用一次；失败返回错误描述）
+/// 装载 loader（UI 线程调用一次；失败返回错误描述）。
+///
+/// 单线程调用假设：仅 main/UI 线程经 `webview2::create` 调用；OnceLock 兜底保证
+/// 意外并发时也只装载一次——后到者直接复用先到者的 Loader（竞争失败方丢弃本份）。
 pub(crate) fn ensure() -> Result<&'static Loader, String> {
+    // 快路径：已装载直接返回（首次成功后所有调用都走这里）
+    if let Some(l) = LOADER.get() {
+        return Ok(l);
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or("LOCALAPPDATA 不存在")?;
+    let dest = loader_dest(&base);
+    extract_to(&dest).map_err(|e| format!("释放 WebView2Loader 失败: {e}"))?;
+    use std::os::windows::ffi::OsStrExt; // encode_wide 需要
+    let wpath: Vec<u16> = dest.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     unsafe {
-        if (*std::ptr::addr_of!(LOADER)).is_some() {
-            return Ok((*std::ptr::addr_of!(LOADER)).as_ref().unwrap());
-        }
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .ok_or("LOCALAPPDATA 不存在")?;
-        let dest = loader_dest(&base);
-        extract_to(&dest).map_err(|e| format!("释放 WebView2Loader 失败: {e}"))?;
-        use std::os::windows::ffi::OsStrExt; // encode_wide 需要
-        let wpath: Vec<u16> = dest.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let lib = LoadLibraryW(wpath.as_ptr());
         if lib == 0 {
             return Err("LoadLibraryW(WebView2Loader.dll) 失败".into());
@@ -88,8 +94,9 @@ pub(crate) fn ensure() -> Result<&'static Loader, String> {
             std::mem::transmute(sym("CreateCoreWebView2EnvironmentWithOptions")?);
         let get_version: unsafe extern "system" fn(PCWSTR, *mut PCWSTR) -> i32 =
             std::mem::transmute(sym("GetAvailableCoreWebView2BrowserVersionString")?);
-        LOADER = Some(Loader { create_env, get_version, _lib: lib });
-        Ok((*std::ptr::addr_of!(LOADER)).as_ref().unwrap())
+        // 值已算出；get_or_init 免闭包捕获 Result（竞争失败方本份 loaded 被丢弃复用先者）
+        let loaded = Loader { create_env, get_version, _lib: lib };
+        Ok(LOADER.get_or_init(|| loaded))
     }
 }
 

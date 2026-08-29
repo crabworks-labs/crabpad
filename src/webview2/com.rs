@@ -46,12 +46,20 @@ pub(crate) struct EventRegistrationToken {
 }
 
 /// COM 对象首字段即 vtable 指针：`obj` 是接口指针
+///
+/// # Safety
+/// `obj` 必须是存活（未被 Release 销毁）的 COM 接口指针，且 `T` 的槽位声明与该
+/// 接口真实 vtable 一致（唯一权威：assets/webview2/WebView2.h）。
 #[inline]
 pub(crate) unsafe fn vtbl<T>(obj: *mut c_void) -> *const T {
     *(obj as *const *const T)
 }
 
 /// PCWSTR → String（空指针返回空串）
+///
+/// # Safety
+/// `p` 须为 null 或指向 NUL 结尾的 UTF-16 串，且本调用期间保持有效
+/// （COM 出参约定：返回的 String 是拷贝，原串由调用方 CoTaskMemFree）。
 pub(crate) unsafe fn pcwstr_to_string(p: PCWSTR) -> String {
     if p.is_null() {
         return String::new();

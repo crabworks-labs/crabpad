@@ -71,6 +71,11 @@ pub(crate) enum NavTarget {
 }
 
 /// 创建环境+控制器（阻塞泵消息直至就绪；调用点：main() 窗口显示后）
+///
+/// # 契约（不变式）
+/// - 调用线程必须已完成 STA COM 初始化（CoInitializeEx(APARTMENTTHREADED)）；
+/// - 全进程仅调用一次（单实例约定：重复调用会覆盖 INSTANCE 并泄漏旧引用）；
+/// - 阻塞期间泵消息派发回调，不得从窗口过程/WebView2 回调内重入调用。
 pub(crate) fn create(hwnd: HWND, target: NavTarget) -> Result<(), Wv2Error> {
     unsafe {
         diag("create: enter");

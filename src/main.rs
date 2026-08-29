@@ -28,8 +28,8 @@ const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 /// P0 固定初始尺寸（P1 恢复设置持久化后由设置驱动）
 const INIT_W: i32 = 1100;
 const INIT_H: i32 = 720;
-/// 主窗口句柄（UI 线程独占写一次，桥回调在 UI 线程读）
-static mut MAIN_HWND: HWND = std::ptr::null_mut();
+/// 主窗口句柄（isize 位模式存储：main 线程创建窗口后 Release 写一次，桥回调 Acquire 读）
+static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// 运行期设置（UI 线程独占；启动加载，关闭/更新时落盘）
 static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex::new(None);
 
@@ -139,9 +139,9 @@ unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-unsafe fn main_hwnd() -> HWND {
-    // 仅 UI 线程读，创建期单线程写入已同步（见 Task 1 约定）
-    std::ptr::addr_of!(MAIN_HWND).read()
+/// 读取主窗口句柄（0 = 窗口尚未创建；与写入侧 Release/Acquire 配对同步）
+fn main_hwnd() -> HWND {
+    MAIN_HWND.load(std::sync::atomic::Ordering::Acquire) as HWND
 }
 
 /// WebView2 边界：非最大化时四边内缩 5px 露出宿主缩放边框；最大化铺满
@@ -206,7 +206,7 @@ fn main() {
             hinst,
             std::ptr::null(),
         );
-        MAIN_HWND = hwnd;
+        MAIN_HWND.store(hwnd as isize, std::sync::atomic::Ordering::Release);
 
         let corner: i32 = DWMWCP_ROUND;
         DwmSetWindowAttribute(

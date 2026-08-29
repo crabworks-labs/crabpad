@@ -101,6 +101,13 @@ macro_rules! com_handler {
 
 // ---------- EnvironmentCompleted ----------
 
+/// EnvironmentCompleted::Invoke（FFI 回调，可能来自 COM 工作线程）。
+///
+/// # Safety
+/// - `this` 指向静态实例（进程存活期有效，引用计数恒定）；FFI 边界不得 panic
+///   （release panic=abort 直接终止进程），锁 poison 时静默放弃本次写入。
+/// - 成功路径的 `env` 出参要在 Invoke 返回后持有，必须先 AddRef（loader 随后会
+///   释放自身引用，不 AddRef 即悬垂）。
 unsafe extern "system" fn env_completed_invoke(_: *mut c_void, error_code: HRESULT, env: *mut c_void) -> HRESULT {
     super::diag(&format!("env_completed_invoke: errorCode=0x{error_code:08X}"));
     if error_code == S_OK && !env.is_null() {
@@ -126,6 +133,11 @@ com_handler! {
 
 // ---------- ControllerCompleted ----------
 
+/// ControllerCompleted::Invoke（FFI 回调）。
+///
+/// # Safety
+/// - `this` 指向静态实例；FFI 边界不得 panic，锁 poison 时静默放弃。
+/// - 成功路径的 `controller` 出参要在 Invoke 返回后持有，必须先 AddRef。
 unsafe extern "system" fn controller_completed_invoke(_: *mut c_void, error_code: HRESULT, controller: *mut c_void) -> HRESULT {
     super::diag(&format!("controller_completed_invoke: errorCode=0x{error_code:08X}"));
     if error_code == S_OK && !controller.is_null() {
@@ -149,6 +161,12 @@ com_handler! {
 
 // ---------- WebMessageReceived ----------
 
+/// WebMessageReceived::Invoke（FFI 回调，UI 线程触发）。
+///
+/// # Safety
+/// - `this` 指向静态实例；FFI 边界不得 panic。
+/// - `args` 及其出参（JSON 串）仅在本回调内有效，须在返回前取值并 CoTaskMemFree。
+/// - sink 未注册或锁 poison 时静默丢弃本条消息。
 unsafe extern "system" fn wmr_invoke(_: *mut c_void, _: *mut c_void, args: *mut c_void) -> HRESULT {
     unsafe {
         let args_vtbl = vtbl::<ICoreWebView2WebMessageReceivedEventArgsVtbl>(args);
@@ -182,6 +200,12 @@ unsafe extern "system" {
     fn SHCreateMemStream(data: *const u8, len: u32) -> *mut c_void;
 }
 
+/// WebResourceRequested::Invoke（FFI 回调，资源拦截供给 https://app.local/）。
+///
+/// # Safety
+/// - `this` 指向静态实例；FFI 边界不得 panic。
+/// - `args`/`req` 及其出参仅在本回调内有效，不得存出 Invoke 作用域。
+/// - 必须始终 put_response（命中资源或显式 404），否则该请求永远挂起。
 unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut c_void) -> HRESULT {
     unsafe {
         let args_vtbl = vtbl::<ICoreWebView2WebResourceRequestedEventArgsVtbl>(args);

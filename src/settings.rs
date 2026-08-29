@@ -102,13 +102,27 @@ pub(crate) fn push_recent(s: &mut Settings, path: &str) {
 mod tests {
     use super::*;
 
+    /// 两个用例都要独占进程级 APPDATA 环境变量（测试默认多线程并行），串行化防互踩
+    static APPDATA_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn defaults_when_file_missing_or_corrupt() {
-        // 无 APPDATA 场景不易模拟，直接测 load 对缺失路径的容错（当前用户必有 APPDATA，
-        // 文件缺失时回默认）
+        let _env = APPDATA_LOCK.lock().unwrap();
+        // 重定向到空临时目录使设置文件必缺失：load() 回默认值。
+        // （原实现读真实 %APPDATA%——机器上跑过 CrabPad 后 recent 非空，环境依赖假失败）
+        let dir = std::env::temp_dir().join(format!("crabpad_settings_default_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &dir) };
         let s = load();
         assert_eq!(s.recent.len(), 0);
         assert!(s.editor.get("fontSize").is_some());
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -129,6 +143,7 @@ mod tests {
     /// 序列化→反序列化往返（经真实临时文件）
     #[test]
     fn save_load_roundtrip_via_file() {
+        let _env = APPDATA_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("crabpad_settings_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
