@@ -48,101 +48,58 @@ unsafe extern "system" fn h_release(_: *mut c_void) -> u32 {
     1
 }
 
-/// 诊断：把 Guid 格式化为标准 UUID 串
-fn guid_str(g: &Guid) -> String {
-    format!(
-        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        g[0],
-        (g[1] >> 16) & 0xFFFF,
-        g[1] & 0xFFFF,
-        (g[2] >> 24) as u8,
-        (g[2] >> 16) as u8,
-        (g[2] >> 8) as u8,
-        g[2] as u8,
-        (g[3] >> 24) as u8,
-        (g[3] >> 16) as u8,
-        (g[3] >> 8) as u8,
-        g[3] as u8
-    )
-}
+// ---------- 静态 COM handler 生成宏 ----------
+// 四份 handler 结构完全同构（静态实例 + 恒定引用计数 + QI 支持 IUnknown/接口/IAgileObject）。
+// 参数：handler 结构名、vtable 结构名、QI 函数名、Invoke 函数名、接口 IID、实例静态名、vtable 静态名、访问器名。
+macro_rules! com_handler {
+    (
+        handler = $handler:ident, vtbl = $vtbl:ident, qi = $qi:ident, invoke = $invoke:ident,
+        iid = $iid:ident, inst = $inst:ident, inst_vtbl = $inst_vtbl:ident, ptr_fn = $ptr_fn:ident,
+        invoke_sig = ( $($arg:ident : $aty:ty),* )
+    ) => {
+        unsafe extern "system" fn $qi(this: *mut c_void, riid: *const Guid, ppv: *mut *mut c_void) -> HRESULT {
+            if riid.is_null() || ppv.is_null() {
+                return E_POINTER;
+            }
+            if *riid == IID_IUnknown || *riid == $iid || *riid == IID_IAgileObject {
+                *ppv = this;
+                return S_OK;
+            }
+            *ppv = std::ptr::null_mut();
+            E_NOINTERFACE
+        }
 
-unsafe extern "system" fn env_qi(this: *mut c_void, riid: *const Guid, ppv: *mut *mut c_void) -> HRESULT {
-    super::diag(&format!("env_qi: riid={}", guid_str(&*riid)));
-    if riid.is_null() || ppv.is_null() {
-        return E_POINTER;
-    }
-    if *riid == IID_IUnknown
-        || *riid == IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler
-        || *riid == IID_IAgileObject
-    {
-        *ppv = this;
-        return S_OK;
-    }
-    *ppv = std::ptr::null_mut();
-    E_NOINTERFACE
-}
+        #[repr(C)]
+        pub(crate) struct $handler {
+            vtbl: *const $vtbl,
+        }
+        #[allow(dead_code)] // 字段由 COM 运行时经函数指针调用，Rust 侧不直接读取
+        pub(crate) struct $vtbl {
+            pub(crate) query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT,
+            pub(crate) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+            pub(crate) release: unsafe extern "system" fn(*mut c_void) -> u32,
+            pub(crate) invoke: unsafe extern "system" fn(*mut c_void, $($aty),*) -> HRESULT,
+        }
 
-unsafe extern "system" fn ctrl_qi(this: *mut c_void, riid: *const Guid, ppv: *mut *mut c_void) -> HRESULT {
-    if riid.is_null() || ppv.is_null() {
-        return E_POINTER;
-    }
-    if *riid == IID_IUnknown
-        || *riid == IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler
-        || *riid == IID_IAgileObject
-    {
-        *ppv = this;
-        return S_OK;
-    }
-    *ppv = std::ptr::null_mut();
-    E_NOINTERFACE
-}
+        // 静态 handler 跨 COM 线程共享，须满足 static 的 Sync 约束；对象本身只传址不 move
+        unsafe impl Send for $handler {}
+        unsafe impl Sync for $handler {}
 
-unsafe extern "system" fn wmr_qi(this: *mut c_void, riid: *const Guid, ppv: *mut *mut c_void) -> HRESULT {
-    if riid.is_null() || ppv.is_null() {
-        return E_POINTER;
-    }
-    if *riid == IID_IUnknown
-        || *riid == IID_ICoreWebView2WebMessageReceivedEventHandler
-        || *riid == IID_IAgileObject
-    {
-        *ppv = this;
-        return S_OK;
-    }
-    *ppv = std::ptr::null_mut();
-    E_NOINTERFACE
-}
+        static $inst_vtbl: $vtbl = $vtbl {
+            query_interface: $qi,
+            add_ref: h_add_ref,
+            release: h_release,
+            invoke: $invoke,
+        };
+        static $inst: $handler = $handler { vtbl: &$inst_vtbl };
 
-unsafe extern "system" fn wrr_qi(this: *mut c_void, riid: *const Guid, ppv: *mut *mut c_void) -> HRESULT {
-    if riid.is_null() || ppv.is_null() {
-        return E_POINTER;
-    }
-    if *riid == IID_IUnknown
-        || *riid == IID_ICoreWebView2WebResourceRequestedEventHandler
-        || *riid == IID_IAgileObject
-    {
-        *ppv = this;
-        return S_OK;
-    }
-    *ppv = std::ptr::null_mut();
-    E_NOINTERFACE
+        pub(crate) fn $ptr_fn() -> *mut c_void {
+            &$inst as *const $handler as *mut c_void
+        }
+    };
 }
 
 // ---------- EnvironmentCompleted ----------
-
-#[repr(C)]
-pub(crate) struct EnvCompletedHandler {
-    vtbl: *const EnvCompletedVtbl,
-}
-pub(crate) struct EnvCompletedVtbl {
-    pub(crate) query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT,
-    pub(crate) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) release: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) invoke: unsafe extern "system" fn(*mut c_void, HRESULT, *mut c_void) -> HRESULT,
-}
-
-// 静态 handler 跨 COM 线程共享，须满足 static 的 Sync 约束；对象本身只传址不 move
-unsafe impl Send for EnvCompletedHandler {}
-unsafe impl Sync for EnvCompletedHandler {}
 
 unsafe extern "system" fn env_completed_invoke(_: *mut c_void, error_code: HRESULT, env: *mut c_void) -> HRESULT {
     super::diag(&format!("env_completed_invoke: errorCode=0x{error_code:08X}"));
@@ -157,34 +114,14 @@ unsafe extern "system" fn env_completed_invoke(_: *mut c_void, error_code: HRESU
     S_OK
 }
 
-static ENV_COMPLETED_VTBL: EnvCompletedVtbl = EnvCompletedVtbl {
-    query_interface: env_qi,
-    add_ref: h_add_ref,
-    release: h_release,
-    invoke: env_completed_invoke,
-};
-static ENV_COMPLETED: EnvCompletedHandler = EnvCompletedHandler { vtbl: &ENV_COMPLETED_VTBL };
-
-pub(crate) fn env_completed_ptr() -> *mut c_void {
-    &ENV_COMPLETED as *const EnvCompletedHandler as *mut c_void
+com_handler! {
+    handler = EnvCompletedHandler, vtbl = EnvCompletedVtbl, qi = env_qi, invoke = env_completed_invoke,
+    iid = IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
+    inst = ENV_COMPLETED, inst_vtbl = ENV_COMPLETED_VTBL, ptr_fn = env_completed_ptr,
+    invoke_sig = (error_code: HRESULT, env: *mut c_void)
 }
 
 // ---------- ControllerCompleted ----------
-
-#[repr(C)]
-pub(crate) struct ControllerCompletedHandler {
-    vtbl: *const ControllerCompletedVtbl,
-}
-pub(crate) struct ControllerCompletedVtbl {
-    pub(crate) query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT,
-    pub(crate) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) release: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) invoke: unsafe extern "system" fn(*mut c_void, HRESULT, *mut c_void) -> HRESULT,
-}
-
-// 静态 handler 跨 COM 线程共享，须满足 static 的 Sync 约束；对象本身只传址不 move
-unsafe impl Send for ControllerCompletedHandler {}
-unsafe impl Sync for ControllerCompletedHandler {}
 
 unsafe extern "system" fn controller_completed_invoke(_: *mut c_void, error_code: HRESULT, controller: *mut c_void) -> HRESULT {
     super::diag(&format!("controller_completed_invoke: errorCode=0x{error_code:08X}"));
@@ -197,35 +134,14 @@ unsafe extern "system" fn controller_completed_invoke(_: *mut c_void, error_code
     S_OK
 }
 
-static CONTROLLER_COMPLETED_VTBL: ControllerCompletedVtbl = ControllerCompletedVtbl {
-    query_interface: ctrl_qi,
-    add_ref: h_add_ref,
-    release: h_release,
-    invoke: controller_completed_invoke,
-};
-static CONTROLLER_COMPLETED: ControllerCompletedHandler =
-    ControllerCompletedHandler { vtbl: &CONTROLLER_COMPLETED_VTBL };
-
-pub(crate) fn controller_completed_ptr() -> *mut c_void {
-    &CONTROLLER_COMPLETED as *const ControllerCompletedHandler as *mut c_void
+com_handler! {
+    handler = ControllerCompletedHandler, vtbl = ControllerCompletedVtbl, qi = ctrl_qi, invoke = controller_completed_invoke,
+    iid = IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    inst = CONTROLLER_COMPLETED, inst_vtbl = CONTROLLER_COMPLETED_VTBL, ptr_fn = controller_completed_ptr,
+    invoke_sig = (error_code: HRESULT, controller: *mut c_void)
 }
 
 // ---------- WebMessageReceived ----------
-
-#[repr(C)]
-pub(crate) struct WebMessageReceivedHandler {
-    vtbl: *const WebMessageReceivedVtbl,
-}
-pub(crate) struct WebMessageReceivedVtbl {
-    pub(crate) query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT,
-    pub(crate) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) release: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) invoke: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> HRESULT,
-}
-
-// 静态 handler 跨 COM 线程共享，须满足 static 的 Sync 约束；对象本身只传址不 move
-unsafe impl Send for WebMessageReceivedHandler {}
-unsafe impl Sync for WebMessageReceivedHandler {}
 
 unsafe extern "system" fn wmr_invoke(_: *mut c_void, _: *mut c_void, args: *mut c_void) -> HRESULT {
     unsafe {
@@ -243,34 +159,14 @@ unsafe extern "system" fn wmr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
     S_OK
 }
 
-static WMR_VTBL: WebMessageReceivedVtbl = WebMessageReceivedVtbl {
-    query_interface: wmr_qi,
-    add_ref: h_add_ref,
-    release: h_release,
-    invoke: wmr_invoke,
-};
-static WMR_HANDLER: WebMessageReceivedHandler = WebMessageReceivedHandler { vtbl: &WMR_VTBL };
-
-pub(crate) fn web_message_received_ptr() -> *mut c_void {
-    &WMR_HANDLER as *const WebMessageReceivedHandler as *mut c_void
+com_handler! {
+    handler = WebMessageReceivedHandler, vtbl = WebMessageReceivedVtbl, qi = wmr_qi, invoke = wmr_invoke,
+    iid = IID_ICoreWebView2WebMessageReceivedEventHandler,
+    inst = WMR_HANDLER, inst_vtbl = WMR_VTBL, ptr_fn = web_message_received_ptr,
+    invoke_sig = (sender: *mut c_void, args: *mut c_void)
 }
 
 // ---------- WebResourceRequested（资源拦截） ----------
-
-#[repr(C)]
-pub(crate) struct WebResourceRequestedHandler {
-    vtbl: *const WebResourceRequestedVtbl,
-}
-pub(crate) struct WebResourceRequestedVtbl {
-    pub(crate) query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT,
-    pub(crate) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) release: unsafe extern "system" fn(*mut c_void) -> u32,
-    pub(crate) invoke: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> HRESULT,
-}
-
-// 静态 handler 跨 COM 线程共享，须满足 static 的 Sync 约束；对象本身只传址不 move
-unsafe impl Send for WebResourceRequestedHandler {}
-unsafe impl Sync for WebResourceRequestedHandler {}
 
 #[link(name = "shlwapi")]
 unsafe extern "system" {
@@ -318,16 +214,11 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
     S_OK
 }
 
-static WRR_VTBL: WebResourceRequestedVtbl = WebResourceRequestedVtbl {
-    query_interface: wrr_qi,
-    add_ref: h_add_ref,
-    release: h_release,
-    invoke: wrr_invoke,
-};
-static WRR_HANDLER: WebResourceRequestedHandler = WebResourceRequestedHandler { vtbl: &WRR_VTBL };
-
-pub(crate) fn web_resource_requested_ptr() -> *mut c_void {
-    &WRR_HANDLER as *const WebResourceRequestedHandler as *mut c_void
+com_handler! {
+    handler = WebResourceRequestedHandler, vtbl = WebResourceRequestedVtbl, qi = wrr_qi, invoke = wrr_invoke,
+    iid = IID_ICoreWebView2WebResourceRequestedEventHandler,
+    inst = WRR_HANDLER, inst_vtbl = WRR_VTBL, ptr_fn = web_resource_requested_ptr,
+    invoke_sig = (sender: *mut c_void, args: *mut c_void)
 }
 
 // ---------- URI → 资源路径（纯函数，可测） ----------

@@ -96,27 +96,17 @@ pub(crate) fn ensure() -> Result<&'static Loader, String> {
 impl Loader {
     /// 系统是否装有 Evergreen Runtime（版本串非空即有）
     pub(crate) fn runtime_available(&self) -> bool {
-        self.runtime_version().is_some()
-    }
-
-    /// Evergreen Runtime 版本串（探测用；None = 未检测到）
-    pub(crate) fn runtime_version(&self) -> Option<String> {
-        use super::com::pcwstr_to_string;
         unsafe {
             let mut ver: PCWSTR = std::ptr::null();
             if (self.get_version)(std::ptr::null(), &mut ver) != 0 {
-                return None;
+                return false;
             }
             if ver.is_null() {
-                return None;
+                return false;
             }
-            let s = if *ver == 0 {
-                None
-            } else {
-                Some(pcwstr_to_string(ver))
-            };
+            let ok = *ver != 0;
             CoTaskMemFree(ver as *mut c_void);
-            s
+            ok
         }
     }
 }

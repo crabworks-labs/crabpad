@@ -6,7 +6,6 @@ use windows_sys::Win32::Foundation::HWND;
 unsafe extern "system" {
     pub(crate) fn GetDpiForWindow(hwnd: HWND) -> u32;
     pub(crate) fn SetProcessDpiAwarenessContext(value: isize) -> i32;
-    pub(crate) fn SetFocus(hwnd: HWND) -> HWND;
 }
 
 #[link(name = "dwmapi")]

@@ -232,23 +232,23 @@ fn main() {
                         webview2::put_back(wv);
                     }
                 }
-                bridge::HostAction::WindowMin => unsafe {
+                bridge::HostAction::WindowMin => {
                     ShowWindow(main_hwnd(), SW_MINIMIZE);
-                },
-                bridge::HostAction::WindowMax => unsafe {
+                }
+                bridge::HostAction::WindowMax => {
                     if IsZoomed(main_hwnd()) != 0 {
                         ShowWindow(main_hwnd(), SW_RESTORE);
                     } else {
                         ShowWindow(main_hwnd(), SW_MAXIMIZE);
                     }
-                },
-                bridge::HostAction::WindowClose => unsafe {
+                }
+                bridge::HostAction::WindowClose => {
                     SendMessageW(main_hwnd(), WM_CLOSE, 0, 0);
-                },
-                bridge::HostAction::WindowDrag => unsafe {
+                }
+                bridge::HostAction::WindowDrag => {
                     ReleaseCapture();
                     SendMessageW(main_hwnd(), WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
-                },
+                }
                 bridge::HostAction::ShellOpen(url) => ffi::shell_open_url(&url),
                 bridge::HostAction::EchoReply(t) => {
                     if let Some(wv) = webview2::instance() {

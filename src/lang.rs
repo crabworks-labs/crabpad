@@ -1,6 +1,9 @@
 //! 语言层：格式识别、手写轻量分词高亮（JSON/Markdown/Log/SQL）、JSON 校验与格式化、SQL 格式化。
 //! 刻意不引入语法引擎：纯字符扫描，启动零开销，老电脑友好。无 GUI 框架依赖。
 
+// P1 桥接线前的服务预留：API 在 P1 经桥调用（json 格式化/编码检测/SQL 格式化），此处保留完整实现。
+#![allow(dead_code)]
+
 use std::ops::Range;
 use std::path::Path;
 

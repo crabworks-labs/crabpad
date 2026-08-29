@@ -73,9 +73,6 @@ pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
             diag("create: runtime NOT available");
             return Err(Wv2Error::NoRuntime);
         }
-        if let Some(v) = loader.runtime_version() {
-            diag(&format!("create: runtime = {v}"));
-        }
         // 用户数据目录 %LOCALAPPDATA%\CrabPad\WebView2
         let base = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
@@ -92,40 +89,23 @@ pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
             std::ptr::null(),          // 默认环境选项
             handlers::env_completed_ptr(),
         );
-        diag(&format!("create: create_env sync hr=0x{r:08X}"));
+        diag(&format!("create: create_env hr=0x{r:08X}"));
         if r != S_OK {
             return Err(Wv2Error::CreateFailed(r));
         }
         pump_until_set(&handlers::ENV_SLOT)?;
         let env = take_result(&handlers::ENV_SLOT)?;
-        diag("create: env ready");
-
-        // 诊断探针：get_BrowserVersionString（无副作用）。若也报 0x802A000C（UI_E_WRONG_THREAD）
-        // 则证明 env 对象亲和性已坏（构造线程≠本线程）；若成功则问题在控制器创建的窗口侧。
-        {
-            let env_vtbl = com::vtbl::<ICoreWebView2EnvironmentVtbl>(env);
-            let mut ver: windows_sys::core::PCWSTR = std::ptr::null();
-            let hr = ((*env_vtbl).get_browser_version_string)(env, &mut ver);
-            if hr == S_OK && !ver.is_null() {
-                let s = com::pcwstr_to_string(ver);
-                diag(&format!("create: probe get_BrowserVersionString OK -> {s}"));
-                windows_sys::Win32::System::Com::CoTaskMemFree(ver as *mut c_void);
-            } else {
-                diag(&format!("create: probe get_BrowserVersionString hr=0x{hr:08X}"));
-            }
-        }
         *handlers::ENV_PTR.lock().unwrap() = Some(handlers::RawPtr::new(env));
 
         // 2) 控制器（异步回调 → CONTROLLER_SLOT）
         let env_vtbl = com::vtbl::<ICoreWebView2EnvironmentVtbl>(env);
         let r = ((*env_vtbl).create_controller)(env, hwnd, handlers::controller_completed_ptr());
-        diag(&format!("create: create_controller sync hr=0x{r:08X}"));
+        diag(&format!("create: create_controller hr=0x{r:08X}"));
         if r != S_OK {
             return Err(Wv2Error::CreateFailed(r));
         }
         pump_until_set(&handlers::CONTROLLER_SLOT)?;
         let controller = take_result(&handlers::CONTROLLER_SLOT)?;
-        diag("create: controller ready");
         let ctrl_vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(controller);
         let mut core: *mut c_void = std::ptr::null_mut();
         ((*ctrl_vtbl).get_core)(controller, &mut core);
@@ -137,16 +117,12 @@ pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
 
         // 3) 事件注册 + 资源过滤 + 导航
         let mut token = com::EventRegistrationToken { value: 0 };
-        let hr = ((*core_vtbl).add_web_message_received)(core, handlers::web_message_received_ptr(), &mut token);
-        diag(&format!("create: add_web_message_received hr=0x{hr:08X}"));
-        let hr = ((*core_vtbl).add_web_resource_requested)(core, handlers::web_resource_requested_ptr(), &mut token);
-        diag(&format!("create: add_web_resource_requested hr=0x{hr:08X}"));
+        ((*core_vtbl).add_web_message_received)(core, handlers::web_message_received_ptr(), &mut token);
+        ((*core_vtbl).add_web_resource_requested)(core, handlers::web_resource_requested_ptr(), &mut token);
         let filter = com::wstr("https://app.local/*");
-        let hr = ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
-        diag(&format!("create: add_filter hr=0x{hr:08X}"));
+        ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
         let url = com::wstr("https://app.local/index.html");
-        let hr = ((*core_vtbl).navigate)(core, url.as_ptr());
-        diag(&format!("create: navigate hr=0x{hr:08X}"));
+        ((*core_vtbl).navigate)(core, url.as_ptr());
 
         *INSTANCE.lock().unwrap() = Some(WebView2 { controller, core });
         diag("create: DONE");
@@ -185,6 +161,7 @@ impl WebView2 {
         }
     }
 
+    #[allow(dead_code)] // P1 接线用（导航/历史前进后退）
     pub(crate) fn navigate(&self, url: &str) {
         unsafe {
             let vtbl = com::vtbl::<ICoreWebView2Vtbl>(self.core);
@@ -201,6 +178,7 @@ impl WebView2 {
         }
     }
 
+    #[allow(dead_code)] // P1 接线用（窗口显示/隐藏）
     pub(crate) fn set_visible(&self, v: bool) {
         unsafe {
             let vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(self.controller);
