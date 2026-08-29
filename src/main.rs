@@ -163,7 +163,8 @@ fn main() {
         // STA COM 初始化（ICoreWebView2Environment 单线程且依赖 COM 组件；缺失会导致环境
         // 创建失败，文档示例即 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)）。
         // S_OK/S_FALSE 均可接受；异常模式由 WebView2 自身错误码暴露，不在此重复判断。
-        let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let cohr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        webview2::diag(&format!("main: CoInitializeEx hr=0x{cohr:08X}"));
 
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,

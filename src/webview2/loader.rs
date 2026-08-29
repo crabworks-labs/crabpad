@@ -43,10 +43,12 @@ pub(crate) fn loader_dest(base: &std::path::Path) -> PathBuf {
     base.join("CrabPad").join("runtime").join("WebView2Loader.dll")
 }
 
-/// 把内嵌 dll 写到 dest；已存在且字节数一致则跳过（返回是否写入）
+/// 把内嵌 dll 写到 dest；已存在且内容一致则跳过（返回是否写入）。
+/// 注意：比较必须基于内容而非长度——不同版本 loader 字节数可能相同（本机实测
+/// 1.0.3800.47 与 1.0.4191.47 均为 160880 字节），按长度跳过会导致版本升级永不生效。
 pub(crate) fn extract_to(dest: &std::path::Path) -> std::io::Result<bool> {
-    if let Ok(meta) = std::fs::metadata(dest) {
-        if meta.len() as usize == LOADER_DLL.len() {
+    if let Ok(existing) = std::fs::read(dest) {
+        if existing == LOADER_DLL {
             return Ok(false);
         }
     }
@@ -94,17 +96,27 @@ pub(crate) fn ensure() -> Result<&'static Loader, String> {
 impl Loader {
     /// 系统是否装有 Evergreen Runtime（版本串非空即有）
     pub(crate) fn runtime_available(&self) -> bool {
+        self.runtime_version().is_some()
+    }
+
+    /// Evergreen Runtime 版本串（探测用；None = 未检测到）
+    pub(crate) fn runtime_version(&self) -> Option<String> {
+        use super::com::pcwstr_to_string;
         unsafe {
             let mut ver: PCWSTR = std::ptr::null();
             if (self.get_version)(std::ptr::null(), &mut ver) != 0 {
-                return false;
+                return None;
             }
             if ver.is_null() {
-                return false;
+                return None;
             }
-            let ok = *ver != 0;
+            let s = if *ver == 0 {
+                None
+            } else {
+                Some(pcwstr_to_string(ver))
+            };
             CoTaskMemFree(ver as *mut c_void);
-            ok
+            s
         }
     }
 }
@@ -119,8 +131,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let dest = loader_dest(&dir);
         assert!(extract_to(&dest).unwrap(), "首次必须写入");
-        assert_eq!(std::fs::metadata(&dest).unwrap().len() as usize, LOADER_DLL.len());
+        assert_eq!(std::fs::read(&dest).unwrap(), LOADER_DLL);
         assert!(!extract_to(&dest).unwrap(), "内容一致时跳过写入");
+        // 同长度但内容不同（模拟 loader 版本升级）→ 必须重新写入
+        let mut tampered = LOADER_DLL.to_vec();
+        let n = tampered.len();
+        tampered[n - 1] ^= 0xFF;
+        std::fs::write(&dest, &tampered).unwrap();
+        assert!(extract_to(&dest).unwrap(), "内容不一致时必须重写");
+        assert_eq!(std::fs::read(&dest).unwrap(), LOADER_DLL, "重写后与内嵌一致");
         // 子目录被自动创建
         assert!(dest.parent().unwrap().is_dir());
         let _ = std::fs::remove_dir_all(&dir);

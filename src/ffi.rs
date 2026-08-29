@@ -34,6 +34,7 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub(crate) fn GetTickCount() -> u32;
+    pub(crate) fn GetCurrentThreadId() -> u32;
 }
 
 pub(crate) const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;

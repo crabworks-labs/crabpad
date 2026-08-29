@@ -48,12 +48,32 @@ unsafe extern "system" fn h_release(_: *mut c_void) -> u32 {
     1
 }
 
+/// 诊断：把 Guid 格式化为标准 UUID 串
+fn guid_str(g: &Guid) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g[0],
+        (g[1] >> 16) & 0xFFFF,
+        g[1] & 0xFFFF,
+        (g[2] >> 24) as u8,
+        (g[2] >> 16) as u8,
+        (g[2] >> 8) as u8,
+        g[2] as u8,
+        (g[3] >> 24) as u8,
+        (g[3] >> 16) as u8,
+        (g[3] >> 8) as u8,
+        g[3] as u8
+    )
+}
+
 unsafe extern "system" fn env_qi(this: *mut c_void, riid: *const Guid, ppv: *mut *mut c_void) -> HRESULT {
+    super::diag(&format!("env_qi: riid={}", guid_str(&*riid)));
     if riid.is_null() || ppv.is_null() {
         return E_POINTER;
     }
     if *riid == IID_IUnknown
         || *riid == IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler
+        || *riid == IID_IAgileObject
     {
         *ppv = this;
         return S_OK;
@@ -68,6 +88,7 @@ unsafe extern "system" fn ctrl_qi(this: *mut c_void, riid: *const Guid, ppv: *mu
     }
     if *riid == IID_IUnknown
         || *riid == IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler
+        || *riid == IID_IAgileObject
     {
         *ppv = this;
         return S_OK;
@@ -80,7 +101,10 @@ unsafe extern "system" fn wmr_qi(this: *mut c_void, riid: *const Guid, ppv: *mut
     if riid.is_null() || ppv.is_null() {
         return E_POINTER;
     }
-    if *riid == IID_IUnknown || *riid == IID_ICoreWebView2WebMessageReceivedEventHandler {
+    if *riid == IID_IUnknown
+        || *riid == IID_ICoreWebView2WebMessageReceivedEventHandler
+        || *riid == IID_IAgileObject
+    {
         *ppv = this;
         return S_OK;
     }
@@ -92,7 +116,10 @@ unsafe extern "system" fn wrr_qi(this: *mut c_void, riid: *const Guid, ppv: *mut
     if riid.is_null() || ppv.is_null() {
         return E_POINTER;
     }
-    if *riid == IID_IUnknown || *riid == IID_ICoreWebView2WebResourceRequestedEventHandler {
+    if *riid == IID_IUnknown
+        || *riid == IID_ICoreWebView2WebResourceRequestedEventHandler
+        || *riid == IID_IAgileObject
+    {
         *ppv = this;
         return S_OK;
     }
@@ -118,6 +145,14 @@ unsafe impl Send for EnvCompletedHandler {}
 unsafe impl Sync for EnvCompletedHandler {}
 
 unsafe extern "system" fn env_completed_invoke(_: *mut c_void, error_code: HRESULT, env: *mut c_void) -> HRESULT {
+    super::diag(&format!("env_completed_invoke: errorCode=0x{error_code:08X}"));
+    if error_code == S_OK && !env.is_null() {
+        // COM 生命周期契约：回调出参对象若要在 Invoke 返回后继续持有，必须 AddRef。
+        // loader 在 Invoke 返回后会释放自己的引用；不 AddRef 会让对象被销毁，
+        // 留下悬垂指针（表面症状：一切方法调用报 UI_E_WRONG_THREAD 0x802A000C）。
+        let v = super::com::vtbl::<super::com::ICoreWebView2EnvironmentVtbl>(env);
+        ((*v).add_ref)(env);
+    }
     *ENV_SLOT.lock().unwrap() = Some(if error_code == S_OK { Ok(RawPtr::new(env)) } else { Err(error_code) });
     S_OK
 }
@@ -152,6 +187,12 @@ unsafe impl Send for ControllerCompletedHandler {}
 unsafe impl Sync for ControllerCompletedHandler {}
 
 unsafe extern "system" fn controller_completed_invoke(_: *mut c_void, error_code: HRESULT, controller: *mut c_void) -> HRESULT {
+    super::diag(&format!("controller_completed_invoke: errorCode=0x{error_code:08X}"));
+    if error_code == S_OK && !controller.is_null() {
+        // 同 env：AddRef 持有，防止 loader 释放后悬垂
+        let v = super::com::vtbl::<super::com::ICoreWebView2ControllerVtbl>(controller);
+        ((*v).add_ref)(controller);
+    }
     *CONTROLLER_SLOT.lock().unwrap() = Some(if error_code == S_OK { Ok(RawPtr::new(controller)) } else { Err(error_code) });
     S_OK
 }

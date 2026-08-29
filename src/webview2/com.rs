@@ -25,6 +25,11 @@ pub(crate) const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> Guid {
 
 pub(crate) const IID_IUnknown: Guid =
     guid(0x00000000, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
+/// 敏捷对象标记：loader 会 QI 完成 handler 是否可跨线程；拒绝会导致环境创建退化
+/// 为 inline 完成 + 亲和性损坏的 env（一切方法调用报 UI_E_WRONG_THREAD 0x802A000C）。
+/// IID 源：objidl.h / windows-core com_bindings.rs（94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90）。
+pub(crate) const IID_IAgileObject: Guid =
+    guid(0x94ea2b94, 0xe9cc, 0x49e0, [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90]);
 pub(crate) const IID_ICoreWebView2: Guid =
     guid(0x76eceacb, 0x0462, 0x4d94, [0xac, 0x83, 0x42, 0x3a, 0x67, 0x93, 0x77, 0x5e]);
 pub(crate) const IID_ICoreWebView2Environment: Guid =
@@ -101,7 +106,7 @@ pub(crate) struct ICoreWebView2Vtbl {
     pub(crate) add_web_resource_requested_filter: unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT, // [57]
 }
 
-/// ICoreWebView2Environment（5 槽）
+/// ICoreWebView2Environment（6 槽；对照 WebView2.h：[3]CreateController [4]CreateWebResourceResponse [5]get_BrowserVersionString）
 #[repr(C)]
 pub(crate) struct ICoreWebView2EnvironmentVtbl {
     pub(crate) query_interface: QiFn,
@@ -120,6 +125,7 @@ pub(crate) struct ICoreWebView2EnvironmentVtbl {
         headers: PCWSTR,
         response: *mut *mut c_void,
     ) -> HRESULT, // [4]
+    pub(crate) get_browser_version_string: unsafe extern "system" fn(*mut c_void, *mut PCWSTR) -> HRESULT, // [5]
 }
 
 /// ICoreWebView2Controller（26 槽）
@@ -177,7 +183,7 @@ mod tests {
     #[test]
     fn vtable_slot_counts_match_header() {
         assert_eq!(std::mem::size_of::<ICoreWebView2Vtbl>(), 8 * 58);
-        assert_eq!(std::mem::size_of::<ICoreWebView2EnvironmentVtbl>(), 8 * 5);
+        assert_eq!(std::mem::size_of::<ICoreWebView2EnvironmentVtbl>(), 8 * 6);
         assert_eq!(std::mem::size_of::<ICoreWebView2ControllerVtbl>(), 8 * 26);
         assert_eq!(
             std::mem::size_of::<ICoreWebView2WebMessageReceivedEventArgsVtbl>(),

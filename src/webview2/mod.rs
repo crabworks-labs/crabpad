@@ -64,9 +64,17 @@ pub(crate) fn set_message_sink(f: fn(&str)) {
 /// 创建环境+控制器（阻塞泵消息直至就绪；调用点：main() 窗口显示后）
 pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
     unsafe {
-        let loader = loader::ensure().map_err(Wv2Error::Loader)?;
+        diag("create: enter");
+        let loader = loader::ensure().map_err(|e| {
+            diag(&format!("create: loader err: {e}"));
+            Wv2Error::Loader(e)
+        })?;
         if !loader.runtime_available() {
+            diag("create: runtime NOT available");
             return Err(Wv2Error::NoRuntime);
+        }
+        if let Some(v) = loader.runtime_version() {
+            diag(&format!("create: runtime = {v}"));
         }
         // 用户数据目录 %LOCALAPPDATA%\CrabPad\WebView2
         let base = std::env::var_os("LOCALAPPDATA")
@@ -75,6 +83,7 @@ pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
         let udf = base.join("CrabPad").join("WebView2");
         std::fs::create_dir_all(&udf).map_err(|e| Wv2Error::Loader(format!("创建用户数据目录失败: {e}")))?;
         let udf_w = com::wstr(&udf.to_string_lossy());
+        diag(&format!("create: udf = {}", udf.display()));
 
         // 1) 环境（异步完成 → ENV_SLOT）
         let r = (loader.create_env)(
@@ -83,40 +92,86 @@ pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
             std::ptr::null(),          // 默认环境选项
             handlers::env_completed_ptr(),
         );
+        diag(&format!("create: create_env sync hr=0x{r:08X}"));
         if r != S_OK {
             return Err(Wv2Error::CreateFailed(r));
         }
         pump_until_set(&handlers::ENV_SLOT)?;
         let env = take_result(&handlers::ENV_SLOT)?;
+        diag("create: env ready");
+
+        // 诊断探针：get_BrowserVersionString（无副作用）。若也报 0x802A000C（UI_E_WRONG_THREAD）
+        // 则证明 env 对象亲和性已坏（构造线程≠本线程）；若成功则问题在控制器创建的窗口侧。
+        {
+            let env_vtbl = com::vtbl::<ICoreWebView2EnvironmentVtbl>(env);
+            let mut ver: windows_sys::core::PCWSTR = std::ptr::null();
+            let hr = ((*env_vtbl).get_browser_version_string)(env, &mut ver);
+            if hr == S_OK && !ver.is_null() {
+                let s = com::pcwstr_to_string(ver);
+                diag(&format!("create: probe get_BrowserVersionString OK -> {s}"));
+                windows_sys::Win32::System::Com::CoTaskMemFree(ver as *mut c_void);
+            } else {
+                diag(&format!("create: probe get_BrowserVersionString hr=0x{hr:08X}"));
+            }
+        }
         *handlers::ENV_PTR.lock().unwrap() = Some(handlers::RawPtr::new(env));
 
         // 2) 控制器（异步回调 → CONTROLLER_SLOT）
         let env_vtbl = com::vtbl::<ICoreWebView2EnvironmentVtbl>(env);
         let r = ((*env_vtbl).create_controller)(env, hwnd, handlers::controller_completed_ptr());
+        diag(&format!("create: create_controller sync hr=0x{r:08X}"));
         if r != S_OK {
             return Err(Wv2Error::CreateFailed(r));
         }
         pump_until_set(&handlers::CONTROLLER_SLOT)?;
         let controller = take_result(&handlers::CONTROLLER_SLOT)?;
+        diag("create: controller ready");
         let ctrl_vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(controller);
         let mut core: *mut c_void = std::ptr::null_mut();
         ((*ctrl_vtbl).get_core)(controller, &mut core);
         if core.is_null() {
+            diag("create: get_core returned null");
             return Err(Wv2Error::CreateFailed(S_OK));
         }
         let core_vtbl = com::vtbl::<ICoreWebView2Vtbl>(core);
 
         // 3) 事件注册 + 资源过滤 + 导航
         let mut token = com::EventRegistrationToken { value: 0 };
-        ((*core_vtbl).add_web_message_received)(core, handlers::web_message_received_ptr(), &mut token);
-        ((*core_vtbl).add_web_resource_requested)(core, handlers::web_resource_requested_ptr(), &mut token);
+        let hr = ((*core_vtbl).add_web_message_received)(core, handlers::web_message_received_ptr(), &mut token);
+        diag(&format!("create: add_web_message_received hr=0x{hr:08X}"));
+        let hr = ((*core_vtbl).add_web_resource_requested)(core, handlers::web_resource_requested_ptr(), &mut token);
+        diag(&format!("create: add_web_resource_requested hr=0x{hr:08X}"));
         let filter = com::wstr("https://app.local/*");
-        ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
+        let hr = ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
+        diag(&format!("create: add_filter hr=0x{hr:08X}"));
         let url = com::wstr("https://app.local/index.html");
-        ((*core_vtbl).navigate)(core, url.as_ptr());
+        let hr = ((*core_vtbl).navigate)(core, url.as_ptr());
+        diag(&format!("create: navigate hr=0x{hr:08X}"));
 
         *INSTANCE.lock().unwrap() = Some(WebView2 { controller, core });
+        diag("create: DONE");
         Ok(())
+    }
+}
+
+/// P0 诊断日志：设 CRABPAD_DIAG=1 时追加到 %LOCALAPPDATA%\CrabPad\diag.log（排查环境创建用）
+pub(crate) fn diag(msg: &str) {
+    if std::env::var_os("CRABPAD_DIAG").is_none() {
+        return;
+    }
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+    let mut p = std::path::PathBuf::from(base);
+    p.push("CrabPad");
+    let _ = std::fs::create_dir_all(&p);
+    p.push("diag.log");
+    let line = format!(
+        "[{:08} t={:04}] {msg}\n",
+        unsafe { crate::ffi::GetTickCount() },
+        unsafe { crate::ffi::GetCurrentThreadId() }
+    );
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
