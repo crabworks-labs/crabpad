@@ -62,8 +62,16 @@ pub(crate) fn set_message_sink(f: fn(&str)) {
     handlers::set_message_sink(f);
 }
 
+/// 导航目标：内嵌资源（release）或 Vite dev server（开发 HMR）
+pub(crate) enum NavTarget {
+    /// https://app.local/（资源拦截供给，单文件 exe）
+    Embedded,
+    /// dev server URL（如 http://localhost:5173/，不加资源拦截，直连）
+    Dev(&'static str),
+}
+
 /// 创建环境+控制器（阻塞泵消息直至就绪；调用点：main() 窗口显示后）
-pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
+pub(crate) fn create(hwnd: HWND, target: NavTarget) -> Result<(), Wv2Error> {
     unsafe {
         diag("create: enter");
         let loader = loader::ensure().map_err(|e| {
@@ -116,13 +124,22 @@ pub(crate) fn create(hwnd: HWND) -> Result<(), Wv2Error> {
         }
         let core_vtbl = com::vtbl::<ICoreWebView2Vtbl>(core);
 
-        // 3) 事件注册 + 资源过滤 + 导航
+        // 3) 事件注册 + 资源过滤（仅内嵌模式）+ 导航
         let mut token = com::EventRegistrationToken { value: 0 };
         ((*core_vtbl).add_web_message_received)(core, handlers::web_message_received_ptr(), &mut token);
         ((*core_vtbl).add_web_resource_requested)(core, handlers::web_resource_requested_ptr(), &mut token);
-        let filter = com::wstr("https://app.local/*");
-        ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
-        let url = com::wstr("https://app.local/index.html");
+        let nav_url: &str = match target {
+            NavTarget::Embedded => {
+                let filter = com::wstr("https://app.local/*");
+                ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
+                "https://app.local/index.html"
+            }
+            NavTarget::Dev(url) => {
+                diag(&format!("create: dev-ui -> {url}"));
+                url
+            }
+        };
+        let url = com::wstr(nav_url);
         ((*core_vtbl).navigate)(core, url.as_ptr());
 
         *INSTANCE.lock().unwrap() = Some(WebView2 { controller, core });

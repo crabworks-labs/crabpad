@@ -1,0 +1,81 @@
+/* CrabPad 全局样式：苹果系 chrome 色板（与 P0 测试页同源），P2 全 chrome 化时扩展 */
+:root {
+  --chrome: #f5f5f7;
+  --surface: #ffffff;
+  --text: #1d1d1f;
+  --text2: #86868b;
+  --accent: #007aff;
+  --border: #e8e8ed;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; }
+
+html, body, #app { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--chrome);
+  color: var(--text);
+  font-size: 13px;
+  user-select: none;
+}
+
+/* ---- 布局骨架：标题栏 / 工具栏 / 主区 / 状态栏 ---- */
+.app-shell { display: flex; flex-direction: column; height: 100%; }
+
+.titlebar {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding-left: 16px;
+  gap: 12px;
+}
+.titlebar .title { font-size: 13px; font-weight: 600; flex: 1; }
+.titlebar .drag-region {
+  flex: 1; height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.window-controls { display: flex; height: 100%; }
+.window-controls button {
+  width: 46px; height: 100%;
+  border: 0; background: transparent; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--text2); font-size: 14px;
+}
+.window-controls button:hover { background: #e8e8ed; color: var(--text); }
+.window-controls button.close:hover { background: #ff5f57; color: #fff; }
+
+.toolbar {
+  height: 38px;
+  display: flex; align-items: center; gap: 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0 12px;
+}
+.toolbar button {
+  border: 0; border-radius: 6px; padding: 5px 14px;
+  font-size: 12px; cursor: pointer;
+  background: #e8e8ed; color: var(--text);
+}
+.toolbar button:hover { background: #dcdce1; }
+.toolbar button.primary { background: var(--accent); color: #fff; }
+
+.main-area {
+  flex: 1;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--chrome);
+  color: var(--text2);
+  font-size: 13px;
+}
+
+.statusbar {
+  height: 26px;
+  display: flex; align-items: center; gap: 16px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 0 12px;
+  color: var(--text2);
+  font-size: 11px;
+}

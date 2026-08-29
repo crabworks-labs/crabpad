@@ -208,7 +208,14 @@ fn main() {
         UpdateWindow(hwnd);
 
         // WebView2 创建失败：runtime 缺失给引导，其余给错误码
-        if let Err(e) = webview2::create(hwnd) {
+        // --dev-ui：导航 Vite dev server（cd ui && npm run dev 后 cargo run -- --dev-ui）
+        let dev = std::env::args().any(|a| a == "--dev-ui");
+        let target = if dev {
+            webview2::NavTarget::Dev("http://localhost:5173/")
+        } else {
+            webview2::NavTarget::Embedded
+        };
+        if let Err(e) = webview2::create(hwnd, target) {
             let msg = match &e {
                 webview2::Wv2Error::NoRuntime => {
                     "未检测到 WebView2 Runtime。\n\nCrabPad 需要 Microsoft Edge WebView2 Evergreen 运行时。\n下载安装后重试：\nhttps://developer.microsoft.com/microsoft-edge/webview2/".to_string()
