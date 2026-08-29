@@ -2,16 +2,20 @@
  * 文档标签页 store：标签数据（含 Monaco model）+ 激活态 + 打开/关闭/保存流转。
  * model 用 markRaw 存储（避免 Vue 代理包裹 Monaco 内部对象）；
  * dirty 由各 model 自身的 onDidChangeContent 精确置位（与激活态解耦）。
+ * P2 Task 3：path=null 的未保存标签（虚拟 URI 建模）+ 会话快照/恢复/退出。
  */
 
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import { sendFileSave, sendFileSaveAs } from '../bridge/client'
-import type { FileOpenedMessage } from '../bridge/protocol'
+import { sendFileSave, sendFileSaveAs, sendSessionSave, sendWindowClose } from '../bridge/client'
+import type { FileOpenedMessage, SessionPayload, SessionTabPayload } from '../bridge/protocol'
 import { langIdFromPath, loadMonaco } from '../monaco'
 
 export interface DocTab {
-  path: string
+  /** 标签唯一 id（未保存标签的虚拟 URI / TabBar key） */
+  id: number
+  /** null = 未保存的临时标签（无磁盘文件，保存需走另存为） */
+  path: string | null
   /** 打开时的初始文本快照（当前内容以 model 为准） */
   text: string
   encoding: string
@@ -20,8 +24,12 @@ export interface DocTab {
   model: MonacoTextModel
 }
 
-/** 路径 → 文件名（兼容 / 与 \） */
-export function basename(path: string): string {
+/** 标签 id 发号器（模块级单调递增；未保存标签虚拟 URI 亦用之保证唯一） */
+let nextTabId = 1
+
+/** 路径 → 文件名（兼容 / 与 \；null = 未保存标签） */
+export function basename(path: string | null): string {
+  if (path === null) return '未命名'
   const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
   return i >= 0 ? path.slice(i + 1) : path
 }
@@ -30,8 +38,8 @@ export const useDocuments = defineStore('documents', {
   state: () => ({
     tabs: [] as DocTab[],
     activeIndex: -1,
-    /** 另存为发起时记录的原路径（fileSaved 回包据此替换标签路径） */
-    saveAsOldPath: null as string | null,
+    /** 另存为发起时记录的原 model（fileSaved 回包据此替换标签路径；model 比对不受 null 路径歧义影响） */
+    saveAsModel: null as MonacoTextModel | null,
     /** 最近文件（宿主 recentFiles 回包；文件菜单子菜单消费） */
     recentFiles: [] as string[],
   }),
@@ -41,28 +49,39 @@ export const useDocuments = defineStore('documents', {
     },
   },
   actions: {
-    /** fileOpened → 建标签（同路径去重激活）；Monaco 未就绪时先等单例装载 */
-    async openFromHost(msg: FileOpenedMessage): Promise<void> {
-      const dup = this.tabs.findIndex((t) => t.path === msg.path)
-      if (dup >= 0) {
-        this.activeIndex = dup
-        return
-      }
+    /** 建标签并入列（fileOpened 与会话恢复共用）：建模 + dirty 监听 + 激活 */
+    async appendTab(
+      path: string | null,
+      text: string,
+      encoding: string,
+      format: string,
+      dirty: boolean,
+    ): Promise<void> {
       const monaco = await loadMonaco()
-      // 异步等待期间可能已打开同路径（快速重复打开），二次去重防 model URI 冲突
-      const dup2 = this.tabs.findIndex((t) => t.path === msg.path)
-      if (dup2 >= 0) {
-        this.activeIndex = dup2
-        return
+      // 异步等待期间可能已打开同路径（快速重复打开/恢复撞车），二次去重防 model URI 冲突
+      if (path !== null) {
+        const dup = this.tabs.findIndex((t) => t.path === path)
+        if (dup >= 0) {
+          this.activeIndex = dup
+          return
+        }
       }
-      const uri = monaco.Uri.parse(`file:///${msg.path.replace(/\\/g, '/')}`)
-      const model = monaco.editor.createModel(msg.text, langIdFromPath(msg.path), uri)
+      const id = nextTabId++
+      const uri = path !== null
+        ? monaco.Uri.parse(`file:///${path.replace(/\\/g, '/')}`)
+        : monaco.Uri.parse(`inmemory://unsaved-${id}`)
+      const model = monaco.editor.createModel(
+        text,
+        path !== null ? langIdFromPath(path) : 'plaintext',
+        uri,
+      )
       const tab: DocTab = {
-        path: msg.path,
-        text: msg.text,
-        encoding: msg.encoding,
-        format: msg.format,
-        dirty: false,
+        id,
+        path,
+        text,
+        encoding,
+        format,
+        dirty,
         model: markRaw(model),
       }
       // 经 store 代理置 dirty，保证标签栏响应式刷新
@@ -74,11 +93,53 @@ export const useDocuments = defineStore('documents', {
       this.activeIndex = this.tabs.length - 1
     },
 
+    /** fileOpened → 建标签（同路径去重激活）；Monaco 未就绪时先等单例装载 */
+    async openFromHost(msg: FileOpenedMessage): Promise<void> {
+      const dup = this.tabs.findIndex((t) => t.path === msg.path)
+      if (dup >= 0) {
+        this.activeIndex = dup
+        return
+      }
+      await this.appendTab(msg.path, msg.text, msg.encoding, msg.format, false)
+    },
+
+    /** sessionRestore → 按快照重建标签（含未保存标签；内容以快照为准不重读磁盘，
+     * 磁盘文件被外部改动时展示上次会话内容——P2 取舍，见任务设计） */
+    async restoreFromSession(session: SessionPayload): Promise<void> {
+      for (const st of session.tabs) {
+        // 未保存标签强制 dirty（其内容只存在于快照中）
+        await this.appendTab(st.path, st.text, st.encoding, st.format, st.path === null ? true : st.dirty)
+      }
+      const n = this.tabs.length
+      this.activeIndex = n > 0 ? Math.max(0, Math.min(session.active, n - 1)) : -1
+    },
+
+    /** 当前标签全集 → 会话快照载荷（全量文本入快照；超大文本由宿主 2MB 上限截断） */
+    toSessionPayload(): { tabs: SessionTabPayload[]; active: number } {
+      return {
+        tabs: this.tabs.map((t) => ({
+          path: t.path,
+          text: t.model.getValue(),
+          encoding: t.encoding,
+          format: t.format,
+          dirty: t.dirty,
+        })),
+        active: this.activeIndex,
+      }
+    },
+
+    /** 退出前先落会话快照（未保存内容恢复的唯一依据），再请求关窗（postMessage 有序） */
+    closeAllForExit(): void {
+      const payload = this.toSessionPayload()
+      sendSessionSave(payload.tabs, payload.active)
+      sendWindowClose()
+    },
+
     closeTab(i: number): void {
       const tab = this.tabs[i]
       if (!tab) return
       if (tab.dirty && !window.confirm(`「${basename(tab.path)}」尚未保存，确定关闭？`)) return
-      if (this.saveAsOldPath === tab.path) this.saveAsOldPath = null
+      if (this.saveAsModel === tab.model) this.saveAsModel = null
       this.tabs.splice(i, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
       tab.model.dispose()
       if (this.tabs.length === 0) {
@@ -99,10 +160,14 @@ export const useDocuments = defineStore('documents', {
       this.recentFiles = files
     },
 
-    /** Ctrl+S / 工具栏保存：当前内容 + 原编码写回 */
+    /** Ctrl+S / 工具栏保存：当前内容 + 原编码写回；未保存标签转另存为 */
     saveActive(): void {
       const tab = this.activeTab
       if (!tab) return
+      if (tab.path === null) {
+        this.saveAsActive()
+        return
+      }
       sendFileSave(tab.path, tab.model.getValue(), tab.encoding)
     },
 
@@ -110,16 +175,16 @@ export const useDocuments = defineStore('documents', {
     saveAsActive(): void {
       const tab = this.activeTab
       if (!tab) return
-      this.saveAsOldPath = tab.path
+      this.saveAsModel = tab.model
       sendFileSaveAs(tab.model.getValue(), tab.encoding)
     },
 
     /** fileSaved → 清 dirty；另存为场景替换标签路径（model URI 保持不变，P1 可接受） */
     handleFileSaved(path: string): void {
-      if (this.saveAsOldPath !== null) {
-        const oldPath = this.saveAsOldPath
-        this.saveAsOldPath = null
-        const i = this.tabs.findIndex((t) => t.path === oldPath)
+      if (this.saveAsModel !== null) {
+        const model = this.saveAsModel
+        this.saveAsModel = null
+        const i = this.tabs.findIndex((t) => t.model === model)
         if (i >= 0) {
           this.tabs[i].path = path
           this.tabs[i].dirty = false

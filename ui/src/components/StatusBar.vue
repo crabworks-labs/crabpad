@@ -11,7 +11,7 @@ const ui = useUi()
 <template>
   <footer class="statusbar">
     <template v-if="docs.activeTab">
-      <span class="sb-path" :title="docs.activeTab.path">{{ docs.activeTab.path }}</span>
+      <span class="sb-path" :title="docs.activeTab.path ?? '未保存'">{{ docs.activeTab.path ?? '未保存' }}</span>
       <span>{{ docs.activeTab.format }}</span>
       <span>{{ docs.activeTab.encoding }}</span>
       <span :class="{ 'sb-dirty': docs.activeTab.dirty }">

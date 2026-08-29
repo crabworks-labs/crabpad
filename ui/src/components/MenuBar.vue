@@ -5,7 +5,7 @@
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { sendFileOpen, sendRecentFiles, sendWindowClose } from '../bridge/client'
+import { sendFileOpen, sendRecentFiles } from '../bridge/client'
 import { basename, useDocuments } from '../stores/documents'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单） */
@@ -51,7 +51,7 @@ const menus = computed<MenuDef[]>(() => [
       { kind: 'sep' },
       { kind: 'recent' },
       { kind: 'sep' },
-      { kind: 'item', label: '退出', action: () => sendWindowClose() },
+      { kind: 'item', label: '退出', action: () => docs.closeAllForExit() },
     ],
   },
   {

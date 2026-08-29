@@ -1,6 +1,7 @@
 //! 桥协议：JS ↔ Rust 的 postMessage JSON 消息（规格 §4，P1 扩展）。
 //! P0 子集：ready/windowMin/windowMax/windowClose/windowDrag/shellOpen/echo。
 //! P1 新增：fileOpen/fileSave/fileSaveAs/settingsGet/settingsPut/recentFiles。
+//! P2 新增：sessionSave（会话快照落盘）/ sessionRestore（启动期会话下发）。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
 //! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
@@ -26,6 +27,8 @@ pub(crate) enum Inbound {
     SettingsPut { editor: Value },
     /// 请求最近文件列表
     RecentFiles,
+    /// 会话快照落盘（tabs 数组原样持久化，宿主侧再规整/限幅）
+    SessionSave { tabs: Value, active: i64 },
 }
 
 pub(crate) enum HostAction {
@@ -43,6 +46,7 @@ pub(crate) enum HostAction {
     SettingsGet,
     SettingsPut(Value),
     RecentFiles,
+    SessionSave { tabs: Value, active: i64 },
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -116,6 +120,16 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             Ok(Inbound::SettingsPut { editor })
         }
         "recentFiles" => Ok(Inbound::RecentFiles),
+        "sessionSave" => {
+            let tabs = v
+                .get("tabs")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "sessionSave 缺少 tabs 数组".to_string())?;
+            Ok(Inbound::SessionSave {
+                tabs: Value::Array(tabs.clone()),
+                active: v.get("active").and_then(Value::as_i64).unwrap_or(0),
+            })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -143,6 +157,7 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::SettingsGet => HostAction::SettingsGet,
         Inbound::SettingsPut { editor } => HostAction::SettingsPut(editor),
         Inbound::RecentFiles => HostAction::RecentFiles,
+        Inbound::SessionSave { tabs, active } => HostAction::SessionSave { tabs, active },
     }
 }
 
@@ -182,6 +197,11 @@ pub(crate) fn outbound_settings_loaded(editor: &Value) -> String {
 /// 最近文件列表
 pub(crate) fn outbound_recent_files(files: &[String]) -> String {
     serde_json::json!({ "t": "recentFiles", "files": files }).to_string()
+}
+
+/// 会话恢复（启动期紧随 init 下发；null = 无可恢复会话，前端不必等待）
+pub(crate) fn outbound_session_restore(session: Option<&Value>) -> String {
+    serde_json::json!({ "t": "sessionRestore", "session": session }).to_string()
 }
 
 #[cfg(test)]
@@ -270,6 +290,48 @@ mod tests {
         }
         assert!(parse_inbound(r#"{"t":"settingsPut"}"#).is_err());
         assert!(matches!(parse_inbound(r#"{"t":"recentFiles"}"#).unwrap(), Inbound::RecentFiles));
+    }
+
+    #[test]
+    fn parses_p2_session_save() {
+        // 完整载荷：已保存标签 + 未保存标签（path=null）
+        match parse_inbound(
+            r#"{"t":"sessionSave","tabs":[{"path":"C:/a.md","text":"内容","encoding":"UTF-8","format":"Markdown","dirty":true},{"path":null,"text":"草稿","encoding":"GBK","format":"纯文本","dirty":true}],"active":1}"#,
+        ).unwrap() {
+            Inbound::SessionSave { tabs, active } => {
+                assert_eq!(active, 1);
+                assert_eq!(tabs.as_array().map(Vec::len), Some(2));
+                assert_eq!(tabs[0]["path"], "C:/a.md");
+                assert_eq!(tabs[1]["path"], Value::Null);
+            }
+            _ => panic!("sessionSave 解析错误"),
+        }
+        // active 缺省回 0；tabs 缺失/非数组拒绝
+        match parse_inbound(r#"{"t":"sessionSave","tabs":[]}"#).unwrap() {
+            Inbound::SessionSave { tabs, active } => {
+                assert_eq!(active, 0);
+                assert!(tabs.as_array().unwrap().is_empty());
+            }
+            _ => panic!("sessionSave 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"sessionSave"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"sessionSave","tabs":"x","active":0}"#).is_err());
+    }
+
+    #[test]
+    fn outbound_p2_session_restore_shape() {
+        // null 会话：session 字段为 null（前端据此跳过等待）
+        let v: Value = serde_json::from_str(&outbound_session_restore(None)).unwrap();
+        assert_eq!(v["t"], "sessionRestore");
+        assert!(v["session"].is_null());
+        // 有会话：原样透传
+        let s = serde_json::json!({
+            "tabs": [{ "path": "C:/a.md", "text": "x", "encoding": "UTF-8", "format": "Markdown", "dirty": true }],
+            "active": 0,
+        });
+        let v: Value = serde_json::from_str(&outbound_session_restore(Some(&s))).unwrap();
+        assert_eq!(v["session"]["tabs"][0]["path"], "C:/a.md");
+        assert_eq!(v["session"]["active"], 0);
     }
 
     #[test]

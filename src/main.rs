@@ -11,6 +11,7 @@ mod webview2;
 mod bridge;
 mod host;
 mod settings;
+mod session;
 
 use std::ffi::c_void;
 
@@ -251,7 +252,12 @@ fn main() {
             let Ok(msg) = bridge::parse_inbound(raw) else { return }; // 白名单外忽略
             match bridge::handle(msg) {
                 bridge::HostAction::Init => {
-                    webview2::with_instance(|wv| wv.post_json(&bridge::outbound_init()));
+                    webview2::with_instance(|wv| {
+                        wv.post_json(&bridge::outbound_init());
+                        // 会话恢复紧随 init 下发（null = 无会话，前端不必等待恢复）
+                        let s = session::load();
+                        wv.post_json(&bridge::outbound_session_restore(s.as_ref()));
+                    });
                 }
                 bridge::HostAction::WindowMin => {
                     ShowWindow(main_hwnd(), SW_MINIMIZE);
@@ -305,6 +311,10 @@ fn main() {
                         None => bridge::outbound_recent_files(&[]),
                     };
                     webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::SessionSave { tabs, active } => {
+                    // 前端定时 tick / 退出前触发；落盘失败静默（下一 tick 重试，退出路径不阻断）
+                    session::save(&serde_json::json!({ "tabs": tabs, "active": active }));
                 }
                 bridge::HostAction::None => {}
             }

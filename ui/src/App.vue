@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** P2 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + 标签栏 + Monaco 编辑器 + 状态栏
  * + 启动加载层；全局快捷键（Ctrl+O/Ctrl+S/Ctrl+Shift+S）集中于本组件，
- * 桥消息接线见 onHostMessage。 */
+ * 桥消息接线见 onHostMessage；P2 Task 3：自动保存定时器（会话快照 + 脏文件写回）。 */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import EditorHost from './components/EditorHost.vue'
@@ -12,10 +12,11 @@ import TabBar from './components/TabBar.vue'
 import {
   onHostMessage,
   sendFileOpen,
+  sendFileSave,
   sendRecentFiles,
   sendReady,
+  sendSessionSave,
   sendSettingsGet,
-  sendWindowClose,
   sendWindowDrag,
   sendWindowMax,
   sendWindowMin,
@@ -25,6 +26,7 @@ import { useDocuments } from './stores/documents'
 import { useSettings } from './stores/settings'
 
 const docs = useDocuments()
+const settings = useSettings()
 
 /* ---- 启动加载层：Monaco 单例装载完成 && 首个编辑器实例就绪 → 淡出 ---- */
 const showSplash = ref(true)
@@ -42,6 +44,34 @@ watch([monacoReady, editorReady], ([m, e]) => {
 function onDragStart(): void {
   sendWindowDrag()
 }
+
+/** 标题栏关闭：先落会话快照再关窗（菜单「退出」同走 docs.closeAllForExit） */
+function requestClose(): void {
+  docs.closeAllForExit()
+}
+
+/* ---- 自动保存定时器：每间隔 tick = (a) 会话快照落盘（崩溃恢复依据）
+ * (b) 脏且已有路径的标签 fileSave 写回；未保存标签（无路径）仅靠快照覆盖 ---- */
+let autosaveTimer: number | undefined
+
+function autosaveTick(): void {
+  const payload = docs.toSessionPayload()
+  sendSessionSave(payload.tabs, payload.active)
+  for (const t of payload.tabs) {
+    if (t.dirty && t.path !== null) {
+      sendFileSave(t.path, t.text, t.encoding !== '' ? t.encoding : undefined)
+    }
+  }
+}
+
+function restartAutosave(): void {
+  if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
+  autosaveTimer = settings.autosave.enabled
+    ? window.setInterval(autosaveTick, settings.autosave.intervalSec * 1000)
+    : undefined
+}
+
+watch(() => settings.autosave, restartAutosave, { deep: true })
 
 /** 无 path = 宿主弹系统打开对话框 */
 function openFile(): void {
@@ -77,6 +107,9 @@ onHostMessage((msg) => {
     case 'settingsLoaded':
       useSettings().applyEditor(msg.editor)
       break
+    case 'sessionRestore':
+      if (msg.session !== null) void docs.restoreFromSession(msg.session)
+      break
     case 'recentFiles':
       docs.setRecentFiles(msg.files)
       break
@@ -89,6 +122,7 @@ onHostMessage((msg) => {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  restartAutosave()
   sendReady()
   sendSettingsGet()
   sendRecentFiles() // 预热最近文件列表（文件菜单展开时还会刷新）
@@ -105,6 +139,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
 })
 </script>
 
@@ -116,7 +151,7 @@ onBeforeUnmount(() => {
       <div class="window-controls">
         <button title="最小化" @click="sendWindowMin()">&#x2013;</button>
         <button title="最大化/还原" @click="sendWindowMax()">&#x25A1;</button>
-        <button title="关闭" class="close" @click="sendWindowClose()">&#x2715;</button>
+        <button title="关闭" class="close" @click="requestClose()">&#x2715;</button>
       </div>
     </header>
 

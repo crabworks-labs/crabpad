@@ -5,10 +5,32 @@
  * 语义：未知 t / 非法载荷一律忽略（与 Rust 白名单一致），见 parseHostMessage。
  */
 
-/** editor 设置子树（键值由前端定义；当前：fontSize 字号、lineHeight 行高倍率 1/1.5/2） */
+/** editor 设置子树（键值由前端定义；当前：fontSize 字号、lineHeight 行高倍率、autosave 自动保存） */
 export interface EditorSettings {
   fontSize?: number
   lineHeight?: number
+  autosave?: AutosaveSettings
+}
+
+/** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
+export interface AutosaveSettings {
+  enabled: boolean
+  intervalSec: number
+}
+
+/** 会话快照单标签（path=null 表示未保存的临时标签，内容只存在于快照中） */
+export interface SessionTabPayload {
+  path: string | null
+  text: string
+  encoding: string
+  format: string
+  dirty: boolean
+}
+
+/** 会话快照（sessionSave 上行 / sessionRestore 下行同形） */
+export interface SessionPayload {
+  tabs: SessionTabPayload[]
+  active: number
 }
 
 /* ---------- Client → Host ---------- */
@@ -30,12 +52,15 @@ export interface FileSaveAsMessage { t: 'fileSaveAs'; text: string; encoding?: s
 export interface SettingsGetMessage { t: 'settingsGet' }
 export interface SettingsPutMessage { t: 'settingsPut'; editor: EditorSettings }
 export interface RecentFilesMessage { t: 'recentFiles' }
+/** 会话快照落盘（定时 tick + 退出前；宿主写 session.json，无需回包） */
+export interface SessionSaveMessage { t: 'sessionSave'; tabs: SessionTabPayload[]; active: number }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
   | ShellOpenMessage | EchoMessage
   | FileOpenMessage | FileSaveMessage | FileSaveAsMessage
   | SettingsGetMessage | SettingsPutMessage | RecentFilesMessage
+  | SessionSaveMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -50,11 +75,14 @@ export interface FileSavedMessage { t: 'fileSaved'; path: string }
 export interface FileIOErrorMessage { t: 'fileIOError'; op: string; error: string }
 export interface SettingsLoadedMessage { t: 'settingsLoaded'; editor: EditorSettings }
 export interface RecentFilesListMessage { t: 'recentFiles'; files: string[] }
+/** 启动期会话下发（init 后紧随；null = 无可恢复会话） */
+export interface SessionRestoreMessage { t: 'sessionRestore'; session: SessionPayload | null }
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
   | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileIOErrorMessage
   | SettingsLoadedMessage | RecentFilesListMessage
+  | SessionRestoreMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -62,6 +90,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'init', 'echoReply',
   'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileIOError',
   'settingsLoaded', 'recentFiles',
+  'sessionRestore',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -104,5 +133,35 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return Array.isArray(o.files) && o.files.every((f) => typeof f === 'string')
         ? { t: 'recentFiles', files: o.files as string[] }
         : null
+    case 'sessionRestore': {
+      // null = 无会话（合法）；非 null 且形状非法 → 整条消息忽略
+      if (o.session === null) return { t: 'sessionRestore', session: null }
+      const session = parseSessionPayload(o.session)
+      return session === null ? null : { t: 'sessionRestore', session }
+    }
   }
+}
+
+/** 会话载荷校验：逐标签校验形状（path 可为 null），非法返回 null */
+function parseSessionPayload(v: unknown): SessionPayload | null {
+  if (v === null) return null
+  if (!isObject(v) || !Array.isArray(v.tabs) || typeof v.active !== 'number') return null
+  const tabs: SessionTabPayload[] = []
+  for (const tab of v.tabs) {
+    if (
+      !isObject(tab) || (tab.path !== null && typeof tab.path !== 'string')
+      || typeof tab.text !== 'string' || typeof tab.encoding !== 'string'
+      || typeof tab.format !== 'string' || typeof tab.dirty !== 'boolean'
+    ) {
+      return null
+    }
+    tabs.push({
+      path: tab.path as string | null,
+      text: tab.text,
+      encoding: tab.encoding,
+      format: tab.format,
+      dirty: tab.dirty,
+    })
+  }
+  return { tabs, active: v.active }
 }

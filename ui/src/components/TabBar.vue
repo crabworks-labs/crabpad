@@ -10,10 +10,10 @@ const docs = useDocuments()
   <div class="tabbar">
     <div
       v-for="(tab, i) in docs.tabs"
-      :key="tab.path"
+      :key="tab.id"
       class="tab"
       :class="{ active: i === docs.activeIndex }"
-      :title="tab.path"
+      :title="tab.path ?? '未保存'"
       @click="docs.setActive(i)"
     >
       <span v-if="tab.dirty" class="dirty-dot">&#x25CF;</span>
