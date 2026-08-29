@@ -24,11 +24,20 @@ fn main() {
     assert!(status.success(), "compile CrabPad Windows icon resource");
     println!("cargo:rustc-link-arg={}", res.display());
 
-    // ===== 前端资源内嵌表：assets/ui/** → OUT_DIR/assets_table.rs =====
-    let ui_dir = manifest.join("assets").join("ui");
+    // ===== 前端资源内嵌表：ui/dist/**（P1 默认，Vite 产物）→ 回退 assets/ui/**（P0 静态页）→ OUT_DIR/assets_table.rs =====
+    let dist_dir = manifest.join("ui").join("dist");
+    let legacy_dir = manifest.join("assets").join("ui");
+    let (root, rerun) = if dist_dir.join("index.html").is_file() {
+        (dist_dir, "ui/dist")
+    } else {
+        println!(
+            "cargo:warning=CrabPad 资源根回退 assets/ui（ui/dist 缺 index.html，内嵌的是 P0 静态页）：请 cd ui && npm run build 后重新构建"
+        );
+        (legacy_dir, "assets/ui")
+    };
     let mut entries: Vec<(String, String)> = Vec::new();
-    if ui_dir.is_dir() {
-        collect_files(&ui_dir, &ui_dir, &mut entries);
+    if root.is_dir() {
+        collect_files(&root, &root, &mut entries);
     }
     entries.sort();
     let mut out_rs = String::from(
@@ -42,7 +51,7 @@ fn main() {
     }
     out_rs.push_str("];\n");
     std::fs::write(out.join("assets_table.rs"), out_rs).expect("write assets_table.rs");
-    println!("cargo:rerun-if-changed=assets/ui");
+    println!("cargo:rerun-if-changed={rerun}");
 }
 
 fn collect_files(root: &PathBuf, dir: &PathBuf, out: &mut Vec<(String, String)>) {
