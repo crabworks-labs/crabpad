@@ -3,12 +3,15 @@
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），格式化菜单实装
  * （JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4，作用于当前标签），
- * 其余项为后续任务占位禁用。
+ * 视图菜单实装（设置… / 字号增减——P2 Task 5，快捷键提示取自 settings 键位表），
+ * 帮助菜单实装（关于 CrabPad）。
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { sendFileOpen, sendRecentFiles } from '../bridge/client'
+import type { KeyAction } from '../bridge/protocol'
 import { basename, useDocuments } from '../stores/documents'
+import { useSettings } from '../stores/settings'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单） */
 interface MenuEntry {
@@ -25,28 +28,37 @@ interface MenuDef {
   entries: MenuEntry[]
 }
 
+const emit = defineEmits<{ openSettings: [] }>()
+
 const docs = useDocuments()
+const settings = useSettings()
 const root = ref<HTMLElement | null>(null)
 /** 当前展开的菜单 id（null=全部收起） */
 const openId = ref<string | null>(null)
+
+/** 快捷键提示统一取键位表（自定义后菜单提示同步；空串 = 无快捷键则隐藏） */
+function hint(action: KeyAction): string | undefined {
+  const key = settings.keyFor(action)
+  return key === '' ? undefined : key
+}
 
 const menus = computed<MenuDef[]>(() => [
   {
     id: 'file',
     label: '文件',
     entries: [
-      { kind: 'item', label: '打开…', shortcut: 'Ctrl+O', action: () => sendFileOpen() },
+      { kind: 'item', label: '打开…', shortcut: hint('open'), action: () => sendFileOpen() },
       {
         kind: 'item',
         label: '保存',
-        shortcut: 'Ctrl+S',
+        shortcut: hint('save'),
         disabled: !docs.activeTab,
         action: () => docs.saveActive(),
       },
       {
         kind: 'item',
         label: '另存为…',
-        shortcut: 'Ctrl+Shift+S',
+        shortcut: hint('saveAs'),
         disabled: !docs.activeTab,
         action: () => docs.saveAsActive(),
       },
@@ -59,14 +71,26 @@ const menus = computed<MenuDef[]>(() => [
   {
     id: 'edit',
     label: '编辑',
-    entries: [{ kind: 'item', label: '查找…', shortcut: 'Ctrl+F', disabled: true }],
+    entries: [{ kind: 'item', label: '查找…', shortcut: hint('find'), disabled: true }],
   },
   {
     id: 'view',
     label: '视图',
     entries: [
-      { kind: 'item', label: '字体大小', disabled: true },
-      { kind: 'item', label: '行间距', disabled: true },
+      { kind: 'item', label: '设置…', shortcut: hint('settings'), action: () => emit('openSettings') },
+      { kind: 'sep' },
+      {
+        kind: 'item',
+        label: '字号增大',
+        shortcut: 'Ctrl+=',
+        action: () => settings.bumpFontSize(1),
+      },
+      {
+        kind: 'item',
+        label: '字号减小',
+        shortcut: 'Ctrl+-',
+        action: () => settings.bumpFontSize(-1),
+      },
     ],
   },
   {
@@ -76,7 +100,7 @@ const menus = computed<MenuDef[]>(() => [
       {
         kind: 'item',
         label: 'JSON 格式化',
-        shortcut: 'Ctrl+Alt+J',
+        shortcut: hint('formatJson'),
         disabled: !docs.activeTab,
         action: () => docs.formatActive('json', 'format'),
       },
@@ -90,14 +114,14 @@ const menus = computed<MenuDef[]>(() => [
       {
         kind: 'item',
         label: 'SQL 格式化',
-        shortcut: 'Ctrl+Alt+S',
+        shortcut: hint('formatSql'),
         disabled: !docs.activeTab,
         action: () => docs.formatActive('sql', 'format'),
       },
       {
         kind: 'item',
         label: 'Markdown 整理',
-        shortcut: 'Ctrl+Alt+M',
+        shortcut: hint('formatMd'),
         disabled: !docs.activeTab,
         action: () => docs.formatActive('markdown', 'format'),
       },
@@ -106,7 +130,9 @@ const menus = computed<MenuDef[]>(() => [
   {
     id: 'help',
     label: '帮助',
-    entries: [{ kind: 'item', label: '关于 CrabPad', disabled: true }],
+    entries: [
+      { kind: 'item', label: '关于 CrabPad', action: () => window.alert('CrabPad 2.0 (P2)') },
+    ],
   },
 ])
 

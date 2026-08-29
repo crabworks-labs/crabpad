@@ -5,11 +5,21 @@
  * 语义：未知 t / 非法载荷一律忽略（与 Rust 白名单一致），见 parseHostMessage。
  */
 
-/** editor 设置子树（键值由前端定义；当前：fontSize 字号、lineHeight 行高倍率、autosave 自动保存） */
+/** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应） */
+export type KeyAction = 'save' | 'saveAs' | 'open' | 'find' | 'formatJson' | 'formatSql' | 'formatMd' | 'settings'
+
+/** 快捷键绑定表（值如 "Ctrl+Alt+J"，规范形见 ui/src/keys.ts；空串 = 无快捷键） */
+export type KeyBindings = Record<KeyAction, string>
+
+/** editor 设置子树（键值由前端定义；settingsPut 时宿主整体替换，须全量发送）：
+ * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.5/2.0 三档）、
+ * autosave 自动保存、keys 快捷键表（P2 Task 5） */
 export interface EditorSettings {
+  fontFamily?: string
   fontSize?: number
   lineHeight?: number
   autosave?: AutosaveSettings
+  keys?: KeyBindings
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */

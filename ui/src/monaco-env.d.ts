@@ -25,6 +25,7 @@ declare interface MonacoCursorPosition {
 
 declare interface MonacoEditorOptions {
   model?: MonacoTextModel | null
+  fontFamily?: string
   fontSize?: number
   lineHeight?: number
   automaticLayout?: boolean
@@ -33,11 +34,17 @@ declare interface MonacoEditorOptions {
   theme?: string
 }
 
+/** 编辑器动作（getAction 取得；如查找 actions.find） */
+declare interface MonacoEditorAction {
+  run(): Promise<void>
+}
+
 declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   setModel(model: MonacoTextModel | null): void
   getModel(): MonacoTextModel | null
-  updateOptions(options: Pick<MonacoEditorOptions, 'fontSize' | 'lineHeight' | 'wordWrap' | 'minimap'>): void
+  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'minimap'>): void
   addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
+  getAction(id: string): MonacoEditorAction | null
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
   getPosition(): MonacoCursorPosition | null
   setPosition(position: MonacoCursorPosition): void

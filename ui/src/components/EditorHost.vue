@@ -1,6 +1,8 @@
 <script setup lang="ts">
-/** Monaco 宿主：单编辑器实例 + 激活标签 model 切换 + 光标采集 + ready 上报。
- * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理（编辑器内按键经冒泡到达）。 */
+/** Monaco 宿主：单编辑器实例 + 激活标签 model 切换 + 光标采集 + ready 上报
+ * + 设置实时应用（字体/字号/行间距，P2 Task 5）。
+ * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理（编辑器内按键经冒泡到达；
+ * 本组件不注册 addCommand，避免双发）。 */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { loadMonaco } from '../monaco'
@@ -10,6 +12,10 @@ import { useUi } from '../stores/ui'
 
 const emit = defineEmits<{ ready: [] }>()
 
+/** Monaco 字体栈：设置值 + monospace 兜底（未覆盖字形/缺字体时保等宽） */
+function fontCss(family: string): string {
+  return `${family}, monospace`
+}
 const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
@@ -29,6 +35,7 @@ onMounted(async () => {
   if (!container.value) return
   editor = monaco.editor.create(container.value, {
     model: null,
+    fontFamily: fontCss(settings.fontFamily),
     fontSize: settings.fontSize,
     lineHeight: Math.round(settings.fontSize * settings.lineHeight),
     automaticLayout: true,
@@ -48,10 +55,15 @@ watch(
   { flush: 'sync' },
 )
 
+// 设置实时生效（P2 Task 5 设置面板 live 预览）：字体/字号/行间距变更即刻刷 Monaco
 watch(
-  () => [settings.fontSize, settings.lineHeight] as const,
-  ([fontSize, lineHeight]) => {
-    editor?.updateOptions({ fontSize, lineHeight: Math.round(fontSize * lineHeight) })
+  () => [settings.fontFamily, settings.fontSize, settings.lineHeight] as const,
+  ([fontFamily, fontSize, lineHeight]) => {
+    editor?.updateOptions({
+      fontFamily: fontCss(fontFamily),
+      fontSize,
+      lineHeight: Math.round(fontSize * lineHeight),
+    })
   },
 )
 

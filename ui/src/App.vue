@@ -1,12 +1,14 @@
 <script setup lang="ts">
 /** P2 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + 标签栏 + Monaco 编辑器 + 状态栏
- * + 启动加载层；全局快捷键（Ctrl+O/Ctrl+S/Ctrl+Shift+S + Ctrl+Alt+J/M/S 格式化）
- * 集中于本组件，桥消息接线见 onHostMessage；P2 Task 3：自动保存定时器
+ * + 启动加载层 + 设置对话框；全局快捷键集中于本组件且由 settings.keys 键位表
+ * 驱动（P2 Task 5：可自定义、settingsLoaded 后响应式重绑；Ctrl+= / Ctrl+- 字号
+ * 增减为固定键位），桥消息接线见 onHostMessage；P2 Task 3：自动保存定时器
  * （会话快照 + 脏文件写回）；P2 Task 4：格式化回包写回当前标签。 */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import EditorHost from './components/EditorHost.vue'
 import MenuBar from './components/MenuBar.vue'
+import SettingsDialog from './components/SettingsDialog.vue'
 import Splash from './components/Splash.vue'
 import StatusBar from './components/StatusBar.vue'
 import TabBar from './components/TabBar.vue'
@@ -22,12 +24,15 @@ import {
   sendWindowMax,
   sendWindowMin,
 } from './bridge/client'
+import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
 import { useDocuments } from './stores/documents'
 import { useSettings } from './stores/settings'
+import { useUi } from './stores/ui'
 
 const docs = useDocuments()
 const settings = useSettings()
+const ui = useUi()
 
 /* ---- 启动加载层：Monaco 单例装载完成 && 首个编辑器实例就绪 → 淡出 ---- */
 const showSplash = ref(true)
@@ -79,33 +84,46 @@ function openFile(): void {
   sendFileOpen()
 }
 
-/** 全局快捷键唯一入口（EditorHost 不再重复注册，避免双发） */
+/** 查找（P3 全面接管前）：转发 Monaco 内置查找动作，编辑器外按键也能唤起 */
+function runFind(): void {
+  void docs.editor?.getAction('actions.find')?.run()
+}
+
+/** 全局快捷键唯一入口（EditorHost 不注册 Monaco addCommand，避免双发）。
+ * 键位来自 settings.keys（设置面板可改，响应式即时生效）；模态对话框打开期间不触发 */
 function onKeydown(ev: KeyboardEvent): void {
-  if (ev.defaultPrevented) return
-  // Ctrl/Cmd+Alt+J/M/S：格式化快捷键（P2 Task 4；键位定制化留给 Task 5 设置面板）
-  if ((ev.ctrlKey || ev.metaKey) && ev.altKey && !ev.shiftKey) {
-    if (ev.code === 'KeyJ') {
-      ev.preventDefault()
-      docs.formatActive('json', 'format')
-    } else if (ev.code === 'KeyM') {
-      ev.preventDefault()
-      docs.formatActive('markdown', 'format')
-    } else if (ev.code === 'KeyS') {
-      ev.preventDefault()
-      docs.formatActive('sql', 'format')
-    }
-    return
-  }
-  if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return
-  if (ev.code === 'KeyO' && !ev.shiftKey) {
-    ev.preventDefault()
-    sendFileOpen()
-  } else if (ev.code === 'KeyS' && !ev.shiftKey) {
+  if (ev.defaultPrevented || ui.settingsOpen) return
+  const keys = settings.keys
+  if (matchesBinding(keys.save, ev)) {
     ev.preventDefault()
     docs.saveActive()
-  } else if (ev.code === 'KeyS' && ev.shiftKey) {
+  } else if (matchesBinding(keys.saveAs, ev)) {
     ev.preventDefault()
     docs.saveAsActive()
+  } else if (matchesBinding(keys.open, ev)) {
+    ev.preventDefault()
+    sendFileOpen()
+  } else if (matchesBinding(keys.find, ev)) {
+    ev.preventDefault()
+    runFind()
+  } else if (matchesBinding(keys.formatJson, ev)) {
+    ev.preventDefault()
+    docs.formatActive('json', 'format')
+  } else if (matchesBinding(keys.formatSql, ev)) {
+    ev.preventDefault()
+    docs.formatActive('sql', 'format')
+  } else if (matchesBinding(keys.formatMd, ev)) {
+    ev.preventDefault()
+    docs.formatActive('markdown', 'format')
+  } else if (matchesBinding(keys.settings, ev)) {
+    ev.preventDefault()
+    ui.openSettings()
+  } else if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'Equal') {
+    ev.preventDefault() // 字号增大（固定键位 Ctrl+=，非键位表项）
+    settings.bumpFontSize(1)
+  } else if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'Minus') {
+    ev.preventDefault() // 字号减小（固定键位 Ctrl+-）
+    settings.bumpFontSize(-1)
   }
 }
 
@@ -174,7 +192,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <MenuBar />
+    <MenuBar @open-settings="ui.openSettings()" />
 
     <div class="editor-area">
       <TabBar v-if="docs.tabs.length > 0" />
@@ -188,6 +206,8 @@ onBeforeUnmount(() => {
     </div>
 
     <StatusBar />
+
+    <SettingsDialog v-if="ui.settingsOpen" />
 
     <Transition name="splash">
       <Splash v-if="showSplash" />

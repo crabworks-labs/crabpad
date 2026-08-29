@@ -1,8 +1,20 @@
-/** 编辑器设置（settingsLoaded 的 editor 子树镜像；默认 fontSize 13 / lineHeight 1.5 /
- * autosave 开启、间隔 8 秒——P2 Task 3 起生效） */
+/** 编辑器设置（settingsLoaded 的 editor 子树镜像 + settingsPut 持久化源）。
+ * P2 Task 5：fontFamily / fontSize / lineHeight 三档 / autosave / keys 快捷键表；
+ * 宿主 settingsPut 对 editor 子树整体替换 → 持久化必须全量发送（persistEditor）。 */
 
 import { defineStore } from 'pinia'
-import type { AutosaveSettings, EditorSettings } from '../bridge/protocol'
+import { sendSettingsPut } from '../bridge/client'
+import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings } from '../bridge/protocol'
+import { DEFAULT_KEYS, KEY_ACTIONS, normalizeBinding } from '../keys'
+
+/** 字号上下限（设置面板步进器同源） */
+export const FONT_SIZE_MIN = 10
+export const FONT_SIZE_MAX = 24
+/** 行间距三档（用户偏好：仅预设，不做自由输入） */
+export const LINE_HEIGHTS: readonly number[] = [1.0, 1.5, 2.0]
+
+/** 持久化防抖句柄（字号增减等高频调整共用，500ms 静默期后全量落盘） */
+let persistTimer: number | undefined
 
 function isAutosave(v: unknown): v is AutosaveSettings {
   return (
@@ -12,15 +24,42 @@ function isAutosave(v: unknown): v is AutosaveSettings {
   )
 }
 
+function clampInt(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.floor(v)))
+}
+
+/** keys 子树逐字段合并：空串=清除合法；非法串（解析失败）保持现值；落库一律规范形 */
+function mergeKeys(patch: unknown, base: KeyBindings): KeyBindings {
+  const next: KeyBindings = { ...base }
+  if (typeof patch !== 'object' || patch === null) return next
+  const obj = patch as Record<string, unknown>
+  for (const action of KEY_ACTIONS) {
+    const v = obj[action]
+    if (typeof v !== 'string') continue
+    if (v === '') {
+      next[action] = ''
+      continue
+    }
+    const n = normalizeBinding(v)
+    if (n !== null) next[action] = n
+  }
+  return next
+}
+
 export const useSettings = defineStore('settings', {
   state: () => ({
     editor: {
+      fontFamily: 'Consolas',
       fontSize: 13,
-      lineHeight: 1.5,
+      lineHeight: 1.0,
       autosave: { enabled: true, intervalSec: 8 },
+      keys: { ...DEFAULT_KEYS },
     } as Required<EditorSettings>,
   }),
   getters: {
+    fontFamily(state): string {
+      return state.editor.fontFamily
+    },
     fontSize(state): number {
       return state.editor.fontSize
     },
@@ -30,20 +69,71 @@ export const useSettings = defineStore('settings', {
     autosave(state): AutosaveSettings {
       return state.editor.autosave
     },
+    keys(state): KeyBindings {
+      return state.editor.keys
+    },
+    /** 当前生效绑定（空串 = 无快捷键）；菜单栏提示等消费 */
+    keyFor(state): (action: KeyAction) => string {
+      return (action: KeyAction) => state.editor.keys[action]
+    },
   },
   actions: {
     /** 合并宿主下发的 editor 子树（仅认已知字段，防脏数据；缺失字段保持现值） */
     applyEditor(patch: EditorSettings): void {
-      const next: Required<EditorSettings> = { ...this.editor }
-      if (typeof patch.fontSize === 'number') next.fontSize = patch.fontSize
-      if (typeof patch.lineHeight === 'number') next.lineHeight = patch.lineHeight
+      const next: Required<EditorSettings> = {
+        ...this.editor,
+        autosave: { ...this.editor.autosave },
+        keys: { ...this.editor.keys },
+      }
+      if (typeof patch.fontFamily === 'string' && patch.fontFamily !== '') next.fontFamily = patch.fontFamily
+      if (typeof patch.fontSize === 'number') next.fontSize = clampInt(patch.fontSize, FONT_SIZE_MIN, FONT_SIZE_MAX)
+      if (typeof patch.lineHeight === 'number' && LINE_HEIGHTS.includes(patch.lineHeight)) {
+        next.lineHeight = patch.lineHeight
+      }
       if (isAutosave(patch.autosave)) {
         next.autosave = {
           enabled: patch.autosave.enabled,
           intervalSec: Math.max(1, Math.floor(patch.autosave.intervalSec)),
         }
       }
+      if (patch.keys !== undefined) next.keys = mergeKeys(patch.keys, next.keys)
       this.editor = next
+    },
+
+    /** 深拷贝载荷（settingsPut 全量发送，防宿主侧整体替换丢字段） */
+    editorPayload(): EditorSettings {
+      return JSON.parse(JSON.stringify(this.editor)) as EditorSettings
+    },
+
+    /** 立即持久化（取消挂起的防抖，本帧全量落盘） */
+    persistEditor(): void {
+      if (persistTimer !== undefined) {
+        window.clearTimeout(persistTimer)
+        persistTimer = undefined
+      }
+      sendSettingsPut(this.editorPayload())
+    },
+
+    /** 防抖持久化（500ms 静默期，字号增减等高频调整共用） */
+    persistEditorSoon(): void {
+      if (persistTimer !== undefined) window.clearTimeout(persistTimer)
+      persistTimer = window.setTimeout(() => {
+        persistTimer = undefined
+        sendSettingsPut(this.editorPayload())
+      }, 500)
+    },
+
+    /** 打开设置面板前冲刷挂起的防抖持久化（避免磁盘停留在旧态与快照错位） */
+    flushPendingPersist(): void {
+      if (persistTimer !== undefined) this.persistEditor()
+    },
+
+    /** 字号增减（视图菜单 / Ctrl+= / Ctrl+-）：钳到 10-24，有变化才防抖落盘 */
+    bumpFontSize(delta: number): void {
+      const next = clampInt(this.editor.fontSize + delta, FONT_SIZE_MIN, FONT_SIZE_MAX)
+      if (next === this.editor.fontSize) return
+      this.editor.fontSize = next
+      this.persistEditorSoon()
     },
   },
 })
