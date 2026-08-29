@@ -321,3 +321,57 @@ body {
 .key-row.conflict .keycap { color: #ff3b30; border-color: #ff3b30; }
 .conflict-warn { color: #ff3b30; font-size: 11px; flex-shrink: 0; }
 .keys-conflict-banner { color: #ff3b30; font-size: 12px; margin-top: 6px; }
+
+/* ---- P2 Task 6：多条件查找面板（非模态，标签栏与编辑区之间） ---- */
+.find-panel {
+  display: flex; flex-direction: column; gap: 6px;
+  flex-shrink: 0;
+  padding: 8px 12px 7px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.find-cond { display: flex; align-items: center; gap: 6px; }
+.find-cond .find-lead {
+  width: 58px; flex-shrink: 0; text-align: center;
+  font-size: 12px; color: var(--text2);
+}
+.find-cond select,
+.find-cond input[type='text'] {
+  height: 26px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--text);
+  font-size: 12px; user-select: text;
+}
+.find-cond select:focus,
+.find-cond input[type='text']:focus {
+  outline: 2px solid rgba(0, 122, 255, 0.35);
+  outline-offset: 0;
+}
+.find-cond .find-conn { width: 66px; flex-shrink: 0; }
+.find-cond .find-rule { width: 92px; flex-shrink: 0; }
+.find-cond .find-case { width: 70px; flex-shrink: 0; }
+.find-cond input[type='text'] { flex: 1; min-width: 160px; }
+.find-cond .cond-remove {
+  width: 22px; height: 22px; padding: 0;
+  border: 0; border-radius: 5px;
+  background: transparent; color: var(--text2);
+  font-size: 11px; cursor: pointer; flex-shrink: 0;
+}
+.find-cond .cond-remove:hover { background: #e8e8ed; color: var(--text); }
+.find-add { align-self: flex-start; }
+.find-summary {
+  color: var(--text2); font-size: 11px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.find-toolbar { display: flex; align-items: center; gap: 8px; }
+.find-status { color: var(--text2); font-size: 12px; flex-shrink: 0; }
+.find-hint { margin-left: auto; color: var(--text2); font-size: 11px; flex-shrink: 0; }
+.btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.on:hover:not(:disabled) { background: #0069d9; }
+
+/* 命中行整行装饰（Monaco decorations className 挂到全局文档树） */
+.find-line-hit { background: rgba(255, 213, 79, 0.25); }
+
+/* 面板开合动效 */
+.find-enter-active, .find-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.find-enter-from, .find-leave-to { opacity: 0; transform: translateY(-10px); }

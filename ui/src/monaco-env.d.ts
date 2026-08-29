@@ -15,7 +15,34 @@ declare interface MonacoTextModel extends MonacoDisposable {
   readonly uri: MonacoUri
   getValue(): string
   setValue(newValue: string): void
+  getLineCount(): number
+  getLineContent(lineNumber: number): string
   onDidChangeContent(listener: () => void): MonacoDisposable
+}
+
+/** 区间（IRange 形状；setSelection / 装饰共用） */
+declare interface MonacoRange {
+  startLineNumber: number
+  startColumn: number
+  endLineNumber: number
+  endColumn: number
+}
+
+/** 装饰选项（P2 Task 6 查找全部高亮：整行底色） */
+declare interface MonacoDecorationOptions {
+  isWholeLine?: boolean
+  className?: string
+}
+
+declare interface MonacoDeltaDecoration {
+  range: MonacoRange
+  options: MonacoDecorationOptions
+}
+
+/** 编辑器装饰集合（createDecorationsCollection 返回；set 整体替换、clear 清空） */
+declare interface MonacoDecorationsCollection extends MonacoDisposable {
+  set(decorations: MonacoDeltaDecoration[]): void
+  clear(): void
 }
 
 declare interface MonacoCursorPosition {
@@ -48,7 +75,10 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
   getPosition(): MonacoCursorPosition | null
   setPosition(position: MonacoCursorPosition): void
+  setSelection(range: MonacoRange): void
   revealLine(lineNumber: number): void
+  revealLineInCenter(lineNumber: number): void
+  createDecorationsCollection(decorations?: MonacoDeltaDecoration[]): MonacoDecorationsCollection
 }
 
 /** monaco 全局对象（editor.main 加载后由构建挂到 globalThis.monaco） */

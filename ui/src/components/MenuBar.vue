@@ -3,6 +3,7 @@
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），格式化菜单实装
  * （JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4，作用于当前标签），
+ * 编辑菜单实装（查找…——P2 Task 6 多条件查找面板），
  * 视图菜单实装（设置… / 字号增减——P2 Task 5，快捷键提示取自 settings 键位表），
  * 帮助菜单实装（关于 CrabPad）。
  */
@@ -12,6 +13,7 @@ import { sendFileOpen, sendRecentFiles } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
 import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
+import { useUi } from '../stores/ui'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单） */
 interface MenuEntry {
@@ -32,6 +34,7 @@ const emit = defineEmits<{ openSettings: [] }>()
 
 const docs = useDocuments()
 const settings = useSettings()
+const ui = useUi()
 const root = ref<HTMLElement | null>(null)
 /** 当前展开的菜单 id（null=全部收起） */
 const openId = ref<string | null>(null)
@@ -71,7 +74,15 @@ const menus = computed<MenuDef[]>(() => [
   {
     id: 'edit',
     label: '编辑',
-    entries: [{ kind: 'item', label: '查找…', shortcut: hint('find'), disabled: true }],
+    entries: [
+      {
+        kind: 'item',
+        label: '查找…',
+        shortcut: hint('find'),
+        disabled: !docs.activeTab,
+        action: () => ui.openFindPanel(), // P2 Task 6：多条件查找面板（非模态）
+      },
+    ],
   },
   {
     id: 'view',

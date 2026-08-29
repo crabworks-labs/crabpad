@@ -1,12 +1,14 @@
 <script setup lang="ts">
 /** P2 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + 标签栏 + Monaco 编辑器 + 状态栏
- * + 启动加载层 + 设置对话框；全局快捷键集中于本组件且由 settings.keys 键位表
- * 驱动（P2 Task 5：可自定义、settingsLoaded 后响应式重绑；Ctrl+= / Ctrl+- 字号
- * 增减为固定键位），桥消息接线见 onHostMessage；P2 Task 3：自动保存定时器
- * （会话快照 + 脏文件写回）；P2 Task 4：格式化回包写回当前标签。 */
+ * + 启动加载层 + 设置对话框 + 多条件查找面板；全局快捷键集中于本组件且由 settings.keys
+ * 键位表驱动（P2 Task 5：可自定义、settingsLoaded 后响应式重绑；Ctrl+= / Ctrl+- 字号
+ * 增减为固定键位），查找键位在捕获期拦截切换面板（P2 Task 6），桥消息接线见
+ * onHostMessage；P2 Task 3：自动保存定时器（会话快照 + 脏文件写回）；
+ * P2 Task 4：格式化回包写回当前标签。 */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import EditorHost from './components/EditorHost.vue'
+import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import Splash from './components/Splash.vue'
@@ -84,9 +86,17 @@ function openFile(): void {
   sendFileOpen()
 }
 
-/** 查找（P3 全面接管前）：转发 Monaco 内置查找动作，编辑器外按键也能唤起 */
-function runFind(): void {
-  void docs.editor?.getAction('actions.find')?.run()
+/** 查找键位捕获期拦截（P2 Task 6）：编辑器持焦时 Ctrl+F 先被 Monaco 内置查找消费，
+ * 故在 window 捕获期拦下（阻断 Monaco 与本组件冒泡分发）切换多条件查找面板；
+ * 焦点已在面板内时改为聚焦首条件输入（不关闭）。设置对话框打开期间不触发 */
+function onFindKeyCapture(ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ui.settingsOpen) return
+  if (!matchesBinding(settings.keys.find, ev)) return
+  ev.preventDefault()
+  ev.stopPropagation()
+  const inPanel = ev.target instanceof Element && ev.target.closest('.find-panel') !== null
+  if (ui.findPanelVisible && inPanel) ui.focusFindPanel()
+  else ui.toggleFindPanel()
 }
 
 /** 全局快捷键唯一入口（EditorHost 不注册 Monaco addCommand，避免双发）。
@@ -103,9 +113,6 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if (matchesBinding(keys.open, ev)) {
     ev.preventDefault()
     sendFileOpen()
-  } else if (matchesBinding(keys.find, ev)) {
-    ev.preventDefault()
-    runFind()
   } else if (matchesBinding(keys.formatJson, ev)) {
     ev.preventDefault()
     docs.formatActive('json', 'format')
@@ -158,6 +165,7 @@ onHostMessage((msg) => {
 })
 
 onMounted(() => {
+  window.addEventListener('keydown', onFindKeyCapture, true) // 捕获期：先于 Monaco 内置 Ctrl+F
   window.addEventListener('keydown', onKeydown)
   restartAutosave()
   sendReady()
@@ -175,6 +183,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onFindKeyCapture, true)
   window.removeEventListener('keydown', onKeydown)
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
 })
@@ -196,6 +205,9 @@ onBeforeUnmount(() => {
 
     <div class="editor-area">
       <TabBar v-if="docs.tabs.length > 0" />
+      <Transition name="find">
+        <FindPanel v-if="ui.findPanelVisible" />
+      </Transition>
       <div class="editor-stack">
         <EditorHost @ready="onEditorReady" />
         <div v-if="docs.tabs.length === 0" class="main-area">

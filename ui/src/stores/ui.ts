@@ -1,10 +1,19 @@
 /** 轻量 UI 状态：光标位置（EditorHost 采集 → StatusBar 消费）
- * + 设置面板开关（菜单「设置…」/ 快捷键 Ctrl+, → App.vue 消费，P2 Task 5）。 */
+ * + 设置面板开关（菜单「设置…」/ 快捷键 Ctrl+, → App.vue 消费，P2 Task 5）
+ * + 多条件查找面板开关/聚焦请求（P2 Task 6：Ctrl+F 捕获期拦截 → App.vue 消费）。 */
 
 import { defineStore } from 'pinia'
 
 export const useUi = defineStore('ui', {
-  state: () => ({ line: 1, column: 1, settingsOpen: false }),
+  state: () => ({
+    line: 1,
+    column: 1,
+    settingsOpen: false,
+    /** 多条件查找面板可见性（App.vue 的 Transition v-if 消费） */
+    findPanelVisible: false,
+    /** 面板聚焦请求计数（面板已开时再次唤起/Ctrl+F 焦点在面板内 → 聚焦首条件输入） */
+    findFocusTick: 0,
+  }),
   actions: {
     setCursor(line: number, column: number): void {
       this.line = line
@@ -12,6 +21,19 @@ export const useUi = defineStore('ui', {
     },
     openSettings(): void {
       this.settingsOpen = true
+    },
+    /** Ctrl+F：开 ↔ 关切换（焦点在面板内时由调用方改走 focusFindPanel） */
+    toggleFindPanel(): void {
+      this.findPanelVisible = !this.findPanelVisible
+    },
+    /** 菜单「查找…」/面板已开时唤起：确保可见并请求聚焦首条件输入 */
+    openFindPanel(): void {
+      this.findPanelVisible = true
+      this.findFocusTick += 1
+    },
+    /** 焦点已在面板内再按 Ctrl+F：仅聚焦首条件输入，不关闭面板 */
+    focusFindPanel(): void {
+      this.findFocusTick += 1
     },
   },
 })
