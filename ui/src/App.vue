@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /** P2 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + 标签栏 + Monaco 编辑器 + 状态栏
- * + 启动加载层；全局快捷键（Ctrl+O/Ctrl+S/Ctrl+Shift+S）集中于本组件，
- * 桥消息接线见 onHostMessage；P2 Task 3：自动保存定时器（会话快照 + 脏文件写回）。 */
+ * + 启动加载层；全局快捷键（Ctrl+O/Ctrl+S/Ctrl+Shift+S + Ctrl+Alt+J/M/S 格式化）
+ * 集中于本组件，桥消息接线见 onHostMessage；P2 Task 3：自动保存定时器
+ * （会话快照 + 脏文件写回）；P2 Task 4：格式化回包写回当前标签。 */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import EditorHost from './components/EditorHost.vue'
@@ -80,7 +81,22 @@ function openFile(): void {
 
 /** 全局快捷键唯一入口（EditorHost 不再重复注册，避免双发） */
 function onKeydown(ev: KeyboardEvent): void {
-  if (ev.defaultPrevented || !(ev.ctrlKey || ev.metaKey) || ev.altKey) return
+  if (ev.defaultPrevented) return
+  // Ctrl/Cmd+Alt+J/M/S：格式化快捷键（P2 Task 4；键位定制化留给 Task 5 设置面板）
+  if ((ev.ctrlKey || ev.metaKey) && ev.altKey && !ev.shiftKey) {
+    if (ev.code === 'KeyJ') {
+      ev.preventDefault()
+      docs.formatActive('json', 'format')
+    } else if (ev.code === 'KeyM') {
+      ev.preventDefault()
+      docs.formatActive('markdown', 'format')
+    } else if (ev.code === 'KeyS') {
+      ev.preventDefault()
+      docs.formatActive('sql', 'format')
+    }
+    return
+  }
+  if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return
   if (ev.code === 'KeyO' && !ev.shiftKey) {
     ev.preventDefault()
     sendFileOpen()
@@ -109,6 +125,9 @@ onHostMessage((msg) => {
       break
     case 'sessionRestore':
       if (msg.session !== null) void docs.restoreFromSession(msg.session)
+      break
+    case 'formatted':
+      docs.handleFormatted(msg)
       break
     case 'recentFiles':
       docs.setRecentFiles(msg.files)

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 /** 菜单栏（P2 Task 1）：文件/编辑/视图/格式化/帮助五组下拉。
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
- * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），其余项为后续任务占位禁用。
+ * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），格式化菜单实装
+ * （JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4，作用于当前标签），
+ * 其余项为后续任务占位禁用。
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -70,7 +72,36 @@ const menus = computed<MenuDef[]>(() => [
   {
     id: 'format',
     label: '格式化',
-    entries: [{ kind: 'item', label: '格式化 JSON', shortcut: 'Ctrl+Alt+J', disabled: true }],
+    entries: [
+      {
+        kind: 'item',
+        label: 'JSON 格式化',
+        shortcut: 'Ctrl+Alt+J',
+        disabled: !docs.activeTab,
+        action: () => docs.formatActive('json', 'format'),
+      },
+      {
+        kind: 'item',
+        label: 'JSON 压缩',
+        disabled: !docs.activeTab,
+        action: () => docs.formatActive('json', 'minify'),
+      },
+      { kind: 'sep' },
+      {
+        kind: 'item',
+        label: 'SQL 格式化',
+        shortcut: 'Ctrl+Alt+S',
+        disabled: !docs.activeTab,
+        action: () => docs.formatActive('sql', 'format'),
+      },
+      {
+        kind: 'item',
+        label: 'Markdown 整理',
+        shortcut: 'Ctrl+Alt+M',
+        disabled: !docs.activeTab,
+        action: () => docs.formatActive('markdown', 'format'),
+      },
+    ],
   },
   {
     id: 'help',

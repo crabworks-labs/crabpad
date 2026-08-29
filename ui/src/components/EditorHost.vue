@@ -37,6 +37,7 @@ onMounted(async () => {
   })
   editor.setModel(docs.activeTab?.model ?? null)
   editor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
+  docs.setEditor(editor) // 格式化写回时保持光标位置（documents store 消费）
   emit('ready')
 })
 
@@ -55,6 +56,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  docs.setEditor(null)
   editor?.dispose()
   editor = null
 })

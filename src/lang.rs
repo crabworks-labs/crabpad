@@ -916,6 +916,222 @@ pub fn format_sql(text: &str) -> Result<String, String> {
     Ok(out.trim_end().to_string())
 }
 
+// ---------- Markdown 整理（轻量） ----------
+
+/// ATX 标题判定：≤3 空格缩进 + 1-6 个 `#` + 空格/制表符或行尾（CommonMark 子集）
+fn md_is_atx_heading(line: &str) -> bool {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return false;
+    }
+    let t = &line[indent..];
+    let hashes = t.chars().take_while(|&c| c == '#').count();
+    (1..=6).contains(&hashes)
+        && (hashes == t.len() || matches!(t.as_bytes().get(hashes), Some(&b' ') | Some(&b'\t')))
+}
+
+/// 围栏标记判定（``` 开头，≤3 空格缩进）：返回反引号串长度
+fn md_fence_ticks(line: &str) -> Option<usize> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let t = &line[indent..];
+    let ticks = t.chars().take_while(|&c| c == '`').count();
+    if ticks >= 3 { Some(ticks) } else { None }
+}
+
+/// 闭合围栏判定：≤3 空格缩进 + 去行尾空白后全为反引号（数量 ≥ 开栏数量）
+fn md_is_closing_fence(line: &str, open_ticks: usize) -> bool {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return false;
+    }
+    let t = line[indent..].trim_end();
+    let ticks = t.chars().take_while(|&c| c == '`').count();
+    ticks >= open_ticks && ticks == t.len()
+}
+
+/// 行内代码切分：返回（是否代码段, 片段）序列。
+/// n 连反引号开栏必须由下一个恰好 n 连反引号串闭栏（`` `x` `` 内可含单反引号）；
+/// 未闭合的反引号按普通文本处理。
+fn md_split_inline_code(line: &str) -> Vec<(bool, &str)> {
+    let b = line.as_bytes();
+    let mut segs: Vec<(bool, &str)> = Vec::new();
+    let mut text_start = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let run = i;
+        while i < b.len() && b[i] == b'`' {
+            i += 1;
+        }
+        let n = i - run;
+        // 向后找恰好 n 连的反引号串作闭合（更长/更短的串跳过继续找）
+        let mut k = i;
+        let mut close = None;
+        while k < b.len() {
+            if b[k] != b'`' {
+                k += 1;
+                continue;
+            }
+            let s = k;
+            while k < b.len() && b[k] == b'`' {
+                k += 1;
+            }
+            if k - s == n {
+                close = Some(k);
+                break;
+            }
+        }
+        match close {
+            Some(end) => {
+                if text_start < run {
+                    segs.push((false, &line[text_start..run]));
+                }
+                segs.push((true, &line[run..end]));
+                text_start = end;
+                i = end;
+            }
+            None => {
+                // 未闭合：该串留在文本段中，继续扫描其后（i 已越过本串）
+            }
+        }
+    }
+    if text_start < line.len() {
+        segs.push((false, &line[text_start..]));
+    }
+    segs
+}
+
+/// 列表符统一：段首 `^(\s*)[-*+](\s+)` 的 `*`/`+` 替换为 `-`（缩进与后续空白原样）
+fn md_unify_bullet(seg: &str) -> String {
+    let b = seg.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i < b.len()
+        && matches!(b[i], b'*' | b'+')
+        && i + 1 < b.len()
+        && (b[i + 1] == b' ' || b[i + 1] == b'\t')
+    {
+        let mut s = String::with_capacity(seg.len());
+        s.push_str(&seg[..i]);
+        s.push('-');
+        s.push_str(&seg[i + 1..]);
+        s
+    } else {
+        seg.to_string()
+    }
+}
+
+/// 普通行整理：行内代码段逐字保留；文本段仅施加列表符统一（行首段）与行尾空白删除（行尾段）
+fn md_tidy_line(line: &str) -> String {
+    let segs = md_split_inline_code(line);
+    let last = segs.len().saturating_sub(1);
+    let mut out = String::with_capacity(line.len());
+    for (idx, (is_code, seg)) in segs.iter().enumerate() {
+        if *is_code {
+            out.push_str(seg);
+            continue;
+        }
+        if idx == 0 {
+            let unified = md_unify_bullet(seg);
+            out.push_str(&unified);
+        } else {
+            out.push_str(seg);
+        }
+        if idx == last {
+            // 行尾文本段去尾部空白（代码段总以反引号结尾，不受影响）
+            while out.ends_with(' ') || out.ends_with('\t') {
+                out.pop();
+            }
+        }
+    }
+    out
+}
+
+/// 输出待定空行：连续 3 行及以上折叠为 1 行，1-2 行原样
+fn flush_blanks(out: &mut Vec<String>, pending: &mut usize) {
+    let n = if *pending >= 3 { 1 } else { *pending };
+    for _ in 0..n {
+        out.push(String::new());
+    }
+    *pending = 0;
+}
+
+/// 轻量 Markdown 整理（保守规则，不做语义解析；与 JSON/SQL 不同，无失败路径，返回 String）：
+/// - 代码围栏（``` 围栏行与其间内容，含未闭合围栏到文件尾）与行内代码（`...`）逐字保留；
+/// - ATX 标题（#..######）前保证恰好一个空行（标题为文件首个非空行时除外；标题后不强制空行）；
+/// - 连续 3 行及以上空行折叠为 1 行（1-2 行空行原样保留）；
+/// - 行首列表符 `-`/`*`/`+` 统一为 `-`（保留缩进；符号后须有空白）；
+/// - 删除行尾空白（代码段内除外）；
+/// - 行尾符跟随输入主导风格（CRLF 出现次数多于孤立 LF 用 CRLF，否则 LF）。
+pub fn format_md(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let crlf = text.matches("\r\n").count();
+    let lone_lf = text.matches('\n').count() - crlf;
+    let eol = if crlf > lone_lf { "\r\n" } else { "\n" };
+
+    // 统一 LF 处理；结尾换行先摘除 split 尾部空元素，输出时补回
+    let norm = text.replace("\r\n", "\n");
+    let ends_with_newline = norm.ends_with('\n');
+    let mut lines: Vec<&str> = norm.split('\n').collect();
+    if ends_with_newline {
+        lines.pop();
+    }
+
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut pending_blanks = 0usize; // 围栏外待输出的连续空行数
+    let mut in_fence = false;
+    let mut fence_ticks = 0usize;
+    let mut seen_content = false; // 是否已输出内容行（首个非空行标题豁免空行规则的依据）
+
+    for line in lines {
+        if !in_fence {
+            if let Some(ticks) = md_fence_ticks(line) {
+                flush_blanks(&mut out, &mut pending_blanks);
+                out.push(line.to_string());
+                in_fence = true;
+                fence_ticks = ticks;
+                seen_content = true;
+                continue;
+            }
+        } else if md_is_closing_fence(line, fence_ticks) {
+            out.push(line.to_string());
+            in_fence = false;
+            continue;
+        }
+        if in_fence {
+            out.push(line.to_string()); // 围栏内容逐字保留（含空行）
+            continue;
+        }
+        if line.trim().is_empty() {
+            pending_blanks += 1;
+            continue;
+        }
+        if md_is_atx_heading(line) && seen_content {
+            pending_blanks = 1; // 标题前收敛为恰好一个空行
+        }
+        flush_blanks(&mut out, &mut pending_blanks);
+        out.push(md_tidy_line(line));
+        seen_content = true;
+    }
+    flush_blanks(&mut out, &mut pending_blanks);
+
+    let mut result = out.join(eol);
+    if ends_with_newline {
+        result.push_str(eol);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1083,5 +1299,96 @@ mod tests {
         }
         assert_eq!(Encoding::Utf8.bom_bytes(), Some(&[0xEF, 0xBB, 0xBF][..]));
         assert_eq!(Encoding::Gbk.bom_bytes(), None);
+    }
+
+    #[test]
+    fn md_format_heading_blank_lines() {
+        // 文件首个非空行是标题：不插入空行
+        assert_eq!(format_md("# 标题\n正文"), "# 标题\n正文");
+        assert_eq!(format_md("\n\n\n\n# 标题"), "\n# 标题", "首个非空行前的 4 空行折叠为 1");
+        // 标题前确保恰好一个空行（0/1/2/4 个空行都归一为 1）
+        assert_eq!(format_md("正文\n# 标题"), "正文\n\n# 标题");
+        assert_eq!(format_md("正文\n\n# 标题"), "正文\n\n# 标题");
+        assert_eq!(format_md("正文\n\n\n# 标题"), "正文\n\n# 标题");
+        assert_eq!(format_md("正文\n\n\n\n\n# 标题"), "正文\n\n# 标题");
+        // 连续标题之间也保证一个空行；标题后不强制空行（正文紧跟合法）
+        assert_eq!(format_md("# 甲\n# 乙"), "# 甲\n\n# 乙");
+        assert_eq!(format_md("正文\n\n## 二级\n内容"), "正文\n\n## 二级\n内容");
+        // 7 个 # 不是 ATX 标题，不触发空行规则
+        assert_eq!(format_md("正文\n####### 伪标题"), "正文\n####### 伪标题");
+    }
+
+    #[test]
+    fn md_format_bullet_unify() {
+        assert_eq!(format_md("* 甲\n+ 乙\n- 丙"), "- 甲\n- 乙\n- 丙");
+        // 缩进保留
+        assert_eq!(format_md("  * 缩进\n    + 深层"), "  - 缩进\n    - 深层");
+        // 符号后无空白不视为列表：加粗/斜体/分隔线不受影响
+        assert_eq!(format_md("**加粗**"), "**加粗**");
+        assert_eq!(format_md("*强调文本*"), "*强调文本*");
+        assert_eq!(format_md("---"), "---");
+    }
+
+    #[test]
+    fn md_format_fence_protection() {
+        // 围栏内：列表符、行尾空白、连续空行全部逐字保留
+        let src = "正文\n```\n* 星号   \n\n\n\n+ 加号\n```\n后续";
+        assert_eq!(format_md(src), "正文\n```\n* 星号   \n\n\n\n+ 加号\n```\n后续");
+        // 围栏内标题不触发空行规则
+        assert_eq!(format_md("```\n# 标题\n```"), "```\n# 标题\n```");
+        // 未闭合围栏：其后内容逐字保留
+        assert_eq!(format_md("```\n* 未闭合   "), "```\n* 未闭合   ");
+        // 四反引号围栏：内部三反引号行不构成闭合
+        assert_eq!(format_md("````\n```\n````"), "````\n```\n````");
+    }
+
+    #[test]
+    fn md_format_inline_code_protection() {
+        // 行内代码内的列表符与行内空白原样；代码外的行尾空白删除
+        assert_eq!(format_md("- `* 保留  ` 尾巴   "), "- `* 保留  ` 尾巴");
+        // 成对双反引号内的单反引号
+        assert_eq!(format_md("`` `代码` ``"), "`` `代码` ``");
+        // 未闭合反引号按普通文本（行尾空白仍清理）
+        assert_eq!(format_md("正文 `未闭合  "), "正文 `未闭合");
+    }
+
+    #[test]
+    fn md_format_blank_collapse() {
+        // 3+ 连续空行折叠为 1；1-2 行空行原样保留
+        assert_eq!(format_md("甲\n乙"), "甲\n乙");
+        assert_eq!(format_md("甲\n\n乙"), "甲\n\n乙");
+        assert_eq!(format_md("甲\n\n\n乙"), "甲\n\n\n乙", "2 行空行应保留");
+        assert_eq!(format_md("甲\n\n\n\n乙"), "甲\n\n乙");
+        // 文件首尾的空行同样折叠
+        assert_eq!(format_md("\n\n\n\n甲"), "\n甲");
+        assert_eq!(format_md("甲\n\n\n\n"), "甲\n\n");
+    }
+
+    #[test]
+    fn md_format_trailing_whitespace() {
+        assert_eq!(format_md("普通行   \n下一行\t"), "普通行\n下一行");
+        assert_eq!(format_md("  - 列表项  "), "  - 列表项");
+        // 标题行的行尾空白也清理（标题判定在原文上做）
+        assert_eq!(format_md("正文\n# 标题  "), "正文\n\n# 标题");
+    }
+
+    #[test]
+    fn md_format_line_endings() {
+        // CRLF 主导 → 输出 CRLF（含格式化新产生的空行）
+        assert_eq!(format_md("正文\r\n# 标题"), "正文\r\n\r\n# 标题");
+        // 孤立 LF 占多 → 输出 LF
+        assert_eq!(format_md("正文\r\n乙\n丙\n"), "正文\n乙\n丙\n");
+        // 纯 LF；无换行输入原样
+        assert_eq!(format_md("* 甲\n+ 乙\n"), "- 甲\n- 乙\n");
+        assert_eq!(format_md("* 单行"), "- 单行");
+    }
+
+    #[test]
+    fn md_format_empty_and_idempotent() {
+        assert_eq!(format_md(""), "");
+        assert_eq!(format_md("\n"), "\n");
+        // 幂等：整理一次的结果再整理不变
+        let once = format_md("正文\n# 标题\n\n\n\n* 项   ");
+        assert_eq!(format_md(&once), once);
     }
 }

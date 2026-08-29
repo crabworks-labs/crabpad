@@ -14,6 +14,7 @@ declare interface MonacoDisposable {
 declare interface MonacoTextModel extends MonacoDisposable {
   readonly uri: MonacoUri
   getValue(): string
+  setValue(newValue: string): void
   onDidChangeContent(listener: () => void): MonacoDisposable
 }
 
@@ -38,6 +39,9 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   updateOptions(options: Pick<MonacoEditorOptions, 'fontSize' | 'lineHeight' | 'wordWrap' | 'minimap'>): void
   addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
+  getPosition(): MonacoCursorPosition | null
+  setPosition(position: MonacoCursorPosition): void
+  revealLine(lineNumber: number): void
 }
 
 /** monaco 全局对象（editor.main 加载后由构建挂到 globalThis.monaco） */

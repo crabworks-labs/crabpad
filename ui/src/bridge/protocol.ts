@@ -33,6 +33,12 @@ export interface SessionPayload {
   active: number
 }
 
+/** 格式化目标格式（formatText 上行 / formatted 下行同枚举；与 src/bridge.rs 白名单一致） */
+export type FormatKind = 'json' | 'sql' | 'markdown'
+
+/** 格式化动作（minify 仅对 json 合法） */
+export type FormatAction = 'format' | 'minify'
+
 /* ---------- Client → Host ---------- */
 
 export interface ReadyMessage { t: 'ready' }
@@ -54,6 +60,8 @@ export interface SettingsPutMessage { t: 'settingsPut'; editor: EditorSettings }
 export interface RecentFilesMessage { t: 'recentFiles' }
 /** 会话快照落盘（定时 tick + 退出前；宿主写 session.json，无需回包） */
 export interface SessionSaveMessage { t: 'sessionSave'; tabs: SessionTabPayload[]; active: number }
+/** 格式化当前文本（宿主 lang.rs 执行，回包 formatted） */
+export interface FormatTextMessage { t: 'formatText'; format: FormatKind; action: FormatAction; text: string }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -61,6 +69,7 @@ export type ClientMessage =
   | FileOpenMessage | FileSaveMessage | FileSaveAsMessage
   | SettingsGetMessage | SettingsPutMessage | RecentFilesMessage
   | SessionSaveMessage
+  | FormatTextMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -77,12 +86,21 @@ export interface SettingsLoadedMessage { t: 'settingsLoaded'; editor: EditorSett
 export interface RecentFilesListMessage { t: 'recentFiles'; files: string[] }
 /** 启动期会话下发（init 后紧随；null = 无可恢复会话） */
 export interface SessionRestoreMessage { t: 'sessionRestore'; session: SessionPayload | null }
+/** 格式化结果：成功无 error 字段；失败 error 为错误信息且 text 为空串 */
+export interface FormattedMessage {
+  t: 'formatted'
+  format: FormatKind
+  action: FormatAction
+  text: string
+  error?: string
+}
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
   | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileIOErrorMessage
   | SettingsLoadedMessage | RecentFilesListMessage
   | SessionRestoreMessage
+  | FormattedMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -91,6 +109,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileIOError',
   'settingsLoaded', 'recentFiles',
   'sessionRestore',
+  'formatted',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -139,6 +158,17 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       const session = parseSessionPayload(o.session)
       return session === null ? null : { t: 'sessionRestore', session }
     }
+    case 'formatted':
+      return typeof o.format === 'string' && typeof o.action === 'string' && typeof o.text === 'string'
+        && (o.error === undefined || typeof o.error === 'string')
+        ? {
+            t: 'formatted',
+            format: o.format as FormatKind,
+            action: o.action as FormatAction,
+            text: o.text,
+            error: o.error,
+          }
+        : null
   }
 }
 

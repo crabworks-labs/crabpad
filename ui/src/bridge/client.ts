@@ -3,7 +3,7 @@
  * 无宿主（纯浏览器打开，如 vite dev 裸跑）时发送仅告警，保证页面可独立调试。
  */
 
-import { parseHostMessage, type ClientMessage, type EditorSettings, type HostMessage, type SessionTabPayload } from './protocol'
+import { parseHostMessage, type ClientMessage, type EditorSettings, type FormatAction, type FormatKind, type HostMessage, type SessionTabPayload } from './protocol'
 
 type HostMessageHandler = (msg: HostMessage) => void
 
@@ -97,4 +97,9 @@ export function sendRecentFiles(): void {
 /** 会话快照落盘（fire-and-forget，宿主不回包） */
 export function sendSessionSave(tabs: SessionTabPayload[], active: number): void {
   send({ t: 'sessionSave', tabs, active })
+}
+
+/** 格式化请求（宿主 lang.rs 执行，回包 formatted；minify 仅 json） */
+export function sendFormatText(format: FormatKind, action: FormatAction, text: string): void {
+  send({ t: 'formatText', format, action, text })
 }

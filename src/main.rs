@@ -316,6 +316,10 @@ fn main() {
                     // 前端定时 tick / 退出前触发；落盘失败静默（下一 tick 重试，退出路径不阻断）
                     session::save(&serde_json::json!({ "tabs": tabs, "active": active }));
                 }
+                bridge::HostAction::FormatText { format, action, text } => {
+                    let reply = flow_format(&format, &action, &text);
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -374,6 +378,21 @@ fn flow_save_as(text: &str, encoding: Option<&str>) -> String {
             bridge::outbound_file_saved(&path)
         }
         Err(e) => bridge::outbound_file_io_error("saveAs", &e),
+    }
+}
+
+/// formatText（P2 Task 4）：分派到 lang 层格式化（minify 仅 json）；成功/失败一律回 formatted
+fn flow_format(format: &str, action: &str, text: &str) -> String {
+    let result = match (format, action) {
+        ("json", "format") => lang::format_json(text),
+        ("json", "minify") => lang::minify_json(text),
+        ("sql", "format") => lang::format_sql(text),
+        ("markdown", "format") => Ok(lang::format_md(text)),
+        _ => Err("不支持的操作".to_string()), // 桥层已白名单校验，防御兜底
+    };
+    match result {
+        Ok(formatted) => bridge::outbound_formatted(format, action, &formatted, None),
+        Err(e) => bridge::outbound_formatted(format, action, "", Some(&e)),
     }
 }
 

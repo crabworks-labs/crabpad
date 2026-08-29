@@ -7,8 +7,8 @@
 
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import { sendFileSave, sendFileSaveAs, sendSessionSave, sendWindowClose } from '../bridge/client'
-import type { FileOpenedMessage, SessionPayload, SessionTabPayload } from '../bridge/protocol'
+import { sendFileSave, sendFileSaveAs, sendFormatText, sendSessionSave, sendWindowClose } from '../bridge/client'
+import type { FileOpenedMessage, FormatAction, FormatKind, FormattedMessage, SessionPayload, SessionTabPayload } from '../bridge/protocol'
 import { langIdFromPath, loadMonaco } from '../monaco'
 
 export interface DocTab {
@@ -42,6 +42,12 @@ export const useDocuments = defineStore('documents', {
     saveAsModel: null as MonacoTextModel | null,
     /** 最近文件（宿主 recentFiles 回包；文件菜单子菜单消费） */
     recentFiles: [] as string[],
+    /** Monaco 编辑器实例（EditorHost 挂载时注册；格式化写回时保持光标位置用） */
+    editor: null as MonacoStandaloneCodeEditor | null,
+    /** 在途格式化请求：目标 model（回包据此写回，防激活切换/标签关闭错位） */
+    formatModel: null as MonacoTextModel | null,
+    /** 在途格式化请求：参数（回包 format/action 比对防御） */
+    formatRequest: null as { format: FormatKind; action: FormatAction } | null,
   }),
   getters: {
     activeTab(state): DocTab | null {
@@ -193,6 +199,45 @@ export const useDocuments = defineStore('documents', {
       }
       const tab = this.tabs.find((t) => t.path === path)
       if (tab) tab.dirty = false
+    },
+
+    /** EditorHost 挂载/卸载时注册编辑器实例（markRaw 避免 Vue 代理包裹 Monaco 内部对象） */
+    setEditor(editor: MonacoStandaloneCodeEditor | null): void {
+      this.editor = editor === null ? null : markRaw(editor)
+    },
+
+    /** 发起当前标签格式化（P2 Task 4）：记录目标 model 后发 formatText；
+     * 在途请求未回包时忽略新请求（宿主必回包，避免回包与 model 错位） */
+    formatActive(format: FormatKind, action: FormatAction): void {
+      const tab = this.activeTab
+      if (!tab || this.formatModel !== null) return
+      this.formatModel = tab.model
+      this.formatRequest = { format, action }
+      sendFormatText(format, action, tab.model.getValue())
+    },
+
+    /** formatted 回包：失败弹窗；成功整体替换文本（undo 栈可回退），并尽量保持光标位置 */
+    handleFormatted(msg: FormattedMessage): void {
+      const model = this.formatModel
+      const req = this.formatRequest
+      this.formatModel = null
+      this.formatRequest = null
+      if (model === null || req === null) return // 无在途请求（迟到/重复回包）忽略
+      if (req.format !== msg.format || req.action !== msg.action) return
+      if (!this.tabs.some((t) => t.model === model)) return // 标签已关闭，丢弃
+      if (msg.error !== undefined) {
+        window.alert(`格式化失败：${msg.error}`)
+        return
+      }
+      const editor = this.editor
+      const pos = editor !== null && editor.getModel() === model ? editor.getPosition() : null
+      model.setValue(msg.text)
+      if (editor !== null && pos !== null) {
+        // 超界位置由 Monaco 自动收敛；reveal 到实际落点
+        editor.setPosition(pos)
+        const clamped = editor.getPosition()
+        if (clamped !== null) editor.revealLine(clamped.lineNumber)
+      }
     },
   },
 })
