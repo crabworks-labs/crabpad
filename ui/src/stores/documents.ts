@@ -38,16 +38,20 @@ import { langIdFromPath, loadMonaco } from '../monaco'
 /** 大文件只读窗口的默认行数（每次 readLines 请求量；宿主上限 2000） */
 export const LARGE_WINDOW_LINES = 500
 
-/** 大文件标签的窗口状态（P3 Task 6） */
+/** 大文件标签的窗口状态（P3 Task 6；v2 滚动驱动换窗） */
 export interface LargeState {
   /** 当前窗口首行（1-based 文件行号） */
   startLine: number
-  /** 当前窗口实际行数（占位行不计） */
+  /** 当前窗口实际行数 */
   windowLines: number
   /** 全文件总行数（linesRead 回填） */
   totalLines: number
   /** 窗口尺寸（readLines 请求行数） */
   windowSize: number
+  /** 在途换窗请求互斥（true = 已发 readLines 未回，抑制滚动重复触发） */
+  pending: boolean
+  /** 换窗完成后的定位行（滚动触发=衔接旧行；跳转=命中行；undefined=窗口首行） */
+  revealLine?: number
 }
 
 /** 切片标签的映射信息（P3 Task 6）：path 为「原路径#L起-止」标记，写回走 writeSlice */
@@ -123,6 +127,7 @@ export const useDocuments = defineStore('documents', {
       encoding: string,
       format: string,
       dirty: boolean,
+      plainLang = false,
     ): Promise<void> {
       const monaco = await loadMonaco()
       // 异步等待期间可能已打开同路径（快速重复打开/恢复撞车），二次去重防 model URI 冲突
@@ -139,7 +144,9 @@ export const useDocuments = defineStore('documents', {
         : monaco.Uri.parse(`inmemory://unsaved-${id}`)
       const model = monaco.editor.createModel(
         text,
-        path !== null ? langIdFromPath(path) : 'plaintext',
+        // plainLang（大文件只读标签）强制 plaintext：500 行窗口高频换窗时
+        // 语言 tokenize 是纯开销（Log 高亮价值低且重），换取滚动流畅
+        plainLang ? 'plaintext' : (path !== null ? langIdFromPath(path) : 'plaintext'),
         uri,
       )
       const tab: DocTab = {
@@ -186,37 +193,75 @@ export const useDocuments = defineStore('documents', {
         this.activeIndex = dup
         return
       }
-      await this.appendTab(msg.path, '加载中…', msg.encoding, msg.format, false)
+      await this.appendTab(msg.path, '加载中…', msg.encoding, msg.format, false, true)
       const tab = this.tabs[this.tabs.length - 1]
       tab.large = true
-      tab.largeState = { startLine: 1, windowLines: 0, totalLines: 0, windowSize: LARGE_WINDOW_LINES }
+      tab.largeState = { startLine: 1, windowLines: 0, totalLines: 0, windowSize: LARGE_WINDOW_LINES, pending: true }
       sendReadLines(msg.path, msg.encoding, 1, LARGE_WINDOW_LINES)
     },
 
-    /** linesRead → 重建大文件标签的窗口内容（占位行 + 窗口文本 + 占位行）。
-     * 虚拟滚动 v1 简化取舍：非像素级精确虚拟化——窗口外区域各用一行占位符
-     * （⋯ 前/后 N 行（点击加载））表示范围，点击/查找命中加载相邻窗口；
-     * 真虚拟化需 Monaco 自定义 content provider，超出本期范围 */
+    /** linesRead → 重建大文件标签的窗口内容（滚动驱动自动换窗）。
+     * v2：去掉「⋯ 前/后 N 行」占位行——由 EditorHost 监听滚动位置，
+     * 接近窗口边界时自动请求相邻窗口（ensureVisibleWindow）；
+     * 换窗后按目标行定位，视觉连续。真像素级虚拟化需 Monaco 自定义
+     * content provider，超出本期范围 */
     handleLinesRead(msg: LinesReadMessage): void {
       const tab = this.tabs.find((t) => t.path === msg.path && t.large)
       if (tab === undefined || tab.largeState === undefined) return
       const win = msg.text.split('\n')
-      const end = msg.startLine + win.length - 1
-      const parts: string[] = []
-      if (msg.startLine > 1) parts.push(`⋯ 前 ${msg.startLine - 1} 行（点击加载）`)
-      parts.push(...win)
-      if (end < msg.totalLines) parts.push(`⋯ 后 ${msg.totalLines - end} 行（点击加载）`)
       tab.largeState.startLine = msg.startLine
       tab.largeState.windowLines = win.length
       tab.largeState.totalLines = msg.totalLines
-      tab.model.setValue(parts.join('\n'))
+      tab.model.setValue(win.join('\n'))
       const editor = this.editor
       if (editor !== null && this.activeTab === tab) {
-        editor.revealLine(msg.startLine > 1 ? 2 : 1) // 窗口首行滚到可视区顶部
+        // 定位到请求时记下的目标行；revealLineInCenter 无动画直落，避免平滑滚动
+        // 过程持续触发 onDidScrollChange（换窗风暴诱因之一）
+        const target = tab.largeState.revealLine ?? msg.startLine
+        tab.largeState.revealLine = undefined
+        editor.revealLineInCenter(Math.min(Math.max(target, msg.startLine), msg.startLine + win.length - 1))
       }
+      // pending 解锁延后两帧：让 reveal 引发的 scroll 事件先被（pending=true 状态下的）
+      // ensureVisibleWindow 直接忽略，防止换窗-定位-再换窗的回声
+      window.setTimeout(() => {
+        if (tab.largeState !== undefined) tab.largeState.pending = false
+      }, 50)
     },
 
-    /** 以 centerLine 为中心加载大文件窗口（查找命中跳转 / 占位行点击共用） */
+    /** 滚动驱动换窗：当前可视行接近窗口边界（阈值行数）时自动加载相邻窗口。
+     * 由 EditorHost 的 onDidScrollChange 调用；一次仅在途一个请求（pending 互斥），
+     * 未越界/无标签/非大文件时为轻量空操作。
+     * 防风暴设计：换窗后视口定位到新窗口中部（而非边缘衔接行）——若定位在
+     * 边缘守卫区内会立即再次满足换窗条件，形成 setValue→scroll→换窗死循环 */
+    ensureVisibleWindow(visibleTopLine: number, visibleBottomLine: number): void {
+      const tab = this.activeTab
+      if (tab === null || tab.large !== true || tab.largeState === undefined || tab.path === null) return
+      const ls = tab.largeState
+      if (ls.pending) return
+      // 守卫阈值 = 窗口行数的 25%（比例随 windowSize 缩放；定位在新窗中部后
+      // 两侧均余半窗，不会落入对方守卫区）
+      const GUARD = Math.max(40, Math.floor(ls.windowLines * 0.25))
+      const end = ls.startLine + ls.windowLines - 1
+      let center = 0
+      if (visibleTopLine <= ls.startLine + GUARD && ls.startLine > 1) {
+        // 接近窗口顶 → 向上换窗（中心 = 当前窗口起点前移半窗）
+        center = Math.max(1, ls.startLine - Math.floor(ls.windowSize / 2))
+        ls.revealLine = Math.max(1, center) // 新窗口中部，远离两侧守卫区
+      } else if (visibleBottomLine >= end - GUARD && end < ls.totalLines) {
+        // 接近窗口底 → 向下换窗（中心 = 当前窗口终点后移半窗）
+        center = Math.min(ls.totalLines, end + Math.floor(ls.windowSize / 2))
+        ls.revealLine = center
+      } else {
+        return
+      }
+      ls.pending = true
+      const half = Math.floor(ls.windowSize / 2)
+      const maxStart = Math.max(1, ls.totalLines - ls.windowSize + 1)
+      const start = Math.min(Math.max(1, center - half), maxStart)
+      sendReadLines(tab.path, tab.encoding, start, ls.windowSize)
+    },
+
+    /** 以 centerLine 为中心加载大文件窗口（查找命中跳转/编辑此区域刷新共用） */
     loadLargeWindow(centerLine: number): void {
       const tab = this.activeTab
       if (tab === null || tab.large !== true || tab.largeState === undefined || tab.path === null) return
@@ -224,18 +269,9 @@ export const useDocuments = defineStore('documents', {
       const half = Math.floor(ls.windowSize / 2)
       const maxStart = Math.max(1, ls.totalLines - ls.windowSize + 1)
       const start = Math.min(Math.max(1, centerLine - half), maxStart)
+      ls.revealLine = centerLine // 跳转场景：定位到命中行
+      ls.pending = true
       sendReadLines(tab.path, tab.encoding, start, ls.windowSize)
-    },
-
-    /** 占位行点击 → 加载相邻窗口（dir=-1 向上 / +1 向下，衔接当前窗口边缘） */
-    loadAdjacent(dir: 1 | -1): void {
-      const tab = this.activeTab
-      if (tab === null || tab.largeState === undefined) return
-      const ls = tab.largeState
-      const half = Math.floor(ls.windowSize / 2)
-      const end = ls.startLine + ls.windowLines - 1
-      if (dir < 0) this.loadLargeWindow(Math.max(1, ls.startLine - half))
-      else this.loadLargeWindow(end + half)
     },
 
     /** 「编辑此区域」：当前窗口抽为可编辑草稿标签（path = 原路径#L起-止 标记，
@@ -251,11 +287,8 @@ export const useDocuments = defineStore('documents', {
         this.activeIndex = dup
         return
       }
-      // 窗口文本 = model 内容去掉首尾占位行
-      const lines = tab.model.getValue().split('\n')
-      const lo = lines[0]?.startsWith('⋯') === true ? 1 : 0
-      const hi = lines.length > 0 && lines[lines.length - 1]?.startsWith('⋯') === true ? lines.length - 1 : lines.length
-      const text = lines.slice(lo, hi).join('\n')
+      // v2：窗口内容即纯文本（无占位行），直接取用
+      const text = tab.model.getValue()
       await this.appendTab(marker, text, tab.encoding, tab.format, false)
       const slice = this.tabs[this.tabs.length - 1]
       slice.sliceOf = {

@@ -55,29 +55,45 @@ onMounted(async () => {
   // Ctrl+F 仍会打开面板（Monaco 仅吞注册过的组合键；改绑键位由 App.vue 捕获期分发）。
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF, () => ui.openFindPanel())
   editor.updateOptions({ readOnly: docs.activeTab?.large === true }) // P3 Task 6 大文件只读
-  editor.onMouseDown(onMouseDownLarge) // P3 Task 6：占位行点击加载相邻窗口
   editor.setModel(docs.activeTab?.model ?? null)
   editor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
-  editor.onDidScrollChange(onEditorScroll) // P3：编辑器 → 预览滚动同步（节流推送比例）
+  editor.onDidScrollChange(onEditorScroll) // P3：预览滚动同步 + 大文件滚动驱动换窗
   docs.setEditor(editor) // 格式化写回时保持光标位置（documents store 消费）
   container.value.addEventListener('paste', onPaste)
   offHostMessages = onHostMessage(onHostMsg)
   emit('ready')
 })
 
-/** P3 滚动同步（编辑器 → 预览）：仅预览开启且当前标签为 Markdown 时推送
- * scrollTop/(scrollHeight-viewportH) 到 ui.previewScrollRatio（100ms 节流 +
- * 微差忽略；无溢出/回声不推送，PreviewPane 反向守卫共同防回环） */
+/** P3 滚动监听（双职责）：
+ * 1) 编辑器 → 预览同步：仅预览开启且 Markdown，比例节流推送（100ms + 微差忽略；
+ *    无溢出/回声不推送，PreviewPane 反向守卫共同防回环）
+ * 2) 大文件滚动驱动换窗：当前大文件标签时，可视行接近窗口边界 → 自动请求
+ *    相邻窗口（ensureVisibleWindow 内部含 pending 互斥与 200 行守卫阈值） */
 let previewScrollTimer: number | undefined
 let pendingRatio = 0
 let lastPushedRatio = -1
+let largeScrollTimer: number | undefined
 
 function onEditorScroll(e: { scrollTop: number }): void {
-  if (!ui.previewVisible) return
   const tab = docs.activeTab
-  if (tab === null || tab.format !== 'Markdown') return
   const editor = docs.editor
   if (editor === null) return
+  // 大文件：滚动驱动换窗（80ms 节流，读取可视行范围）
+  if (tab !== null && tab.large === true) {
+    if (largeScrollTimer !== undefined) return
+    largeScrollTimer = window.setTimeout(() => {
+      largeScrollTimer = undefined
+      const cur = docs.editor
+      if (cur === null || docs.activeTab?.large !== true) return
+      const ranges = cur.getVisibleRanges()
+      const first = ranges[0]
+      if (first === undefined) return
+      docs.ensureVisibleWindow(first.startLineNumber, first.endLineNumber)
+    }, 80)
+    return
+  }
+  // Markdown 预览同步
+  if (!ui.previewVisible || tab === null || tab.format !== 'Markdown') return
   const sh = editor.getScrollHeight()
   const vh = editor.getLayoutInfo().height
   if (sh - vh <= 0) return // 编辑器无溢出不同步
@@ -105,20 +121,6 @@ watch(
   () => docs.activeTab,
   (tab) => editor?.updateOptions({ readOnly: tab?.large === true }),
 )
-
-/* P3 Task 6：占位行（⋯ 前/后 N 行（点击加载））点击 → 加载相邻窗口 */
-function onMouseDownLarge(e: { target?: { position?: MonacoCursorPosition | null } }): void {
-  const tab = docs.activeTab
-  if (tab === null || tab.large !== true) return
-  const ln = e.target?.position?.lineNumber
-  if (ln === undefined || ln === null || editor === null) return
-  const model = editor.getModel()
-  if (model === null || ln > model.getLineCount()) return
-  const line = model.getLineContent(ln)
-  if (!line.startsWith('⋯')) return
-  if (line.includes('前')) docs.loadAdjacent(-1)
-  else if (line.includes('后')) docs.loadAdjacent(1)
-}
 
 // 设置实时生效（P2 Task 5 设置面板 live 预览）：字体/字号/行间距变更即刻刷 Monaco
 watch(

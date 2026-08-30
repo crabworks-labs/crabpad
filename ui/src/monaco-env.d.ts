@@ -106,6 +106,8 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   getScrollTop(): number
   setScrollTop(newScrollTop: number): void
   getLayoutInfo(): MonacoLayoutInfo
+  /** 大文件滚动驱动换窗（P3 v2）：当前可视行范围（至少 1 个，start/end 为 1-based 行号） */
+  getVisibleRanges(): Array<{ startLineNumber: number; endLineNumber: number }>
 }
 
 /** monaco 全局对象（editor.main 加载后由构建挂到 globalThis.monaco） */

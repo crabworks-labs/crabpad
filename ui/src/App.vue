@@ -12,7 +12,6 @@ import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
 import PreviewPane from './components/PreviewPane.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
-import Splash from './components/Splash.vue'
 import StatusBar from './components/StatusBar.vue'
 import TabBar from './components/TabBar.vue'
 import {
