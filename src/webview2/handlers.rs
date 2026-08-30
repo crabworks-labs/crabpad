@@ -2,6 +2,7 @@
 //! 生命周期约定：单 WebView2 实例、静态 handler（永不销毁，AddRef/Release 恒定计数）。
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 
 use windows_sys::core::PCWSTR;
@@ -198,6 +199,42 @@ com_handler! {
 #[link(name = "shlwapi")]
 unsafe extern "system" {
     fn SHCreateMemStream(data: *const u8, len: u32) -> *mut c_void;
+    /// 文件流（P3 Task 8）：CapturePreview 字节直写文件，免手写 IStream Write。
+    /// grfMode STGM_WRITE|STGM_CREATE=0x1001，dwAttributes FILE_ATTRIBUTE_NORMAL=0x80
+    pub(crate) fn SHCreateStreamOnFileEx(
+        psz_file: PCWSTR,
+        grf_mode: u32,
+        dw_attributes: u32,
+        f_create: i32,
+        pstm_template: *mut c_void,       // 保留参，恒 NULL
+        ppstm: *mut *mut c_void,
+    ) -> HRESULT;
+}
+
+/// 截图回调完成标志（pump 等待用；每次 capture 前 reset）
+pub(crate) static CAPTURE_DONE: AtomicBool = AtomicBool::new(false);
+/// 截图回调错误码（CAPTURE_DONE 置位后有效）
+pub(crate) static CAPTURE_ERROR: AtomicI32 = AtomicI32::new(0);
+
+// ---------- CapturePreviewCompleted（--shot 回归截图） ----------
+
+/// CapturePreviewCompleted::Invoke（FFI 回调，经消息循环派发）。
+///
+/// # Safety
+/// `this` 指向静态实例（进程存活期有效）；FFI 边界不得 panic，只写原子量。
+unsafe extern "system" fn capture_preview_invoke(_: *mut c_void, error_code: HRESULT) -> HRESULT {
+    super::diag(&format!("capture_preview_invoke: errorCode=0x{error_code:08X}"));
+    CAPTURE_ERROR.store(error_code, Ordering::SeqCst);
+    CAPTURE_DONE.store(true, Ordering::SeqCst);
+    S_OK
+}
+
+com_handler! {
+    handler = CapturePreviewCompletedHandler, vtbl = CapturePreviewCompletedVtbl, qi = cpv_qi,
+    invoke = capture_preview_invoke,
+    iid = IID_ICoreWebView2CapturePreviewCompletedHandler,
+    inst = CAPTURE_COMPLETED, inst_vtbl = CAPTURE_COMPLETED_VTBL, ptr_fn = capture_preview_completed_ptr,
+    invoke_sig = (error_code: HRESULT)
 }
 
 /// WebResourceRequested::Invoke（FFI 回调，资源拦截供给 https://app.local/）。

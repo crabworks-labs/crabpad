@@ -39,6 +39,9 @@ pub(crate) const IID_ICoreWebView2WebMessageReceivedEventHandler: Guid =
     guid(0x57213f19, 0x00e6, 0x49fa, [0x8e, 0x07, 0x89, 0x8e, 0xa0, 0x1e, 0xcb, 0xd2]);
 pub(crate) const IID_ICoreWebView2WebResourceRequestedEventHandler: Guid =
     guid(0xab00b74c, 0x15f1, 0x4646, [0x80, 0xe8, 0xe7, 0x63, 0x41, 0xd2, 0x5d, 0x71]);
+/// CapturePreview 完成回调（WebView2.h L5144；Invoke 单参 errorCode）
+pub(crate) const IID_ICoreWebView2CapturePreviewCompletedHandler: Guid =
+    guid(0x697e05e9, 0x3d8f, 0x45fa, [0x96, 0xf4, 0x8f, 0xfe, 0x1e, 0xde, 0xda, 0xf5]);
 
 #[repr(C)]
 pub(crate) struct EventRegistrationToken {
@@ -94,7 +97,8 @@ pub(crate) struct ICoreWebView2Vtbl {
     _pad19: usize, _pad20: usize, _pad21: usize, _pad22: usize, _pad23: usize, _pad24: usize,
     _pad25: usize, _pad26: usize, _pad27: usize, _pad28: usize, // [7..28]
     pub(crate) execute_script: unsafe extern "system" fn(*mut c_void, PCWSTR, *mut c_void) -> HRESULT, // [29]
-    _capture_preview: usize,             // [30]（P3 回归截图用，暂不声明签名）
+    /// [30] CapturePreview（P3 --shot 回归截图；imageFormat 0=PNG；imageStream 为 IStream*）
+    pub(crate) capture_preview: unsafe extern "system" fn(*mut c_void, i32, *mut c_void, *mut c_void) -> HRESULT,
     _pad31: usize,                       // Reload
     pub(crate) post_web_message_as_json: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT, // [32]
     _pad33: usize,                       // PostWebMessageAsString
@@ -107,6 +111,18 @@ pub(crate) struct ICoreWebView2Vtbl {
     pub(crate) add_web_resource_requested: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut EventRegistrationToken) -> HRESULT, // [55]
     _remove_web_resource_requested: usize, // [56]
     pub(crate) add_web_resource_requested_filter: unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT, // [57]
+}
+
+/// IStream 最小声明（P3 Task 8 CapturePreview 文件流出参；对照 objidl.h：
+/// [0..2] IUnknown，[3] ISequentialStream::Read，[4] ISequentialStream::Write）。
+/// 本项目只调用 Release（字节由 WebView2 直写，不经 Rust 侧 Read/Write）
+#[repr(C)]
+pub(crate) struct IStreamVtbl {
+    pub(crate) query_interface: QiFn,
+    pub(crate) add_ref: U32Fn,
+    pub(crate) release: U32Fn,
+    _read: usize,                        // [3]
+    _write: usize,                       // [4]
 }
 
 /// ICoreWebView2Environment（5 槽）
@@ -198,6 +214,17 @@ mod tests {
         assert_eq!(
             std::mem::size_of::<ICoreWebView2WebResourceRequestVtbl>(),
             8 * 4
+        );
+        assert_eq!(std::mem::size_of::<IStreamVtbl>(), 8 * 5);
+    }
+
+    /// CapturePreview 完成 handler IID 与 WebView2.h L5144 字面值一致
+    /// （独立换算：data1 | data2<<16|data3 | data4[0..4] | data4[4..8]）
+    #[test]
+    fn capture_preview_iid_matches_header() {
+        assert_eq!(
+            IID_ICoreWebView2CapturePreviewCompletedHandler,
+            [0x697e05e9, 0x3d8f45fa, 0x96f48ffe, 0x1ededaf5]
         );
     }
 

@@ -249,6 +249,10 @@ fn main() {
         } else {
             webview2::NavTarget::Embedded
         };
+        // --shot [path]：P3 Task 8 回归截图模式——创建窗口/WebView 后固定延迟 3s
+        // 等首帧渲染（未接 NavigationCompleted 回调，工具场景可接受的简化），
+        // 截 PNG 后自动退出；path 缺省 %TEMP%\crabpad-shot.png
+        let shot_path = shot_target();
         // UDF 解析（P3 Task 7）：便携 Data\WebView2 > 自定义 cache.udfPath > %LOCALAPPDATA% 默认
         let Some(udf) = settings::active_udf(&cfg) else {
             let wmsg: Vec<u16> = "无法确定用户数据目录（LOCALAPPDATA 环境缺失）。"
@@ -461,11 +465,35 @@ fn main() {
         });
 
         let mut msg = MSG::default();
+        if let Some(path) = shot_path {
+            // 回归截图：等首帧（固定延迟）→ CapturePreview → 关窗退出
+            webview2::diag(&format!("shot: waiting first render, target={path}"));
+            webview2::pump_ms(3000);
+            match webview2::capture_preview_png(&path) {
+                Ok(()) => webview2::diag(&format!("shot: captured -> {path}")),
+                Err(e) => webview2::diag(&format!("shot: FAILED: {e}")),
+            }
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// 解析 --shot 参数：`--shot <path>` 或 `--shot`（缺省 %TEMP%\crabpad-shot.png）；无则 None
+fn shot_target() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let i = args.iter().position(|a| a == "--shot")?;
+    Some(
+        args.get(i + 1)
+            .filter(|s| !s.starts_with("--"))
+            .cloned()
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join("crabpad-shot.png").to_string_lossy().into_owned()
+            }),
+    )
 }
 
 // ---------- 文件 IO 编排（host 纯文件层 + settings 状态 + 桥回发构造） ----------

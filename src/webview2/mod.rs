@@ -206,6 +206,28 @@ impl WebView2 {
     }
 }
 
+/// 泵单条消息（无消息时短眠让出；WebView2 完成回调均经此派发）
+unsafe fn pump_one() {
+    let mut msg = MSG::default();
+    if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    } else {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 定时泵消息（--shot 工具：首帧渲染固定延迟等待）
+pub(crate) fn pump_ms(ms: u32) {
+    let start = unsafe { crate::ffi::GetTickCount() };
+    loop {
+        unsafe { pump_one() };
+        if unsafe { crate::ffi::GetTickCount() }.wrapping_sub(start) >= ms {
+            return;
+        }
+    }
+}
+
 /// 泵消息直到 slot 有值（WebView2 完成回调经由消息循环派发）
 fn pump_until_set(
     slot: &Mutex<Option<Result<handlers::RawPtr, HRESULT>>>,
@@ -218,15 +240,7 @@ fn pump_until_set(
         if unsafe { crate::ffi::GetTickCount() }.wrapping_sub(start) > 15_000 {
             return Err(Wv2Error::Timeout);
         }
-        unsafe {
-            let mut msg = MSG::default();
-            if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            } else {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
+        unsafe { pump_one() };
     }
 }
 
@@ -236,5 +250,63 @@ fn take_result(slot: &Mutex<Option<Result<handlers::RawPtr, HRESULT>>>) -> Resul
         Some(Ok(raw)) => Ok(raw.as_ptr()),
         Some(Err(h)) => Err(Wv2Error::CreateFailed(h)),
         None => Err(Wv2Error::Timeout),
+    }
+}
+
+/// P3 Task 8：当前 WebView 内容截图为 PNG（--shot 回归工具）。
+/// 文件流直写（SHCreateStreamOnFileEx，免手写 IStream Write）；完成回调经消息循环
+/// 派发，就地泵等待（5s 超时）。调用契约：UI 线程（与 INSTANCE 同线程）、WebView2 就绪后。
+pub(crate) fn capture_preview_png(path: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    unsafe {
+        diag(&format!("capture: begin -> {path}"));
+        handlers::CAPTURE_DONE.store(false, Ordering::SeqCst);
+        handlers::CAPTURE_ERROR.store(0, Ordering::SeqCst);
+        let core = {
+            let guard = INSTANCE.lock().unwrap();
+            guard.as_ref().map(|wv| wv.core).ok_or_else(|| "WebView2 未就绪".to_string())?
+        };
+
+        // 文件流（STGM_WRITE|STGM_CREATE=0x1001 / FILE_ATTRIBUTE_NORMAL / 覆盖建新）
+        let mut stream: *mut c_void = std::ptr::null_mut();
+        let wpath = com::wstr(path);
+        let hr = handlers::SHCreateStreamOnFileEx(
+            wpath.as_ptr(), 0x1001, 0x80, 1, std::ptr::null_mut(), &mut stream,
+        );
+        if hr != S_OK || stream.is_null() {
+            return Err(format!("创建文件流失败 0x{hr:08X}"));
+        }
+
+        let core_vtbl = com::vtbl::<ICoreWebView2Vtbl>(core);
+        let hr = ((*core_vtbl).capture_preview)(
+            core, 0 /* PNG */, stream, handlers::capture_preview_completed_ptr(),
+        );
+        diag(&format!("capture: call hr=0x{hr:08X}"));
+        let mut timed_out = false;
+        if hr == S_OK {
+            let start = crate::ffi::GetTickCount();
+            while !handlers::CAPTURE_DONE.load(Ordering::SeqCst) {
+                if crate::ffi::GetTickCount().wrapping_sub(start) > 5_000 {
+                    timed_out = true;
+                    break;
+                }
+                pump_one();
+            }
+        }
+        // 释放文件流（回调完成后字节已由 WebView2 写齐）
+        ((*com::vtbl::<com::IStreamVtbl>(stream)).release)(stream);
+
+        if hr != S_OK {
+            return Err(format!("CapturePreview 调用失败 0x{hr:08X}"));
+        }
+        if timed_out {
+            return Err("CapturePreview 等待完成超时".to_string());
+        }
+        let cb_err = handlers::CAPTURE_ERROR.load(Ordering::SeqCst);
+        if cb_err != S_OK {
+            return Err(format!("CapturePreview 完成异常 0x{cb_err:08X}"));
+        }
+        diag("capture: DONE");
+        Ok(())
     }
 }

@@ -512,6 +512,16 @@ body {
 }
 .preview-body ul, .preview-body ol { padding-left: 1.55em; margin: 0.55em 0; }
 .preview-body li { margin: 0.22em 0; }
+/* Task 9：GFM 任务列表勾选框（marked v18 gfm:true 原生产出 <input disabled>，DOMPurify 放行） */
+.preview-body input[type='checkbox'] {
+  margin-right: 0.5em;
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+/* Task 9：嵌套列表折叠——点击有直属子列表的 li 本体（含 ::marker）折叠/展开 */
+.preview-body li:has(> ul, > ol) { cursor: pointer; }
+.preview-body li.collapsed > ul, .preview-body li.collapsed > ol { display: none; }
+.preview-body li.collapsed::marker { color: var(--text2); }
 .preview-body table { width: 100%; border-collapse: collapse; margin: 0.9em 0; font-size: 13px; }
 .preview-body th, .preview-body td { border: 1px solid var(--border); padding: 6px 11px; text-align: left; }
 .preview-body th { font-weight: 600; background: var(--chrome); }

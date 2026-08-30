@@ -183,10 +183,23 @@ function loadRemote(box: HTMLElement): void {
   img.src = src
 }
 
-/** 容器级点击委托：远程占位盒点击加载 */
+/** 容器级点击委托：远程占位盒点击加载；li 本体点击折叠/展开嵌套子列表 */
 function onBodyClick(ev: MouseEvent): void {
-  const target = ev.target instanceof Element ? ev.target.closest('.remote-img') : null
-  if (target instanceof HTMLElement) loadRemote(target)
+  const t = ev.target
+  if (!(t instanceof Element)) return
+  const remote = t.closest('.remote-img')
+  if (remote instanceof HTMLElement) {
+    loadRemote(remote)
+    return
+  }
+  // 嵌套列表折叠（Task 9）：仅响应点击 li 元素本体（含 ::marker 区）；
+  // 子元素（文字/复选框/代码块）点击不触发，正在框选文字时也跳过
+  if (t.tagName === 'LI' && window.getSelection()?.toString() === '') {
+    const li = t as HTMLLIElement
+    if (li.querySelector(':scope > ul, :scope > ol') !== null) {
+      li.classList.toggle('collapsed')
+    }
+  }
 }
 
 /* ---- 滚动同步（Task 2）：双向节流 100ms + syncing 守卫 + 微差忽略 ---- */
