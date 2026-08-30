@@ -1,4 +1,5 @@
-//! 会话持久化：%APPDATA%\CrabPad\session.json（P2 Task 3）。
+//! 会话持久化：session.json 位于 settings::data_root()（便携 = exe\Data\，否则
+//! %APPDATA%\CrabPad\；P2 Task 3 建，P3 Task 7 走共享数据根）。
 //! 标签快照（path/text/encoding/format/dirty）+ 激活索引；崩溃/退出后由
 //! sessionRestore 下发前端重建标签。落盘时机全部由前端触发（定时 tick + 退出前），
 //! 宿主仅在启动 init 后读取下发；WM_DESTROY 不自动保存。
@@ -10,10 +11,9 @@ use serde_json::{json, Value};
 /// 单标签文本字节上限：超过则丢弃文本仅保留条目（防 session 文件膨胀），记 diag
 const MAX_TAB_TEXT_BYTES: usize = 2 * 1024 * 1024;
 
-/// 会话文件路径：%APPDATA%\CrabPad\session.json
+/// 会话文件路径：data_root()\session.json
 fn session_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(|base| PathBuf::from(base).join("CrabPad").join("session.json"))
+    crate::settings::data_root().map(|root| root.join("session.json"))
 }
 
 /// 单标签规整：字段缺省补默认；文本超 2MB 置空且 dirty=false（恢复后回读磁盘）

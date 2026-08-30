@@ -6,7 +6,10 @@
 //! / imagePaste（截图粘贴落盘 → imagePasted / imagePasteFailed 回包）
 //! / backupSave·readBackup·clearBackups（定时备份与崩溃恢复 → recoveryCandidates / backupContent 回包）
 //! / readLines·writeSlice·searchFile（大文件只读窗口/切片编辑/流式查找 → fileLarge /
-//! linesRead / sliceSaved / searchResult 回包）。
+//! linesRead / sliceSaved / searchResult 回包）
+//! / cacheInfo·cacheSetUdf·cacheBrowse·cacheClean·portableSet（P3 Task 7 缓存位置与
+//! 便携模式 → cacheInfoResult / cacheSetDone / cachePicked / cacheCleanScheduled /
+//! portableSetDone 回包）。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
 //! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
@@ -67,6 +70,16 @@ pub(crate) enum Inbound {
     },
     /// 大文件流式全文查找（P3 Task 6）：条件语义与前端 engine.ts 镜像 → searchResult 回包
     SearchFile { path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    /// 缓存信息查询（P3 Task 7）→ cacheInfoResult 回包
+    CacheInfo,
+    /// 设置缓存位置（P3 Task 7，绝对路径）→ cacheSetDone 回包（重启生效）
+    CacheSetUdf { path: String },
+    /// 浏览缓存目录（P3 Task 7，弹系统对话框）→ cachePicked 回包（null = 取消）
+    CacheBrowse,
+    /// 计划下次启动清理缓存（P3 Task 7；运行期 Runtime 锁目录无法即清）→ cacheCleanScheduled 回包
+    CacheClean,
+    /// 便携模式切换（P3 Task 7：迁移设置/会话/备份到 exe\Data\ 或迁回）→ portableSetDone 回包
+    PortableSet { enabled: bool },
 }
 
 pub(crate) enum HostAction {
@@ -101,6 +114,11 @@ pub(crate) enum HostAction {
         text: String,
     },
     SearchFile { path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    CacheInfo,
+    CacheSetUdf(String),
+    CacheBrowse,
+    CacheClean,
+    PortableSet(bool),
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -374,6 +392,26 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 conditions,
             })
         }
+        "cacheInfo" => Ok(Inbound::CacheInfo),
+        "cacheSetUdf" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "cacheSetUdf 缺少 path".to_string())?;
+            if path.trim().is_empty() {
+                return Err("cacheSetUdf path 不能为空".to_string());
+            }
+            Ok(Inbound::CacheSetUdf { path: path.to_string() })
+        }
+        "cacheBrowse" => Ok(Inbound::CacheBrowse),
+        "cacheClean" => Ok(Inbound::CacheClean),
+        "portableSet" => {
+            let enabled = v
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "portableSet 缺少 enabled 布尔值".to_string())?;
+            Ok(Inbound::PortableSet { enabled })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -421,6 +459,11 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::SearchFile { path, encoding, conditions } => {
             HostAction::SearchFile { path, encoding, conditions }
         }
+        Inbound::CacheInfo => HostAction::CacheInfo,
+        Inbound::CacheSetUdf { path } => HostAction::CacheSetUdf(path),
+        Inbound::CacheBrowse => HostAction::CacheBrowse,
+        Inbound::CacheClean => HostAction::CacheClean,
+        Inbound::PortableSet { enabled } => HostAction::PortableSet(enabled),
     }
 }
 
@@ -550,6 +593,51 @@ pub(crate) fn outbound_search_result(path: &str, lines: &[u64], truncated: bool)
 /// 切片写回成功（P3 Task 6）：totalLines = 写回后的新总行数（前端据此刷新映射）
 pub(crate) fn outbound_slice_saved(path: &str, total_lines: u64) -> String {
     serde_json::json!({ "t": "sliceSaved", "path": path, "totalLines": total_lines }).to_string()
+}
+
+/// 缓存信息（P3 Task 7）：udfPath = 设置值（null = 默认）；sizeBytes 为当前生效 UDF
+/// 递归体积（超 5 万文件 -1 = 未知）；portable 为 marker 权威判定；
+/// restartNeeded = 期望 UDF 与本次启动实际使用的不一致（改缓存位置后未重启）
+pub(crate) fn outbound_cache_info(
+    udf_path: Option<&str>,
+    size_bytes: i64,
+    portable: bool,
+    restart_needed: bool,
+) -> String {
+    serde_json::json!({
+        "t": "cacheInfoResult", "udfPath": udf_path,
+        "sizeBytes": size_bytes, "portable": portable, "restartNeeded": restart_needed,
+    })
+    .to_string()
+}
+
+/// 缓存位置设置结果（P3 Task 7）：成功无 error 字段且 restartNeeded=true（重启生效）；
+/// 失败 restartNeeded=false + error 为用户可读提示（非绝对路径 / 目录不可写 / 便携锁定）
+pub(crate) fn outbound_cache_set_done(error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "cacheSetDone", "restartNeeded": false, "error": e }),
+        None => serde_json::json!({ "t": "cacheSetDone", "restartNeeded": true }),
+    }
+    .to_string()
+}
+
+/// 目录选择结果（P3 Task 7）：path = null 表示用户取消
+pub(crate) fn outbound_cache_picked(path: Option<&str>) -> String {
+    serde_json::json!({ "t": "cachePicked", "path": path }).to_string()
+}
+
+/// 清理已计划（P3 Task 7）：下次启动时在 WebView2 创建前清空 UDF 内容
+pub(crate) fn outbound_cache_clean_scheduled() -> String {
+    r#"{"t":"cacheCleanScheduled"}"#.to_string()
+}
+
+/// 便携模式切换结果（P3 Task 7）：成功 restartNeeded=true（重启生效）；失败附 error
+pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "portableSetDone", "restartNeeded": false, "error": e }),
+        None => serde_json::json!({ "t": "portableSetDone", "restartNeeded": true }),
+    }
+    .to_string()
 }
 
 #[cfg(test)]
@@ -981,6 +1069,82 @@ mod tests {
         assert_eq!(v["t"], "sliceSaved");
         assert_eq!(v["path"], "C:/big.log");
         assert_eq!(v["totalLines"], 49950);
+    }
+
+    #[test]
+    fn parses_p3_task7_cache_messages() {
+        // cacheInfo / cacheBrowse / cacheClean 无载荷
+        assert!(matches!(parse_inbound(r#"{"t":"cacheInfo"}"#).unwrap(), Inbound::CacheInfo));
+        assert!(matches!(parse_inbound(r#"{"t":"cacheBrowse"}"#).unwrap(), Inbound::CacheBrowse));
+        assert!(matches!(parse_inbound(r#"{"t":"cacheClean"}"#).unwrap(), Inbound::CacheClean));
+        // cacheSetUdf：完整 / 空白拒绝 / 缺 path 拒绝
+        match parse_inbound(r#"{"t":"cacheSetUdf","path":"D:\\CrabPadCache"}"#).unwrap() {
+            Inbound::CacheSetUdf { path } => assert_eq!(path, "D:\\CrabPadCache"),
+            _ => panic!("cacheSetUdf 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"cacheSetUdf","path":"  "}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"cacheSetUdf"}"#).is_err());
+        // portableSet：布尔必填，非布尔拒绝
+        match parse_inbound(r#"{"t":"portableSet","enabled":true}"#).unwrap() {
+            Inbound::PortableSet { enabled } => assert!(enabled),
+            _ => panic!("portableSet 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"portableSet"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"portableSet","enabled":"yes"}"#).is_err());
+        // handle 映射透传
+        assert!(matches!(handle(Inbound::CacheInfo), HostAction::CacheInfo));
+        assert!(matches!(
+            handle(Inbound::CacheSetUdf { path: "D:\\c".into() }),
+            HostAction::CacheSetUdf(p) if p == "D:\\c"
+        ));
+        assert!(matches!(handle(Inbound::PortableSet { enabled: false }), HostAction::PortableSet(false)));
+    }
+
+    #[test]
+    fn outbound_p3_task7_cache_shapes() {
+        // cacheInfoResult：四字段齐全，udfPath null = 默认
+        let v: Value =
+            serde_json::from_str(&outbound_cache_info(None, -1, true, false)).unwrap();
+        assert_eq!(v["t"], "cacheInfoResult");
+        assert!(v["udfPath"].is_null());
+        assert_eq!(v["sizeBytes"], -1);
+        assert_eq!(v["portable"], true);
+        assert_eq!(v["restartNeeded"], false);
+        let v: Value =
+            serde_json::from_str(&outbound_cache_info(Some("D:\\c"), 4096, false, true)).unwrap();
+        assert_eq!(v["udfPath"], "D:\\c");
+        assert_eq!(v["restartNeeded"], true);
+
+        // cacheSetDone：成功无 error；失败 restartNeeded=false + error
+        let v: Value = serde_json::from_str(&outbound_cache_set_done(None)).unwrap();
+        assert_eq!(v["t"], "cacheSetDone");
+        assert_eq!(v["restartNeeded"], true);
+        assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
+        let v: Value =
+            serde_json::from_str(&outbound_cache_set_done(Some("目录不可写: 拒绝访问"))).unwrap();
+        assert_eq!(v["restartNeeded"], false);
+        assert_eq!(v["error"], "目录不可写: 拒绝访问");
+
+        // cachePicked：path / null（取消）
+        let v: Value = serde_json::from_str(&outbound_cache_picked(Some("E:\\Cache"))).unwrap();
+        assert_eq!(v["t"], "cachePicked");
+        assert_eq!(v["path"], "E:\\Cache");
+        let v: Value = serde_json::from_str(&outbound_cache_picked(None)).unwrap();
+        assert!(v["path"].is_null());
+
+        // cacheCleanScheduled：无字段
+        let v: Value = serde_json::from_str(&outbound_cache_clean_scheduled()).unwrap();
+        assert_eq!(v["t"], "cacheCleanScheduled");
+        assert_eq!(v.as_object().map(|m| m.len()), Some(1));
+
+        // portableSetDone：同 cacheSetDone 形态
+        let v: Value = serde_json::from_str(&outbound_portable_set_done(None)).unwrap();
+        assert_eq!(v["t"], "portableSetDone");
+        assert_eq!(v["restartNeeded"], true);
+        let v: Value =
+            serde_json::from_str(&outbound_portable_set_done(Some("创建 Data 目录失败"))).unwrap();
+        assert_eq!(v["restartNeeded"], false);
+        assert_eq!(v["error"], "创建 Data 目录失败");
     }
 
     #[test]

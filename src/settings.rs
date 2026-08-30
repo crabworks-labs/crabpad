@@ -1,9 +1,14 @@
-//! 设置持久化：%APPDATA%\CrabPad\settings.json。
-//! 窗口几何（还原态矩形）/ 最近文件（≤10）/ editor 子树（前端自定义，原样透传）。
+//! 设置持久化：settings.json 位于 settings::data_root()（便携模式 = exe\Data\，
+//! 否则 %APPDATA%\CrabPad\）。
+//! 窗口几何（还原态矩形）/ 最近文件（≤10）/ editor 子树（前端自定义，原样透传）
+//! / cache 子树（P3 Task 7：UDF 自定义 + 便携 + 计划清理标记）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+
+/// 便携模式标记文件名：exe 同级 Data\ 下存在该文件 → 便携（设置/会话/备份/UDF 全入 Data\）
+pub(crate) const PORTABLE_MARKER: &str = "portable.marker";
 
 /// 还原态窗口矩形（屏幕坐标；GetWindowPlacement 语义）
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +20,17 @@ pub(crate) struct WindowGeom {
     pub maximized: bool,
 }
 
+/// 缓存子树（P3 Task 7）。portable 为上次切换的落盘记录；
+/// 运行期权威判定以 portable.marker 为准（is_portable/data_root）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CacheSettings {
+    /// None = 默认 %LOCALAPPDATA%\CrabPad\WebView2；Some = 自定义绝对目录（EBWebView 直存其下）
+    pub udf_path: Option<String>,
+    pub portable: bool,
+    /// 计划下次启动清理 UDF 内容（cacheClean 置位；启动早期执行后自动复位）
+    pub clean_on_exit: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     /// None = 无记录（首次启动用默认位置）
@@ -22,6 +38,7 @@ pub(crate) struct Settings {
     pub recent: Vec<String>,
     /// 前端 editor 设置子树（fontSize/lineHeight 等），键值由前端定义
     pub editor: Value,
+    pub cache: CacheSettings,
 }
 
 impl Default for Settings {
@@ -30,15 +47,118 @@ impl Default for Settings {
             window: None,
             recent: Vec::new(),
             editor: json!({ "fontSize": 14, "lineHeight": 1.0 }),
+            cache: CacheSettings::default(),
         }
     }
 }
 
-/// 设置文件路径：%APPDATA%\CrabPad\settings.json
+/// exe 所在目录（None = 定位失败，便携判定降级为非便携）
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+/// 宿主数据根目录判定（纯函数版，便于测试）：exe 目录下有 Data\portable.marker → 便携根；
+/// 否则 %APPDATA%\CrabPad（无 APPDATA → None，调用方静默跳过落盘）
+fn data_root_at(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(exe) = exe_dir {
+        let data = exe.join("Data");
+        if data.join(PORTABLE_MARKER).is_file() {
+            return Some(data);
+        }
+    }
+    std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("CrabPad"))
+}
+
+/// 宿主数据根目录：settings.json / session.json / backup\ / 便携 UDF 均在此之下
+pub(crate) fn data_root() -> Option<PathBuf> {
+    data_root_at(exe_dir().as_deref())
+}
+
+/// 便携模式当前生效判定（权威 = marker 文件，非 settings.cache.portable 记录值）
+pub(crate) fn is_portable() -> bool {
+    exe_dir()
+        .map(|e| e.join("Data").join(PORTABLE_MARKER).is_file())
+        .unwrap_or(false)
+}
+
+/// 当前生效的 WebView2 用户数据目录（优先级：便携 > 自定义 > 默认）
+pub(crate) fn active_udf(s: &Settings) -> Option<PathBuf> {
+    if is_portable() {
+        return exe_dir().map(|e| e.join("Data").join("WebView2"));
+    }
+    if let Some(p) = s.cache.udf_path.as_deref() {
+        return Some(PathBuf::from(p));
+    }
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("CrabPad").join("WebView2"))
+}
+
+/// 便携模式切换（真实路径）：迁移 settings.json / session.json / backup\，维护 marker
+pub(crate) fn set_portable(enabled: bool) -> Result<(), String> {
+    let exe = exe_dir().ok_or_else(|| "无法定位程序目录".to_string())?;
+    let appdata = std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("CrabPad"));
+    set_portable_at(&exe, appdata.as_deref(), enabled)
+}
+
+/// set_portable 的可测核心（显式注入 exe 目录与 %APPDATA% 根）。
+/// 关停时不删除 Data\（内含运行期仍在使用的 WebView2 UDF，重启后自然弃用）
+fn set_portable_at(exe_dir: &Path, appdata_root: Option<&Path>, enabled: bool) -> Result<(), String> {
+    let data = exe_dir.join("Data");
+    let marker = data.join(PORTABLE_MARKER);
+    if enabled {
+        if marker.is_file() {
+            return Ok(()); // 已是便携，幂等
+        }
+        std::fs::create_dir_all(&data)
+            .map_err(|e| format!("创建 Data 目录失败（程序目录可能无写入权限）: {e}"))?;
+        if let Some(src) = appdata_root.filter(|p| p.is_dir()) {
+            migrate_data(src, &data)?;
+        }
+        std::fs::write(&marker, b"CrabPad portable").map_err(|e| format!("写入便携标记失败: {e}"))?;
+        Ok(())
+    } else {
+        if !marker.is_file() {
+            return Ok(()); // 本就非便携，幂等
+        }
+        let dst = appdata_root.ok_or_else(|| "无 APPDATA 环境，无法迁回".to_string())?;
+        std::fs::create_dir_all(dst).map_err(|e| format!("创建设置目录失败: {e}"))?;
+        migrate_data(&data, dst)?;
+        let _ = std::fs::remove_file(&marker);
+        Ok(())
+    }
+}
+
+/// 迁移宿主数据（settings.json / session.json / backup\）：源存在才复制，目标同名覆盖
+fn migrate_data(from: &Path, to: &Path) -> Result<(), String> {
+    for name in ["settings.json", "session.json"] {
+        let src = from.join(name);
+        if src.is_file() {
+            std::fs::copy(&src, to.join(name)).map_err(|e| format!("迁移 {name} 失败: {e}"))?;
+        }
+    }
+    let src_backup = from.join("backup");
+    if src_backup.is_dir() {
+        copy_dir(&src_backup, &to.join("backup")).map_err(|e| format!("迁移备份目录失败: {e}"))?;
+    }
+    Ok(())
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// 设置文件路径：data_root()\settings.json
 pub(crate) fn settings_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|base| {
-        PathBuf::from(base).join("CrabPad").join("settings.json")
-    })
+    data_root().map(|root| root.join("settings.json"))
 }
 
 /// 加载：文件缺失/损坏/字段非法一律回默认值（设置损坏不阻断启动）
@@ -72,6 +192,11 @@ pub(crate) fn load() -> Settings {
     if let Some(ed) = v.get("editor").filter(|e| e.is_object()) {
         s.editor = ed.clone();
     }
+    if let Some(c) = v.get("cache").filter(|c| c.is_object()) {
+        s.cache.udf_path = c.get("udfPath").and_then(Value::as_str).map(str::to_string);
+        s.cache.portable = c.get("portable").and_then(Value::as_bool).unwrap_or(false);
+        s.cache.clean_on_exit = c.get("cleanOnExit").and_then(Value::as_bool).unwrap_or(false);
+    }
     s
 }
 
@@ -87,6 +212,11 @@ pub(crate) fn save(s: &Settings) {
         })),
         "recent": s.recent,
         "editor": s.editor,
+        "cache": {
+            "udfPath": s.cache.udf_path,
+            "portable": s.cache.portable,
+            "cleanOnExit": s.cache.clean_on_exit,
+        },
     });
     let _ = std::fs::write(&path, v.to_string());
 }
@@ -156,6 +286,7 @@ mod tests {
             window: Some(WindowGeom { x: 10, y: 20, w: 800, h: 600, maximized: true }),
             recent: vec!["a.md".into()],
             editor: json!({ "fontSize": 16 }),
+            cache: CacheSettings::default(),
         };
         push_recent(&mut s, "b.sql");
         save(&s);
@@ -177,5 +308,111 @@ mod tests {
             None => unsafe { std::env::remove_var("APPDATA") },
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cache 子树往返：udfPath/portable/cleanOnExit 落盘 → 读回一致；缺省回默认
+    #[test]
+    fn cache_subtree_roundtrip() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("crabpad_settings_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &dir) };
+        let mut s = Settings::default();
+        s.cache = CacheSettings {
+            udf_path: Some("D:\\CrabPadCache".into()),
+            portable: true,
+            clean_on_exit: true,
+        };
+        save(&s);
+        let loaded = load();
+        assert_eq!(loaded.cache, s.cache);
+        // 旧版文件（无 cache 键）→ 回默认，且不阻断其余字段
+        std::fs::write(
+            dir.join("CrabPad").join("settings.json"),
+            r#"{"recent":["a.md"],"editor":{"fontSize":16}}"#,
+        )
+        .unwrap();
+        let loaded = load();
+        assert_eq!(loaded.cache, CacheSettings::default());
+        assert_eq!(loaded.recent, vec!["a.md".to_string()]);
+        assert_eq!(loaded.editor["fontSize"], 16);
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// data_root 判定：无 marker 回 %APPDATA%\CrabPad；exe\Data\portable.marker 存在 → 便携根
+    #[test]
+    fn data_root_portable_marker_detection() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let appdata = std::env::temp_dir().join(format!("crabpad_dataroot_app_{}", std::process::id()));
+        let exe = std::env::temp_dir().join(format!("crabpad_dataroot_exe_{}", std::process::id()));
+        for d in [&appdata, &exe] {
+            let _ = std::fs::remove_dir_all(d);
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &appdata) };
+        // 无 marker：回 %APPDATA%\CrabPad（不受 exe 目录影响）
+        assert_eq!(data_root_at(Some(&exe)), Some(appdata.join("CrabPad")));
+        assert_eq!(data_root_at(None), Some(appdata.join("CrabPad")));
+        // 建 marker：exe\Data 即根
+        std::fs::create_dir_all(exe.join("Data")).unwrap();
+        std::fs::write(exe.join("Data").join(PORTABLE_MARKER), b"x").unwrap();
+        assert_eq!(data_root_at(Some(&exe)), Some(exe.join("Data")));
+        // marker 摘除后还原
+        std::fs::remove_file(exe.join("Data").join(PORTABLE_MARKER)).unwrap();
+        assert_eq!(data_root_at(Some(&exe)), Some(appdata.join("CrabPad")));
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&appdata);
+        let _ = std::fs::remove_dir_all(&exe);
+    }
+
+    /// 便携启停迁移：开启 = 建 Data + marker + 迁入 settings/session/backup；
+    /// 关闭 = 迁回 %APPDATA% 根 + 摘 marker（Data 保留）
+    #[test]
+    fn set_portable_migrates_files() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let base = std::env::temp_dir().join(format!("crabpad_portable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let exe = base.join("exe");
+        let app_root = base.join("appdata").join("CrabPad");
+        let app2_root = base.join("appdata2").join("CrabPad");
+        std::fs::create_dir_all(&exe).unwrap();
+        std::fs::create_dir_all(app_root.join("backup")).unwrap();
+        std::fs::write(app_root.join("settings.json"), r#"{"recent":["a"]}"#).unwrap();
+        std::fs::write(app_root.join("session.json"), r#"{"tabs":[],"active":0}"#).unwrap();
+        std::fs::write(app_root.join("backup").join("x.bak"), "bak").unwrap();
+
+        set_portable_at(&exe, Some(&app_root), true).unwrap();
+        assert!(exe.join("Data").join(PORTABLE_MARKER).is_file());
+        assert_eq!(
+            std::fs::read_to_string(exe.join("Data").join("settings.json")).unwrap(),
+            r#"{"recent":["a"]}"#
+        );
+        assert!(exe.join("Data").join("session.json").is_file());
+        assert!(exe.join("Data").join("backup").join("x.bak").is_file());
+        // 幂等：重复开启不再迁移
+        set_portable_at(&exe, Some(&app_root), true).unwrap();
+
+        set_portable_at(&exe, Some(&app2_root), false).unwrap();
+        assert!(!exe.join("Data").join(PORTABLE_MARKER).is_file(), "marker 应摘除");
+        assert!(exe.join("Data").join("settings.json").is_file(), "Data 目录本身保留");
+        assert_eq!(
+            std::fs::read_to_string(app2_root.join("settings.json")).unwrap(),
+            r#"{"recent":["a"]}"#
+        );
+        assert!(app2_root.join("backup").join("x.bak").is_file());
+        // 本就非便携时关闭幂等
+        set_portable_at(&exe, Some(&app2_root), false).unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

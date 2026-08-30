@@ -313,6 +313,17 @@ body {
 .pill:hover { background: var(--hover); }
 .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
+/* 存储区（P3 Task 7 设置对话框） */
+.cache-path {
+  flex: 1; min-width: 0; height: 28px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--chrome); color: var(--text2);
+  font-size: 12px; user-select: text;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cache-size { min-width: 72px; font-size: 13px; user-select: text; }
+.cache-restart-note { margin: 4px 0 0; color: var(--warn, #c2410c); font-size: 11px; }
+
 .toggle {
   width: 40px; height: 22px; border-radius: 11px;
   border: 0; background: var(--hover2); cursor: pointer;

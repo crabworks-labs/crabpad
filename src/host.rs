@@ -69,6 +69,11 @@ pub(crate) fn prompt_save(default_name: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_file_name(default_name).save_file()
 }
 
+/// 系统目录选择对话框（P3 Task 7 缓存位置；None = 用户取消）
+pub(crate) fn prompt_pick_folder() -> Option<PathBuf> {
+    rfd::FileDialog::new().pick_folder()
+}
+
 /// 图片读取上限（P3 预览；base64 后体积约 ×4/3，8MB 图片 data URL ≈ 10.7MB）
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 

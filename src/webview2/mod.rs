@@ -70,13 +70,14 @@ pub(crate) enum NavTarget {
     Dev(&'static str),
 }
 
-/// 创建环境+控制器（阻塞泵消息直至就绪；调用点：main() 窗口显示后）
+/// 创建环境+控制器（阻塞泵消息直至就绪；调用点：main() 窗口显示后）。
+/// udf = WebView2 用户数据目录（P3 Task 7 起由 settings 决定：便携/自定义/默认）。
 ///
 /// # 契约（不变式）
 /// - 调用线程必须已完成 STA COM 初始化（CoInitializeEx(APARTMENTTHREADED)）；
 /// - 全进程仅调用一次（单实例约定：重复调用会覆盖 INSTANCE 并泄漏旧引用）；
 /// - 阻塞期间泵消息派发回调，不得从窗口过程/WebView2 回调内重入调用。
-pub(crate) fn create(hwnd: HWND, target: NavTarget) -> Result<(), Wv2Error> {
+pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf) -> Result<(), Wv2Error> {
     unsafe {
         diag("create: enter");
         let loader = loader::ensure().map_err(|e| {
@@ -87,11 +88,7 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget) -> Result<(), Wv2Error> {
             diag("create: runtime NOT available");
             return Err(Wv2Error::NoRuntime);
         }
-        // 用户数据目录 %LOCALAPPDATA%\CrabPad\WebView2
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| Wv2Error::Loader("LOCALAPPDATA 不存在".into()))?;
-        let udf = base.join("CrabPad").join("WebView2");
+        // 用户数据目录（调用方已解析：便携 Data\WebView2 / 自定义 / %LOCALAPPDATA%\CrabPad\WebView2）
         std::fs::create_dir_all(&udf).map_err(|e| Wv2Error::Loader(format!("创建用户数据目录失败: {e}")))?;
         let udf_w = com::wstr(&udf.to_string_lossy());
         diag(&format!("create: udf = {}", udf.display()));
@@ -153,14 +150,13 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget) -> Result<(), Wv2Error> {
     }
 }
 
-/// P0 诊断日志：设 CRABPAD_DIAG=1 时追加到 %LOCALAPPDATA%\CrabPad\diag.log（排查环境创建用）
+/// P0 诊断日志：设 CRABPAD_DIAG=1 时追加到 data_root()\diag.log（排查环境创建用；
+/// P3 Task 7 起随数据根走——便携模式日志落在 exe\Data\）
 pub(crate) fn diag(msg: &str) {
     if std::env::var_os("CRABPAD_DIAG").is_none() {
         return;
     }
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
-    let mut p = std::path::PathBuf::from(base);
-    p.push("CrabPad");
+    let Some(mut p) = crate::settings::data_root() else { return };
     let _ = std::fs::create_dir_all(&p);
     p.push("diag.log");
     let line = format!(

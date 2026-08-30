@@ -1,4 +1,4 @@
-﻿//! 崩溃备份（P3 Task 5）：%APPDATA%\CrabPad\backup\ 下按「净化文件名-FNV 哈希.bak」
+﻿//! 崩溃备份（P3 Task 5）：data_root()\backup\ 下按「净化文件名-FNV 哈希.bak」
 //! 落盘脏标签文本（UTF-8 无 BOM——备份是恢复工件而非往返文件）。
 //! bak 名由全路径确定性生成（无需 index 即可反查）；index.json 另存 bak→原路径映射，
 //! 供启动检测枚举。生命周期：自动保存 tick 写入 → 正常退出（WM_DESTROY）全清 /
@@ -20,10 +20,9 @@ pub(crate) fn fnv1a(bytes: &[u8]) -> u32 {
     h
 }
 
-/// 备份目录：%APPDATA%\CrabPad\backup（None = 无 APPDATA 环境，调用方静默跳过）
+/// 备份目录：data_root()\backup（None = 无数据根，调用方静默跳过）
 fn backup_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(|base| PathBuf::from(base).join("CrabPad").join("backup"))
+    crate::settings::data_root().map(|root| root.join("backup"))
 }
 
 fn index_path(dir: &Path) -> PathBuf {
@@ -82,7 +81,7 @@ pub(crate) fn write_backup(full_path: &str, text: &str) {
 
 /// 读回备份文本（按原路径确定性命名定位，无需 index；不存在/读失败 → Err）
 pub(crate) fn read_backup(full_path: &str) -> Result<String, String> {
-    let dir = backup_dir().ok_or("无 APPDATA 环境，备份不可用")?;
+    let dir = backup_dir().ok_or("无数据根目录，备份不可用")?;
     std::fs::read_to_string(dir.join(backup_name(full_path)))
         .map_err(|_| "未找到该文件的备份".to_string())
 }

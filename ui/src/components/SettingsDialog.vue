@@ -8,7 +8,8 @@
  * 冲突：重复绑定双方行标红 + 警示文案，存在冲突时禁用保存。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import type { KeyAction } from '../bridge/protocol'
+import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPortableSet } from '../bridge/client'
+import type { HostMessage, KeyAction } from '../bridge/protocol'
 import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, recordRejectReason } from '../keys'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -194,6 +195,96 @@ function onDialogKeydown(ev: KeyboardEvent): void {
   }
 }
 
+/* ---- 存储区（P3 Task 7）：缓存位置 / 占用统计 / 便携模式（宿主桥即时生效，重启应用） ---- */
+
+/** 设置值 udfPath（null = 默认）；picked 后乐观更新为新选路径 */
+const cacheUdf = ref<string | null>(null)
+/** null = 统计中；-1 = 未知（超 5 万文件） */
+const cacheSize = ref<number | null>(null)
+const cachePortable = ref(false)
+/** 有缓存相关变更待重启（cacheInfoResult.restartNeeded 或本地操作后置位） */
+const cacheRestart = ref(false)
+/** 桥操作互斥（浏览对话框期间防重复点击） */
+const cacheBusy = ref(false)
+
+/** sizeBytes 人性化（B/KB/MB/GB，1 位小数；-1 = 未知） */
+function humanSize(n: number): string {
+  if (n < 0) return '未知'
+  if (n < 1024) return `${n} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let v = n / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(1)} ${units[i]}`
+}
+
+const cacheSizeText = computed(() => (cacheSize.value === null ? '统计中…' : humanSize(cacheSize.value)))
+
+function handleCacheMessage(msg: HostMessage): void {
+  switch (msg.t) {
+    case 'cacheInfoResult':
+      cacheUdf.value = msg.udfPath
+      cacheSize.value = msg.sizeBytes
+      cachePortable.value = msg.portable
+      cacheRestart.value = msg.restartNeeded
+      cacheBusy.value = false
+      break
+    case 'cachePicked':
+      // 选中即应用：cacheSetUdf → cacheSetDone；取消不动作
+      if (msg.path !== null) sendCacheSetUdf(msg.path)
+      else cacheBusy.value = false
+      break
+    case 'cacheSetDone':
+      cacheBusy.value = false
+      if (msg.error !== undefined) alert(`缓存位置设置失败：${msg.error}`)
+      else {
+        cacheRestart.value = true
+        alert('缓存位置已修改，重启后生效')
+        sendCacheInfo() // 回读设置值 + 体积
+      }
+      break
+    case 'cacheCleanScheduled':
+      alert('已计划清理，下次启动时执行')
+      break
+    case 'portableSetDone':
+      cacheBusy.value = false
+      if (msg.error !== undefined) alert(`切换失败：${msg.error}`)
+      else {
+        cachePortable.value = !cachePortable.value
+        cacheRestart.value = true
+        alert('已切换便携模式，重启后生效')
+        sendCacheInfo()
+      }
+      break
+  }
+}
+
+function refreshCache(): void {
+  cacheSize.value = null
+  sendCacheInfo()
+}
+
+function browseCache(): void {
+  if (cacheBusy.value) return
+  cacheBusy.value = true
+  sendCacheBrowse()
+}
+
+function cleanCache(): void {
+  if (confirm('将清除 WebView2 缓存内容（不影响设置与文件），在下次启动时执行。确定？')) {
+    sendCacheClean()
+  }
+}
+
+function togglePortable(): void {
+  if (cacheBusy.value) return
+  cacheBusy.value = true
+  sendPortableSet(!cachePortable.value)
+}
+
 /* ---- 关闭语义：取消 = 快照回滚（含 Esc / 遮罩点击）；保存 = 全量持久化 ---- */
 
 function cancel(): void {
@@ -212,10 +303,16 @@ function save(): void {
 onMounted(() => {
   settings.flushPendingPersist() // 冲刷字号增减等挂起的防抖落盘，保证快照与磁盘一致
   window.addEventListener('keydown', onDialogKeydown, true)
+  sendCacheInfo() // 存储区（P3 Task 7）：打开即查缓存信息
+  unsubCache = onHostMessage(handleCacheMessage)
 })
+
+let unsubCache: (() => void) | null = null
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onDialogKeydown, true)
+  unsubCache?.()
+  unsubCache = null
 })
 </script>
 
@@ -342,6 +439,36 @@ onBeforeUnmount(() => {
             </div>
             <span class="hint">秒（3 – 60）</span>
           </div>
+        </section>
+
+        <section class="settings-section">
+          <h3>存储</h3>
+          <div class="field-row">
+            <label>缓存位置</label>
+            <input class="cache-path" :value="cacheUdf ?? '默认'" readonly title="WebView2 缓存目录" />
+            <button type="button" class="btn" :disabled="cachePortable || cacheBusy" @click="browseCache">浏览…</button>
+            <span class="hint">{{ cachePortable ? '便携模式固定 Data\\WebView2' : '修改后重启生效' }}</span>
+          </div>
+          <div class="field-row">
+            <label>占用大小</label>
+            <span class="cache-size">{{ cacheSizeText }}</span>
+            <button type="button" class="btn" :disabled="cacheBusy" @click="refreshCache">刷新</button>
+            <button type="button" class="btn" :disabled="cacheBusy" @click="cleanCache">清理</button>
+            <span class="hint">清理在下次启动时执行</span>
+          </div>
+          <div class="field-row">
+            <label>便携模式</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: cachePortable }"
+              :title="cachePortable ? '开' : '关'"
+              :disabled="cacheBusy"
+              @click="togglePortable"
+            ></button>
+            <span class="hint">{{ cachePortable ? '数据随 exe 目录存放，便于 U 盘携带' : '数据存于 %APPDATA%，点击切换为随 exe 目录携带' }}</span>
+          </div>
+          <p v-if="cacheRestart" class="cache-restart-note">存储设置已变更，重启后生效</p>
         </section>
 
         <section class="settings-section">

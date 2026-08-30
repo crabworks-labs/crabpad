@@ -118,6 +118,16 @@ export interface SearchFileMessage {
   encoding: string
   conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[]
 }
+/** 缓存信息查询（P3 Task 7；宿主回 cacheInfoResult） */
+export interface CacheInfoMessage { t: 'cacheInfo' }
+/** 设置缓存位置（P3 Task 7，绝对路径；宿主回 cacheSetDone，重启生效） */
+export interface CacheSetUdfMessage { t: 'cacheSetUdf'; path: string }
+/** 浏览缓存目录（P3 Task 7，弹系统对话框；宿主回 cachePicked，path=null = 取消） */
+export interface CacheBrowseMessage { t: 'cacheBrowse' }
+/** 计划下次启动清理缓存（P3 Task 7；宿主回 cacheCleanScheduled） */
+export interface CacheCleanMessage { t: 'cacheClean' }
+/** 便携模式切换（P3 Task 7；宿主回 portableSetDone，重启生效） */
+export interface PortableSetMessage { t: 'portableSet'; enabled: boolean }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -130,6 +140,7 @@ export type ClientMessage =
   | ImagePasteMessage
   | BackupSaveMessage | ReadBackupMessage | ClearBackupsMessage
   | ReadLinesMessage | WriteSliceMessage | SearchFileMessage
+  | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -209,6 +220,24 @@ export interface SliceSavedMessage {
   path: string
   totalLines: number
 }
+/** 缓存信息（P3 Task 7）：udfPath = 设置值（null = 默认）；sizeBytes 为当前生效 UDF
+ * 递归体积（-1 = 未知，超 5 万文件）；portable 为 marker 权威判定；
+ * restartNeeded = 缓存设置已变更待重启 */
+export interface CacheInfoResultMessage {
+  t: 'cacheInfoResult'
+  udfPath: string | null
+  sizeBytes: number
+  portable: boolean
+  restartNeeded: boolean
+}
+/** 缓存位置设置结果（P3 Task 7）：成功无 error 且 restartNeeded=true；失败附 error */
+export interface CacheSetDoneMessage { t: 'cacheSetDone'; restartNeeded: boolean; error?: string }
+/** 目录选择结果（P3 Task 7）：path = null 表示取消 */
+export interface CachePickedMessage { t: 'cachePicked'; path: string | null }
+/** 清理已计划（P3 Task 7）：下次启动时在 WebView2 创建前清空 UDF 内容 */
+export interface CacheCleanScheduledMessage { t: 'cacheCleanScheduled' }
+/** 便携模式切换结果（P3 Task 7）：成功无 error 且 restartNeeded=true；失败附 error */
+export interface PortableSetDoneMessage { t: 'portableSetDone'; restartNeeded: boolean; error?: string }
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
@@ -220,6 +249,8 @@ export type HostMessage =
   | ImagePastedMessage | ImagePasteFailedMessage
   | RecoveryCandidatesMessage | BackupContentMessage
   | FileLargeMessage | LinesReadMessage | SearchResultMessage | SliceSavedMessage
+  | CacheInfoResultMessage | CacheSetDoneMessage | CachePickedMessage
+  | CacheCleanScheduledMessage | PortableSetDoneMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -233,6 +264,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'imagePasted', 'imagePasteFailed',
   'recoveryCandidates', 'backupContent',
   'fileLarge', 'linesRead', 'searchResult', 'sliceSaved',
+  'cacheInfoResult', 'cacheSetDone', 'cachePicked', 'cacheCleanScheduled', 'portableSetDone',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -349,6 +381,22 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return typeof o.path === 'string' && typeof o.totalLines === 'number'
         ? { t: 'sliceSaved', path: o.path, totalLines: o.totalLines }
         : null
+    case 'cacheInfoResult':
+      return (o.udfPath === null || typeof o.udfPath === 'string') && typeof o.sizeBytes === 'number'
+        && typeof o.portable === 'boolean' && typeof o.restartNeeded === 'boolean'
+        ? { t: 'cacheInfoResult', udfPath: o.udfPath, sizeBytes: o.sizeBytes, portable: o.portable, restartNeeded: o.restartNeeded }
+        : null
+    case 'cacheSetDone':
+    case 'portableSetDone':
+      return typeof o.restartNeeded === 'boolean' && (o.error === undefined || typeof o.error === 'string')
+        ? { t: o.t, restartNeeded: o.restartNeeded, error: o.error } as CacheSetDoneMessage | PortableSetDoneMessage
+        : null
+    case 'cachePicked':
+      return o.path === null || typeof o.path === 'string'
+        ? { t: 'cachePicked', path: o.path }
+        : null
+    case 'cacheCleanScheduled':
+      return { t: 'cacheCleanScheduled' }
   }
 }
 

@@ -13,6 +13,7 @@ mod host;
 mod settings;
 mod session;
 mod backup;
+mod cache;
 mod find;
 
 use std::ffi::c_void;
@@ -35,6 +36,8 @@ const INIT_H: i32 = 720;
 static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// 运行期设置（UI 线程独占；启动加载，关闭/更新时落盘）
 static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex::new(None);
+/// 本次启动实际使用的 WebView2 UDF（cacheInfo.restartNeeded 与设置期望值比对用）
+static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -190,7 +193,16 @@ fn main() {
         RegisterClassW(&wc);
 
         // 设置加载：窗口几何恢复（无记录→默认位置与 P0 固定初始尺寸）
-        let cfg = settings::load();
+        let mut cfg = settings::load();
+        // 计划中的缓存清理（P3 Task 7）：必须在 WebView2 创建前执行（Runtime 持锁后无法删）；
+        // 清完即复位标记落盘——后续即使异常退出也不重复清理
+        if cfg.cache.clean_on_exit {
+            if let Some(udf) = settings::active_udf(&cfg) {
+                cache::clean_contents(&udf);
+            }
+            cfg.cache.clean_on_exit = false;
+            settings::save(&cfg);
+        }
         let geom = cfg.window;
         let (x, y, w, h) = match geom {
             Some(g) => (g.x, g.y, g.w, g.h),
@@ -237,7 +249,17 @@ fn main() {
         } else {
             webview2::NavTarget::Embedded
         };
-        if let Err(e) = webview2::create(hwnd, target) {
+        // UDF 解析（P3 Task 7）：便携 Data\WebView2 > 自定义 cache.udfPath > %LOCALAPPDATA% 默认
+        let Some(udf) = settings::active_udf(&cfg) else {
+            let wmsg: Vec<u16> = "无法确定用户数据目录（LOCALAPPDATA 环境缺失）。"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            MessageBoxW(hwnd, wmsg.as_ptr(), w!("CrabPad"), MB_ICONERROR);
+            return;
+        };
+        *STARTUP_UDF.lock().unwrap() = Some(udf.clone());
+        if let Err(e) = webview2::create(hwnd, target, udf) {
             let msg = match &e {
                 webview2::Wv2Error::NoRuntime => {
                     "未检测到 WebView2 Runtime。\n\nCrabPad 需要 Microsoft Edge WebView2 Evergreen 运行时。\n下载安装后重试：\nhttps://developer.microsoft.com/microsoft-edge/webview2/".to_string()
@@ -398,6 +420,42 @@ fn main() {
                     };
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::CacheInfo => {
+                    let reply = flow_cache_info();
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::CacheSetUdf(path) => {
+                    let reply = flow_cache_set_udf(&path);
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::CacheBrowse => {
+                    let picked =
+                        host::prompt_pick_folder().map(|p| p.to_string_lossy().into_owned());
+                    let reply = bridge::outbound_cache_picked(picked.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::CacheClean => {
+                    // 运行期 Runtime 锁 UDF 无法即清：置计划标记，下次启动早期执行
+                    if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                        s.cache.clean_on_exit = true;
+                        settings::save(s);
+                    }
+                    let reply = bridge::outbound_cache_clean_scheduled();
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::PortableSet(enabled) => {
+                    let reply = match settings::set_portable(enabled) {
+                        Ok(()) => {
+                            if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                                s.cache.portable = enabled;
+                                settings::save(s); // 落盘位置已随 marker 切换
+                            }
+                            bridge::outbound_portable_set_done(None)
+                        }
+                        Err(e) => bridge::outbound_portable_set_done(Some(&e)),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -527,6 +585,42 @@ fn flow_image_paste(data_base64: &str, md_path: Option<&str>) -> String {
         Ok(rel) => bridge::outbound_image_pasted(&rel),
         Err(e) => bridge::outbound_image_paste_failed(&e),
     }
+}
+
+/// cacheInfo（P3 Task 7）：设置值 udfPath（null=默认）+ 当前生效 UDF 体积（超 5 万文件 -1）
+/// + 便携 marker 判定 + 期望 UDF 与启动 UDF 不一致 → restartNeeded
+fn flow_cache_info() -> String {
+    let guard = SETTINGS.lock().unwrap();
+    let Some(s) = guard.as_ref() else {
+        return bridge::outbound_cache_info(None, -1, settings::is_portable(), false);
+    };
+    let active = settings::active_udf(s);
+    let size = active
+        .as_ref()
+        .and_then(|d| cache::dir_size_capped(d, 50_000))
+        .map(|n| n as i64)
+        .unwrap_or(-1);
+    let restart = *STARTUP_UDF.lock().unwrap() != active;
+    bridge::outbound_cache_info(s.cache.udf_path.as_deref(), size, settings::is_portable(), restart)
+}
+
+/// cacheSetUdf（P3 Task 7）：绝对路径 + 可写探测 → 存 settings.cache.udfPath（重启生效）
+fn flow_cache_set_udf(path: &str) -> String {
+    if settings::is_portable() {
+        return bridge::outbound_cache_set_done(Some("便携模式下缓存位置固定为程序目录 Data\\WebView2"));
+    }
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return bridge::outbound_cache_set_done(Some("缓存位置须为绝对路径"));
+    }
+    if let Err(e) = cache::probe_writable(p) {
+        return bridge::outbound_cache_set_done(Some(&e));
+    }
+    if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+        s.cache.udf_path = Some(path.to_string());
+        settings::save(s);
+    }
+    bridge::outbound_cache_set_done(None)
 }
 
 /// 关闭时保存窗口几何（还原态矩形 + 最大化标志）与设置

@@ -155,3 +155,28 @@ export function sendSearchFile(
 ): void {
   send({ t: 'searchFile', path, encoding, conditions })
 }
+
+/** 缓存信息查询（P3 Task 7；宿主回 cacheInfoResult） */
+export function sendCacheInfo(): void {
+  send({ t: 'cacheInfo' })
+}
+
+/** 设置缓存位置（P3 Task 7；宿主回 cacheSetDone，重启生效） */
+export function sendCacheSetUdf(path: string): void {
+  send({ t: 'cacheSetUdf', path })
+}
+
+/** 浏览缓存目录（P3 Task 7；宿主回 cachePicked，path=null = 取消） */
+export function sendCacheBrowse(): void {
+  send({ t: 'cacheBrowse' })
+}
+
+/** 计划下次启动清理缓存（P3 Task 7；宿主回 cacheCleanScheduled） */
+export function sendCacheClean(): void {
+  send({ t: 'cacheClean' })
+}
+
+/** 便携模式切换（P3 Task 7；宿主回 portableSetDone，重启生效） */
+export function sendPortableSet(enabled: boolean): void {
+  send({ t: 'portableSet', enabled })
+}
