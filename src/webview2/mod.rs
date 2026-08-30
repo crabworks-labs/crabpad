@@ -118,6 +118,23 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf) -> 
         pump_until_set(&handlers::CONTROLLER_SLOT)?;
         let controller = take_result(&handlers::CONTROLLER_SLOT)?;
         let ctrl_vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(controller);
+
+        // WebView 默认底色 = chrome 基色（#F5F5F7）：消除「原生启动画面 → Chromium
+        // 白底 → 前端 Splash」中间的白屏闪断，启动视觉三段统一。经 QI 取
+        // ICoreWebView2Controller2（QI 成功即持有新引用，用毕 Release 归还）。
+        {
+            let mut ctrl2: *mut c_void = std::ptr::null_mut();
+            let iid2 = com::IID_ICoreWebView2Controller2;
+            let hr = ((*ctrl_vtbl).query_interface)(controller, &iid2, &mut ctrl2);
+            if hr == S_OK && !ctrl2.is_null() {
+                let v2 = com::vtbl::<com::ICoreWebView2Controller2Vtbl>(ctrl2);
+                // A=255, R=0xF5, G=0xF5, B=0xF7（与原生画面/WNDCLASS 刷色一致）
+                let bg = com::wv2_color(0xFF, 0xF5, 0xF5, 0xF7);
+                ((*v2).put_default_background_color)(ctrl2, bg);
+                ((*v2).release)(ctrl2);
+            }
+        }
+
         let mut core: *mut c_void = std::ptr::null_mut();
         ((*ctrl_vtbl).get_core)(controller, &mut core);
         if core.is_null() {

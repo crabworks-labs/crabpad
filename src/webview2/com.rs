@@ -163,6 +163,33 @@ pub(crate) struct ICoreWebView2ControllerVtbl {
     pub(crate) get_core: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT, // [25]
 }
 
+/// COREWEBVIEW2_COLOR（WebView2.h：A/R/G/B 各 1 字节，按此序构成 u32）
+pub(crate) type Wv2Color = u32;
+pub(crate) const fn wv2_color(a: u8, r: u8, g: u8, b: u8) -> Wv2Color {
+    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+}
+
+/// ICoreWebView2Controller2（28 槽 = Controller 26 + DefaultBackgroundColor get/put）
+/// IID 源：WebView2.h L39889（c979903e-d4ca-4228-92eb-47ee3fa96eab）。
+/// 用途：put_DefaultBackgroundColor 把 WebView 默认底色设为 chrome 基色，
+/// 消除「原生启动画面 → Chromium 白底」的闪断（启动视觉三段统一）。
+#[repr(C)]
+pub(crate) struct ICoreWebView2Controller2Vtbl {
+    pub(crate) query_interface: QiFn,
+    pub(crate) add_ref: U32Fn,
+    pub(crate) release: U32Fn,
+    _pad3: usize, _pad4: usize, _pad5: usize, _pad6: usize,
+    _pad7: usize, _pad8: usize, _pad9: usize, _pad10: usize, _pad11: usize, _pad12: usize,
+    _pad13: usize, _pad14: usize, _pad15: usize, _pad16: usize, _pad17: usize, _pad18: usize,
+    _pad19: usize, _pad20: usize, _pad21: usize, _pad22: usize, _pad23: usize, _pad24: usize,
+    _pad25: usize,                        // [3..25] Controller 基础槽
+    _get_default_bg: usize,               // [26]
+    pub(crate) put_default_background_color: unsafe extern "system" fn(*mut c_void, Wv2Color) -> HRESULT, // [27]
+}
+
+pub(crate) const IID_ICoreWebView2Controller2: Guid =
+    guid(0xc979903e, 0xd4ca, 0x4228, [0x92, 0xeb, 0x47, 0xee, 0x3f, 0xa9, 0x6e, 0xab]);
+
 /// ICoreWebView2WebMessageReceivedEventArgs（5 槽）
 #[repr(C)]
 pub(crate) struct ICoreWebView2WebMessageReceivedEventArgsVtbl {
@@ -203,6 +230,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ICoreWebView2Vtbl>(), 8 * 58);
         assert_eq!(std::mem::size_of::<ICoreWebView2EnvironmentVtbl>(), 8 * 5);
         assert_eq!(std::mem::size_of::<ICoreWebView2ControllerVtbl>(), 8 * 26);
+        assert_eq!(std::mem::size_of::<ICoreWebView2Controller2Vtbl>(), 8 * 28);
         assert_eq!(
             std::mem::size_of::<ICoreWebView2WebMessageReceivedEventArgsVtbl>(),
             8 * 5
