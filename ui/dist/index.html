@@ -14,9 +14,10 @@
     })();
   </script>
   <style>
-    /* 静态启动占位（与 Splash.vue/styles.css 同构；Vue mount 同步替换，无缝接管）。
-     * 内联于文档：HTML 渐进渲染期即刻显示，不等 JS bundle 加载执行。
-     * 配色两组按 html[data-theme] 切换，值与 styles.css CSS 变量一致。 */
+    /* 兜底启动画面（与宿主原生 splash 同构配色）。常规不可见：WebView 隐藏孵化，
+     * 宿主在「Monaco+编辑器就绪」的 ready 信号后才显示 WebView（主界面直出）。
+     * 仅当宿主 10s 兜底 reveal 而前端 JS 尚未就绪时，此占位成为可见画面，
+     * 避免白屏。配色按 html[data-theme] 切换，值与 styles.css 变量一致。 */
     .boot-splash { position: fixed; inset: 0; z-index: 100; display: flex;
       flex-direction: column; align-items: center; justify-content: center; gap: 14px;
       background: #f5f5f7; color: #1d1d1f; }
@@ -33,8 +34,8 @@
     .boot-text { font-size: 12px; color: #86868b; }
     html[data-theme='dark'] .boot-text { color: #98989d; }
   </style>
-  <script type="module" crossorigin src="./assets/index-CjZC7EyC.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CqS-OZrx.css">
+  <script type="module" crossorigin src="./assets/index-KY85PtBQ.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-D10Jqj4K.css">
 </head>
 <body>
   <div id="app">
