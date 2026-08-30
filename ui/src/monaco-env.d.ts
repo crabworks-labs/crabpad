@@ -138,4 +138,6 @@ interface Window {
   monaco?: MonacoApi
   require?: MonacoAmdRequire
   MonacoEnvironment?: MonacoEnvironmentConfig
+  /** Monaco loader.js 注册的 AMD define（UMD 库注入时需临时摘除，见 preview.ts） */
+  define?: unknown
 }
