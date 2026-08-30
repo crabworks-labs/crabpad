@@ -10,7 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { KeyAction } from '../bridge/protocol'
 import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, recordRejectReason } from '../keys'
-import { FONT_SIZE_MAX, FONT_SIZE_MIN, useSettings } from '../stores/settings'
+import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
 const emit = defineEmits<{ close: [] }>()
@@ -33,6 +33,7 @@ watch(
       autosave: { ...d.autosave },
       keys: { ...d.keys },
       autoLoadRemoteImages: d.autoLoadRemoteImages,
+      largeFileMB: d.largeFileMB,
     })
   },
   { deep: true },
@@ -68,6 +69,21 @@ function bumpFontSize(delta: number): void {
 function clampFontSize(): void {
   if (!Number.isFinite(draft.fontSize)) draft.fontSize = 13
   draft.fontSize = Math.round(Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, draft.fontSize)))
+}
+
+/* 大文件阈值（P3 Task 6）：MB 步进 + 钳位 */
+function bumpLargeFileMB(delta: number): void {
+  draft.largeFileMB = Math.max(
+    LARGE_FILE_MB_MIN,
+    Math.min(LARGE_FILE_MB_MAX, draft.largeFileMB + delta),
+  )
+}
+
+function clampLargeFileMB(): void {
+  if (!Number.isFinite(draft.largeFileMB)) draft.largeFileMB = 32
+  draft.largeFileMB = Math.round(
+    Math.max(LARGE_FILE_MB_MIN, Math.min(LARGE_FILE_MB_MAX, draft.largeFileMB)),
+  )
 }
 
 /* ---- 自动保存 ---- */
@@ -259,6 +275,31 @@ onBeforeUnmount(() => {
               @click="draft.autoLoadRemoteImages = !draft.autoLoadRemoteImages"
             ></button>
             <span class="hint">{{ draft.autoLoadRemoteImages ? '预览自动加载' : '点击占位盒加载' }}</span>
+          </div>
+          <div class="field-row">
+            <label>大文件阈值</label>
+            <div class="stepper">
+              <button
+                type="button"
+                title="减少"
+                :disabled="draft.largeFileMB <= 1"
+                @click="bumpLargeFileMB(-1)"
+              >&#x2212;</button>
+              <input
+                v-model.number="draft.largeFileMB"
+                type="number"
+                min="1"
+                max="2048"
+                @change="clampLargeFileMB"
+              />
+              <button
+                type="button"
+                title="增加"
+                :disabled="draft.largeFileMB >= 2048"
+                @click="bumpLargeFileMB(1)"
+              >&#xFF0B;</button>
+            </div>
+            <span class="hint">MB（超过进入只读窗口模式），1 – 2048</span>
           </div>
         </section>
 

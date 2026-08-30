@@ -4,6 +4,7 @@
  */
 
 import { parseHostMessage, type ClientMessage, type EditorSettings, type FormatAction, type FormatKind, type HostMessage, type SessionTabPayload } from './protocol'
+import type { Connector, Rule } from '../find/engine'
 
 type HostMessageHandler = (msg: HostMessage) => void
 
@@ -127,4 +128,30 @@ export function sendReadBackup(path: string): void {
 /** 清空全部备份（P3 Task 5 横幅「忽略并清除」，fire-and-forget） */
 export function sendClearBackups(): void {
   send({ t: 'clearBackups' })
+}
+
+/** 大文件行窗口读取（P3 Task 6；宿主回 linesRead） */
+export function sendReadLines(path: string, encoding: string, startLine: number, count: number): void {
+  send({ t: 'readLines', path, encoding, startLine, count })
+}
+
+/** 大文件切片写回（P3 Task 6；宿主回 sliceSaved / fileIOError） */
+export function sendWriteSlice(
+  path: string,
+  encoding: string,
+  startLine: number,
+  endLine: number,
+  totalLinesBefore: number,
+  text: string,
+): void {
+  send({ t: 'writeSlice', path, encoding, startLine, endLine, totalLinesBefore, text })
+}
+
+/** 大文件流式全文查找（P3 Task 6；宿主回 searchResult） */
+export function sendSearchFile(
+  path: string,
+  encoding: string,
+  conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[],
+): void {
+  send({ t: 'searchFile', path, encoding, conditions })
 }

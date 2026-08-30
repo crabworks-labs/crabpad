@@ -3,6 +3,9 @@
  * model 用 markRaw 存储（避免 Vue 代理包裹 Monaco 内部对象）；
  * dirty 由各 model 自身的 onDidChangeContent 精确置位（与激活态解耦）。
  * P2 Task 3：path=null 的未保存标签（虚拟 URI 建模）+ 会话快照/恢复/退出。
+ * P3 Task 6：大文件只读窗口模式（tab.large + largeState——按需 readLines 分窗加载，
+ * 占位行点击/查找命中跳转加载相邻窗口）与切片编辑（tab.sliceOf——当前窗口抽为
+ * 可编辑草稿标签，Ctrl+S 走 writeSlice 原子写回原文件区间）。
  */
 
 import { defineStore } from 'pinia'
@@ -14,16 +17,51 @@ import {
   sendFileSaveAs,
   sendFormatText,
   sendReadBackup,
+  sendReadLines,
   sendSessionSave,
   sendWindowClose,
+  sendWriteSlice,
 } from '../bridge/client'
-import type { FileOpenedMessage, FormatAction, FormatKind, FormattedMessage, SessionPayload, SessionTabPayload } from '../bridge/protocol'
+import type {
+  FileLargeMessage,
+  FileOpenedMessage,
+  FormatAction,
+  FormatKind,
+  FormattedMessage,
+  LinesReadMessage,
+  SessionPayload,
+  SessionTabPayload,
+  SliceSavedMessage,
+} from '../bridge/protocol'
 import { langIdFromPath, loadMonaco } from '../monaco'
+
+/** 大文件只读窗口的默认行数（每次 readLines 请求量；宿主上限 2000） */
+export const LARGE_WINDOW_LINES = 500
+
+/** 大文件标签的窗口状态（P3 Task 6） */
+export interface LargeState {
+  /** 当前窗口首行（1-based 文件行号） */
+  startLine: number
+  /** 当前窗口实际行数（占位行不计） */
+  windowLines: number
+  /** 全文件总行数（linesRead 回填） */
+  totalLines: number
+  /** 窗口尺寸（readLines 请求行数） */
+  windowSize: number
+}
+
+/** 切片标签的映射信息（P3 Task 6）：path 为「原路径#L起-止」标记，写回走 writeSlice */
+export interface SliceInfo {
+  originalPath: string
+  startLine: number
+  endLine: number
+  totalLinesBefore: number
+}
 
 export interface DocTab {
   /** 标签唯一 id（未保存标签的虚拟 URI / TabBar key） */
   id: number
-  /** null = 未保存的临时标签（无磁盘文件，保存需走另存为） */
+  /** null = 未保存的临时标签（无磁盘文件，保存需走另存为）；切片标签为「原路径#L起-止」标记 */
   path: string | null
   /** 打开时的初始文本快照（当前内容以 model 为准） */
   text: string
@@ -31,6 +69,12 @@ export interface DocTab {
   format: string
   dirty: boolean
   model: MonacoTextModel
+  /** 大文件只读窗口模式（P3 Task 6；true 时编辑器 readOnly、永不置脏、不入会话快照） */
+  large?: boolean
+  /** 大文件窗口状态（large 为 true 时存在） */
+  largeState?: LargeState
+  /** 切片映射（P3 Task 6；存在时 Ctrl+S 走 writeSlice 而非 fileSave） */
+  sliceOf?: SliceInfo | null
 }
 
 /** 标签 id 发号器（模块级单调递增；未保存标签虚拟 URI 亦用之保证唯一） */
@@ -57,6 +101,8 @@ export const useDocuments = defineStore('documents', {
     formatModel: null as MonacoTextModel | null,
     /** 在途格式化请求：参数（回包 format/action 比对防御） */
     formatRequest: null as { format: FormatKind; action: FormatAction } | null,
+    /** 在途切片写回请求：目标 model（sliceSaved 回包据此定位标签，防激活切换错位） */
+    sliceModel: null as MonacoTextModel | null,
     /** 内容版本号：任一 model 内容变更即自增（P3 预览防抖重渲染的轻量信号） */
     contentVersion: 0,
     /** 崩溃恢复候选（P3 Task 5）：recoveryCandidates 回包写入，横幅消费 */
@@ -105,10 +151,11 @@ export const useDocuments = defineStore('documents', {
         dirty,
         model: markRaw(model),
       }
-      // 经 store 代理置 dirty，保证标签栏响应式刷新；contentVersion 供预览防抖重渲染
+      // 经 store 代理置 dirty，保证标签栏响应式刷新；contentVersion 供预览防抖重渲染；
+      // 大文件只读标签永不置脏（窗口重载的 setValue 不是用户编辑）
       model.onDidChangeContent(() => {
         const t = this.tabs.find((x) => x.model === model)
-        if (t) t.dirty = true
+        if (t && !t.large) t.dirty = true
         this.contentVersion += 1
       })
       this.tabs.push(tab)
@@ -132,6 +179,93 @@ export const useDocuments = defineStore('documents', {
       await this.appendTab(msg.path, msg.text, msg.encoding, msg.format, false)
     },
 
+    /** fileLarge → 大文件只读标签（P3 Task 6）：不整体载入，先请求首屏窗口 */
+    async openLargeFromHost(msg: FileLargeMessage): Promise<void> {
+      const dup = this.tabs.findIndex((t) => t.path === msg.path)
+      if (dup >= 0) {
+        this.activeIndex = dup
+        return
+      }
+      await this.appendTab(msg.path, '加载中…', msg.encoding, msg.format, false)
+      const tab = this.tabs[this.tabs.length - 1]
+      tab.large = true
+      tab.largeState = { startLine: 1, windowLines: 0, totalLines: 0, windowSize: LARGE_WINDOW_LINES }
+      sendReadLines(msg.path, msg.encoding, 1, LARGE_WINDOW_LINES)
+    },
+
+    /** linesRead → 重建大文件标签的窗口内容（占位行 + 窗口文本 + 占位行）。
+     * 虚拟滚动 v1 简化取舍：非像素级精确虚拟化——窗口外区域各用一行占位符
+     * （⋯ 前/后 N 行（点击加载））表示范围，点击/查找命中加载相邻窗口；
+     * 真虚拟化需 Monaco 自定义 content provider，超出本期范围 */
+    handleLinesRead(msg: LinesReadMessage): void {
+      const tab = this.tabs.find((t) => t.path === msg.path && t.large)
+      if (tab === undefined || tab.largeState === undefined) return
+      const win = msg.text.split('\n')
+      const end = msg.startLine + win.length - 1
+      const parts: string[] = []
+      if (msg.startLine > 1) parts.push(`⋯ 前 ${msg.startLine - 1} 行（点击加载）`)
+      parts.push(...win)
+      if (end < msg.totalLines) parts.push(`⋯ 后 ${msg.totalLines - end} 行（点击加载）`)
+      tab.largeState.startLine = msg.startLine
+      tab.largeState.windowLines = win.length
+      tab.largeState.totalLines = msg.totalLines
+      tab.model.setValue(parts.join('\n'))
+      const editor = this.editor
+      if (editor !== null && this.activeTab === tab) {
+        editor.revealLine(msg.startLine > 1 ? 2 : 1) // 窗口首行滚到可视区顶部
+      }
+    },
+
+    /** 以 centerLine 为中心加载大文件窗口（查找命中跳转 / 占位行点击共用） */
+    loadLargeWindow(centerLine: number): void {
+      const tab = this.activeTab
+      if (tab === null || tab.large !== true || tab.largeState === undefined || tab.path === null) return
+      const ls = tab.largeState
+      const half = Math.floor(ls.windowSize / 2)
+      const maxStart = Math.max(1, ls.totalLines - ls.windowSize + 1)
+      const start = Math.min(Math.max(1, centerLine - half), maxStart)
+      sendReadLines(tab.path, tab.encoding, start, ls.windowSize)
+    },
+
+    /** 占位行点击 → 加载相邻窗口（dir=-1 向上 / +1 向下，衔接当前窗口边缘） */
+    loadAdjacent(dir: 1 | -1): void {
+      const tab = this.activeTab
+      if (tab === null || tab.largeState === undefined) return
+      const ls = tab.largeState
+      const half = Math.floor(ls.windowSize / 2)
+      const end = ls.startLine + ls.windowLines - 1
+      if (dir < 0) this.loadLargeWindow(Math.max(1, ls.startLine - half))
+      else this.loadLargeWindow(end + half)
+    },
+
+    /** 「编辑此区域」：当前窗口抽为可编辑草稿标签（path = 原路径#L起-止 标记，
+     * dirty 跟踪；Ctrl+S 走 writeSlice 原子写回） */
+    async editLargeRegion(): Promise<void> {
+      const tab = this.activeTab
+      if (tab === null || tab.large !== true || tab.largeState === undefined || tab.path === null) return
+      const ls = tab.largeState
+      const end = ls.startLine + ls.windowLines - 1
+      const marker = `${tab.path}#L${ls.startLine}-${end}`
+      const dup = this.tabs.findIndex((t) => t.path === marker)
+      if (dup >= 0) {
+        this.activeIndex = dup
+        return
+      }
+      // 窗口文本 = model 内容去掉首尾占位行
+      const lines = tab.model.getValue().split('\n')
+      const lo = lines[0]?.startsWith('⋯') === true ? 1 : 0
+      const hi = lines.length > 0 && lines[lines.length - 1]?.startsWith('⋯') === true ? lines.length - 1 : lines.length
+      const text = lines.slice(lo, hi).join('\n')
+      await this.appendTab(marker, text, tab.encoding, tab.format, false)
+      const slice = this.tabs[this.tabs.length - 1]
+      slice.sliceOf = {
+        originalPath: tab.path,
+        startLine: ls.startLine,
+        endLine: end,
+        totalLinesBefore: ls.totalLines,
+      }
+    },
+
     /** sessionRestore → 按快照重建标签（含未保存标签；内容以快照为准不重读磁盘，
      * 磁盘文件被外部改动时展示上次会话内容——P2 取舍，见任务设计） */
     async restoreFromSession(session: SessionPayload): Promise<void> {
@@ -143,17 +277,24 @@ export const useDocuments = defineStore('documents', {
       this.activeIndex = n > 0 ? Math.max(0, Math.min(session.active, n - 1)) : -1
     },
 
-    /** 当前标签全集 → 会话快照载荷（全量文本入快照；超大文本由宿主 2MB 上限截断） */
+    /** 当前标签全集 → 会话快照载荷（全量文本入快照；超大文本由宿主 2MB 上限截断）。
+     * P3 Task 6 取舍：大文件只读标签（内容在磁盘）与切片草稿标签（瞬态编辑区，
+     * 恢复后映射失效）不入快照；active 相对纳入集合重算 */
     toSessionPayload(): { tabs: SessionTabPayload[]; active: number } {
+      const included = this.tabs.filter((t) => !t.large && !t.sliceOf)
+      const activeTab = this.activeTab
+      const active = activeTab !== null && !activeTab.large && !activeTab.sliceOf
+        ? included.indexOf(activeTab)
+        : -1
       return {
-        tabs: this.tabs.map((t) => ({
+        tabs: included.map((t) => ({
           path: t.path,
           text: t.model.getValue(),
           encoding: t.encoding,
           format: t.format,
           dirty: t.dirty,
         })),
-        active: this.activeIndex,
+        active: Math.max(0, active),
       }
     },
 
@@ -169,6 +310,7 @@ export const useDocuments = defineStore('documents', {
       if (!tab) return
       if (tab.dirty && !window.confirm(`「${basename(tab.path)}」尚未保存，确定关闭？`)) return
       if (this.saveAsModel === tab.model) this.saveAsModel = null
+      if (this.sliceModel === tab.model) this.sliceModel = null
       this.tabs.splice(i, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
       tab.model.dispose()
       if (this.tabs.length === 0) {
@@ -223,10 +365,24 @@ export const useDocuments = defineStore('documents', {
       tab.model.setValue(text)
     },
 
-    /** Ctrl+S / 工具栏保存：当前内容 + 原编码写回；未保存标签转另存为 */
+    /** Ctrl+S / 工具栏保存：当前内容 + 原编码写回；未保存标签转另存为；
+     * 切片标签走 writeSlice 原子写回原文件区间（P3 Task 6） */
     saveActive(): void {
       const tab = this.activeTab
       if (!tab) return
+      if (tab.sliceOf !== undefined && tab.sliceOf !== null) {
+        const s = tab.sliceOf
+        this.sliceModel = tab.model
+        sendWriteSlice(
+          s.originalPath,
+          tab.encoding,
+          s.startLine,
+          s.endLine,
+          s.totalLinesBefore,
+          tab.model.getValue(),
+        )
+        return
+      }
       if (tab.path === null) {
         this.saveAsActive()
         return
@@ -264,10 +420,11 @@ export const useDocuments = defineStore('documents', {
     },
 
     /** 发起当前标签格式化（P2 Task 4）：记录目标 model 后发 formatText；
-     * 在途请求未回包时忽略新请求（宿主必回包，避免回包与 model 错位） */
+     * 在途请求未回包时忽略新请求（宿主必回包，避免回包与 model 错位）；
+     * 大文件只读标签不可格式化（P3 Task 6） */
     formatActive(format: FormatKind, action: FormatAction): void {
       const tab = this.activeTab
-      if (!tab || this.formatModel !== null) return
+      if (!tab || tab.large === true || this.formatModel !== null) return
       this.formatModel = tab.model
       this.formatRequest = { format, action }
       sendFormatText(format, action, tab.model.getValue())
@@ -294,6 +451,27 @@ export const useDocuments = defineStore('documents', {
         editor.setPosition(pos)
         const clamped = editor.getPosition()
         if (clamped !== null) editor.revealLine(clamped.lineNumber)
+      }
+    },
+
+    /** sliceSaved 回包（P3 Task 6）：清切片标签 dirty 并按新总行数重算映射
+     * （切片行数可能变化），随后刷新同路径的大文件只读窗口 */
+    handleSliceSaved(msg: SliceSavedMessage): void {
+      const model = this.sliceModel
+      this.sliceModel = null
+      const tab = this.tabs.find((t) => t.model === model && t.sliceOf !== undefined && t.sliceOf !== null)
+      if (tab !== undefined && tab.sliceOf !== undefined && tab.sliceOf !== null) {
+        tab.dirty = false
+        tab.sliceOf.endLine = tab.sliceOf.startLine + tab.model.getLineCount() - 1
+        tab.sliceOf.totalLinesBefore = msg.totalLines
+      }
+      // 原文件行数已变：重载大文件标签当前窗口（起点按新总行数收敛）
+      for (const t of this.tabs) {
+        if (t.large === true && t.path === msg.path && t.largeState !== undefined) {
+          const ls = t.largeState
+          const maxStart = Math.max(1, msg.totalLines - ls.windowSize + 1)
+          sendReadLines(msg.path, t.encoding, Math.min(ls.startLine, maxStart), ls.windowSize)
+        }
       }
     },
   },

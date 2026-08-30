@@ -9,6 +9,8 @@
  * 编辑器实例复用 documents store 的 docs.editor（EditorHost 注册），不经新访问器。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onHostMessage, sendSearchFile } from '../bridge/client'
+import type { HostMessage } from '../bridge/protocol'
 import {
   CONNECTOR_OPTIONS,
   RULE_OPTIONS,
@@ -156,15 +158,22 @@ function onCaseChange(c: FindCondition, ev: Event): void {
   c.caseSensitive = (ev.target as HTMLSelectElement).value === 'sensitive'
 }
 
-/* ---- 匹配计算：条件变更防抖重算；切标签/内容变更即时或防抖重算 ---- */
+/* ---- 匹配计算：条件变更防抖重算；切标签/内容变更即时或防抖重算。
+ * P3 Task 6：激活标签为大文件时改走宿主流式查找（searchFile → searchResult，
+ * 宿主语义与本地引擎镜像）；普通文件维持内存引擎。 ---- */
 
 const matchedLines = ref<number[]>([])
 /** 当前命中序号（-1 = 尚未跳转，仅显示总数） */
 const matchIndex = ref(-1)
+/** 流式查找被 10000 上限截断（searchResult 回包写入） */
+const searchTruncated = ref(false)
 const highlightAll = ref(false)
 const rootEl = ref<HTMLElement | null>(null)
 
 let recomputeTimer: number | undefined
+/** 大文件最近一次查询签名（path + 条件组）：窗口重载等重复触发时复用结果不重发 */
+let lastLargeQuery = ''
+let offHostMessages: (() => void) | null = null
 
 function scheduleRecompute(): void {
   if (recomputeTimer !== undefined) window.clearTimeout(recomputeTimer)
@@ -175,6 +184,42 @@ function scheduleRecompute(): void {
 }
 
 function recompute(): void {
+  const tab = docs.activeTab
+  if (tab !== null && tab.large === true) {
+    if (hasEmptyCondition(conditions)) {
+      matchedLines.value = []
+      matchIndex.value = -1
+      searchTruncated.value = false
+      lastLargeQuery = ''
+      refreshHighlight()
+      return
+    }
+    const query = JSON.stringify({
+      p: tab.path,
+      c: conditions.map((c) => [c.connector, c.rule, c.text, c.caseSensitive]),
+    })
+    if (query === lastLargeQuery) {
+      refreshHighlight() // 同查询（如窗口重载）：结果仍有效，仅重映射高亮
+      return
+    }
+    lastLargeQuery = query
+    matchedLines.value = []
+    matchIndex.value = -1
+    searchTruncated.value = false
+    sendSearchFile(
+      tab.path ?? '',
+      tab.encoding,
+      conditions.map((c) => ({
+        connector: c.connector,
+        rule: c.rule,
+        text: c.text,
+        caseSensitive: c.caseSensitive,
+      })),
+    )
+    refreshHighlight()
+    return
+  }
+  lastLargeQuery = ''
   const model = docs.editor?.getModel()
   if (model === null || model === undefined || hasEmptyCondition(conditions)) {
     matchedLines.value = []
@@ -227,6 +272,26 @@ function refreshHighlight(): void {
     decorations.clear()
     return
   }
+  const tab = docs.activeTab
+  const model = editor.getModel()
+  if (tab !== null && tab.large === true && tab.largeState !== undefined && model !== null) {
+    // 大文件：仅高亮落入当前窗口的命中（文件行号 → model 行号，含顶部占位行偏移）
+    const ls = tab.largeState
+    const topPad = ls.startLine > 1 ? 1 : 0
+    const end = ls.startLine + ls.windowLines - 1
+    const maxLine = model.getLineCount()
+    decorations.set(
+      matchedLines.value
+        .filter((l0) => l0 + 1 >= ls.startLine && l0 + 1 <= end)
+        .map((l0) => l0 + 1 - ls.startLine + 1 + topPad)
+        .filter((ml) => ml >= 1 && ml <= maxLine)
+        .map((ml) => ({
+          range: { startLineNumber: ml, startColumn: 1, endLineNumber: ml, endColumn: 1 },
+          options: { isWholeLine: true, className: 'find-line-hit' },
+        })),
+    )
+    return
+  }
   decorations.set(
     matchedLines.value.map((l) => ({
       range: { startLineNumber: l + 1, startColumn: 1, endLineNumber: l + 1, endColumn: 1 },
@@ -244,6 +309,13 @@ function toggleHighlight(): void {
 
 function gotoMatch(line0: number): void {
   const editor = docs.editor
+  const tab = docs.activeTab
+  // 大文件：加载以命中行为中心的窗口（v1 不做行内精确选中——窗口重建异步，
+  // 精确列定位需回包后二次定位，超出本期；reveal 到行即可）
+  if (tab !== null && tab.large === true) {
+    docs.loadLargeWindow(line0 + 1)
+    return
+  }
   const model = editor?.getModel()
   if (editor === null || editor === undefined || model === null || model === undefined) return
   const lineNumber = line0 + 1
@@ -289,7 +361,8 @@ const statusText = computed(() => {
   const n = matchedLines.value.length
   if (n === 0) return '无匹配'
   const i = matchIndex.value
-  return i < 0 ? `共 ${n} 行命中` : `第 ${i + 1}/${n} 处 · 共 ${n} 行命中`
+  const trunc = searchTruncated.value ? '（超 10000 处已截断）' : ''
+  return i < 0 ? `共 ${n} 行命中${trunc}` : `第 ${i + 1}/${n} 处 · 共 ${n} 行命中${trunc}`
 })
 
 function close(): void {
@@ -326,8 +399,21 @@ function focusFirstInput(): void {
 
 watch(() => ui.findFocusTick, focusFirstInput)
 
+/** searchResult 回包（P3 Task 6）：宿主行号 1-based → 内部 0-based 统一；
+ * 非当前大文件标签的迟到回包丢弃 */
+function onHostMsg(msg: HostMessage): void {
+  if (msg.t !== 'searchResult') return
+  const tab = docs.activeTab
+  if (tab === null || tab.large !== true || tab.path !== msg.path) return
+  matchedLines.value = msg.lines.map((l) => l - 1)
+  searchTruncated.value = msg.truncated
+  matchIndex.value = -1
+  refreshHighlight()
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
+  offHostMessages = onHostMessage(onHostMsg)
   loadHistory() // P3：历史装载（localStorage，应用级）
   recompute()
   focusFirstInput()
@@ -336,6 +422,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeydown)
   if (recomputeTimer !== undefined) window.clearTimeout(recomputeTimer)
+  offHostMessages?.()
+  offHostMessages = null
   contentSub?.dispose()
   contentSub = null
   decorations?.clear()

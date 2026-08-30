@@ -13,6 +13,7 @@ mod host;
 mod settings;
 mod session;
 mod backup;
+mod find;
 
 use std::ffi::c_void;
 
@@ -353,6 +354,50 @@ fn main() {
                 bridge::HostAction::ClearBackups => {
                     backup::clear_all();
                 }
+                bridge::HostAction::ReadLines { path, encoding, start_line, count } => {
+                    let reply = match host::read_lines(
+                        &path,
+                        encoding.as_deref(),
+                        start_line.max(1) as u64,
+                        count.max(1) as u64,
+                    ) {
+                        Ok(w) => bridge::outbound_lines_read(
+                            &path, w.start_line, w.count, w.total_lines, &w.text,
+                        ),
+                        Err(e) => bridge::outbound_file_io_error("readLines", &e),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::WriteSlice {
+                    path,
+                    encoding,
+                    start_line,
+                    end_line,
+                    total_lines_before,
+                    text,
+                } => {
+                    let reply = match host::write_slice(
+                        &path,
+                        encoding.as_deref(),
+                        start_line.max(1) as u64,
+                        end_line.max(1) as u64,
+                        total_lines_before.max(1) as u64,
+                        &text,
+                    ) {
+                        Ok(new_total) => bridge::outbound_slice_saved(&path, new_total),
+                        Err(e) => bridge::outbound_file_io_error("slice", &e),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::SearchFile { path, encoding, conditions } => {
+                    let reply = match host::search_file(&path, encoding.as_deref(), &conditions) {
+                        Ok((hits, truncated)) => {
+                            bridge::outbound_search_result(&path, &hits, truncated)
+                        }
+                        Err(e) => bridge::outbound_file_io_error("search", &e),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -367,7 +412,21 @@ fn main() {
 
 // ---------- 文件 IO 编排（host 纯文件层 + settings 状态 + 桥回发构造） ----------
 
-/// fileOpen：None 路径→弹对话框；成功读入并记录 recent
+/// 大文件阈值（settings.editor.largeFileMB，MB）：低于阈值常规整体读入，超过走只读窗口模式。
+/// 缺省 32（host::MAX_FILE_BYTES_DEFAULT 同源）；同时作为常规读入的体积上限
+fn large_file_threshold_mb() -> u64 {
+    let default_mb = host::MAX_FILE_BYTES_DEFAULT / 1024 / 1024;
+    SETTINGS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|s| s.editor.get("largeFileMB").and_then(serde_json::Value::as_f64))
+        .map(|f| (f.round().max(1.0).min(2048.0)) as u64)
+        .unwrap_or(default_mb)
+}
+
+/// fileOpen：None 路径→弹对话框；超阈值大文件回 fileLarge（只读窗口模式，P3 Task 6）；
+/// 其余常规读入并记录 recent
 fn flow_open(path: Option<&str>) -> String {
     let path = match path {
         Some(p) => p.to_string(),
@@ -376,7 +435,25 @@ fn flow_open(path: Option<&str>) -> String {
             None => return bridge::outbound_file_open_cancelled(),
         },
     };
-    match host::read_file(&path) {
+    let max_bytes = large_file_threshold_mb() * 1024 * 1024;
+    let is_large = std::fs::metadata(&path).map(|m| m.len() > max_bytes).unwrap_or(false);
+    if is_large {
+        // 大文件：64KB 嗅探（编码 + 格式），不整体读入；UTF-16 不支持（多字节切行不安全）
+        return match host::sniff_large(&path) {
+            Ok(info) if info.encoding.starts_with("UTF-16") => {
+                bridge::outbound_file_io_error("open", "大文件模式暂不支持 UTF-16 编码")
+            }
+            Ok(info) => {
+                if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                    settings::push_recent(s, &path);
+                    settings::save(s);
+                }
+                bridge::outbound_file_large(&path, info.size_bytes, &info.encoding, &info.format)
+            }
+            Err(e) => bridge::outbound_file_io_error("open", &e),
+        };
+    }
+    match host::read_file_with_cap(&path, max_bytes) {
         Ok(fc) => {
             if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
                 settings::push_recent(s, &path);

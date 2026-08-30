@@ -1,14 +1,18 @@
 //! 宿主文件服务：读（编码检测）/ 写（保码写回）/ 系统对话框（rfd）/ 本地图片读取（P3 预览）
-//! / 截图粘贴落盘（P3：md 目录 assets/ 下保存剪贴板图片，返回相对引用路径）。
-//! 桥 fileOpen/fileSave/fileSaveAs/readImage/imagePaste 的纯文件层；编排（回发消息/recent 更新）在 main.rs。
+//! / 截图粘贴落盘（P3：md 目录 assets/ 下保存剪贴板图片，返回相对引用路径）
+//! / 大文件流式服务（P3 Task 6：嗅探 / 行窗口读取 / 切片写回 / 流式全文查找）。
+//! 桥 fileOpen/fileSave/fileSaveAs/readImage/imagePaste/readLines/writeSlice/searchFile 的纯文件层；
+//! 编排（回发消息/recent 更新）在 main.rs。
 
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ffi::local_timestamp;
+use crate::find::{self, Condition};
 use crate::lang::{self, Encoding};
 
-/// 读取上限（P2 评估大文件流式方案）
-const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// 读取上限默认值（32MB；大文件阈值可配时由 main.rs 传入实际值）
+pub(crate) const MAX_FILE_BYTES_DEFAULT: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct FileContent {
     pub text: String,
@@ -16,12 +20,12 @@ pub(crate) struct FileContent {
     pub format: String,
 }
 
-/// 读取文件：编码自动检测 + 解码 + 格式识别
-pub(crate) fn read_file(path: &str) -> Result<FileContent, String> {
+/// 读取文件：编码自动检测 + 解码 + 格式识别（超过 max_bytes 拒绝——大文件改走只读窗口模式）
+pub(crate) fn read_file_with_cap(path: &str, max_bytes: u64) -> Result<FileContent, String> {
     let p = Path::new(path);
     let meta = std::fs::metadata(p).map_err(|e| format!("无法读取: {e}"))?;
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(format!("文件 {}MB 超过 32MB 上限", meta.len() / 1024 / 1024));
+    if meta.len() > max_bytes {
+        return Err(format!("文件 {}MB 超过 {}MB 上限", meta.len() / 1024 / 1024, max_bytes / 1024 / 1024));
     }
     let bytes = std::fs::read(p).map_err(|e| format!("无法读取: {e}"))?;
     let (enc, _bom) = Encoding::detect(&bytes);
@@ -199,6 +203,287 @@ pub(crate) fn save_pasted_image(md_path: &str, data_base64: &str) -> Result<Stri
     Ok(format!("assets/{file_name}"))
 }
 
+// ---------- 大文件流式服务（P3 Task 6：只读窗口 / 切片写回 / 流式查找） ----------
+
+/// 嗅探缓冲：64KB（编码检测 + 格式识别足够，不整体读入）
+const SNIFF_BYTES: usize = 64 * 1024;
+/// 行窗口单次上限（前端窗口尺寸 500，留裕量防恶意大请求）
+const MAX_WINDOW_LINES: u64 = 2000;
+/// 流式查找命中上限（超限置 truncated 提前停扫）
+const MAX_SEARCH_HITS: usize = 10000;
+
+/// 大文件信息（fileLarge 回包载荷）：大小 + 嗅探编码 + 扩展名格式
+pub(crate) struct LargeInfo {
+    pub size_bytes: u64,
+    pub encoding: String,
+    pub format: String,
+}
+
+/// 大文件嗅探：只读前 64KB 检测编码（BOM 优先 + chardetng 启发式）+ 扩展名识别格式
+pub(crate) fn sniff_large(path: &str) -> Result<LargeInfo, String> {
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p).map_err(|e| format!("无法读取: {e}"))?;
+    let mut file = std::fs::File::open(p).map_err(|e| format!("无法读取: {e}"))?;
+    let mut buf = vec![0u8; SNIFF_BYTES];
+    let mut n = 0usize;
+    while n < buf.len() {
+        match file.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("无法读取: {e}")),
+        }
+    }
+    buf.truncate(n);
+    let (enc, _) = Encoding::detect(&buf);
+    Ok(LargeInfo {
+        size_bytes: meta.len(),
+        encoding: enc.name().to_string(),
+        format: lang::detect(Some(p)).name().to_string(),
+    })
+}
+
+/// 大文件支持的编码解析（UTF-16 多字节切行不安全，拒绝）
+fn large_encoding(name: Option<&str>) -> Result<Encoding, String> {
+    let enc = Encoding::from_name(name.unwrap_or("UTF-8"))
+        .ok_or_else(|| "不支持的编码".to_string())?;
+    match enc {
+        Encoding::Utf8 | Encoding::Gbk => Ok(enc),
+        _ => Err("大文件模式暂不支持 UTF-16 编码".to_string()),
+    }
+}
+
+/// 行窗口读取结果：窗口文本（\n 连接）+ 实际起点/行数 + 全文件总行数
+pub(crate) struct LinesWindow {
+    pub start_line: u64,
+    pub count: u64,
+    pub total_lines: u64,
+    pub text: String,
+}
+
+/// 行窗口流式读取：BufReader 按 \n 字节切行（UTF-8/GBK 的多字节序列不含 0x0A，
+/// 逐行解码安全），收集 [start_line, start_line+count) 的解码文本。
+/// v1 取舍：totalLines 每请求全文件扫描一次（无宿主侧缓存；百 MB 级 BufReader
+/// 顺序读耗时可接受，换取实现无状态）。
+pub(crate) fn read_lines(
+    path: &str,
+    encoding: Option<&str>,
+    start_line: u64,
+    count: u64,
+) -> Result<LinesWindow, String> {
+    let enc = large_encoding(encoding)?;
+    if start_line < 1 {
+        return Err("startLine 从 1 开始".to_string());
+    }
+    let count = count.clamp(1, MAX_WINDOW_LINES);
+    let file = std::fs::File::open(path).map_err(|e| format!("无法读取: {e}"))?;
+    let mut r = BufReader::with_capacity(SNIFF_BYTES, file);
+    let mut total: u64 = 0;
+    let mut lines: Vec<String> = Vec::new();
+    loop {
+        let mut buf = Vec::with_capacity(256);
+        let n = r.read_until(b'\n', &mut buf).map_err(|e| format!("无法读取: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total += 1;
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        if total == 1 && enc == Encoding::Utf8 && buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            buf.drain(0..3); // 首行 BOM 只影响显示，不入窗口文本
+        }
+        if total >= start_line && total - start_line < count {
+            lines.push(enc.decode(&buf));
+        }
+    }
+    let served = lines.len() as u64;
+    Ok(LinesWindow {
+        start_line,
+        count: served,
+        total_lines: total,
+        text: lines.join("\n"),
+    })
+}
+
+/// 切片写回：原子替换原文件 [start_line, end_line]（1-based 闭区间）为 text。
+/// 两遍流式：第一遍数行 + 记录区间首尾字节偏移 + 检测主导行尾与 BOM；
+/// 第二遍头/尾原样字节拷贝到同目录临时文件，中间写切片（同编码重编码、
+/// 行尾跟随主导风格、尾随换行与被替换区间一致），rename 覆盖原文件。
+/// total_lines_before 不符（文件被外部改动）拒绝。返回写回后的新总行数。
+pub(crate) fn write_slice(
+    path: &str,
+    encoding: Option<&str>,
+    start_line: u64,
+    end_line: u64,
+    total_lines_before: u64,
+    text: &str,
+) -> Result<u64, String> {
+    let enc = large_encoding(encoding)?;
+    if start_line < 1 || end_line < start_line {
+        return Err("非法行号区间".to_string());
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("无法读取: {e}"))?;
+    let mut r = BufReader::with_capacity(SNIFF_BYTES, file);
+
+    // 头部 BOM 预读（start_line == 1 时头段为空，BOM 需单独补写）；fill_buf 不消费游标
+    let mut bom: Vec<u8> = Vec::new();
+    if enc == Encoding::Utf8 {
+        let probe = r.fill_buf().map_err(|e| format!("无法读取: {e}"))?;
+        if probe.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            bom = vec![0xEF, 0xBB, 0xBF];
+        }
+    }
+
+    // 第一遍：数行 + 偏移 + 主导行尾 + 末行是否带换行
+    // （off 从 0 计：带 BOM 文件的行 1 字节区间含 BOM，头段拷贝自然保留；
+    // 仅 start_line==1 时头段为空，由下方 BOM 补写分支处理）
+    let mut total: u64 = 0;
+    let mut off: u64 = 0;
+    let mut head_end: Option<u64> = None;
+    let mut tail_start: Option<u64> = None;
+    let mut crlf: u64 = 0;
+    let mut lf: u64 = 0;
+    let mut last_ends_nl = false;
+    loop {
+        let mut buf = Vec::with_capacity(256);
+        let n = r.read_until(b'\n', &mut buf).map_err(|e| format!("无法读取: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total += 1;
+        let ends_nl = buf.last() == Some(&b'\n');
+        if ends_nl {
+            if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' {
+                crlf += 1;
+            } else {
+                lf += 1;
+            }
+        }
+        last_ends_nl = ends_nl;
+        if total == start_line {
+            head_end = Some(off);
+        }
+        if total == end_line {
+            tail_start = Some(off + n as u64);
+        }
+        off += n as u64;
+    }
+    if total != total_lines_before {
+        return Err(format!(
+            "文件行数已变化（当前 {total} 行 ≠ 加载时 {total_lines_before} 行），请重新加载窗口后再编辑"
+        ));
+    }
+    let head_end = head_end.ok_or("startLine 超出文件行数")?;
+    let tail_start = tail_start.ok_or("endLine 超出文件行数")?;
+
+    // 切片文本：统一 LF 后按主导行尾重排；尾随换行与被替换区间语义一致
+    let eol = if crlf > lf { "\r\n" } else { "\n" };
+    let normalized = text.replace("\r\n", "\n");
+    let slice_lines = if normalized.is_empty() { 0 } else { normalized.matches('\n').count() as u64 + 1 };
+    let mut slice_text = if eol == "\r\n" {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    };
+    let tail_exists = end_line < total;
+    let need_trailing = tail_exists || last_ends_nl;
+    if need_trailing {
+        if !slice_text.ends_with(eol) {
+            slice_text.push_str(eol);
+        }
+    } else {
+        while slice_text.ends_with('\n') || slice_text.ends_with('\r') {
+            slice_text.pop();
+        }
+    }
+
+    // 第二遍：头段 + 切片 + 尾段 → 同目录临时文件 → rename 覆盖
+    let orig = Path::new(path);
+    let stem = orig
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "slice".to_string());
+    let tmp = orig
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!(".{stem}.crabpad-slice-{}.tmp", std::process::id()));
+    let write = || -> Result<(), String> {
+        let mut src = std::fs::File::open(orig).map_err(|e| format!("无法读取: {e}"))?;
+        let mut out = BufWriter::new(
+            std::fs::File::create(&tmp).map_err(|e| format!("无法写入临时文件: {e}"))?,
+        );
+        if head_end == 0 && !bom.is_empty() {
+            out.write_all(&bom).map_err(|e| format!("无法写入临时文件: {e}"))?;
+        }
+        src.seek(SeekFrom::Start(0)).map_err(|e| format!("无法读取: {e}"))?;
+        std::io::copy(&mut (&mut src).take(head_end), &mut out)
+            .map_err(|e| format!("无法写入临时文件: {e}"))?;
+        out.write_all(&enc.encode(&slice_text))
+            .map_err(|e| format!("无法写入临时文件: {e}"))?;
+        src.seek(SeekFrom::Start(tail_start)).map_err(|e| format!("无法读取: {e}"))?;
+        std::io::copy(&mut src, &mut out).map_err(|e| format!("无法写入临时文件: {e}"))?;
+        out.flush().map_err(|e| format!("无法写入临时文件: {e}"))?;
+        Ok(())
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, orig) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("替换文件失败: {e}"));
+    }
+    Ok(total - (end_line - start_line + 1) + slice_lines)
+}
+
+/// 流式全文查找：逐行解码 + find::line_matches（与前端引擎同语义），
+/// 收集命中行号（1-based）；命中达上限置 truncated 并提前停扫
+pub(crate) fn search_file(
+    path: &str,
+    encoding: Option<&str>,
+    conditions: &[Condition],
+) -> Result<(Vec<u64>, bool), String> {
+    let enc = large_encoding(encoding)?;
+    let file = std::fs::File::open(path).map_err(|e| format!("无法读取: {e}"))?;
+    let mut r = BufReader::with_capacity(SNIFF_BYTES, file);
+    let mut line_no: u64 = 0;
+    let mut hits: Vec<u64> = Vec::new();
+    let mut truncated = false;
+    let mut first = true;
+    loop {
+        let mut buf = Vec::with_capacity(256);
+        let n = r.read_until(b'\n', &mut buf).map_err(|e| format!("无法读取: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        line_no += 1;
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        if first {
+            first = false;
+            if enc == Encoding::Utf8 && buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                buf.drain(0..3);
+            }
+        }
+        if find::line_matches(conditions, &enc.decode(&buf)) {
+            hits.push(line_no);
+            if hits.len() >= MAX_SEARCH_HITS {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    Ok((hits, truncated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,7 +500,7 @@ mod tests {
             let p = dir.join(format!("rt{i}.txt"));
             let ps = p.to_string_lossy().into_owned();
             write_file(&ps, text, Some(enc)).expect("写入");
-            let fc = read_file(&ps).expect("读回");
+            let fc = read_file_with_cap(&ps, MAX_FILE_BYTES_DEFAULT).expect("读回");
             assert_eq!(fc.text, text, "{enc} 往返文本不一致");
             assert_eq!(fc.encoding, *enc, "{enc} 往返编码名不一致");
         }
@@ -226,14 +511,17 @@ mod tests {
         write_file(&ps, text, None).unwrap();
         let raw = std::fs::read(&p).unwrap();
         assert_ne!(raw[0], 0xEF, "无 encoding 参数不应写 BOM");
-        let fc = read_file(&ps).unwrap();
+        let fc = read_file_with_cap(&ps, MAX_FILE_BYTES_DEFAULT).unwrap();
         assert_eq!(fc.text, text);
 
         // 不支持的编码名
         assert!(write_file(&ps, text, Some("Latin-1")).is_err());
 
+        // 超上限拒绝（1 字节上限 + 2 字节文件）
+        assert!(read_file_with_cap(&ps, 1).is_err());
+
         // 读不存在文件
-        assert!(read_file("Z:/definitely/not/exist.txt").is_err());
+        assert!(read_file_with_cap("Z:/definitely/not/exist.txt", MAX_FILE_BYTES_DEFAULT).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -332,6 +620,170 @@ mod tests {
             save_pasted_image("a.md", &base64_encode(&png)).unwrap_err(),
             "无法确定 Markdown 文件目录"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /* ---------- 大文件流式服务（P3 Task 6） ---------- */
+
+    /// 临时源目录（大文件测试共用）
+    fn large_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crabpad_large_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// read_lines：UTF-8 窗口切片 + 总行数 + CRLF 剥离 + BOM 剥离 + GBK 解码 + 越界钳制
+    #[test]
+    fn read_lines_window_and_total() {
+        let dir = large_test_dir("rl");
+        let p = dir.join("a.log");
+        // 10 行 CRLF、首行带 BOM
+        let body: String = (1..=10).map(|i| format!("line{i}\r\n")).collect();
+        std::fs::write(&p, [0xEF, 0xBB, 0xBF].iter().chain(body.as_bytes()).copied().collect::<Vec<u8>>()).unwrap();
+        let ps = p.to_string_lossy().into_owned();
+
+        let w = read_lines(&ps, Some("UTF-8"), 3, 4).unwrap();
+        assert_eq!(w.text, "line3\nline4\nline5\nline6");
+        assert_eq!(w.total_lines, 10);
+        assert_eq!(w.count, 4);
+        // 首行窗口：BOM 剥离
+        let w = read_lines(&ps, Some("UTF-8"), 1, 2).unwrap();
+        assert_eq!(w.text, "line1\nline2");
+        // 尾部越界：只收到 EOF
+        let w = read_lines(&ps, Some("UTF-8"), 9, 500).unwrap();
+        assert_eq!(w.text, "line9\nline10");
+        assert_eq!(w.count, 2);
+        // GBK：逐行解码正确
+        let gbk = dir.join("g.log");
+        let raw = Encoding::Gbk.encode(&"第一行\nERROR 中错误\n第三行\n");
+        std::fs::write(&gbk, raw).unwrap();
+        let w = read_lines(&gbk.to_string_lossy(), Some("GBK"), 2, 1).unwrap();
+        assert_eq!(w.text, "ERROR 中错误");
+        assert_eq!(w.total_lines, 3);
+        // UTF-16 拒绝 / startLine 非法 / 不存在文件
+        assert!(read_lines(&ps, Some("UTF-16LE"), 1, 1).is_err());
+        assert!(read_lines(&ps, Some("UTF-8"), 0, 1).is_err());
+        assert!(read_lines("Z:/definitely/not/exist.log", Some("UTF-8"), 1, 1).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// write_slice：中段替换（头尾原样、总行数返回）+ BOM 保留 + totalLinesBefore 守卫
+    #[test]
+    fn write_slice_replaces_middle() {
+        let dir = large_test_dir("ws1");
+        let p = dir.join("a.log");
+        std::fs::write(&p, "h1\nh2\nold1\nold2\nold3\nt1\nt2\n").unwrap();
+        let ps = p.to_string_lossy().into_owned();
+
+        // 替换 [3,5] 为 2 行
+        let new_total = write_slice(&ps, Some("UTF-8"), 3, 5, 7, "new1\nnew2").unwrap();
+        assert_eq!(new_total, 6);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "h1\nh2\nnew1\nnew2\nt1\nt2\n");
+
+        // 行数守卫：外部改动后拒绝
+        std::fs::write(&p, "x\n").unwrap();
+        let err = write_slice(&ps, Some("UTF-8"), 1, 1, 7, "y").unwrap_err();
+        assert!(err.contains("行数已变化"), "守卫错误信息应可读: {err}");
+
+        // 非法区间 / 越界 / UTF-16 拒绝
+        assert!(write_slice(&ps, Some("UTF-8"), 0, 1, 1, "y").is_err());
+        assert!(write_slice(&ps, Some("UTF-8"), 5, 3, 1, "y").is_err());
+        assert!(write_slice(&ps, Some("UTF-8"), 1, 99, 1, "y").is_err());
+        assert!(write_slice(&ps, Some("UTF-16BE"), 1, 1, 1, "y").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// write_slice：CRLF 主导文件行尾跟随 + GBK 保码写回 + 首行替换 BOM 保留 + 末段无换行
+    #[test]
+    fn write_slice_crlf_gbk_bom_edges() {
+        // CRLF 主导：切片行尾转 CRLF，头尾原样
+        let dir = large_test_dir("ws2");
+        let p = dir.join("crlf.log");
+        std::fs::write(&p, "a\r\nb\r\nc\r\nd\r\n").unwrap();
+        let ps = p.to_string_lossy().into_owned();
+        write_slice(&ps, Some("UTF-8"), 2, 3, 4, "X\nY").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\r\nX\r\nY\r\nd\r\n");
+
+        // GBK：切片中文按 GBK 重编码，头尾原样
+        let g = dir.join("g.log");
+        let raw = Encoding::Gbk.encode(&"头1\n旧2\n旧3\n尾4\n");
+        std::fs::write(&g, raw).unwrap();
+        let gs = g.to_string_lossy().into_owned();
+        write_slice(&gs, Some("GBK"), 2, 3, 4, "新甲\n新乙").unwrap();
+        let expect = Encoding::Gbk.encode(&"头1\n新甲\n新乙\n尾4\n");
+        assert_eq!(std::fs::read(&g).unwrap(), expect, "GBK 切片应保码写回");
+
+        // 首行替换：BOM 保留
+        let b = dir.join("bom.log");
+        std::fs::write(&b, b"\xEF\xBB\xBFone\ntwo\n").unwrap();
+        let bs = b.to_string_lossy().into_owned();
+        write_slice(&bs, Some("UTF-8"), 1, 1, 2, "一").unwrap();
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "\u{FEFF}一\ntwo\n");
+
+        // 末行替换且原文件不以换行结尾：不补尾随换行
+        let n = dir.join("nonl.log");
+        std::fs::write(&n, "a\nb\nc").unwrap();
+        let ns = n.to_string_lossy().into_owned();
+        write_slice(&ns, Some("UTF-8"), 3, 3, 3, "C\nC2").unwrap();
+        assert_eq!(std::fs::read_to_string(&n).unwrap(), "a\nb\nC\nC2");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// search_file：UTF-8/GBK 命中行号（1-based）+ 条件链语义 + 无命中
+    #[test]
+    fn search_file_streaming_hits() {
+        let dir = large_test_dir("srch");
+        let p = dir.join("a.log");
+        std::fs::write(&p, "INFO ok\nERROR 连接失败\nWARN timeout\nERROR retry\n").unwrap();
+        let ps = p.to_string_lossy().into_owned();
+        let conds = |c: Vec<Condition>| c;
+
+        // 单条件 contains（不区分大小写）
+        let (hits, trunc) = search_file(&ps, Some("UTF-8"), &conds(vec![Condition {
+            connector: None,
+            rule: find::Rule::Contains,
+            text: "error".into(),
+            case_sensitive: false,
+        }]))
+        .unwrap();
+        assert_eq!(hits, vec![2, 4]);
+        assert!(!trunc);
+
+        // 条件链：包含 ERROR 并且 不包含 retry
+        let (hits, _) = search_file(&ps, Some("UTF-8"), &conds(vec![
+            Condition { connector: None, rule: find::Rule::Contains, text: "ERROR".into(), case_sensitive: true },
+            Condition { connector: Some(find::Connector::Not), rule: find::Rule::Contains, text: "retry".into(), case_sensitive: false },
+        ]))
+        .unwrap();
+        assert_eq!(hits, vec![2]);
+
+        // GBK 中文命中
+        let g = dir.join("g.log");
+        std::fs::write(&g, Encoding::Gbk.encode(&"正常\n中文错误行\n正常\n")).unwrap();
+        let (hits, _) = search_file(&g.to_string_lossy(), Some("GBK"), &conds(vec![Condition {
+            connector: None,
+            rule: find::Rule::Contains,
+            text: "错误".into(),
+            case_sensitive: false,
+        }]))
+        .unwrap();
+        assert_eq!(hits, vec![2]);
+
+        // 无命中 / UTF-16 拒绝
+        let (hits, _) = search_file(&ps, Some("UTF-8"), &conds(vec![Condition {
+            connector: None,
+            rule: find::Rule::Contains,
+            text: "不存在".into(),
+            case_sensitive: false,
+        }]))
+        .unwrap();
+        assert!(hits.is_empty());
+        assert!(search_file(&ps, Some("UTF-16LE"), &[]).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

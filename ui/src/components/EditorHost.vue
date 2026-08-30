@@ -54,6 +54,8 @@ onMounted(async () => {
   // 多条件查找面板。已知取舍：addCommand 不感知自定义键位——用户把 find 改绑其他键后
   // Ctrl+F 仍会打开面板（Monaco 仅吞注册过的组合键；改绑键位由 App.vue 捕获期分发）。
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF, () => ui.openFindPanel())
+  editor.updateOptions({ readOnly: docs.activeTab?.large === true }) // P3 Task 6 大文件只读
+  editor.onMouseDown(onMouseDownLarge) // P3 Task 6：占位行点击加载相邻窗口
   editor.setModel(docs.activeTab?.model ?? null)
   editor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
   editor.onDidScrollChange(onEditorScroll) // P3：编辑器 → 预览滚动同步（节流推送比例）
@@ -98,6 +100,26 @@ watch(
   { flush: 'sync' },
 )
 
+// P3 Task 6：大文件标签切入时编辑器转只读（large 标签创建后不变，激活切换驱动）
+watch(
+  () => docs.activeTab,
+  (tab) => editor?.updateOptions({ readOnly: tab?.large === true }),
+)
+
+/* P3 Task 6：占位行（⋯ 前/后 N 行（点击加载））点击 → 加载相邻窗口 */
+function onMouseDownLarge(e: { target?: { position?: MonacoCursorPosition | null } }): void {
+  const tab = docs.activeTab
+  if (tab === null || tab.large !== true) return
+  const ln = e.target?.position?.lineNumber
+  if (ln === undefined || ln === null || editor === null) return
+  const model = editor.getModel()
+  if (model === null || ln > model.getLineCount()) return
+  const line = model.getLineContent(ln)
+  if (!line.startsWith('⋯')) return
+  if (line.includes('前')) docs.loadAdjacent(-1)
+  else if (line.includes('后')) docs.loadAdjacent(1)
+}
+
 // 设置实时生效（P2 Task 5 设置面板 live 预览）：字体/字号/行间距变更即刻刷 Monaco
 watch(
   () => [settings.fontFamily, settings.fontSize, settings.lineHeight] as const,
@@ -128,7 +150,7 @@ let offHostMessages: (() => void) | null = null
 
 function onPaste(ev: ClipboardEvent): void {
   const tab = docs.activeTab
-  if (tab === null || tab.format !== 'Markdown') return // 仅 Markdown 标签接管
+  if (tab === null || tab.large === true || tab.format !== 'Markdown') return // 大文件只读标签不接管
   const items = ev.clipboardData?.items
   if (items === undefined) return
   let blob: Blob | null = null

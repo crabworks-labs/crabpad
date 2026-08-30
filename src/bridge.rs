@@ -4,11 +4,15 @@
 //! P2 新增：sessionSave（会话快照落盘）/ sessionRestore（启动期会话下发）。
 //! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）
 //! / imagePaste（截图粘贴落盘 → imagePasted / imagePasteFailed 回包）
-//! / backupSave·readBackup·clearBackups（定时备份与崩溃恢复 → recoveryCandidates / backupContent 回包）。
+//! / backupSave·readBackup·clearBackups（定时备份与崩溃恢复 → recoveryCandidates / backupContent 回包）
+//! / readLines·writeSlice·searchFile（大文件只读窗口/切片编辑/流式查找 → fileLarge /
+//! linesRead / sliceSaved / searchResult 回包）。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
 //! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
 use serde_json::Value;
+
+use crate::find::{Condition, Connector, Rule};
 
 /// backupSave 单标签载荷（仅脏且有路径的标签；text = 当前编辑器内容）
 pub(crate) struct BackupTab {
@@ -50,6 +54,19 @@ pub(crate) enum Inbound {
     ReadBackup { path: String },
     /// 清空全部备份（P3 Task 5 横幅「忽略并清除」）；无回包
     ClearBackups,
+    /// 大文件行窗口读取（P3 Task 6）：encoding 来自 fileLarge 嗅探 → linesRead 回包
+    ReadLines { path: String, encoding: Option<String>, start_line: i64, count: i64 },
+    /// 大文件切片写回（P3 Task 6）：替换原文件 [startLine, endLine] → sliceSaved / fileIOError
+    WriteSlice {
+        path: String,
+        encoding: Option<String>,
+        start_line: i64,
+        end_line: i64,
+        total_lines_before: i64,
+        text: String,
+    },
+    /// 大文件流式全文查找（P3 Task 6）：条件语义与前端 engine.ts 镜像 → searchResult 回包
+    SearchFile { path: String, encoding: Option<String>, conditions: Vec<Condition> },
 }
 
 pub(crate) enum HostAction {
@@ -74,6 +91,16 @@ pub(crate) enum HostAction {
     BackupSave(Vec<BackupTab>),
     ReadBackup(String),
     ClearBackups,
+    ReadLines { path: String, encoding: Option<String>, start_line: i64, count: i64 },
+    WriteSlice {
+        path: String,
+        encoding: Option<String>,
+        start_line: i64,
+        end_line: i64,
+        total_lines_before: i64,
+        text: String,
+    },
+    SearchFile { path: String, encoding: Option<String>, conditions: Vec<Condition> },
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -245,6 +272,108 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             Ok(Inbound::ReadBackup { path: path.to_string() })
         }
         "clearBackups" => Ok(Inbound::ClearBackups),
+        "readLines" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "readLines 缺少 path".to_string())?;
+            let start_line = v
+                .get("startLine")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "readLines 缺少 startLine".to_string())?;
+            if start_line < 1 {
+                return Err("readLines startLine 须 ≥ 1".to_string());
+            }
+            let count = v
+                .get("count")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "readLines 缺少 count".to_string())?;
+            if count < 1 {
+                return Err("readLines count 须 ≥ 1".to_string());
+            }
+            Ok(Inbound::ReadLines {
+                path: path.to_string(),
+                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                start_line,
+                count,
+            })
+        }
+        "writeSlice" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "writeSlice 缺少 path".to_string())?;
+            let num = |k: &str| {
+                v.get(k)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| format!("writeSlice 缺少 {k}"))
+            };
+            let start_line = num("startLine")?;
+            let end_line = num("endLine")?;
+            let total_lines_before = num("totalLinesBefore")?;
+            if start_line < 1 || end_line < start_line {
+                return Err("writeSlice 行号区间非法".to_string());
+            }
+            if total_lines_before < 1 {
+                return Err("writeSlice totalLinesBefore 须 ≥ 1".to_string());
+            }
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "writeSlice 缺少 text".to_string())?;
+            Ok(Inbound::WriteSlice {
+                path: path.to_string(),
+                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                start_line,
+                end_line,
+                total_lines_before,
+                text: text.to_string(),
+            })
+        }
+        "searchFile" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "searchFile 缺少 path".to_string())?;
+            let arr = v
+                .get("conditions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "searchFile 缺少 conditions 数组".to_string())?;
+            if arr.is_empty() {
+                return Err("searchFile conditions 不能为空".to_string());
+            }
+            let mut conditions = Vec::with_capacity(arr.len());
+            for c in arr {
+                let rule = c
+                    .get("rule")
+                    .and_then(Value::as_str)
+                    .and_then(Rule::from_protocol)
+                    .ok_or_else(|| "searchFile 条件 rule 非法".to_string())?;
+                let text = c
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "searchFile 条件缺少 text".to_string())?;
+                let connector = match c.get("connector") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => Some(
+                        Connector::from_protocol(s)
+                            .ok_or_else(|| "searchFile 条件 connector 非法".to_string())?,
+                    ),
+                    Some(_) => return Err("searchFile 条件 connector 非法".to_string()),
+                };
+                conditions.push(Condition {
+                    connector,
+                    rule,
+                    text: text.to_string(),
+                    case_sensitive: c.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false),
+                });
+            }
+            Ok(Inbound::SearchFile {
+                path: path.to_string(),
+                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                conditions,
+            })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -283,6 +412,15 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::BackupSave { tabs } => HostAction::BackupSave(tabs),
         Inbound::ReadBackup { path } => HostAction::ReadBackup(path),
         Inbound::ClearBackups => HostAction::ClearBackups,
+        Inbound::ReadLines { path, encoding, start_line, count } => {
+            HostAction::ReadLines { path, encoding, start_line, count }
+        }
+        Inbound::WriteSlice { path, encoding, start_line, end_line, total_lines_before, text } => {
+            HostAction::WriteSlice { path, encoding, start_line, end_line, total_lines_before, text }
+        }
+        Inbound::SearchFile { path, encoding, conditions } => {
+            HostAction::SearchFile { path, encoding, conditions }
+        }
     }
 }
 
@@ -375,6 +513,43 @@ pub(crate) fn outbound_backup_content(path: &str, text: &str, error: Option<&str
         None => serde_json::json!({ "t": "backupContent", "path": path, "text": text }),
     }
     .to_string()
+}
+
+/// 大文件通知（P3 Task 6）：fileOpen 遇超阈值文件时以此代替 fileOpened——
+/// 前端进入只读窗口模式，按需 readLines 分窗加载（sizeBytes/encoding/format 来自 64KB 嗅探）
+pub(crate) fn outbound_file_large(path: &str, size_bytes: u64, encoding: &str, format: &str) -> String {
+    serde_json::json!({
+        "t": "fileLarge", "path": path, "sizeBytes": size_bytes,
+        "encoding": encoding, "format": format,
+    })
+    .to_string()
+}
+
+/// 行窗口回包（P3 Task 6）：startLine/count 为实际服务值（count 在 EOF 处可小于请求）
+pub(crate) fn outbound_lines_read(
+    path: &str,
+    start_line: u64,
+    count: u64,
+    total_lines: u64,
+    text: &str,
+) -> String {
+    serde_json::json!({
+        "t": "linesRead", "path": path, "startLine": start_line,
+        "count": count, "totalLines": total_lines, "text": text,
+    })
+    .to_string()
+}
+
+/// 流式查找回包（P3 Task 6）：lines = 命中行号（1-based 升序）；
+/// truncated = 命中达 10000 上限提前停扫
+pub(crate) fn outbound_search_result(path: &str, lines: &[u64], truncated: bool) -> String {
+    serde_json::json!({ "t": "searchResult", "path": path, "lines": lines, "truncated": truncated })
+        .to_string()
+}
+
+/// 切片写回成功（P3 Task 6）：totalLines = 写回后的新总行数（前端据此刷新映射）
+pub(crate) fn outbound_slice_saved(path: &str, total_lines: u64) -> String {
+    serde_json::json!({ "t": "sliceSaved", "path": path, "totalLines": total_lines }).to_string()
 }
 
 #[cfg(test)]
@@ -716,6 +891,96 @@ mod tests {
                 .unwrap();
         assert_eq!(v["error"], "未找到该文件的备份");
         assert_eq!(v["text"], "");
+    }
+
+    #[test]
+    fn parses_p3_task6_large_file_messages() {
+        // readLines：完整载荷（encoding 可选）
+        match parse_inbound(
+            r#"{"t":"readLines","path":"C:/big.log","encoding":"GBK","startLine":101,"count":500}"#,
+        ).unwrap() {
+            Inbound::ReadLines { path, encoding, start_line, count } => {
+                assert_eq!(path, "C:/big.log");
+                assert_eq!(encoding.as_deref(), Some("GBK"));
+                assert_eq!(start_line, 101);
+                assert_eq!(count, 500);
+            }
+            _ => panic!("readLines 解析错误"),
+        }
+        // startLine/count < 1 拒绝；缺字段拒绝
+        assert!(parse_inbound(r#"{"t":"readLines","path":"a","encoding":"UTF-8","startLine":0,"count":10}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"readLines","path":"a","encoding":"UTF-8","startLine":1,"count":0}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"readLines","path":"a"}"#).is_err());
+
+        // writeSlice：完整载荷；区间倒置 / 缺字段拒绝
+        match parse_inbound(
+            r#"{"t":"writeSlice","path":"C:/big.log","encoding":"UTF-8","startLine":100,"endLine":599,"totalLinesBefore":50000,"text":"新内容"}"#,
+        ).unwrap() {
+            Inbound::WriteSlice { path, start_line, end_line, total_lines_before, text, .. } => {
+                assert_eq!(path, "C:/big.log");
+                assert_eq!((start_line, end_line, total_lines_before), (100, 599, 50000));
+                assert_eq!(text, "新内容");
+            }
+            _ => panic!("writeSlice 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"writeSlice","path":"a","startLine":5,"endLine":1,"totalLinesBefore":10,"text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"writeSlice","path":"a","startLine":1,"endLine":2,"text":"x"}"#).is_err());
+
+        // searchFile：条件链（connector null / 合法串；caseSensitive 缺省 false）
+        match parse_inbound(
+            r#"{"t":"searchFile","path":"C:/big.log","encoding":"UTF-8","conditions":[{"connector":null,"rule":"contains","text":"ERROR","caseSensitive":true},{"connector":"not","rule":"contains","text":"retry"}]}"#,
+        ).unwrap() {
+            Inbound::SearchFile { path, encoding, conditions } => {
+                assert_eq!(path, "C:/big.log");
+                assert_eq!(encoding.as_deref(), Some("UTF-8"));
+                assert_eq!(conditions.len(), 2);
+                assert!(conditions[0].connector.is_none());
+                assert!(conditions[0].case_sensitive);
+                assert_eq!(conditions[1].connector, Some(Connector::Not));
+                assert!(!conditions[1].case_sensitive);
+            }
+            _ => panic!("searchFile 解析错误"),
+        }
+        // 空条件 / 非法 rule / 非法 connector / 缺 text 拒绝
+        assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[]}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"regex","text":"x"}]}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains","text":"x","connector":"xor"}]}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains"}]}"#).is_err());
+        // handle 映射透传
+        assert!(matches!(
+            handle(Inbound::ReadLines { path: "C:/b".into(), encoding: None, start_line: 1, count: 10 }),
+            HostAction::ReadLines { start_line: 1, count: 10, .. }
+        ));
+    }
+
+    #[test]
+    fn outbound_p3_task6_large_file_shapes() {
+        let v: Value =
+            serde_json::from_str(&outbound_file_large("C:/big.log", 104857600, "GBK", "Log")).unwrap();
+        assert_eq!(v["t"], "fileLarge");
+        assert_eq!(v["path"], "C:/big.log");
+        assert_eq!(v["sizeBytes"], 104857600u64);
+        assert_eq!(v["encoding"], "GBK");
+        assert_eq!(v["format"], "Log");
+
+        let v: Value = serde_json::from_str(&outbound_lines_read("C:/big.log", 101, 500, 50000, "a\nb")).unwrap();
+        assert_eq!(v["t"], "linesRead");
+        assert_eq!(v["startLine"], 101);
+        assert_eq!(v["count"], 500);
+        assert_eq!(v["totalLines"], 50000);
+        assert_eq!(v["text"], "a\nb");
+
+        let v: Value =
+            serde_json::from_str(&outbound_search_result("C:/big.log", &[2, 4, 9], false)).unwrap();
+        assert_eq!(v["t"], "searchResult");
+        assert_eq!(v["lines"].as_array().map(Vec::len), Some(3));
+        assert_eq!(v["lines"][0], 2);
+        assert_eq!(v["truncated"], false);
+
+        let v: Value = serde_json::from_str(&outbound_slice_saved("C:/big.log", 49950)).unwrap();
+        assert_eq!(v["t"], "sliceSaved");
+        assert_eq!(v["path"], "C:/big.log");
+        assert_eq!(v["totalLines"], 49950);
     }
 
     #[test]

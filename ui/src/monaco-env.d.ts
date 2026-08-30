@@ -68,6 +68,8 @@ declare interface MonacoEditorOptions {
   wordWrap?: 'off' | 'on' | 'wordWrapColumn' | 'bounded'
   minimap?: { enabled: boolean }
   theme?: string
+  /** 大文件只读窗口模式（P3 Task 6） */
+  readOnly?: boolean
 }
 
 /** 编辑器动作（getAction 取得；如查找 actions.find） */
@@ -83,12 +85,14 @@ declare interface MonacoLayoutInfo {
 declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   setModel(model: MonacoTextModel | null): void
   getModel(): MonacoTextModel | null
-  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'minimap'>): void
+  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'minimap' | 'readOnly'>): void
   addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
   getAction(id: string): MonacoEditorAction | null
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
   /** 滚动事件（P3 滚动同步：scrollTop = 当前滚动像素偏移） */
   onDidScrollChange(listener: (e: { scrollTop: number }) => void): MonacoDisposable
+  /** 鼠标按下（P3 Task 6 大文件占位行点击：position 可为 null——行号间隙/装饰区命中） */
+  onMouseDown(listener: (e: { target?: { position?: MonacoCursorPosition | null } }) => void): MonacoDisposable
   getPosition(): MonacoCursorPosition | null
   setPosition(position: MonacoCursorPosition): void
   setSelection(range: MonacoRange): void

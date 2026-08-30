@@ -432,6 +432,22 @@ body {
 .recovery-banner .recovery-text { flex: 1; min-width: 0; }
 .recovery-banner .btn { flex-shrink: 0; }
 
+/* ---- P3 Task 6：大文件模式角标（编辑区右上角浮层：模式提示 + 编辑此区域入口） ---- */
+.large-mode-bar {
+  position: absolute; top: 10px; right: 14px; z-index: 20;
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 6px 4px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow-menu);
+  color: var(--text2);
+  font-size: 12px;
+}
+
+/* 状态栏：大文件模式指示 */
+.statusbar .sb-large { color: #c47f17; }
+
 /* ---- P3 预览：Markdown 分屏面板（视觉基线 docs/prototype/md-preview.html） ---- */
 /* 分栏 P3 v1 固定 50/50（editor-split 内左右各 flex:1，不做拖拽分隔条） */
 .preview-pane {

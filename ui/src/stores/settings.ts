@@ -1,6 +1,7 @@
 /** 编辑器设置（settingsLoaded 的 editor 子树镜像 + settingsPut 持久化源）。
  * P2 Task 5：fontFamily / fontSize / lineHeight 三档 / autosave / keys 快捷键表；
- * P3：theme 深浅主题（全局 CSS 变量 + Monaco vs/vs-dark 双侧消费）。
+ * P3：theme 深浅主题（全局 CSS 变量 + Monaco vs/vs-dark 双侧消费）
+ * / largeFileMB 大文件阈值（P3 Task 6：超过进入只读窗口模式，宿主 fileOpen 判定）。
  * 宿主 settingsPut 对 editor 子树整体替换 → 持久化必须全量发送（persistEditor）。 */
 
 import { defineStore } from 'pinia'
@@ -13,6 +14,9 @@ export const FONT_SIZE_MIN = 10
 export const FONT_SIZE_MAX = 24
 /** 行间距三档（用户偏好：仅预设，不做自由输入） */
 export const LINE_HEIGHTS: readonly number[] = [1.0, 1.5, 2.0]
+/** 大文件阈值上下限（MB；P3 Task 6） */
+export const LARGE_FILE_MB_MIN = 1
+export const LARGE_FILE_MB_MAX = 2048
 
 /** 持久化防抖句柄（字号增减等高频调整共用，500ms 静默期后全量落盘） */
 let persistTimer: number | undefined
@@ -57,6 +61,7 @@ export const useSettings = defineStore('settings', {
       autosave: { enabled: true, intervalSec: 8 },
       keys: { ...DEFAULT_KEYS },
       autoLoadRemoteImages: false,
+      largeFileMB: 32,
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -105,6 +110,9 @@ export const useSettings = defineStore('settings', {
       if (patch.keys !== undefined) next.keys = mergeKeys(patch.keys, next.keys)
       if (typeof patch.autoLoadRemoteImages === 'boolean') {
         next.autoLoadRemoteImages = patch.autoLoadRemoteImages
+      }
+      if (typeof patch.largeFileMB === 'number') {
+        next.largeFileMB = clampInt(patch.largeFileMB, LARGE_FILE_MB_MIN, LARGE_FILE_MB_MAX)
       }
       this.editor = next
     },

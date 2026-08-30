@@ -154,16 +154,37 @@ function onKeydown(ev: KeyboardEvent): void {
   }
 }
 
+/** fileIOError 的 op → 动词（P3 Task 6 扩展 readLines/search/slice） */
+function ioOpLabel(op: string): string {
+  const labels: Record<string, string> = {
+    open: '打开',
+    saveAs: '另存',
+    readLines: '读取',
+    search: '查找',
+    slice: '切片保存',
+  }
+  return labels[op] ?? '保存'
+}
+
 onHostMessage((msg) => {
   switch (msg.t) {
     case 'fileOpened':
       void docs.openFromHost(msg)
       break
+    case 'fileLarge':
+      void docs.openLargeFromHost(msg)
+      break
+    case 'linesRead':
+      docs.handleLinesRead(msg)
+      break
+    case 'sliceSaved':
+      docs.handleSliceSaved(msg)
+      break
     case 'fileSaved':
       docs.handleFileSaved(msg.path)
       break
     case 'fileIOError':
-      window.alert(`文件${msg.op === 'open' ? '打开' : msg.op === 'saveAs' ? '另存' : '保存'}失败：${msg.error}`)
+      window.alert(`文件${ioOpLabel(msg.op)}失败：${msg.error}`)
       break
     case 'settingsLoaded':
       useSettings().applyEditor(msg.editor)
@@ -236,6 +257,11 @@ onBeforeUnmount(() => {
         <FindPanel v-if="ui.findPanelVisible" />
       </Transition>
       <div class="editor-stack">
+        <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口） -->
+        <div v-if="docs.activeTab?.large" class="large-mode-bar">
+          <span>大文件 · 只读窗口</span>
+          <button type="button" class="btn" @click="docs.editLargeRegion()">编辑此区域</button>
+        </div>
         <div class="editor-split">
           <EditorHost @ready="onEditorReady" />
           <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50） -->

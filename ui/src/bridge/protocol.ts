@@ -5,6 +5,8 @@
  * 语义：未知 t / 非法载荷一律忽略（与 Rust 白名单一致），见 parseHostMessage。
  */
 
+import type { Connector, Rule } from '../find/engine'
+
 /** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应） */
 export type KeyAction =
   | 'save' | 'saveAs' | 'open' | 'find'
@@ -17,7 +19,7 @@ export type KeyBindings = Record<KeyAction, string>
 /** editor 设置子树（键值由前端定义；settingsPut 时宿主整体替换，须全量发送）：
  * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.5/2.0 三档）、theme 深浅主题
  * （P3，'light' | 'dark'）、autosave 自动保存、keys 快捷键表（P2 Task 5）、
- * autoLoadRemoteImages 预览远程图片直载（P3） */
+ * autoLoadRemoteImages 预览远程图片直载（P3）、largeFileMB 大文件阈值（P3 Task 6，MB） */
 export interface EditorSettings {
   fontFamily?: string
   fontSize?: number
@@ -26,6 +28,7 @@ export interface EditorSettings {
   autosave?: AutosaveSettings
   keys?: KeyBindings
   autoLoadRemoteImages?: boolean
+  largeFileMB?: number
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
@@ -89,6 +92,32 @@ export interface BackupSaveMessage { t: 'backupSave'; tabs: { path: string; text
 export interface ReadBackupMessage { t: 'readBackup'; path: string }
 /** 清空全部备份（P3 Task 5 横幅「忽略并清除」）；宿主不回包 */
 export interface ClearBackupsMessage { t: 'clearBackups' }
+/** 大文件行窗口读取（P3 Task 6）：encoding 来自 fileLarge 嗅探；宿主回 linesRead */
+export interface ReadLinesMessage {
+  t: 'readLines'
+  path: string
+  encoding: string
+  startLine: number
+  count: number
+}
+/** 大文件切片写回（P3 Task 6）：替换原文件 [startLine, endLine]（1-based 闭区间）；
+ * 宿主回 sliceSaved / fileIOError(op="slice") */
+export interface WriteSliceMessage {
+  t: 'writeSlice'
+  path: string
+  encoding: string
+  startLine: number
+  endLine: number
+  totalLinesBefore: number
+  text: string
+}
+/** 大文件流式全文查找（P3 Task 6）：条件语义与 find/engine.ts 一致；宿主回 searchResult */
+export interface SearchFileMessage {
+  t: 'searchFile'
+  path: string
+  encoding: string
+  conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[]
+}
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -100,6 +129,7 @@ export type ClientMessage =
   | ReadImageMessage
   | ImagePasteMessage
   | BackupSaveMessage | ReadBackupMessage | ClearBackupsMessage
+  | ReadLinesMessage | WriteSliceMessage | SearchFileMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -148,6 +178,37 @@ export interface BackupContentMessage {
   text: string
   error?: string
 }
+/** 大文件通知（P3 Task 6）：fileOpen 遇超阈值文件以此代替 fileOpened——
+ * 前端进入只读窗口模式（tab.large），按需 readLines 分窗加载 */
+export interface FileLargeMessage {
+  t: 'fileLarge'
+  path: string
+  sizeBytes: number
+  encoding: string
+  format: string
+}
+/** 行窗口回包（P3 Task 6）：startLine/count 为实际服务值；totalLines 供占位范围计算 */
+export interface LinesReadMessage {
+  t: 'linesRead'
+  path: string
+  startLine: number
+  count: number
+  totalLines: number
+  text: string
+}
+/** 流式查找回包（P3 Task 6）：lines = 命中行号（1-based 升序）；truncated = 超 10000 截断 */
+export interface SearchResultMessage {
+  t: 'searchResult'
+  path: string
+  lines: number[]
+  truncated: boolean
+}
+/** 切片写回成功（P3 Task 6）：totalLines = 写回后新总行数（刷新切片映射与只读窗口） */
+export interface SliceSavedMessage {
+  t: 'sliceSaved'
+  path: string
+  totalLines: number
+}
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
@@ -158,6 +219,7 @@ export type HostMessage =
   | ImageDataMessage
   | ImagePastedMessage | ImagePasteFailedMessage
   | RecoveryCandidatesMessage | BackupContentMessage
+  | FileLargeMessage | LinesReadMessage | SearchResultMessage | SliceSavedMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -170,6 +232,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'imageData',
   'imagePasted', 'imagePasteFailed',
   'recoveryCandidates', 'backupContent',
+  'fileLarge', 'linesRead', 'searchResult', 'sliceSaved',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -252,6 +315,39 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return typeof o.path === 'string' && typeof o.text === 'string'
         && (o.error === undefined || typeof o.error === 'string')
         ? { t: 'backupContent', path: o.path, text: o.text, error: o.error }
+        : null
+    case 'fileLarge':
+      return typeof o.path === 'string' && typeof o.sizeBytes === 'number'
+        && typeof o.encoding === 'string' && typeof o.format === 'string'
+        ? {
+            t: 'fileLarge',
+            path: o.path,
+            sizeBytes: o.sizeBytes,
+            encoding: o.encoding,
+            format: o.format,
+          }
+        : null
+    case 'linesRead':
+      return typeof o.path === 'string' && typeof o.startLine === 'number'
+        && typeof o.count === 'number' && typeof o.totalLines === 'number'
+        && typeof o.text === 'string'
+        ? {
+            t: 'linesRead',
+            path: o.path,
+            startLine: o.startLine,
+            count: o.count,
+            totalLines: o.totalLines,
+            text: o.text,
+          }
+        : null
+    case 'searchResult':
+      return typeof o.path === 'string' && Array.isArray(o.lines)
+        && o.lines.every((l) => typeof l === 'number') && typeof o.truncated === 'boolean'
+        ? { t: 'searchResult', path: o.path, lines: o.lines as number[], truncated: o.truncated }
+        : null
+    case 'sliceSaved':
+      return typeof o.path === 'string' && typeof o.totalLines === 'number'
+        ? { t: 'sliceSaved', path: o.path, totalLines: o.totalLines }
         : null
   }
 }
