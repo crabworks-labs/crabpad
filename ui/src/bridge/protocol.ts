@@ -15,12 +15,14 @@ export type KeyAction =
 export type KeyBindings = Record<KeyAction, string>
 
 /** editor 设置子树（键值由前端定义；settingsPut 时宿主整体替换，须全量发送）：
- * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.5/2.0 三档）、
- * autosave 自动保存、keys 快捷键表（P2 Task 5）、autoLoadRemoteImages 预览远程图片直载（P3） */
+ * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.5/2.0 三档）、theme 深浅主题
+ * （P3，'light' | 'dark'）、autosave 自动保存、keys 快捷键表（P2 Task 5）、
+ * autoLoadRemoteImages 预览远程图片直载（P3） */
 export interface EditorSettings {
   fontFamily?: string
   fontSize?: number
   lineHeight?: number
+  theme?: 'light' | 'dark'
   autosave?: AutosaveSettings
   keys?: KeyBindings
   autoLoadRemoteImages?: boolean
@@ -78,6 +80,9 @@ export interface SessionSaveMessage { t: 'sessionSave'; tabs: SessionTabPayload[
 export interface FormatTextMessage { t: 'formatText'; format: FormatKind; action: FormatAction; text: string }
 /** 读取本地图片（P3 预览；宿主校验扩展名白名单 + 8MB 上限，回包 imageData） */
 export interface ReadImageMessage { t: 'readImage'; path: string }
+/** 粘贴截图落盘（P3）：dataBase64 = 纯 base64（无 data: 前缀）；mdPath = 目标 md 文件路径
+ * （null = 未保存标签，宿主回 imagePasteFailed 提示先保存） */
+export interface ImagePasteMessage { t: 'imagePaste'; dataBase64: string; mdPath: string | null }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -87,6 +92,7 @@ export type ClientMessage =
   | SessionSaveMessage
   | FormatTextMessage
   | ReadImageMessage
+  | ImagePasteMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -118,6 +124,10 @@ export interface ImageDataMessage {
   dataUrl: string
   error?: string
 }
+/** 截图粘贴成功（P3）：path = 相对 md 目录的引用路径（'/' 分隔，可直接入 Markdown） */
+export interface ImagePastedMessage { t: 'imagePasted'; path: string }
+/** 截图粘贴失败（P3）：error 为用户可读提示（未保存标签 / 无法识别格式 / IO 失败等） */
+export interface ImagePasteFailedMessage { t: 'imagePasteFailed'; error: string }
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
@@ -126,6 +136,7 @@ export type HostMessage =
   | SessionRestoreMessage
   | FormattedMessage
   | ImageDataMessage
+  | ImagePastedMessage | ImagePasteFailedMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -136,6 +147,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'sessionRestore',
   'formatted',
   'imageData',
+  'imagePasted', 'imagePasteFailed',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -200,6 +212,10 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         && (o.error === undefined || typeof o.error === 'string')
         ? { t: 'imageData', path: o.path, dataUrl: o.dataUrl, error: o.error }
         : null
+    case 'imagePasted':
+      return typeof o.path === 'string' ? { t: 'imagePasted', path: o.path } : null
+    case 'imagePasteFailed':
+      return typeof o.error === 'string' ? { t: 'imagePasteFailed', error: o.error } : null
   }
 }
 

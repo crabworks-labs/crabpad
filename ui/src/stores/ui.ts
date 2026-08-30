@@ -1,5 +1,5 @@
 /** 轻量 UI 状态：光标位置（EditorHost 采集 → StatusBar 消费）
- * + 设置面板开关（菜单「设置…」/ 快捷键 Ctrl+, → App.vue 消费，P2 Task 5）
+ * + 设置面板开关（菜单「设置」/ 快捷键 Ctrl+, → App.vue 消费，P2 Task 5）
  * + 多条件查找面板开关/聚焦请求（P2 Task 6：Ctrl+F 捕获期拦截 → App.vue 消费）
  * + Markdown 预览开关与滚动同步比例（P3：Ctrl+Shift+V → App.vue 分屏；EditorHost
  *   节流写入 previewScrollRatio → PreviewPane 消费）。 */
@@ -32,7 +32,7 @@ export const useUi = defineStore('ui', {
     toggleFindPanel(): void {
       this.findPanelVisible = !this.findPanelVisible
     },
-    /** 菜单「查找…」/面板已开时唤起：确保可见并请求聚焦首条件输入 */
+    /** 菜单「查找」/面板已开时唤起：确保可见并请求聚焦首条件输入 */
     openFindPanel(): void {
       this.findPanelVisible = true
       this.findFocusTick += 1

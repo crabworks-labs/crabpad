@@ -1,8 +1,10 @@
-//! 宿主文件服务：读（编码检测）/ 写（保码写回）/ 系统对话框（rfd）/ 本地图片读取（P3 预览）。
-//! 桥 fileOpen/fileSave/fileSaveAs/readImage 的纯文件层；编排（回发消息/recent 更新）在 main.rs。
+//! 宿主文件服务：读（编码检测）/ 写（保码写回）/ 系统对话框（rfd）/ 本地图片读取（P3 预览）
+//! / 截图粘贴落盘（P3：md 目录 assets/ 下保存剪贴板图片，返回相对引用路径）。
+//! 桥 fileOpen/fileSave/fileSaveAs/readImage/imagePaste 的纯文件层；编排（回发消息/recent 更新）在 main.rs。
 
 use std::path::{Path, PathBuf};
 
+use crate::ffi::local_timestamp;
 use crate::lang::{self, Encoding};
 
 /// 读取上限（P2 评估大文件流式方案）
@@ -114,6 +116,89 @@ pub(crate) fn read_image(path: &str) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
 }
 
+/// 标准 base64 解码（与 base64_encode 配对；P3 截图粘贴用）。
+/// 输入须为含 '=' 填充、总长 4 的倍数的标准形态（前端 FileReader data URL 去前缀后即此形态）。
+pub(crate) fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let body = s.trim_end_matches('=');
+    if s.len() % 4 != 0 || s.len() - body.len() > 2 {
+        return Err("非法 base64 长度".to_string());
+    }
+    if !body.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/')) {
+        return Err("非法 base64 字符".to_string());
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut acc: u32 = 0;
+    let mut nbits: u32 = 0;
+    for b in body.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => u32::from(b - b'A'),
+            b'a'..=b'z' => u32::from(b - b'a' + 26),
+            b'0'..=b'9' => u32::from(b - b'0' + 52),
+            b'+' => 62,
+            _ => 63, // '/'（字符集已在上方校验）
+        };
+        acc = (acc << 6) | v;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push((acc >> nbits) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// 剪贴板图片字节 → 扩展名（魔数嗅探；截图粘贴不信任前端声明的 MIME，未知格式 None）
+fn sniff_image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("gif")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// 截图粘贴落盘（P3 imagePaste 桥的文件层）：md 文件目录下 assets/截图-yyyymmdd-hhmmss.<ext>；
+/// 同秒重名追加 -2/-3…（上限 99）；返回相对 md 目录的引用路径（'/' 分隔，可直接入 Markdown）
+pub(crate) fn save_pasted_image(md_path: &str, data_base64: &str) -> Result<String, String> {
+    let bytes = base64_decode(data_base64)?;
+    if bytes.is_empty() {
+        return Err("截图数据为空".to_string());
+    }
+    let ext = sniff_image_ext(&bytes).ok_or("无法识别的图片格式")?;
+    let dir = Path::new(md_path)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .ok_or_else(|| "无法确定 Markdown 文件目录".to_string())?;
+    let assets = dir.join("assets");
+    std::fs::create_dir_all(&assets).map_err(|e| format!("无法创建 assets 目录: {e}"))?;
+    let stamp = local_timestamp();
+    let mut seq = 1u32;
+    let file_name = loop {
+        let name = if seq == 1 {
+            format!("截图-{stamp}.{ext}")
+        } else {
+            format!("截图-{stamp}-{seq}.{ext}")
+        };
+        if !assets.join(&name).exists() {
+            break name;
+        }
+        seq += 1;
+        if seq > 99 {
+            return Err("同一秒同名截图过多".to_string());
+        }
+    };
+    std::fs::write(assets.join(&file_name), &bytes)
+        .map_err(|e| format!("无法写入截图: {e}"))?;
+    Ok(format!("assets/{file_name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +275,63 @@ mod tests {
 
         // 不存在文件拒绝
         assert!(read_image("Z:/definitely/not/exist.png").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// base64 解码已知向量（与编码器 RFC 4648 向量互逆）+ 0..=64 全长度编解码往返
+    #[test]
+    fn base64_decoder_known_vectors_and_roundtrip() {
+        assert_eq!(base64_decode("").unwrap(), b"");
+        assert_eq!(base64_decode("aA==").unwrap(), b"h");
+        assert_eq!(base64_decode("aGU=").unwrap(), b"he");
+        assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64_decode("/+//").unwrap(), vec![0xff, 0xef, 0xff]);
+        for n in 0..=64usize {
+            let data: Vec<u8> = (0..n).map(|i| (i * 37 + 11) as u8).collect();
+            assert_eq!(base64_decode(&base64_encode(&data)).unwrap(), data, "长度 {n} 往返不一致");
+        }
+        // 非法输入拒绝：未补齐 / 非法字符 / 填充超限
+        assert!(base64_decode("aGVsbG8").is_err());
+        assert!(base64_decode("aGVs!G8=").is_err());
+        assert!(base64_decode("AAAA====").is_err());
+    }
+
+    /// save_pasted_image：PNG/JPEG 魔数 → assets/截图-*.{png,jpg} + 相对路径回值；
+    /// 同秒重名追加序号；未知魔数 / 非法 base64 / 无父目录拒绝
+    #[test]
+    fn save_pasted_image_guards_and_paths() {
+        let dir = std::env::temp_dir().join(format!("crabpad_paste_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("note.md");
+        std::fs::write(&md, b"# t").unwrap();
+        let mds = md.to_string_lossy().into_owned();
+
+        let png = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        let rel = save_pasted_image(&mds, &base64_encode(&png)).expect("落盘");
+        assert!(rel.starts_with("assets/截图-") && rel.ends_with(".png"), "相对路径形态: {rel}");
+        let written = std::fs::read(dir.join(rel.replace('/', "\\"))).expect("文件应存在");
+        assert_eq!(written, png);
+
+        // 同秒重名（时间戳跨秒亦不等）→ 序号后缀区分
+        let rel2 = save_pasted_image(&mds, &base64_encode(&png)).expect("落盘 2");
+        assert_ne!(rel, rel2);
+
+        // JPEG 魔数 → .jpg
+        let rel3 = save_pasted_image(&mds, &base64_encode(&[0xFF, 0xD8, 0xFF, 0xE0])).unwrap();
+        assert!(rel3.ends_with(".jpg"));
+
+        // 未知魔数 / 空数据 / 非法 base64 拒绝
+        assert_eq!(save_pasted_image(&mds, &base64_encode(b"plain")).unwrap_err(), "无法识别的图片格式");
+        assert_eq!(save_pasted_image(&mds, "").unwrap_err(), "截图数据为空");
+        assert!(save_pasted_image(&mds, "!!!").is_err());
+
+        // 无父目录的裸文件名（相对路径 md）拒绝，不在 cwd 误建 assets/
+        assert_eq!(
+            save_pasted_image("a.md", &base64_encode(&png)).unwrap_err(),
+            "无法确定 Markdown 文件目录"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

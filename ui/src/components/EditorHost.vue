@@ -1,10 +1,14 @@
 <script setup lang="ts">
 /** Monaco 宿主：单编辑器实例 + 激活标签 model 切换 + 光标采集 + ready 上报
- * + 设置实时应用（字体/字号/行间距，P2 Task 5）+ 滚动比例采集（P3 预览同步）。
- * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理（编辑器内按键经冒泡到达；
- * 本组件不注册 addCommand，避免双发）。 */
+ * + 设置实时应用（字体/字号/行间距，P2 Task 5）+ 滚动比例采集（P3 预览同步）
+ * + Monaco 主题跟随 settings（P3 深浅主题）+ 截图粘贴成文件（P3：Markdown 标签内
+ * 拦截 image/* 剪贴板 → 宿主落盘 assets/ → 光标处插入 ![截图](相对路径)）。
+ * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理；本组件仅注册 Ctrl+F
+ * 覆盖 Monaco 内置查找（P3 查找接管：内置部件不再弹出，改开多条件查找面板）。 */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onHostMessage, sendImagePaste } from '../bridge/client'
+import type { HostMessage } from '../bridge/protocol'
 import { loadMonaco } from '../monaco'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
@@ -22,6 +26,7 @@ const ui = useUi()
 
 const container = ref<HTMLElement | null>(null)
 let editor: MonacoStandaloneCodeEditor | null = null
+let monacoApi: MonacoApi | null = null
 
 onMounted(async () => {
   let monaco: MonacoApi
@@ -33,6 +38,7 @@ onMounted(async () => {
     return
   }
   if (!container.value) return
+  monacoApi = monaco
   editor = monaco.editor.create(container.value, {
     model: null,
     fontFamily: fontCss(settings.fontFamily),
@@ -42,10 +48,18 @@ onMounted(async () => {
     minimap: { enabled: false },
     wordWrap: 'on',
   })
+  // P3 深浅主题：持久化主题在建实例后立即应用（默认 vs 仅闪现于深色用户首帧）
+  monaco.editor.setTheme(settings.editor.theme === 'dark' ? 'vs-dark' : 'vs')
+  // P3 查找接管：addCommand 覆盖 Monaco 内置 Ctrl+F（内置查找部件不再弹出）改开
+  // 多条件查找面板。已知取舍：addCommand 不感知自定义键位——用户把 find 改绑其他键后
+  // Ctrl+F 仍会打开面板（Monaco 仅吞注册过的组合键；改绑键位由 App.vue 捕获期分发）。
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF, () => ui.openFindPanel())
   editor.setModel(docs.activeTab?.model ?? null)
   editor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
   editor.onDidScrollChange(onEditorScroll) // P3：编辑器 → 预览滚动同步（节流推送比例）
   docs.setEditor(editor) // 格式化写回时保持光标位置（documents store 消费）
+  container.value.addEventListener('paste', onPaste)
+  offHostMessages = onHostMessage(onHostMsg)
   emit('ready')
 })
 
@@ -96,8 +110,86 @@ watch(
   },
 )
 
+// P3 深浅主题实时切换（视图菜单「深色模式」/ settingsLoaded）：Monaco vs / vs-dark
+watch(
+  () => settings.editor.theme,
+  (theme) => {
+    monacoApi?.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs')
+  },
+)
+
+/* ---- P3 截图粘贴成文件：Markdown 标签内拦截 image/* 剪贴板项 → 宿主落盘 md 目录
+ * assets/ → imagePasted 回包后光标处插入 ![截图](相对路径)（预览自动闭环 readImage）。
+ * 剪贴板无图片则放行默认文本粘贴；非 Markdown 标签不接管。 ---- */
+
+/** 在途粘贴请求的目标 model 队列（宿主按序回包，FIFO 对应防粘贴后切标签错位插入） */
+const pendingPastes: MonacoTextModel[] = []
+let offHostMessages: (() => void) | null = null
+
+function onPaste(ev: ClipboardEvent): void {
+  const tab = docs.activeTab
+  if (tab === null || tab.format !== 'Markdown') return // 仅 Markdown 标签接管
+  const items = ev.clipboardData?.items
+  if (items === undefined) return
+  let blob: Blob | null = null
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]
+    if (it.kind === 'file' && it.type.startsWith('image/')) {
+      blob = it.getAsFile()
+      break
+    }
+  }
+  if (blob === null) return // 剪贴板无图片 → 默认文本粘贴照常
+  ev.preventDefault()
+  const model = tab.model
+  const reader = new FileReader()
+  reader.onload = () => {
+    const result = reader.result
+    if (typeof result !== 'string') return
+    const comma = result.indexOf(',') // data:image/png;base64,XXXX → 纯 base64
+    if (comma < 0) return
+    pendingPastes.push(model)
+    sendImagePaste(result.slice(comma + 1), tab.path) // null = 未保存标签，宿主回错误提示
+  }
+  reader.readAsDataURL(blob)
+}
+
+/** imagePasted / imagePasteFailed 回包：插入引用 / alert 提示（标签已关闭则丢弃） */
+function onHostMsg(msg: HostMessage): void {
+  if (msg.t === 'imagePasteFailed') {
+    pendingPastes.shift()
+    window.alert(`粘贴截图失败：${msg.error}`)
+    return
+  }
+  if (msg.t !== 'imagePasted') return
+  const model = pendingPastes.shift()
+  if (model === undefined || !docs.tabs.some((t) => t.model === model)) return
+  const text = `\n![截图](${msg.path})\n`
+  const pos = editor !== null && editor.getModel() === model ? editor.getPosition() : null
+  if (pos !== null) {
+    editor?.executeEdits('image-paste', [
+      {
+        range: { startLineNumber: pos.lineNumber, startColumn: pos.column, endLineNumber: pos.lineNumber, endColumn: pos.column },
+        text,
+      },
+    ])
+    return
+  }
+  // 光标不可得（粘贴后切走了标签）：追加到该 model 文末，不丢截图
+  const last = model.getLineCount()
+  const col = model.getLineContent(last).length + 1
+  model.applyEdits([
+    { range: { startLineNumber: last, startColumn: col, endLineNumber: last, endColumn: col }, text },
+  ])
+}
+
 onBeforeUnmount(() => {
   if (previewScrollTimer !== undefined) window.clearTimeout(previewScrollTimer)
+  container.value?.removeEventListener('paste', onPaste)
+  offHostMessages?.()
+  offHostMessages = null
+  pendingPastes.length = 0
+  monacoApi = null
   docs.setEditor(null)
   editor?.dispose()
   editor = null

@@ -324,6 +324,10 @@ fn main() {
                     let reply = flow_read_image(&path);
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::ImagePaste { data_base64, md_path } => {
+                    let reply = flow_image_paste(&data_base64, md_path.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -405,6 +409,18 @@ fn flow_read_image(path: &str) -> String {
     match host::read_image(path) {
         Ok(url) => bridge::outbound_image_data(path, &url, None),
         Err(e) => bridge::outbound_image_data(path, "", Some(&e)),
+    }
+}
+
+/// imagePaste（P3 截图粘贴）：落盘到 md 目录 assets/ → 回相对引用路径；
+/// 未保存标签（mdPath=null）/ 落盘失败 → imagePasteFailed（前端 alert 提示）
+fn flow_image_paste(data_base64: &str, md_path: Option<&str>) -> String {
+    let Some(md) = md_path else {
+        return bridge::outbound_image_paste_failed("请先保存文件，再粘贴截图");
+    };
+    match host::save_pasted_image(md, data_base64) {
+        Ok(rel) => bridge::outbound_image_pasted(&rel),
+        Err(e) => bridge::outbound_image_paste_failed(&e),
     }
 }
 

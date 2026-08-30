@@ -18,6 +18,8 @@ declare interface MonacoTextModel extends MonacoDisposable {
   getLineCount(): number
   getLineContent(lineNumber: number): string
   onDidChangeContent(listener: () => void): MonacoDisposable
+  /** 模型级编辑（P3 截图回填：非激活标签追加到文末用） */
+  applyEdits(edits: MonacoEditOperation[]): void
 }
 
 /** 区间（IRange 形状；setSelection / 装饰共用） */
@@ -37,6 +39,13 @@ declare interface MonacoDecorationOptions {
 declare interface MonacoDeltaDecoration {
   range: MonacoRange
   options: MonacoDecorationOptions
+}
+
+/** 单条编辑操作（P3 截图回填：executeEdits / applyEdits 共用） */
+declare interface MonacoEditOperation {
+  range: MonacoRange
+  text: string
+  forceMoveMarkers?: boolean
 }
 
 /** 编辑器装饰集合（createDecorationsCollection 返回；set 整体替换、clear 清空） */
@@ -83,6 +92,8 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   getPosition(): MonacoCursorPosition | null
   setPosition(position: MonacoCursorPosition): void
   setSelection(range: MonacoRange): void
+  /** 光标处插入文本（P3 截图回填；source 仅作 undo 栈来源标记） */
+  executeEdits(source: string | null, edits: MonacoEditOperation[]): boolean
   revealLine(lineNumber: number): void
   revealLineInCenter(lineNumber: number): void
   createDecorationsCollection(decorations?: MonacoDeltaDecoration[]): MonacoDecorationsCollection
@@ -99,10 +110,12 @@ declare interface MonacoApi {
     create(domElement: HTMLElement, options?: MonacoEditorOptions): MonacoStandaloneCodeEditor
     createModel(value: string, language?: string, uri?: MonacoUri): MonacoTextModel
     setModelLanguage(model: MonacoTextModel, languageId: string): void
+    /** 全局主题（P3 深浅主题：'vs' | 'vs-dark'） */
+    setTheme(theme: string): void
   }
   Uri: { parse(value: string): MonacoUri }
   KeyMod: { CtrlCmd: number; WinCtrl: number; chord(firstPart: number, secondPart: number): number }
-  KeyCode: { KeyS: number }
+  KeyCode: { KeyS: number; KeyF: number }
 }
 
 /** vs/loader.js 暴露的 AMD require */

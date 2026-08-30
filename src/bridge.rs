@@ -2,7 +2,8 @@
 //! P0 子集：ready/windowMin/windowMax/windowClose/windowDrag/shellOpen/echo。
 //! P1 新增：fileOpen/fileSave/fileSaveAs/settingsGet/settingsPut/recentFiles。
 //! P2 新增：sessionSave（会话快照落盘）/ sessionRestore（启动期会话下发）。
-//! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）。
+//! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）
+//! / imagePaste（截图粘贴落盘 → imagePasted / imagePasteFailed 回包）。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
 //! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
@@ -34,6 +35,8 @@ pub(crate) enum Inbound {
     FormatText { format: String, action: String, text: String },
     /// 读取本地图片（P3 预览）：拒绝 `..` 路径穿越（与资源拦截同策略）
     ReadImage { path: String },
+    /// 截图粘贴落盘（P3）：base64 图片数据 + md 文件路径（None = 未保存标签，上层回错提示先保存）
+    ImagePaste { data_base64: String, md_path: Option<String> },
 }
 
 pub(crate) enum HostAction {
@@ -54,11 +57,22 @@ pub(crate) enum HostAction {
     SessionSave { tabs: Value, active: i64 },
     FormatText { format: String, action: String, text: String },
     ReadImage(String),
+    ImagePaste { data_base64: String, md_path: Option<String> },
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
 pub(crate) fn is_safe_url(u: &str) -> bool {
     u.starts_with("http://") || u.starts_with("https://")
+}
+
+/// base64 形状校验（P3 imagePaste 桥层拦截；完整解码在 host::base64_decode）：
+/// 非空、总长 4 的倍数、'=' 填充 ≤2 且仅居尾、余下字符均在标准字母表内
+fn is_valid_base64(s: &str) -> bool {
+    let body = s.trim_end_matches('=');
+    !s.is_empty()
+        && s.len() % 4 == 0
+        && s.len() - body.len() <= 2
+        && body.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/'))
 }
 
 pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
@@ -175,6 +189,19 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             }
             Ok(Inbound::ReadImage { path: path.to_string() })
         }
+        "imagePaste" => {
+            let data = v
+                .get("dataBase64")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "imagePaste 缺少 dataBase64".to_string())?;
+            if !is_valid_base64(data) {
+                return Err("imagePaste dataBase64 非法".to_string());
+            }
+            Ok(Inbound::ImagePaste {
+                data_base64: data.to_string(),
+                md_path: v.get("mdPath").and_then(Value::as_str).map(str::to_string),
+            })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -207,6 +234,9 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
             HostAction::FormatText { format, action, text }
         }
         Inbound::ReadImage { path } => HostAction::ReadImage(path),
+        Inbound::ImagePaste { data_base64, md_path } => {
+            HostAction::ImagePaste { data_base64, md_path }
+        }
     }
 }
 
@@ -270,6 +300,16 @@ pub(crate) fn outbound_image_data(path: &str, data_url: &str, error: Option<&str
         None => serde_json::json!({ "t": "imageData", "path": path, "dataUrl": data_url }),
     }
     .to_string()
+}
+
+/// 截图粘贴成功（P3）：path = 相对 md 目录的引用路径（'/' 分隔，可直接入 Markdown）
+pub(crate) fn outbound_image_pasted(path: &str) -> String {
+    serde_json::json!({ "t": "imagePasted", "path": path }).to_string()
+}
+
+/// 截图粘贴失败（P3）：error 为用户可读提示（未保存标签 / 无法识别格式 / IO 失败等）
+pub(crate) fn outbound_image_paste_failed(error: &str) -> String {
+    serde_json::json!({ "t": "imagePasteFailed", "error": error }).to_string()
 }
 
 #[cfg(test)]
@@ -499,6 +539,59 @@ mod tests {
             serde_json::from_str(&outbound_image_data("C:/i.png", "", Some("不支持的图片格式"))).unwrap();
         assert_eq!(v["error"], "不支持的图片格式");
         assert_eq!(v["dataUrl"], "");
+    }
+
+    #[test]
+    fn parses_p3_image_paste() {
+        // 完整载荷；mdPath 为 null = 未保存标签（宿主回 imagePasteFailed 提示先保存）
+        match parse_inbound(
+            r#"{"t":"imagePaste","dataBase64":"aGVsbG8=","mdPath":"C:/dir/a.md"}"#,
+        )
+        .unwrap()
+        {
+            Inbound::ImagePaste { data_base64, md_path } => {
+                assert_eq!(data_base64, "aGVsbG8=");
+                assert_eq!(md_path.as_deref(), Some("C:/dir/a.md"));
+            }
+            _ => panic!("imagePaste 解析错误"),
+        }
+        assert!(matches!(
+            parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVsbG8=","mdPath":null}"#).unwrap(),
+            Inbound::ImagePaste { md_path: None, .. }
+        ));
+        // mdPath 缺省亦视作未保存标签
+        assert!(matches!(
+            parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVsbG8="}"#).unwrap(),
+            Inbound::ImagePaste { md_path: None, .. }
+        ));
+        // handle 映射透传
+        assert!(matches!(
+            handle(Inbound::ImagePaste { data_base64: "aGVsbG8=".into(), md_path: Some("C:/a.md".into()) }),
+            HostAction::ImagePaste { data_base64: ref d, md_path: ref m }
+                if d == "aGVsbG8=" && m.as_deref() == Some("C:/a.md")
+        ));
+        // 缺字段拒绝
+        assert!(parse_inbound(r#"{"t":"imagePaste","mdPath":"C:/a.md"}"#).is_err());
+        // base64 校验失败拒绝：空串 / 非法字符 / 未补齐 / 填充超限
+        assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"","mdPath":"C:/a.md"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVs!G8=","mdPath":"C:/a.md"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVsbG8","mdPath":"C:/a.md"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"AAAA====","mdPath":"C:/a.md"}"#).is_err());
+    }
+
+    #[test]
+    fn outbound_p3_image_paste_shapes() {
+        let v: Value =
+            serde_json::from_str(&outbound_image_pasted("assets/截图-20260830-153042.png")).unwrap();
+        assert_eq!(v["t"], "imagePasted");
+        assert_eq!(v["path"], "assets/截图-20260830-153042.png");
+        assert!(v.get("error").is_none());
+
+        let v: Value =
+            serde_json::from_str(&outbound_image_paste_failed("请先保存文件，再粘贴截图")).unwrap();
+        assert_eq!(v["t"], "imagePasteFailed");
+        assert_eq!(v["error"], "请先保存文件，再粘贴截图");
+        assert!(v.get("path").is_none());
     }
 
     #[test]

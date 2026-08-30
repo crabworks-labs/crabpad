@@ -1,6 +1,6 @@
 //! 平台 FFI 集中声明：user32/dwmapi/shell32 手写外部函数，各模块 use crate::ffi::*。
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -34,6 +34,18 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub(crate) fn GetTickCount() -> u32;
     pub(crate) fn GetCurrentThreadId() -> u32;
+    pub(crate) fn GetLocalTime(lpsystemtime: *mut SYSTEMTIME);
+}
+
+/// 本地时间戳 yyyymmdd-hhmmss（P3 截图文件名用；std SystemTime 无本地时区，
+/// 故走 Win32 本地钟——与 GetTickCount 等同为 ffi.rs 手写声明）
+pub(crate) fn local_timestamp() -> String {
+    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut st) };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    )
 }
 
 pub(crate) const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;

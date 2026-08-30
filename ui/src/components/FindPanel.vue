@@ -2,7 +2,10 @@
 /** 多条件查找面板（P2 Task 6）：汉字规则组合（包含/不包含/开头是/结尾是/整词匹配 ×
  * 并且/或者/排除），SQL 多条件拼接式逐行编辑；引擎为纯函数 find/engine.ts（行级匹配、零正则）。
  * 非模态：条件变更 300ms 防抖重算；Enter 下一个 / Shift+Enter 上一个 / Esc 关闭；
- * 全部高亮 = 命中行整行装饰（styles.css .find-line-hit）；Ctrl+F 由 App.vue 捕获期拦截切换。
+ * 全部高亮 = 命中行整行装饰（styles.css .find-line-hit）；Ctrl+F 由 App.vue 捕获期拦截切换
+ * （Monaco 内置 Ctrl+F 亦被 EditorHost addCommand 接管，内置部件不弹出）。
+ * P3 查找历史：命中导航即记录条件组快照（describe() 摘要去重置顶，≤8 条，
+ * localStorage 持久化，应用级共享）；「历史」折叠行点击 chip 回填条件。
  * 编辑器实例复用 documents store 的 docs.editor（EditorHost 注册），不经新访问器。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -41,6 +44,101 @@ function addCondition(): void {
 function removeCondition(i: number): void {
   conditions.splice(i, 1)
   if (conditions.length === 0) conditions.push(newCondition(null))
+  conditions[0].connector = null
+}
+
+/* ---- P3 查找历史：条件组快照 localStorage 持久化 + 「历史」折叠行回填 ---- */
+
+const HISTORY_KEY = 'crabpad-find-history'
+const HISTORY_MAX = 8
+
+/** 历史条目（可序列化条件快照：不含运行时 id，回填时重新发号） */
+interface HistoryEntry {
+  summary: string
+  conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[]
+}
+
+const history = ref<HistoryEntry[]>([])
+const historyOpen = ref(false)
+
+const RULE_SET = new Set(RULE_OPTIONS.map((o) => o.value))
+const CONNECTOR_SET = new Set(CONNECTOR_OPTIONS.map((o) => o.value))
+
+/** 启动装载：逐条形状校验，损坏数据整体静默丢弃（历史仅是便利功能，不阻断查找） */
+function loadHistory(): void {
+  let raw: string | null
+  try {
+    raw = window.localStorage.getItem(HISTORY_KEY)
+  } catch {
+    return // 存储被禁（隐私模式等）：静默降级为无历史
+  }
+  if (raw === null) return
+  let v: unknown
+  try {
+    v = JSON.parse(raw)
+  } catch {
+    return
+  }
+  if (!Array.isArray(v)) return
+  const out: HistoryEntry[] = []
+  for (const item of v.slice(0, HISTORY_MAX)) {
+    if (typeof item !== 'object' || item === null) continue
+    const o = item as Record<string, unknown>
+    if (typeof o.summary !== 'string' || !Array.isArray(o.conditions)) continue
+    const conds: HistoryEntry['conditions'] = []
+    let ok = true
+    for (const c of o.conditions) {
+      if (typeof c !== 'object' || c === null) {
+        ok = false
+        break
+      }
+      const cc = c as Record<string, unknown>
+      if (
+        typeof cc.rule !== 'string' || !RULE_SET.has(cc.rule as Rule)
+        || !(cc.connector === null || (typeof cc.connector === 'string' && CONNECTOR_SET.has(cc.connector as Connector)))
+        || typeof cc.text !== 'string' || typeof cc.caseSensitive !== 'boolean'
+      ) {
+        ok = false
+        break
+      }
+      conds.push({
+        connector: cc.connector as Connector | null,
+        rule: cc.rule as Rule,
+        text: cc.text,
+        caseSensitive: cc.caseSensitive,
+      })
+    }
+    if (ok && conds.length > 0) out.push({ summary: o.summary, conditions: conds })
+  }
+  history.value = out
+}
+
+function persistHistory(): void {
+  try {
+    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value))
+  } catch {
+    /* 写入失败静默（配额满等） */
+  }
+}
+
+/** 执行查找（命中导航）时记录：describe() 摘要去重置顶，最多 8 条 */
+function pushHistory(): void {
+  if (hasEmptyCondition(conditions)) return
+  const summary = describe(conditions)
+  const snapshot = conditions.map((c) => ({
+    connector: c.connector,
+    rule: c.rule,
+    text: c.text,
+    caseSensitive: c.caseSensitive,
+  }))
+  history.value = [{ summary, conditions: snapshot }, ...history.value.filter((h) => h.summary !== summary)]
+    .slice(0, HISTORY_MAX)
+  persistHistory()
+}
+
+/** 历史回填：整体替换当前条件（重新发号；维护首条件无连接词不变式；watch 触发重算） */
+function applyHistory(h: HistoryEntry): void {
+  conditions.splice(0, conditions.length, ...h.conditions.map((c) => ({ ...c, id: nextCondId++ })))
   conditions[0].connector = null
 }
 
@@ -166,6 +264,7 @@ function gotoMatch(line0: number): void {
 function step(delta: number): void {
   const n = matchedLines.value.length
   if (n === 0) return
+  pushHistory() // P3：命中导航即视为一次查找执行，记录条件历史
   const cur = matchIndex.value
   matchIndex.value = cur < 0 ? (delta > 0 ? 0 : n - 1) : (((cur + delta) % n) + n) % n
   gotoMatch(matchedLines.value[matchIndex.value])
@@ -229,6 +328,7 @@ watch(() => ui.findFocusTick, focusFirstInput)
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
+  loadHistory() // P3：历史装载（localStorage，应用级）
   recompute()
   focusFirstInput()
 })
@@ -245,6 +345,22 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="rootEl" class="find-panel" @keydown="onPanelKeydown">
+    <div v-if="history.length > 0" class="find-history">
+      <button type="button" class="find-history-toggle" @click="historyOpen = !historyOpen">
+        历史（{{ history.length }}）{{ historyOpen ? '▾' : '▸' }}
+      </button>
+      <div v-if="historyOpen" class="find-history-chips">
+        <button
+          v-for="(h, i) in history"
+          :key="i"
+          type="button"
+          class="find-chip"
+          :title="h.summary"
+          @click="applyHistory(h)"
+        >{{ h.summary }}</button>
+      </div>
+    </div>
+
     <div v-for="(c, i) in conditions" :key="c.id" class="find-cond">
       <select
         v-if="i > 0"

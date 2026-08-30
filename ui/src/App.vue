@@ -4,9 +4,9 @@
  * 键位表驱动（P2 Task 5：可自定义、settingsLoaded 后响应式重绑；Ctrl+= / Ctrl+- 字号
  * 增减为固定键位），查找键位在捕获期拦截切换面板（P2 Task 6），桥消息接线见
  * onHostMessage；P2 Task 3：自动保存定时器（会话快照 + 脏文件写回）；
- * P2 Task 4：格式化回包写回当前标签。 */
+ * P2 Task 4：格式化回包写回当前标签；P3：深浅主题（theme → html[data-theme]）。 */
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import EditorHost from './components/EditorHost.vue'
 import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
@@ -81,6 +81,12 @@ function restartAutosave(): void {
 }
 
 watch(() => settings.autosave, restartAutosave, { deep: true })
+
+/* P3 深浅主题：theme → <html data-theme>（styles.css 深色变量组按此选择器生效，
+ * 全部组件走 CSS 变量自动继承；Monaco 侧主题在 EditorHost 同步） */
+watchEffect(() => {
+  document.documentElement.dataset.theme = settings.editor.theme
+})
 
 /** 无 path = 宿主弹系统打开对话框 */
 function openFile(): void {

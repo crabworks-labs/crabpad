@@ -108,3 +108,8 @@ export function sendFormatText(format: FormatKind, action: FormatAction, text: s
 export function sendReadImage(path: string): void {
   send({ t: 'readImage', path })
 }
+
+/** 粘贴截图落盘（P3；宿主回包 imagePasted（相对路径）/ imagePasteFailed（错误提示）） */
+export function sendImagePaste(dataBase64: string, mdPath: string | null): void {
+  send({ t: 'imagePaste', dataBase64, mdPath })
+}

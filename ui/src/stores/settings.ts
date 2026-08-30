@@ -1,5 +1,6 @@
 /** 编辑器设置（settingsLoaded 的 editor 子树镜像 + settingsPut 持久化源）。
  * P2 Task 5：fontFamily / fontSize / lineHeight 三档 / autosave / keys 快捷键表；
+ * P3：theme 深浅主题（全局 CSS 变量 + Monaco vs/vs-dark 双侧消费）。
  * 宿主 settingsPut 对 editor 子树整体替换 → 持久化必须全量发送（persistEditor）。 */
 
 import { defineStore } from 'pinia'
@@ -52,6 +53,7 @@ export const useSettings = defineStore('settings', {
       fontFamily: 'Consolas',
       fontSize: 13,
       lineHeight: 1.0,
+      theme: 'light',
       autosave: { enabled: true, intervalSec: 8 },
       keys: { ...DEFAULT_KEYS },
       autoLoadRemoteImages: false,
@@ -90,6 +92,9 @@ export const useSettings = defineStore('settings', {
       if (typeof patch.fontSize === 'number') next.fontSize = clampInt(patch.fontSize, FONT_SIZE_MIN, FONT_SIZE_MAX)
       if (typeof patch.lineHeight === 'number' && LINE_HEIGHTS.includes(patch.lineHeight)) {
         next.lineHeight = patch.lineHeight
+      }
+      if (patch.theme === 'light' || patch.theme === 'dark') {
+        next.theme = patch.theme
       }
       if (isAutosave(patch.autosave)) {
         next.autosave = {
@@ -137,6 +142,12 @@ export const useSettings = defineStore('settings', {
       const next = clampInt(this.editor.fontSize + delta, FONT_SIZE_MIN, FONT_SIZE_MAX)
       if (next === this.editor.fontSize) return
       this.editor.fontSize = next
+      this.persistEditorSoon()
+    },
+
+    /** P3 深浅主题切换（视图菜单「深色模式」勾选项）：App.vue/EditorHost 响应式消费，防抖落盘 */
+    toggleTheme(): void {
+      this.editor.theme = this.editor.theme === 'dark' ? 'light' : 'dark'
       this.persistEditorSoon()
     },
   },

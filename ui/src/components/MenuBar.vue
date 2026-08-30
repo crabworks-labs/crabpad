@@ -3,9 +3,9 @@
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），格式化菜单实装
  * （JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4，作用于当前标签），
- * 编辑菜单实装（查找…——P2 Task 6 多条件查找面板），
- * 视图菜单实装（Markdown 预览——P3 分屏 / 设置… / 字号增减——P2 Task 5，
- * 快捷键提示取自 settings 键位表），
+ * 编辑菜单实装（查找——P2 Task 6 多条件查找面板），
+ * 视图菜单实装（Markdown 预览——P3 分屏 / 深色模式——P3 可勾选项 / 设置 /
+ * 字号增减——P2 Task 5，快捷键提示取自 settings 键位表），
  * 帮助菜单实装（关于 CrabPad）。
  */
 
@@ -16,12 +16,15 @@ import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
-/** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单） */
+/** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单）；
+ * checkable=可勾选项（常驻勾选列，checked 时显示 ✓，如「深色模式」） */
 interface MenuEntry {
   kind: 'item' | 'sep' | 'recent'
   label?: string
   shortcut?: string
   disabled?: boolean
+  checkable?: boolean
+  checked?: boolean
   action?: () => void
 }
 
@@ -51,7 +54,7 @@ const menus = computed<MenuDef[]>(() => [
     id: 'file',
     label: '文件',
     entries: [
-      { kind: 'item', label: '打开…', shortcut: hint('open'), action: () => sendFileOpen() },
+      { kind: 'item', label: '打开', shortcut: hint('open'), action: () => sendFileOpen() },
       {
         kind: 'item',
         label: '保存',
@@ -61,7 +64,7 @@ const menus = computed<MenuDef[]>(() => [
       },
       {
         kind: 'item',
-        label: '另存为…',
+        label: '另存为',
         shortcut: hint('saveAs'),
         disabled: !docs.activeTab,
         action: () => docs.saveAsActive(),
@@ -78,7 +81,7 @@ const menus = computed<MenuDef[]>(() => [
     entries: [
       {
         kind: 'item',
-        label: '查找…',
+        label: '查找',
         shortcut: hint('find'),
         disabled: !docs.activeTab,
         action: () => ui.openFindPanel(), // P2 Task 6：多条件查找面板（非模态）
@@ -95,7 +98,14 @@ const menus = computed<MenuDef[]>(() => [
         shortcut: hint('preview'),
         action: () => ui.togglePreview(), // P3：分屏预览（仅 Markdown 标签生效，App.vue 分屏条件）
       },
-      { kind: 'item', label: '设置…', shortcut: hint('settings'), action: () => emit('openSettings') },
+      {
+        kind: 'item',
+        label: '深色模式',
+        checkable: true,
+        checked: settings.editor.theme === 'dark',
+        action: () => settings.toggleTheme(), // P3：深浅主题（全局 CSS + Monaco 双侧消费）
+      },
+      { kind: 'item', label: '设置', shortcut: hint('settings'), action: () => emit('openSettings') },
       { kind: 'sep' },
       {
         kind: 'item',
@@ -248,6 +258,7 @@ onBeforeUnmount(() => {
             :disabled="entry.disabled"
             @click="choose(entry)"
           >
+            <span v-if="entry.checkable" class="mi-check">{{ entry.checked ? '✓' : '' }}</span>
             <span class="mi-label">{{ entry.label }}</span>
             <span v-if="entry.shortcut" class="mi-shortcut">{{ entry.shortcut }}</span>
           </button>

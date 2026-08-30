@@ -1,11 +1,34 @@
-/* CrabPad 全局样式：苹果系 chrome 色板（与 P0 测试页同源），P2 全 chrome 化时扩展 */
+/* CrabPad 全局样式：苹果系 chrome 色板（与 P0 测试页同源）。
+ * P3 深浅主题：变量在 :root（浅色）定义，深色组挂在 <html data-theme='dark'>
+ * （App.vue watchEffect 驱动）；组件一律消费变量，主题切换零改动继承。 */
 :root {
   --chrome: #f5f5f7;
   --surface: #ffffff;
   --text: #1d1d1f;
   --text2: #86868b;
   --accent: #007aff;
+  --accent-hover: #0069d9;
   --border: #e8e8ed;
+  --hover: #e8e8ed;
+  --hover2: #dcdce1;
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.22);
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --chrome: #1e1e20;
+  --surface: #252528;
+  --text: #e8e8ea;
+  --text2: #98989d;
+  --accent: #0a84ff;
+  --accent-hover: #3a9bff;
+  --border: #3a3a3d;
+  --hover: #3a3a3d;
+  --hover2: #323236;
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; }
@@ -44,7 +67,7 @@ body {
   display: flex; align-items: center; justify-content: center;
   color: var(--text2); font-size: 14px;
 }
-.window-controls button:hover { background: #e8e8ed; color: var(--text); }
+.window-controls button:hover { background: var(--hover); color: var(--text); }
 .window-controls button.close:hover { background: #ff5f57; color: #fff; }
 
 /* ---- P2：菜单栏（并入标题栏一行：标题右侧；下拉 + 最近文件子菜单） ---- */
@@ -61,14 +84,14 @@ body {
   padding: 8px 12px; border-radius: 6px;
   font-size: 13px; color: var(--text);
 }
-.menu-title:hover, .menu-title.open { background: #e8e8ed; }
+.menu-title:hover, .menu-title.open { background: var(--hover); }
 .dropdown {
   position: absolute; top: 100%; left: 0; z-index: 60;
   min-width: 220px; padding: 4px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow-menu);
 }
 .menu-item {
   display: flex; align-items: center; gap: 24px;
@@ -77,11 +100,13 @@ body {
   font-size: 13px; color: var(--text); text-align: left;
   cursor: pointer;
 }
-.menu-item:hover:not(.disabled):not(:disabled) { background: #e8e8ed; }
+.menu-item:hover:not(.disabled):not(:disabled) { background: var(--hover); }
 .menu-item:disabled, .menu-item.disabled { color: var(--text2); cursor: default; }
 .mi-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mi-shortcut { color: var(--text2); font-size: 12px; flex-shrink: 0; }
 .mi-arrow { color: var(--text2); font-size: 11px; flex-shrink: 0; }
+/* 可勾选菜单项的勾选列（视图「深色模式」）：常驻占位防切换跳动，checked 显示 ✓ */
+.mi-check { width: 16px; flex-shrink: 0; font-size: 12px; color: var(--text); }
 .menu-sep { height: 1px; background: var(--border); margin: 4px 8px; }
 .has-sub { position: relative; }
 .submenu {
@@ -90,7 +115,7 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow-menu);
 }
 .has-sub:hover .submenu { display: block; }
 
@@ -106,10 +131,10 @@ body {
 .main-area button {
   border: 0; border-radius: 6px; padding: 6px 18px;
   font-size: 12px; cursor: pointer;
-  background: #e8e8ed; color: var(--text);
+  background: var(--hover); color: var(--text);
 }
 .main-area button.primary { background: var(--accent); color: #fff; }
-.main-area button:hover { background: #dcdce1; }
+.main-area button:hover { background: var(--hover2); }
 .main-area button.primary:hover { background: var(--accent); }
 .statusbar {
   height: 26px;
@@ -175,7 +200,7 @@ body {
   max-width: 200px;
   flex-shrink: 0;
 }
-.tab:hover { background: #ececf1; }
+.tab:hover { background: var(--hover); }
 .tab.active { background: var(--surface); border-color: var(--border); color: var(--text); }
 .tab .dirty-dot { color: var(--accent); font-size: 9px; line-height: 1; }
 .tab .tab-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -184,7 +209,7 @@ body {
   width: 16px; height: 16px; border-radius: 4px;
   color: var(--text2); font-size: 11px; line-height: 1;
 }
-.tab .tab-close:hover { background: #dcdce1; color: var(--text); }
+.tab .tab-close:hover { background: var(--hover2); color: var(--text); }
 
 /* ---- P1：编辑器宿主（editor-stack 提供定位上下文给空态遮罩） ---- */
 .editor-area { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -215,7 +240,7 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--shadow-modal);
   overflow: hidden;
 }
 .modal-header { padding: 14px 20px 8px; }
@@ -262,7 +287,7 @@ body {
   background: var(--surface); color: var(--text);
   font-size: 13px; cursor: pointer;
 }
-.stepper button:hover:not(:disabled) { background: #e8e8ed; }
+.stepper button:hover:not(:disabled) { background: var(--hover); }
 .stepper button:disabled { color: var(--text2); cursor: default; }
 
 .btn {
@@ -271,10 +296,10 @@ body {
   background: var(--surface); color: var(--text);
   font-size: 12px; cursor: pointer;
 }
-.btn:hover:not(:disabled) { background: #e8e8ed; }
+.btn:hover:not(:disabled) { background: var(--hover); }
 .btn:disabled { color: var(--text2); cursor: default; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.primary:hover:not(:disabled) { background: #0069d9; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .btn.link { border: 0; background: transparent; color: var(--accent); padding: 0; height: auto; }
 .btn.link:hover { background: transparent; text-decoration: underline; }
 
@@ -285,12 +310,12 @@ body {
   background: var(--surface); color: var(--text);
   font-size: 12px; cursor: pointer;
 }
-.pill:hover { background: #e8e8ed; }
+.pill:hover { background: var(--hover); }
 .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 .toggle {
   width: 40px; height: 22px; border-radius: 11px;
-  border: 0; background: #dcdce1; cursor: pointer;
+  border: 0; background: var(--hover2); cursor: pointer;
   position: relative; transition: background 0.15s ease;
   flex-shrink: 0;
 }
@@ -357,7 +382,7 @@ body {
   background: transparent; color: var(--text2);
   font-size: 11px; cursor: pointer; flex-shrink: 0;
 }
-.find-cond .cond-remove:hover { background: #e8e8ed; color: var(--text); }
+.find-cond .cond-remove:hover { background: var(--hover); color: var(--text); }
 .find-add { align-self: flex-start; }
 .find-summary {
   color: var(--text2); font-size: 11px;
@@ -367,10 +392,28 @@ body {
 .find-status { color: var(--text2); font-size: 12px; flex-shrink: 0; }
 .find-hint { margin-left: auto; color: var(--text2); font-size: 11px; flex-shrink: 0; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.on:hover:not(:disabled) { background: #0069d9; }
+.btn.on:hover:not(:disabled) { background: var(--accent-hover); }
 
 /* 命中行整行装饰（Monaco decorations className 挂到全局文档树） */
 .find-line-hit { background: rgba(255, 213, 79, 0.25); }
+
+/* ---- P3 查找历史：「历史」折叠行 + 摘要 chips（点击回填条件组） ---- */
+.find-history { display: flex; flex-direction: column; gap: 4px; }
+.find-history-toggle {
+  align-self: flex-start;
+  border: 0; background: transparent; cursor: pointer; padding: 0;
+  color: var(--text2); font-size: 11px;
+}
+.find-history-toggle:hover { color: var(--text); }
+.find-history-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.find-chip {
+  max-width: 320px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--text2);
+  font-size: 11px; padding: 2px 10px; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.find-chip:hover { background: var(--hover); color: var(--text); border-color: var(--accent); }
 
 /* 面板开合动效 */
 .find-enter-active, .find-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
@@ -411,7 +454,7 @@ body {
   padding: 0.08em 0.36em;
 }
 .preview-body pre {
-  background: #f5f5f7;
+  background: var(--chrome);
   border: 1px solid var(--border);
   border-radius: 8px;
   margin: 0.9em 0;
@@ -452,7 +495,7 @@ body {
   margin: 0.9em auto;
   font-size: 12px;
   color: var(--text2);
-  background: #f5f5f7;
+  background: var(--chrome);
   border: 1px dashed var(--border);
   border-radius: 8px;
 }
