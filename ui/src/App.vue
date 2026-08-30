@@ -193,6 +193,7 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <header class="titlebar">
       <span class="title">CrabPad</span>
+      <MenuBar @open-settings="ui.openSettings()" />
       <div class="drag-region" @mousedown="onDragStart"></div>
       <div class="window-controls">
         <button title="最小化" @click="sendWindowMin()">&#x2013;</button>
@@ -200,8 +201,6 @@ onBeforeUnmount(() => {
         <button title="关闭" class="close" @click="requestClose()">&#x2715;</button>
       </div>
     </header>
-
-    <MenuBar @open-settings="ui.openSettings()" />
 
     <div class="editor-area">
       <TabBar v-if="docs.tabs.length > 0" />

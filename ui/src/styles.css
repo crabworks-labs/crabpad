@@ -29,9 +29,9 @@ body {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding-left: 16px;
-  gap: 12px;
+  gap: 8px;
 }
-.titlebar .title { font-size: 13px; font-weight: 600; flex: 1; }
+.titlebar .title { font-size: 13px; font-weight: 600; flex-shrink: 0; }
 .titlebar .drag-region {
   flex: 1; height: 100%;
   -webkit-app-region: no-drag;
@@ -47,14 +47,13 @@ body {
 .window-controls button:hover { background: #e8e8ed; color: var(--text); }
 .window-controls button.close:hover { background: #ff5f57; color: #fff; }
 
-/* ---- P2：菜单栏（下拉 + 最近文件子菜单） ---- */
+/* ---- P2：菜单栏（并入标题栏一行：标题右侧；下拉 + 最近文件子菜单） ---- */
 .menubar {
-  height: 32px;
+  height: 100%;
   display: flex;
   align-items: center;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  padding: 0 4px;
+  padding: 0 2px;
+  flex-shrink: 0;
 }
 .menu-root { position: relative; }
 .menu-title {
