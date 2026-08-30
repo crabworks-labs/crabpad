@@ -13,15 +13,20 @@ pub(crate) const S_OK: HRESULT = 0;
 pub(crate) const E_NOINTERFACE: HRESULT = 0x8000_4002u32 as i32;
 pub(crate) const E_POINTER: HRESULT = 0x8000_4003u32 as i32;
 
-/// GUID 按 u32×4 存储（data1, data2|data3, data4[0..4], data4[4..8]）
 pub(crate) type Guid = [u32; 4];
 
+/// GUID 按 u32×4 存储（data1, data2|data3, data4[0..4], data4[4..8]）——见下方编码契约。
+/// 编码契约：内存逐字节等价于 Windows GUID（data1:u32 LE / data2:u16 LE /
+/// data3:u16 LE / data4[8] 原序）——x86 LE 下按 u32 切片即：
+/// word1 = data2 | data3<<16（data2 在低 16 位），word2/3 = data4 段字节倒序组合。
+/// 任何作为客户端传入 COM API 的 IID（如 QI Controller2）都依赖此布局；
+/// 错位编码 = E_NOINTERFACE（P0 血训：2026-08-30 QI Controller2 排查发现）。
 pub(crate) const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> Guid {
     [
         d1,
-        ((d2 as u32) << 16) | d3 as u32,
-        ((d4[0] as u32) << 24) | ((d4[1] as u32) << 16) | ((d4[2] as u32) << 8) | d4[3] as u32,
-        ((d4[4] as u32) << 24) | ((d4[5] as u32) << 16) | ((d4[6] as u32) << 8) | d4[7] as u32,
+        (d3 as u32) << 16 | d2 as u32,
+        (d4[3] as u32) << 24 | (d4[2] as u32) << 16 | (d4[1] as u32) << 8 | d4[0] as u32,
+        (d4[7] as u32) << 24 | (d4[6] as u32) << 16 | (d4[5] as u32) << 8 | d4[4] as u32,
     ]
 }
 
@@ -163,10 +168,13 @@ pub(crate) struct ICoreWebView2ControllerVtbl {
     pub(crate) get_core: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT, // [25]
 }
 
-/// COREWEBVIEW2_COLOR（WebView2.h：A/R/G/B 各 1 字节，按此序构成 u32）
+/// COREWEBVIEW2_COLOR（WebView2.h：{BYTE A; BYTE R; BYTE G; BYTE B}，按值传参）。
+/// 字节序契约：A 在最低字节（x64 LE 下 4 字节 struct 传入寄存器即内存原序），
+/// 即 u32 = A | R<<8 | G<<16 | B<<24。A 仅允许 0（透明）/255（不透明），
+/// 其余值 put_DefaultBackgroundColor 返回 E_INVALIDARG（2026-08-30 实测）。
 pub(crate) type Wv2Color = u32;
 pub(crate) const fn wv2_color(a: u8, r: u8, g: u8, b: u8) -> Wv2Color {
-    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+    (a as u32) | ((r as u32) << 8) | ((g as u32) << 16) | ((b as u32) << 24)
 }
 
 /// ICoreWebView2Controller2（28 槽 = Controller 26 + DefaultBackgroundColor get/put）
@@ -247,12 +255,32 @@ mod tests {
     }
 
     /// CapturePreview 完成 handler IID 与 WebView2.h L5144 字面值一致
-    /// （独立换算：data1 | data2<<16|data3 | data4[0..4] | data4[4..8]）
+    /// （按新编码契约独立换算：word1 = d2|d3<<16，word2/3 = d4 段字节倒序）
     #[test]
     fn capture_preview_iid_matches_header() {
         assert_eq!(
             IID_ICoreWebView2CapturePreviewCompletedHandler,
-            [0x697e05e9, 0x3d8f45fa, 0x96f48ffe, 0x1ededaf5]
+            [0x697e05e9, 0x45fa3d8f, 0xfe8ff496, 0xf5dade1e]
+        );
+    }
+
+    /// GUID 内存布局锚定：编码结果按小端展开后与 Windows GUID 字节流逐字节一致
+    /// （IUnknown = {00000000-0000-0000-C000-000000000046}）。
+    /// 此契约是客户端 QI 成功的前提，回归防错位编码复发。
+    #[test]
+    fn guid_layout_matches_windows_guid_bytes() {
+        let bytes = IID_IUnknown;
+        let le: [u8; 16] = std::array::from_fn(|i| {
+            (bytes[i / 4] >> ((i % 4) * 8)) as u8
+        });
+        assert_eq!(
+            le,
+            [
+                0x00, 0x00, 0x00, 0x00, // data1
+                0x00, 0x00, // data2
+                0x00, 0x00, // data3
+                0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, // data4
+            ]
         );
     }
 
@@ -261,5 +289,13 @@ mod tests {
         let w = wstr("abc");
         assert_eq!(&w[..3], &[b'a' as u16, b'b' as u16, b'c' as u16]);
         assert_eq!(*w.last().unwrap(), 0);
+    }
+
+    /// Wv2Color 字节序锚定：LE 展开后 A/R/G/B 依序占据字节 0/1/2/3
+    /// （与 COREWEBVIEW2_COLOR struct 内存一致；错序 = A 校验失败 E_INVALIDARG）
+    #[test]
+    fn wv2_color_layout_matches_struct_memory() {
+        let c = wv2_color(0xFF, 0x1E, 0x1E, 0x20); // 深色 chrome
+        assert_eq!(c.to_le_bytes(), [0xFF, 0x1E, 0x1E, 0x20]);
     }
 }

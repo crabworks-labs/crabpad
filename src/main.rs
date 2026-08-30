@@ -40,6 +40,14 @@ static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex
 static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 /// WebView2 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）
 static WEBVIEW_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 启动占位深色主题：settings.editor.theme 启动早期判定（窗口类背景刷与
+/// paint_splash 配色共同消费，保证深色用户无浅色闪变）
+static SPLASH_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 启动占位动画定时器 ID：16ms 触发重绘进度条；WebView2 就绪后 KillTimer
+const SPLASH_TIMER_ID: usize = 1;
+/// 启动占位兜底超时定时器 ID：10s 内未收到前端 ready 强制显示 WebView
+/// （防前端 JS 异常导致永久启动画面）；ready 正常到达则提前解除
+const SPLASH_TIMEOUT_TIMER_ID: usize = 2;
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -128,13 +136,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_PAINT => {
-            // 壳先行启动画面：WebView2 孵化期（约 1-2 秒）原生绘制「正在启动」，
-            // 消除窗口出现到前端 Splash 之间的白屏；就绪后 WebView2 子窗口覆盖客户区，
-            // 本分支不再触发。ValidateRect 快速确认避免重复 WM_PAINT 洪泛。
+            // 壳先行启动画面：WebView2 孵化期（约 1-2 秒）原生绘制与前端 Splash.vue
+            // 同构的画面（🦀 + CrabPad + 不定态进度条），消除窗口出现到前端 Splash
+            // 之间的白屏与跳变；就绪后 WebView2 子窗口覆盖客户区，本分支不再触发。
+            // ValidateRect 快速确认避免重复 WM_PAINT 洪泛。
             if !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
                 paint_splash(hwnd);
             }
             ValidateRect(hwnd, std::ptr::null());
+            0
+        }
+        WM_TIMER => {
+            // 孵化期进度条动画：整窗失效触发重绘（就绪后 KillTimer + WEBVIEW_READY 双保险）
+            if wp == SPLASH_TIMER_ID
+                && !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire)
+            {
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            // 兜底超时：前端 ready 未达（JS 异常等）也强制显示 WebView，避免永久启动画面
+            if wp == SPLASH_TIMEOUT_TIMER_ID {
+                unsafe { reveal_webview() };
+            }
             0
         }
         WM_DESTROY => {
@@ -159,7 +181,36 @@ unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-/// 启动占位绘制：浅灰底（与 chrome 基色一致）+ 居中「CrabPad」标识与「正在启动…」
+/// splash 字体：-高度 为像素制字符高度（weight/face 与 styles.css 对齐）
+unsafe fn splash_font(h: i32, weight: i32, face: windows_sys::core::PCWSTR) -> HFONT {
+    CreateFontW(
+        -h,
+        0, 0, 0,
+        weight,
+        0, 0, 0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        (DEFAULT_PITCH | FF_DONTCARE) as u32,
+        face,
+    )
+}
+
+/// 单行 DT_CALCRECT 尺寸测量（s 须以 NUL 结尾）
+unsafe fn dt_measure(hdc: HDC, font: HFONT, s: &[u16]) -> (i32, i32) {
+    let old = SelectObject(hdc, font as _);
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    DrawTextW(hdc, s.as_ptr(), -1, &mut rc, DT_CALCRECT);
+    SelectObject(hdc, old);
+    (rc.right - rc.left, rc.bottom - rc.top)
+}
+
+/// 启动占位绘制：与前端 Splash.vue/styles.css 严格同构——🦀 + CrabPad 品牌行
+/// （横排 gap 10）→ 14 → 120×3 胶囊进度条 → 14 → 「正在启动，请稍候…」，
+/// 字号 30/28/12、间距 14 均为前端逻辑像素 × DPI；配色随 settings.editor.theme
+/// 深浅切换（与 CSS 变量同值，COLORREF = 0x00BBGGRR）；进度条为 1.1s ease-in-out
+/// 不定态滑动（SPLASH_TIMER_ID 定时重绘驱动），WebView2 就绪后前端无缝接管。
 unsafe fn paint_splash(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -167,63 +218,125 @@ unsafe fn paint_splash(hwnd: HWND) {
         return;
     }
     let (w, h) = client_size(hwnd);
-    // 背景刷（与 WNDCLASSW hbrBackground 同色，避免色差闪变）
-    let brush = CreateSolidBrush(0x00F5F5F7);
+    let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+    let px = |v: i32| v * dpi / 96;
+    let (bg, text, text2, accent, bar_track) =
+        if SPLASH_DARK.load(std::sync::atomic::Ordering::Acquire) {
+            // 深色组：--chrome #1e1e20 / --text #e8e8ea / --text2 #98989d
+            // / --accent #0a84ff / --border #3a3a3d
+            (0x00201E1Eu32, 0x00EAE8E8, 0x009D9898, 0x00FF840A, 0x003D3A3A)
+        } else {
+            // 浅色组：--chrome #f5f5f7 / --text #1d1d1f / --text2 #86868b
+            // / --accent #007aff / --border #e8e8ed
+            (0x00F7F5F5, 0x001F1D1D, 0x008B8686, 0x00FF7A00, 0x00EDE8E8)
+        };
+    let brush = CreateSolidBrush(bg);
     let rc_bg = RECT { left: 0, top: 0, right: w, bottom: h };
     FillRect(hdc, &rc_bg, brush);
     DeleteObject(brush as _);
-    // 文字色：主字 --text / 次字 --text2（与前端 CSS 变量对齐）
-    let title: Vec<u16> = "CrabPad"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+
+    let font_emoji = splash_font(px(30), FW_NORMAL as i32, w!("Segoe UI Emoji"));
+    let font_word = splash_font(px(28), FW_SEMIBOLD as i32, w!("Segoe UI"));
+    let font_hint = splash_font(px(12), FW_NORMAL as i32, w!("Segoe UI"));
+    let emoji: Vec<u16> = "\u{1F980}".encode_utf16().chain(std::iter::once(0)).collect();
+    let word: Vec<u16> = "CrabPad".encode_utf16().chain(std::iter::once(0)).collect();
     let hint: Vec<u16> = "正在启动，请稍候…"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
+    let (emoji_w, emoji_h) = dt_measure(hdc, font_emoji, &emoji);
+    let (word_w, word_h) = dt_measure(hdc, font_word, &word);
+    let (_, hint_h) = dt_measure(hdc, font_hint, &hint);
+
+    // 垂直布局：brand(max(emoji,word)) → 14 → bar(120×3) → 14 → hint，整体垂直居中
+    let brand_h = word_h.max(emoji_h);
+    let total = brand_h + px(14) + px(3) + px(14) + hint_h;
+    let top = h / 2 - total / 2;
+    let brand_w = emoji_w + px(10) + word_w;
+    let bx = w / 2 - brand_w / 2;
+
     let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
-    // 标题：28pt 半粗（近似前端 Splash 样式）；CreateFontW 契约见 windows-sys Gdi::CreateFontW
-    let font_big = CreateFontW(
-        -(28 * 96 / 72),
-        0, 0, 0,
-        FW_SEMIBOLD as i32,
-        0, 0, 0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
-        (DEFAULT_PITCH | FF_DONTCARE) as u32,
-        w!("Segoe UI"),
+    // 品牌行：emoji 与 word 各自在 brand 带内垂直居中（对齐 flex align-center）
+    let old_font = SelectObject(hdc, font_emoji);
+    let e_top = top + (brand_h - emoji_h) / 2;
+    let mut rc_e = RECT { left: bx, top: e_top, right: bx + emoji_w, bottom: e_top + emoji_h };
+    DrawTextW(hdc, emoji.as_ptr(), -1, &mut rc_e, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    let old_text = SetTextColor(hdc, text);
+    SelectObject(hdc, font_word);
+    let w_left = bx + emoji_w + px(10);
+    let mut rc_w = RECT { left: w_left, top: top, right: w_left + word_w, bottom: top + brand_h };
+    DrawTextW(hdc, word.as_ptr(), -1, &mut rc_w, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    // 进度条：胶囊底（border 色）+ 40% 宽 accent 填充自左滑出至右；
+    // 相位取开机毫秒，1.1s ease-in-out 循环（与 CSS splash-slide 同参数，
+    // easeInOutQuad 近似 cubic-bezier(0.42,0,0.58,1)）
+    let (bar_l, bar_t) = (w / 2 - px(60), top + brand_h + px(14));
+    let (bar_r, bar_b) = (bar_l + px(120), bar_t + px(3));
+    let null_pen = CreatePen(PS_NULL as i32, 0, 0);
+    let old_pen = SelectObject(hdc, null_pen as _);
+    let track_brush = CreateSolidBrush(bar_track);
+    let old_brush = SelectObject(hdc, track_brush as _);
+    RoundRect(hdc, bar_l, bar_t, bar_r + 1, bar_b + 1, px(3), px(3));
+    let fill_w = px(48); // 40% × 120
+    let phase = (GetTickCount() % 1100) as f64 / 1100.0;
+    let ease = if phase < 0.5 {
+        2.0 * phase * phase
+    } else {
+        1.0 - (2.0 * phase - 2.0).powi(2) / 2.0
+    };
+    let fill_x = bar_l as f64 - fill_w as f64 + ease * ((bar_r - bar_l) + fill_w) as f64;
+    SaveDC(hdc);
+    IntersectClipRect(hdc, bar_l, bar_t, bar_r + 1, bar_b + 1); // 对齐 overflow:hidden
+    let fill_brush = CreateSolidBrush(accent);
+    SelectObject(hdc, fill_brush as _);
+    RoundRect(
+        hdc,
+        fill_x as i32,
+        bar_t,
+        fill_x as i32 + fill_w + 1,
+        bar_b + 1,
+        px(3),
+        px(3),
     );
-    let font_small = CreateFontW(
-        -(13 * 96 / 72),
-        0, 0, 0,
-        FW_NORMAL as i32,
-        0, 0, 0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
-        (DEFAULT_PITCH | FF_DONTCARE) as u32,
-        w!("Segoe UI"),
-    );
-    // 主标识（深色 0x1d1d1f）
-    let old_text = SetTextColor(hdc, 0x001F1D1D);
-    let old_font = SelectObject(hdc, font_big as _);
-    let mut rc_t = RECT { left: 0, top: h / 2 - 76, right: w, bottom: h / 2 - 20 };
-    DrawTextW(hdc, title.as_ptr(), -1, &mut rc_t, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    // 提示（次色 0x86868b）
-    SetTextColor(hdc, 0x008B8686);
-    SelectObject(hdc, font_small as _);
-    let mut rc_h = RECT { left: 0, top: h / 2 + 14, right: w, bottom: h / 2 + 44 };
+    RestoreDC(hdc, -1);
+
+    // 提示行
+    SetTextColor(hdc, text2);
+    SelectObject(hdc, font_hint);
+    let h_top = bar_b + px(14);
+    let mut rc_h = RECT { left: 0, top: h_top, right: w, bottom: h_top + hint_h };
     DrawTextW(hdc, hint.as_ptr(), -1, &mut rc_h, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    // 还原 GDI 状态
+
+    // 还原 GDI 状态并清理自建对象
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
     SelectObject(hdc, old_font);
     SetTextColor(hdc, old_text);
     SetBkMode(hdc, old_mode);
-    DeleteObject(font_big as _);
-    DeleteObject(font_small as _);
+    DeleteObject(track_brush as _);
+    DeleteObject(fill_brush as _);
+    DeleteObject(null_pen as _);
+    DeleteObject(font_emoji as _);
+    DeleteObject(font_word as _);
+    DeleteObject(font_hint as _);
     let _ = EndPaint(hwnd, &ps);
+}
+
+/// 前端就绪收尾（ready 或 10s 兜底触发）：显示 WebView（孵化期白闪已被隐藏态
+/// 吸收，此刻前端 Splash 已在屏，视觉无缝）+ 停原生占位与两个定时器。
+/// WEBVIEW_READY 先查后置保证幂等（ready 与超时两路竞争只生效一次）。
+unsafe fn reveal_webview() {
+    if WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    WEBVIEW_READY.store(true, std::sync::atomic::Ordering::Release);
+    let hwnd = main_hwnd();
+    if hwnd != std::ptr::null_mut() {
+        KillTimer(hwnd, SPLASH_TIMER_ID);
+        KillTimer(hwnd, SPLASH_TIMEOUT_TIMER_ID);
+    }
+    webview2::with_instance(|wv| wv.set_visible(true));
+    webview2::diag("reveal: webview visible");
 }
 
 /// 读取主窗口句柄（0 = 窗口尚未创建；与写入侧 Release/Acquire 配对同步）
@@ -257,6 +370,12 @@ fn main() {
         let cohr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         webview2::diag(&format!("main: CoInitializeEx hr=0x{cohr:08X}"));
 
+        // 设置加载提前至注册窗口类之前：启动占位画面（paint_splash 深浅配色）与
+        // 窗口背景刷均依赖 settings.editor.theme，须在首个 WM_PAINT 前就绪；
+        // 窗口几何恢复（无记录→默认位置与 P0 固定初始尺寸）亦由此 cfg 驱动
+        let mut cfg = settings::load();
+        let dark = cfg.editor.get("theme").and_then(serde_json::Value::as_str) == Some("dark");
+        SPLASH_DARK.store(dark, std::sync::atomic::Ordering::Release);
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
@@ -265,14 +384,12 @@ fn main() {
             hInstance: hinst,
             hIcon: LoadIconW(hinst, 1 as *const u16), // assets/crabpad.rc：资源 ID 1
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-            hbrBackground: CreateSolidBrush(0x00F5F5F7),
+            // 与 paint_splash 背景同色（--chrome，深色 #1e1e20 / 浅色 #f5f5f7），避免擦背景闪变
+            hbrBackground: CreateSolidBrush(if dark { 0x00201E1E } else { 0x00F7F5F5 }),
             lpszMenuName: std::ptr::null(),
             lpszClassName: w!("CrabPad"),
         };
         RegisterClassW(&wc);
-
-        // 设置加载：窗口几何恢复（无记录→默认位置与 P0 固定初始尺寸）
-        let mut cfg = settings::load();
         // 计划中的缓存清理（P3 Task 7）：必须在 WebView2 创建前执行（Runtime 持锁后无法删）；
         // 清完即复位标记落盘——后续即使异常退出也不重复清理
         if cfg.cache.clean_on_exit {
@@ -320,6 +437,9 @@ fn main() {
         }
         UpdateWindow(hwnd);
 
+        // 壳先行启动画面动画：16ms 定时器驱动进度条重绘（创建期泵 pump_one 派发）
+        SetTimer(hwnd, SPLASH_TIMER_ID, 16, None);
+
         // WebView2 创建失败：runtime 缺失给引导，其余给错误码
         // --dev-ui：导航 Vite dev server（cd ui && npm run dev 后 cargo run -- --dev-ui）
         let dev = std::env::args().any(|a| a == "--dev-ui");
@@ -342,7 +462,7 @@ fn main() {
             return;
         };
         *STARTUP_UDF.lock().unwrap() = Some(udf.clone());
-        if let Err(e) = webview2::create(hwnd, target, udf) {
+        if let Err(e) = webview2::create(hwnd, target, udf, dark) {
             let msg = match &e {
                 webview2::Wv2Error::NoRuntime => {
                     "未检测到 WebView2 Runtime。\n\nCrabPad 需要 Microsoft Edge WebView2 Evergreen 运行时。\n下载安装后重试：\nhttps://developer.microsoft.com/microsoft-edge/webview2/".to_string()
@@ -354,8 +474,10 @@ fn main() {
             return;
         }
         apply_webview_bounds(hwnd);
-        // 壳先行收尾：WebView2 已覆盖客户区，停用原生启动占位（此后 WM_PAINT 直通）
-        WEBVIEW_READY.store(true, std::sync::atomic::Ordering::Release);
+        // 壳先行收尾（v2 隐藏孵化）：WebView 隐藏中（create 内 put_IsVisible(false)），
+        // 原生启动画面持续动画；前端桥 ready → reveal_webview 才显示（见 Init 分支）。
+        // 10s 兜底定时器防前端异常导致永久启动画面。
+        SetTimer(hwnd, SPLASH_TIMEOUT_TIMER_ID, 10_000, None);
         *SETTINGS.lock().unwrap() = Some(cfg); // WebView2 就绪后设置才生效（失败路径不落盘）
 
         // 桥消息分发（UI 线程回调）
@@ -363,6 +485,8 @@ fn main() {
             let Ok(msg) = bridge::parse_inbound(raw) else { return }; // 白名单外忽略
             match bridge::handle(msg) {
                 bridge::HostAction::Init => {
+                    // 前端 ready（Vue 已挂载、Splash 在屏）：隐藏孵化结束，无缝显示 WebView
+                    reveal_webview();
                     webview2::with_instance(|wv| {
                         wv.post_json(&bridge::outbound_init());
                         // 会话恢复紧随 init 下发（null = 无会话，前端不必等待恢复）

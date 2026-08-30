@@ -77,7 +77,7 @@ pub(crate) enum NavTarget {
 /// - 调用线程必须已完成 STA COM 初始化（CoInitializeEx(APARTMENTTHREADED)）；
 /// - 全进程仅调用一次（单实例约定：重复调用会覆盖 INSTANCE 并泄漏旧引用）；
 /// - 阻塞期间泵消息派发回调，不得从窗口过程/WebView2 回调内重入调用。
-pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf) -> Result<(), Wv2Error> {
+pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dark: bool) -> Result<(), Wv2Error> {
     unsafe {
         diag("create: enter");
         let loader = loader::ensure().map_err(|e| {
@@ -119,18 +119,30 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf) -> 
         let controller = take_result(&handlers::CONTROLLER_SLOT)?;
         let ctrl_vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(controller);
 
-        // WebView 默认底色 = chrome 基色（#F5F5F7）：消除「原生启动画面 → Chromium
-        // 白底 → 前端 Splash」中间的白屏闪断，启动视觉三段统一。经 QI 取
-        // ICoreWebView2Controller2（QI 成功即持有新引用，用毕 Release 归还）。
+        // 隐藏孵化：控制器默认可见，其子窗口首次擦背景为白色。先隐藏再导航，
+        // 孵化期一切白色擦除/合成闪断都被不可见吸收；宿主原生启动画面持续绘制，
+        // 前端桥 ready（Vue 已挂载、boot-splash 在屏）后由 main 侧 reveal 显示。
+        ((*ctrl_vtbl).put_is_visible)(controller, 0);
+
+        // WebView 默认底色 = chrome 基色（深 #1E1E20 / 浅 #F5F5F7，随 settings.editor.theme）：
+        // 消除「原生启动画面 → Chromium 白底 → 前端 Splash」中间的白屏闪断，启动视觉
+        // 三段统一。经 QI 取 ICoreWebView2Controller2（QI 成功即持有新引用，用毕 Release
+        // 归还）；hr 落 diag 便于排查 QI 失败导致的白屏复发。
         {
             let mut ctrl2: *mut c_void = std::ptr::null_mut();
             let iid2 = com::IID_ICoreWebView2Controller2;
             let hr = ((*ctrl_vtbl).query_interface)(controller, &iid2, &mut ctrl2);
+            diag(&format!("create: QI Controller2 hr=0x{hr:08X}"));
             if hr == S_OK && !ctrl2.is_null() {
                 let v2 = com::vtbl::<com::ICoreWebView2Controller2Vtbl>(ctrl2);
-                // A=255, R=0xF5, G=0xF5, B=0xF7（与原生画面/WNDCLASS 刷色一致）
-                let bg = com::wv2_color(0xFF, 0xF5, 0xF5, 0xF7);
-                ((*v2).put_default_background_color)(ctrl2, bg);
+                // 与原生 paint_splash / WNDCLASS 背景刷同值（styles.css --chrome）
+                let bg = if dark {
+                    com::wv2_color(0xFF, 0x1E, 0x1E, 0x20)
+                } else {
+                    com::wv2_color(0xFF, 0xF5, 0xF5, 0xF7)
+                };
+                let hr_put = ((*v2).put_default_background_color)(ctrl2, bg);
+                diag(&format!("create: put_DefaultBackgroundColor hr=0x{hr_put:08X}"));
                 ((*v2).release)(ctrl2);
             }
         }
@@ -151,7 +163,9 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf) -> 
             NavTarget::Embedded => {
                 let filter = com::wstr("https://app.local/*");
                 ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
-                "https://app.local/index.html"
+                // theme 查询参数：index.html 内联脚本据此在 CSS 生效前同步设
+                // html[data-theme]，深色用户首帧即深色变量（消除浅色闪变）
+                if dark { "https://app.local/index.html?theme=dark" } else { "https://app.local/index.html?theme=light" }
             }
             NavTarget::Dev(url) => {
                 diag(&format!("create: dev-ui -> {url}"));

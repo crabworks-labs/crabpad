@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /** P2 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + 标签栏 + Monaco 编辑器 + 状态栏
- * + 启动加载层 + 设置对话框 + 多条件查找面板；全局快捷键集中于本组件且由 settings.keys
+ * + 设置对话框 + 多条件查找面板；全局快捷键集中于本组件且由 settings.keys
  * 键位表驱动（P2 Task 5：可自定义、settingsLoaded 后响应式重绑；Ctrl+= / Ctrl+- 字号
  * 增减为固定键位），查找键位在捕获期拦截切换面板（P2 Task 6），桥消息接线见
  * onHostMessage；P2 Task 3：自动保存定时器（会话快照 + 脏文件写回）；
- * P2 Task 4：格式化回包写回当前标签；P3：深浅主题（theme → html[data-theme]）。 */
+ * P2 Task 4：格式化回包写回当前标签；P3：深浅主题（theme → html[data-theme]）。
+ * 启动加载画面统一由宿主原生 splash 承担（单一加载层），本组件就绪后发 ready。 */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import EditorHost from './components/EditorHost.vue'
@@ -38,17 +39,23 @@ const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
 
-/* ---- 启动加载层：Monaco 单例装载完成 && 首个编辑器实例就绪 → 淡出 ---- */
-const showSplash = ref(true)
+/* ---- 启动就绪信号（单一加载画面方案）：加载层统一由宿主原生 splash 承担
+ * （WebView 隐藏孵化中，前端不渲染自己的加载层）；Monaco 单例装载完成 &&
+ * 首个编辑器实例就绪（EditorHost ready，失败亦放行）后才发 ready —— 宿主
+ * 收到即结束外层加载、显示 WebView，用户视角：原生加载画面 → 完整主界面 ---- */
 const monacoReady = ref(false)
 const editorReady = ref(false)
+let shellReadySent = false
 
 function onEditorReady(): void {
   editorReady.value = true
 }
 
 watch([monacoReady, editorReady], ([m, e]) => {
-  if (m && e) showSplash.value = false
+  if (m && e && !shellReadySent) {
+    shellReadySent = true
+    sendReady()
+  }
 })
 
 function onDragStart(): void {
@@ -215,7 +222,7 @@ onMounted(() => {
   window.addEventListener('keydown', onFindKeyCapture, true) // 捕获期：先于 Monaco 内置 Ctrl+F
   window.addEventListener('keydown', onKeydown)
   restartAutosave()
-  sendReady()
+  // ready 不在此发：见上方「启动就绪信号」——待 Monaco+编辑器就绪后统一发送
   sendSettingsGet()
   sendRecentFiles() // 预热最近文件列表（文件菜单展开时还会刷新）
   void loadMonaco()
@@ -276,9 +283,5 @@ onBeforeUnmount(() => {
     <StatusBar />
 
     <SettingsDialog v-if="ui.settingsOpen" />
-
-    <Transition name="splash">
-      <Splash v-if="showSplash" />
-    </Transition>
   </div>
 </template>
