@@ -6,10 +6,11 @@
  * onHostMessage；P2 Task 3：自动保存定时器（会话快照 + 脏文件写回）；
  * P2 Task 4：格式化回包写回当前标签。 */
 
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import EditorHost from './components/EditorHost.vue'
 import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
+import PreviewPane from './components/PreviewPane.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import Splash from './components/Splash.vue'
 import StatusBar from './components/StatusBar.vue'
@@ -86,6 +87,10 @@ function openFile(): void {
   sendFileOpen()
 }
 
+/** P3：预览分屏条件 = 开关开启 && 当前标签为 Markdown（否则全幅编辑器；
+ * 非 Markdown 标签下开关状态保留，切回即恢复分屏） */
+const previewOn = computed(() => ui.previewVisible && docs.activeTab?.format === 'Markdown')
+
 /** 查找键位捕获期拦截（P2 Task 6）：编辑器持焦时 Ctrl+F 先被 Monaco 内置查找消费，
  * 故在 window 捕获期拦下（阻断 Monaco 与本组件冒泡分发）切换多条件查找面板；
  * 焦点已在面板内时改为聚焦首条件输入（不关闭）。设置对话框打开期间不触发 */
@@ -122,6 +127,9 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if (matchesBinding(keys.formatMd, ev)) {
     ev.preventDefault()
     docs.formatActive('markdown', 'format')
+  } else if (matchesBinding(keys.preview, ev)) {
+    ev.preventDefault() // P3：Markdown 预览分屏开关（仅 Markdown 标签生效）
+    ui.togglePreview()
   } else if (matchesBinding(keys.settings, ev)) {
     ev.preventDefault()
     ui.openSettings()
@@ -208,7 +216,11 @@ onBeforeUnmount(() => {
         <FindPanel v-if="ui.findPanelVisible" />
       </Transition>
       <div class="editor-stack">
-        <EditorHost @ready="onEditorReady" />
+        <div class="editor-split">
+          <EditorHost @ready="onEditorReady" />
+          <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50） -->
+          <PreviewPane v-if="previewOn" />
+        </div>
         <div v-if="docs.tabs.length === 0" class="main-area">
           <span>暂无打开的文件</span>
           <button class="primary" @click="openFile">打开文件</button>

@@ -320,6 +320,10 @@ fn main() {
                     let reply = flow_format(&format, &action, &text);
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::ReadImage(path) => {
+                    let reply = flow_read_image(&path);
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -393,6 +397,14 @@ fn flow_format(format: &str, action: &str, text: &str) -> String {
     match result {
         Ok(formatted) => bridge::outbound_formatted(format, action, &formatted, None),
         Err(e) => bridge::outbound_formatted(format, action, "", Some(&e)),
+    }
+}
+
+/// readImage（P3 预览）：本地图片 → data URL 回包（失败 error + 空 dataUrl）
+fn flow_read_image(path: &str) -> String {
+    match host::read_image(path) {
+        Ok(url) => bridge::outbound_image_data(path, &url, None),
+        Err(e) => bridge::outbound_image_data(path, "", Some(&e)),
     }
 }
 

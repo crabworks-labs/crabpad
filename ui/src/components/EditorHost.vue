@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** Monaco 宿主：单编辑器实例 + 激活标签 model 切换 + 光标采集 + ready 上报
- * + 设置实时应用（字体/字号/行间距，P2 Task 5）。
+ * + 设置实时应用（字体/字号/行间距，P2 Task 5）+ 滚动比例采集（P3 预览同步）。
  * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理（编辑器内按键经冒泡到达；
  * 本组件不注册 addCommand，避免双发）。 */
 
@@ -44,9 +44,38 @@ onMounted(async () => {
   })
   editor.setModel(docs.activeTab?.model ?? null)
   editor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
+  editor.onDidScrollChange(onEditorScroll) // P3：编辑器 → 预览滚动同步（节流推送比例）
   docs.setEditor(editor) // 格式化写回时保持光标位置（documents store 消费）
   emit('ready')
 })
+
+/** P3 滚动同步（编辑器 → 预览）：仅预览开启且当前标签为 Markdown 时推送
+ * scrollTop/(scrollHeight-viewportH) 到 ui.previewScrollRatio（100ms 节流 +
+ * 微差忽略；无溢出/回声不推送，PreviewPane 反向守卫共同防回环） */
+let previewScrollTimer: number | undefined
+let pendingRatio = 0
+let lastPushedRatio = -1
+
+function onEditorScroll(e: { scrollTop: number }): void {
+  if (!ui.previewVisible) return
+  const tab = docs.activeTab
+  if (tab === null || tab.format !== 'Markdown') return
+  const editor = docs.editor
+  if (editor === null) return
+  const sh = editor.getScrollHeight()
+  const vh = editor.getLayoutInfo().height
+  if (sh - vh <= 0) return // 编辑器无溢出不同步
+  const ratio = e.scrollTop / (sh - vh)
+  if (Math.abs(ratio - pendingRatio) < 0.002) return
+  pendingRatio = ratio
+  if (previewScrollTimer !== undefined) return
+  previewScrollTimer = window.setTimeout(() => {
+    previewScrollTimer = undefined
+    if (Math.abs(pendingRatio - lastPushedRatio) < 0.002) return
+    lastPushedRatio = pendingRatio
+    ui.previewScrollRatio = pendingRatio
+  }, 100)
+}
 
 // sync：closeTab 摘除标签后立即切走 model，再 dispose 旧 model
 watch(
@@ -68,6 +97,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  if (previewScrollTimer !== undefined) window.clearTimeout(previewScrollTimer)
   docs.setEditor(null)
   editor?.dispose()
   editor = null

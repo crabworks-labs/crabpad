@@ -1,5 +1,5 @@
-//! 宿主文件服务：读（编码检测）/ 写（保码写回）/ 系统对话框（rfd）。
-//! 桥 fileOpen/fileSave/fileSaveAs 的纯文件层；编排（回发消息/recent 更新）在 main.rs。
+//! 宿主文件服务：读（编码检测）/ 写（保码写回）/ 系统对话框（rfd）/ 本地图片读取（P3 预览）。
+//! 桥 fileOpen/fileSave/fileSaveAs/readImage 的纯文件层；编排（回发消息/recent 更新）在 main.rs。
 
 use std::path::{Path, PathBuf};
 
@@ -63,6 +63,57 @@ pub(crate) fn prompt_save(default_name: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_file_name(default_name).save_file()
 }
 
+/// 图片读取上限（P3 预览；base64 后体积约 ×4/3，8MB 图片 data URL ≈ 10.7MB）
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// 常见图片扩展名 → MIME（白名单外扩展名拒绝读取；`..` 路径穿越由桥层拦截）
+fn image_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        _ => return None,
+    })
+}
+
+/// base64 标准字母表（不引入 base64 crate，内置实现）
+const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// 标准 base64 编码（含尾部 '=' 填充；输出长度恒为 4 的倍数）
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(BASE64_TABLE[(n >> 18 & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[(n >> 12 & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { BASE64_TABLE[(n >> 6 & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { BASE64_TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// 读取本地图片 → data URL（P3 预览 readImage 桥的文件层）：
+/// 扩展名白名单 + 8MB 上限 + base64 内联（svg 亦走 base64，统一 data:<mime>;base64,… 形态）
+pub(crate) fn read_image(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mime = image_mime(&ext).ok_or("不支持的图片格式")?;
+    let meta = std::fs::metadata(p).map_err(|e| format!("无法读取: {e}"))?;
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err(format!("图片 {}MB 超过 8MB 上限", meta.len() / 1024 / 1024));
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("无法读取: {e}"))?;
+    Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +149,48 @@ mod tests {
 
         // 读不存在文件
         assert!(read_file("Z:/definitely/not/exist.txt").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// base64 已知向量（RFC 4648）+ 任意长度输出恒为 4 的倍数（data URL 拼接前提）
+    #[test]
+    fn base64_encoder_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"h"), "aA==");
+        assert_eq!(base64_encode(b"he"), "aGU=");
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+        assert_eq!(base64_encode(&[0xff, 0xef, 0xff]), "/+//");
+        for n in 0..=64usize {
+            assert_eq!(base64_encode(&vec![0xa5; n]).len() % 4, 0, "长度 {n} 输出应补齐到 4 的倍数");
+        }
+    }
+
+    /// read_image：png 头 → data:image/png;base64 前缀；白名单外扩展名 / 不存在文件拒绝
+    #[test]
+    fn read_image_guards_and_data_url() {
+        let dir = std::env::temp_dir().join(format!("crabpad_img_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // PNG 魔数头（内容不校验，仅验证读取+编码链路）
+        let p = dir.join("dot.png");
+        std::fs::write(&p, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        let url = read_image(&p.to_string_lossy()).expect("读取 png");
+        assert_eq!(url, format!("data:image/png;base64,{}", base64_encode(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])));
+
+        // jpg 大小写扩展名等价（jpeg 二级映射）
+        let p = dir.join("pic.JPG");
+        std::fs::write(&p, [0xFF, 0xD8]).unwrap();
+        assert!(read_image(&p.to_string_lossy()).unwrap().starts_with("data:image/jpeg;base64,"));
+
+        // 白名单外扩展名拒绝
+        let t = dir.join("x.txt");
+        std::fs::write(&t, b"hello").unwrap();
+        assert_eq!(read_image(&t.to_string_lossy()).unwrap_err(), "不支持的图片格式");
+
+        // 不存在文件拒绝
+        assert!(read_image("Z:/definitely/not/exist.png").is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

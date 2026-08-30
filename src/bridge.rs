@@ -2,6 +2,7 @@
 //! P0 子集：ready/windowMin/windowMax/windowClose/windowDrag/shellOpen/echo。
 //! P1 新增：fileOpen/fileSave/fileSaveAs/settingsGet/settingsPut/recentFiles。
 //! P2 新增：sessionSave（会话快照落盘）/ sessionRestore（启动期会话下发）。
+//! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
 //! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
@@ -31,6 +32,8 @@ pub(crate) enum Inbound {
     SessionSave { tabs: Value, active: i64 },
     /// 格式化请求：format ∈ {json, sql, markdown}；action ∈ {format, minify}（minify 仅 json）
     FormatText { format: String, action: String, text: String },
+    /// 读取本地图片（P3 预览）：拒绝 `..` 路径穿越（与资源拦截同策略）
+    ReadImage { path: String },
 }
 
 pub(crate) enum HostAction {
@@ -50,6 +53,7 @@ pub(crate) enum HostAction {
     RecentFiles,
     SessionSave { tabs: Value, active: i64 },
     FormatText { format: String, action: String, text: String },
+    ReadImage(String),
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -161,6 +165,16 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 text: text.to_string(),
             })
         }
+        "readImage" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "readImage 缺少 path".to_string())?;
+            if path.contains("..") {
+                return Err(format!("非法图片路径: {path}"));
+            }
+            Ok(Inbound::ReadImage { path: path.to_string() })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -192,6 +206,7 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::FormatText { format, action, text } => {
             HostAction::FormatText { format, action, text }
         }
+        Inbound::ReadImage { path } => HostAction::ReadImage(path),
     }
 }
 
@@ -243,6 +258,16 @@ pub(crate) fn outbound_formatted(format: &str, action: &str, text: &str, error: 
     match error {
         Some(e) => serde_json::json!({ "t": "formatted", "format": format, "action": action, "text": text, "error": e }),
         None => serde_json::json!({ "t": "formatted", "format": format, "action": action, "text": text }),
+    }
+    .to_string()
+}
+
+/// 图片读取回包（P3 预览）：成功无 error 字段、dataUrl = data:<mime>;base64,…；
+/// 失败 dataUrl 为空串、error 为错误信息
+pub(crate) fn outbound_image_data(path: &str, data_url: &str, error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "imageData", "path": path, "dataUrl": data_url, "error": e }),
+        None => serde_json::json!({ "t": "imageData", "path": path, "dataUrl": data_url }),
     }
     .to_string()
 }
@@ -434,6 +459,46 @@ mod tests {
             serde_json::from_str(&outbound_formatted("json", "format", "", Some("JSON 语法错误: x"))).unwrap();
         assert_eq!(v["error"], "JSON 语法错误: x");
         assert_eq!(v["text"], "");
+    }
+
+    #[test]
+    fn parses_p3_read_image() {
+        // 完整载荷
+        match parse_inbound(r#"{"t":"readImage","path":"C:/dir/img.png"}"#).unwrap() {
+            Inbound::ReadImage { path } => assert_eq!(path, "C:/dir/img.png"),
+            _ => panic!("readImage 解析错误"),
+        }
+        // handle 映射透传
+        assert!(matches!(
+            handle(Inbound::ReadImage { path: "C:/i.png".into() }),
+            HostAction::ReadImage(p) if p == "C:/i.png"
+        ));
+        // 缺 path 拒绝
+        assert!(parse_inbound(r#"{"t":"readImage"}"#).is_err());
+        // 路径穿越拒绝（正/反斜杠、嵌套形式；与资源拦截的 contains("..") 同策略）
+        assert!(parse_inbound(r#"{"t":"readImage","path":"../x.png"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"readImage","path":"a/../../x.png"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"readImage","path":"..\\x.png"}"#).is_err());
+    }
+
+    #[test]
+    fn outbound_p3_image_data_shape() {
+        // 成功：无 error 字段
+        let v: Value = serde_json::from_str(&outbound_image_data(
+            "C:/i.png",
+            "data:image/png;base64,aGVsbG8=",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(v["t"], "imageData");
+        assert_eq!(v["path"], "C:/i.png");
+        assert_eq!(v["dataUrl"], "data:image/png;base64,aGVsbG8=");
+        assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
+        // 失败：error 非空、dataUrl 为空串
+        let v: Value =
+            serde_json::from_str(&outbound_image_data("C:/i.png", "", Some("不支持的图片格式"))).unwrap();
+        assert_eq!(v["error"], "不支持的图片格式");
+        assert_eq!(v["dataUrl"], "");
     }
 
     #[test]

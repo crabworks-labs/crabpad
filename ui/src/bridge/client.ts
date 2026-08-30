@@ -103,3 +103,8 @@ export function sendSessionSave(tabs: SessionTabPayload[], active: number): void
 export function sendFormatText(format: FormatKind, action: FormatAction, text: string): void {
   send({ t: 'formatText', format, action, text })
 }
+
+/** 读取本地图片（P3 预览；宿主回包 imageData，dataUrl 为 data:<mime>;base64,…） */
+export function sendReadImage(path: string): void {
+  send({ t: 'readImage', path })
+}

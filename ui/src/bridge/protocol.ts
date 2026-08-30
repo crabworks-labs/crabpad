@@ -6,20 +6,24 @@
  */
 
 /** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应） */
-export type KeyAction = 'save' | 'saveAs' | 'open' | 'find' | 'formatJson' | 'formatSql' | 'formatMd' | 'settings'
+export type KeyAction =
+  | 'save' | 'saveAs' | 'open' | 'find'
+  | 'formatJson' | 'formatSql' | 'formatMd'
+  | 'settings' | 'preview'
 
 /** 快捷键绑定表（值如 "Ctrl+Alt+J"，规范形见 ui/src/keys.ts；空串 = 无快捷键） */
 export type KeyBindings = Record<KeyAction, string>
 
 /** editor 设置子树（键值由前端定义；settingsPut 时宿主整体替换，须全量发送）：
  * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.5/2.0 三档）、
- * autosave 自动保存、keys 快捷键表（P2 Task 5） */
+ * autosave 自动保存、keys 快捷键表（P2 Task 5）、autoLoadRemoteImages 预览远程图片直载（P3） */
 export interface EditorSettings {
   fontFamily?: string
   fontSize?: number
   lineHeight?: number
   autosave?: AutosaveSettings
   keys?: KeyBindings
+  autoLoadRemoteImages?: boolean
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
@@ -72,6 +76,8 @@ export interface RecentFilesMessage { t: 'recentFiles' }
 export interface SessionSaveMessage { t: 'sessionSave'; tabs: SessionTabPayload[]; active: number }
 /** 格式化当前文本（宿主 lang.rs 执行，回包 formatted） */
 export interface FormatTextMessage { t: 'formatText'; format: FormatKind; action: FormatAction; text: string }
+/** 读取本地图片（P3 预览；宿主校验扩展名白名单 + 8MB 上限，回包 imageData） */
+export interface ReadImageMessage { t: 'readImage'; path: string }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -80,6 +86,7 @@ export type ClientMessage =
   | SettingsGetMessage | SettingsPutMessage | RecentFilesMessage
   | SessionSaveMessage
   | FormatTextMessage
+  | ReadImageMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -104,6 +111,13 @@ export interface FormattedMessage {
   text: string
   error?: string
 }
+/** 图片读取结果（P3 预览）：成功无 error 字段、dataUrl = data:<mime>;base64,…；失败 dataUrl 为空串 */
+export interface ImageDataMessage {
+  t: 'imageData'
+  path: string
+  dataUrl: string
+  error?: string
+}
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
@@ -111,6 +125,7 @@ export type HostMessage =
   | SettingsLoadedMessage | RecentFilesListMessage
   | SessionRestoreMessage
   | FormattedMessage
+  | ImageDataMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -120,6 +135,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'settingsLoaded', 'recentFiles',
   'sessionRestore',
   'formatted',
+  'imageData',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -178,6 +194,11 @@ export function parseHostMessage(v: unknown): HostMessage | null {
             text: o.text,
             error: o.error,
           }
+        : null
+    case 'imageData':
+      return typeof o.path === 'string' && typeof o.dataUrl === 'string'
+        && (o.error === undefined || typeof o.error === 'string')
+        ? { t: 'imageData', path: o.path, dataUrl: o.dataUrl, error: o.error }
         : null
   }
 }

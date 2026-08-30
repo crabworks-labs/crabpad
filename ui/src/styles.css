@@ -189,7 +189,8 @@ body {
 /* ---- P1：编辑器宿主（editor-stack 提供定位上下文给空态遮罩） ---- */
 .editor-area { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .editor-stack { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
-.editor-host { flex: 1; min-height: 0; }
+.editor-split { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.editor-host { flex: 1; min-height: 0; min-width: 0; }
 
 /* ---- P1：状态栏扩展 ---- */
 .statusbar .sb-path {
@@ -374,3 +375,93 @@ body {
 /* 面板开合动效 */
 .find-enter-active, .find-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
 .find-enter-from, .find-leave-to { opacity: 0; transform: translateY(-10px); }
+
+/* ---- P3 预览：Markdown 分屏面板（视觉基线 docs/prototype/md-preview.html） ---- */
+/* 分栏 P3 v1 固定 50/50（editor-split 内左右各 flex:1，不做拖拽分隔条） */
+.preview-pane {
+  flex: 1; min-width: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+.preview-body {
+  height: 100%;
+  overflow-y: auto;
+  padding: 28px 32px 80px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text);
+  user-select: text; /* 预览正文可选中复制（全局 chrome 默认禁选） */
+}
+/* 版心：760px 居中（块级子元素统一收束） */
+.preview-body > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+.preview-body h1 { font-size: 27px; font-weight: 700; letter-spacing: -0.3px; margin: 1.1em 0 0.5em; line-height: 1.25; }
+.preview-body h2 { font-size: 21px; font-weight: 700; letter-spacing: -0.2px; margin: 1.3em 0 0.45em; padding-bottom: 0.22em; border-bottom: 1px solid var(--border); }
+.preview-body h3 { font-size: 17px; font-weight: 600; margin: 1.1em 0 0.35em; }
+.preview-body h4 { font-size: 14.5px; font-weight: 600; margin: 0.9em 0 0.3em; }
+.preview-body h5, .preview-body h6 { font-size: 13.5px; font-weight: 600; margin: 0.8em 0 0.3em; }
+.preview-body p { margin: 0.6em 0; }
+.preview-body a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.preview-body code {
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 0.9em;
+  color: var(--accent);
+  background: rgba(0, 122, 255, 0.09);
+  border-radius: 4px;
+  padding: 0.08em 0.36em;
+}
+.preview-body pre {
+  background: #f5f5f7;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin: 0.9em 0;
+  padding: 13px 15px;
+  overflow-x: auto;
+}
+.preview-body pre code { background: transparent; color: var(--text); padding: 0; font-size: 12.5px; line-height: 1.6; }
+.preview-body blockquote {
+  border-left: 3px solid var(--accent);
+  background: rgba(0, 122, 255, 0.04);
+  border-radius: 0 6px 6px 0;
+  padding: 0.3em 0.95em;
+  color: var(--text2);
+  margin: 0.9em 0;
+}
+.preview-body ul, .preview-body ol { padding-left: 1.55em; margin: 0.55em 0; }
+.preview-body li { margin: 0.22em 0; }
+.preview-body table { width: 100%; border-collapse: collapse; margin: 0.9em 0; font-size: 13px; }
+.preview-body th, .preview-body td { border: 1px solid var(--border); padding: 6px 11px; text-align: left; }
+.preview-body th { font-weight: 600; background: var(--chrome); }
+.preview-body hr { border: none; border-top: 1px solid var(--border); margin: 1.4em 0; }
+.preview-body img {
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: block;
+  margin: 0.9em auto;
+}
+/* 图片占位盒：远程（点击/自动加载）· 挂起（readImage 在途）· 错误（红） */
+.preview-body .remote-img,
+.preview-body .img-pending,
+.preview-body .img-error {
+  width: 200px;
+  height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0.9em auto;
+  font-size: 12px;
+  color: var(--text2);
+  background: #f5f5f7;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+.preview-body .remote-img { cursor: pointer; }
+.preview-body .remote-img:hover { border-color: var(--accent); color: var(--accent); }
+.preview-body .remote-img.loading { cursor: default; }
+.preview-body .img-error {
+  color: #d94849;
+  border: 1px solid rgba(255, 59, 48, 0.4);
+  background: rgba(255, 59, 48, 0.06);
+}
+.preview-body .preview-fatal { color: #d94849; font-size: 13px; }

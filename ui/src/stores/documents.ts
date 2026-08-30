@@ -48,6 +48,8 @@ export const useDocuments = defineStore('documents', {
     formatModel: null as MonacoTextModel | null,
     /** 在途格式化请求：参数（回包 format/action 比对防御） */
     formatRequest: null as { format: FormatKind; action: FormatAction } | null,
+    /** 内容版本号：任一 model 内容变更即自增（P3 预览防抖重渲染的轻量信号） */
+    contentVersion: 0,
   }),
   getters: {
     activeTab(state): DocTab | null {
@@ -90,10 +92,11 @@ export const useDocuments = defineStore('documents', {
         dirty,
         model: markRaw(model),
       }
-      // 经 store 代理置 dirty，保证标签栏响应式刷新
+      // 经 store 代理置 dirty，保证标签栏响应式刷新；contentVersion 供预览防抖重渲染
       model.onDidChangeContent(() => {
         const t = this.tabs.find((x) => x.model === model)
         if (t) t.dirty = true
+        this.contentVersion += 1
       })
       this.tabs.push(tab)
       this.activeIndex = this.tabs.length - 1

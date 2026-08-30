@@ -4,7 +4,8 @@
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），格式化菜单实装
  * （JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4，作用于当前标签），
  * 编辑菜单实装（查找…——P2 Task 6 多条件查找面板），
- * 视图菜单实装（设置… / 字号增减——P2 Task 5，快捷键提示取自 settings 键位表），
+ * 视图菜单实装（Markdown 预览——P3 分屏 / 设置… / 字号增减——P2 Task 5，
+ * 快捷键提示取自 settings 键位表），
  * 帮助菜单实装（关于 CrabPad）。
  */
 
@@ -88,6 +89,12 @@ const menus = computed<MenuDef[]>(() => [
     id: 'view',
     label: '视图',
     entries: [
+      {
+        kind: 'item',
+        label: 'Markdown 预览',
+        shortcut: hint('preview'),
+        action: () => ui.togglePreview(), // P3：分屏预览（仅 Markdown 标签生效，App.vue 分屏条件）
+      },
       { kind: 'item', label: '设置…', shortcut: hint('settings'), action: () => emit('openSettings') },
       { kind: 'sep' },
       {

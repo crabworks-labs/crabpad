@@ -9,7 +9,7 @@ import type { KeyAction, KeyBindings } from './bridge/protocol'
 
 /** 全部可自定义动作（与设置面板表格、App.vue 分发表对应） */
 export const KEY_ACTIONS: readonly KeyAction[] = [
-  'save', 'saveAs', 'open', 'find', 'formatJson', 'formatSql', 'formatMd', 'settings',
+  'save', 'saveAs', 'open', 'find', 'formatJson', 'formatSql', 'formatMd', 'settings', 'preview',
 ]
 
 /** 快捷键默认表（设置面板「恢复默认」与 store 初值同源） */
@@ -22,6 +22,7 @@ export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   formatSql: 'Ctrl+Alt+S',
   formatMd: 'Ctrl+Alt+M',
   settings: 'Ctrl+,',
+  preview: 'Ctrl+Shift+V',
 }
 
 /** 可录制主键：单字母 / 数字 / F1-F12（标点仅保留给默认值匹配，不可录制） */

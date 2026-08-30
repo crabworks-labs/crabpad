@@ -54,6 +54,7 @@ export const useSettings = defineStore('settings', {
       lineHeight: 1.0,
       autosave: { enabled: true, intervalSec: 8 },
       keys: { ...DEFAULT_KEYS },
+      autoLoadRemoteImages: false,
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -97,6 +98,9 @@ export const useSettings = defineStore('settings', {
         }
       }
       if (patch.keys !== undefined) next.keys = mergeKeys(patch.keys, next.keys)
+      if (typeof patch.autoLoadRemoteImages === 'boolean') {
+        next.autoLoadRemoteImages = patch.autoLoadRemoteImages
+      }
       this.editor = next
     },
 

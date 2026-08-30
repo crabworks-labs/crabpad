@@ -66,6 +66,11 @@ declare interface MonacoEditorAction {
   run(): Promise<void>
 }
 
+/** 编辑器布局信息（P3 滚动同步：height = 视口像素高） */
+declare interface MonacoLayoutInfo {
+  height: number
+}
+
 declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   setModel(model: MonacoTextModel | null): void
   getModel(): MonacoTextModel | null
@@ -73,12 +78,19 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
   getAction(id: string): MonacoEditorAction | null
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
+  /** 滚动事件（P3 滚动同步：scrollTop = 当前滚动像素偏移） */
+  onDidScrollChange(listener: (e: { scrollTop: number }) => void): MonacoDisposable
   getPosition(): MonacoCursorPosition | null
   setPosition(position: MonacoCursorPosition): void
   setSelection(range: MonacoRange): void
   revealLine(lineNumber: number): void
   revealLineInCenter(lineNumber: number): void
   createDecorationsCollection(decorations?: MonacoDeltaDecoration[]): MonacoDecorationsCollection
+  /** 滚动同步（P3）：内容总高 / 视口高 / 滚动偏移读写 */
+  getScrollHeight(): number
+  getScrollTop(): number
+  setScrollTop(newScrollTop: number): void
+  getLayoutInfo(): MonacoLayoutInfo
 }
 
 /** monaco 全局对象（editor.main 加载后由构建挂到 globalThis.monaco） */

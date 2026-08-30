@@ -1,5 +1,6 @@
 <script setup lang="ts">
-/** 设置对话框（P2 Task 5）：编辑器（字体/字号/行间距三档）实时预览 + 自动保存 + 快捷键录制。
+/** 设置对话框（P2 Task 5）：编辑器（字体/字号/行间距三档）实时预览 + 自动保存 + 快捷键录制
+ * + 远程图片加载策略（P3 预览）。
  * 编辑即预览：draft 深度 watch → applyEditor 直写 store（EditorHost 响应式刷 Monaco）；
  * 取消 = 快照回滚；保存 = 全量 settingsPut（宿主整体替换 editor 子树）。
  * 录制：window 捕获阶段拦截（stopPropagation 防全局快捷键误触）；Esc 取消录制、
@@ -31,6 +32,7 @@ watch(
       lineHeight: d.lineHeight,
       autosave: { ...d.autosave },
       keys: { ...d.keys },
+      autoLoadRemoteImages: d.autoLoadRemoteImages,
     })
   },
   { deep: true },
@@ -94,6 +96,7 @@ const KEY_ROWS: readonly { action: KeyAction; label: string }[] = [
   { action: 'saveAs', label: '另存为' },
   { action: 'open', label: '打开' },
   { action: 'find', label: '查找' },
+  { action: 'preview', label: 'Markdown 预览' },
   { action: 'formatJson', label: '格式化JSON' },
   { action: 'formatSql', label: '格式化SQL' },
   { action: 'formatMd', label: '格式化Markdown' },
@@ -245,6 +248,17 @@ onBeforeUnmount(() => {
                 {{ lh.label }}
               </button>
             </div>
+          </div>
+          <div class="field-row">
+            <label>远程图片</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.autoLoadRemoteImages }"
+              :title="draft.autoLoadRemoteImages ? '自动加载' : '点击加载'"
+              @click="draft.autoLoadRemoteImages = !draft.autoLoadRemoteImages"
+            ></button>
+            <span class="hint">{{ draft.autoLoadRemoteImages ? '预览自动加载' : '点击占位盒加载' }}</span>
           </div>
         </section>
 
