@@ -744,7 +744,14 @@ pub fn format_sql(text: &str) -> Result<String, String> {
                 .map(|p| i + p)
                 .unwrap_or(text.len());
             out.push_str(&text[i..end]);
-            pending_space = true;
+            // 注释止于行尾（原文带换行）→ 注释独占一行，后续子句必须另起一行
+            if end < text.len() {
+                out.push('\n');
+                at_line_start = true;
+                pending_space = false;
+            } else {
+                pending_space = true;
+            }
             i = end;
             continue;
         }
@@ -904,6 +911,29 @@ pub fn format_sql(text: &str) -> Result<String, String> {
                 pending_space = !(i + 1 < b.len() && b[i + 1].is_ascii_digit());
             }
             _ => {
+                // 多字符运算符整体输出（修复：>= <= <> != || 等被逐字符拆成 "> ="）
+                const EQ: u8 = b'=';
+                let op: &str = if i + 1 < b.len() {
+                    let (a, n) = (b[i], b[i + 1]);
+                    if (a == b'>' || a == b'<' || a == b'!' || a == b'|') && n == EQ {
+                        &text[i..i + 2]
+                    } else if (a == b'<' && n == b'>') || (a == b'|' && n == b'|') || (a == b'&' && n == b'&') {
+                        &text[i..i + 2]
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                };
+                if !op.is_empty() {
+                    if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                        out.push(' ');
+                    }
+                    out.push_str(op);
+                    pending_space = true;
+                    i += 2;
+                    continue;
+                }
                 if pending_space && !out.is_empty() && !out.ends_with('\n') {
                     out.push(' ');
                 }
@@ -1203,6 +1233,22 @@ mod tests {
         assert!(format_sql("select 'abc").is_err(), "未闭合字符串应报错");
         assert!(format_sql("/* nope").is_err(), "未闭合注释应报错");
         assert_eq!(format_sql("   ").unwrap(), "", "纯空白返回空");
+    }
+
+    /// 冒烟事故回归（2026-08-30 用户实测）：>=/<=/<> 等多字符运算符被拆成 "> ="；
+    /// 注释独占一行时其后子句未换行（注释与 SELECT 挤行）。
+    #[test]
+    fn sql_format_operators_and_standalone_comment() {
+        // 多字符运算符：>= <= <> != = 等保持整体、两侧空格规则一致
+        assert_eq!(
+            format_sql("select * from t where a>=1 and b<>2 and c<=3 and d!=4").unwrap(),
+            "SELECT *\nFROM t\nWHERE a >= 1\nAND b <> 2\nAND c <= 3\nAND d != 4"
+        );
+        // 注释独占一行：后续子句必须另起一行
+        assert_eq!(
+            format_sql("-- 用户订单统计\nselect u.name from users u").unwrap(),
+            "-- 用户订单统计\nSELECT u.name\nFROM users u"
+        );
     }
 
     #[test]
