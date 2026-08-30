@@ -419,6 +419,19 @@ body {
 .find-enter-active, .find-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
 .find-enter-from, .find-leave-to { opacity: 0; transform: translateY(-10px); }
 
+/* ---- P3 Task 5：崩溃恢复横幅（非阻塞，琥珀色底，深浅主题同色可读） ---- */
+.recovery-banner {
+  display: flex; align-items: center; gap: 10px;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  background: #fff3cd;
+  color: #7a5c00;
+  border-bottom: 1px solid #f1d878;
+  font-size: 12px;
+}
+.recovery-banner .recovery-text { flex: 1; min-width: 0; }
+.recovery-banner .btn { flex-shrink: 0; }
+
 /* ---- P3 预览：Markdown 分屏面板（视觉基线 docs/prototype/md-preview.html） ---- */
 /* 分栏 P3 v1 固定 50/50（editor-split 内左右各 flex:1，不做拖拽分隔条） */
 .preview-pane {

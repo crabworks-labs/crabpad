@@ -17,6 +17,7 @@ import StatusBar from './components/StatusBar.vue'
 import TabBar from './components/TabBar.vue'
 import {
   onHostMessage,
+  sendBackupSave,
   sendFileOpen,
   sendFileSave,
   sendRecentFiles,
@@ -29,6 +30,7 @@ import {
 } from './bridge/client'
 import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
+import RecoveryBanner from './components/RecoveryBanner.vue'
 import { useDocuments } from './stores/documents'
 import { useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
@@ -60,16 +62,20 @@ function requestClose(): void {
 }
 
 /* ---- 自动保存定时器：每间隔 tick = (a) 会话快照落盘（崩溃恢复依据）
- * (b) 脏且已有路径的标签 fileSave 写回；未保存标签（无路径）仅靠快照覆盖 ---- */
+ * (b) 脏且已有路径的标签先写崩溃备份（P3 Task 5，先于 fileSave——若在备份后
+ *     写盘前崩溃，下次启动可检出 bak 新于文件并提示恢复）再 fileSave 写回；
+ * 未保存标签（无路径）仅靠快照覆盖 ---- */
 let autosaveTimer: number | undefined
 
 function autosaveTick(): void {
   const payload = docs.toSessionPayload()
   sendSessionSave(payload.tabs, payload.active)
-  for (const t of payload.tabs) {
-    if (t.dirty && t.path !== null) {
-      sendFileSave(t.path, t.text, t.encoding !== '' ? t.encoding : undefined)
-    }
+  const dirtyTabs = payload.tabs.filter((t) => t.dirty && t.path !== null)
+  if (dirtyTabs.length > 0) {
+    sendBackupSave(dirtyTabs.map((t) => ({ path: t.path as string, text: t.text })))
+  }
+  for (const t of dirtyTabs) {
+    sendFileSave(t.path as string, t.text, t.encoding !== '' ? t.encoding : undefined)
   }
 }
 
@@ -173,6 +179,13 @@ onHostMessage((msg) => {
       break
     case 'fileOpenCancelled':
       break // 用户取消对话框，静默
+    case 'recoveryCandidates':
+      docs.setRecoveryCandidates(msg.files.map((f) => f.path))
+      break
+    case 'backupContent':
+      if (msg.error !== undefined) window.alert(`恢复备份失败（${msg.path}）：${msg.error}`)
+      else docs.applyBackup(msg.path, msg.text)
+      break
     default:
       break // init/echoReply：P0 兼容消息，暂不处理
   }
@@ -218,6 +231,7 @@ onBeforeUnmount(() => {
 
     <div class="editor-area">
       <TabBar v-if="docs.tabs.length > 0" />
+      <RecoveryBanner v-if="docs.recoveryCandidates.length > 0" />
       <Transition name="find">
         <FindPanel v-if="ui.findPanelVisible" />
       </Transition>

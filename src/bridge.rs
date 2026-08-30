@@ -3,11 +3,18 @@
 //! P1 新增：fileOpen/fileSave/fileSaveAs/settingsGet/settingsPut/recentFiles。
 //! P2 新增：sessionSave（会话快照落盘）/ sessionRestore（启动期会话下发）。
 //! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）
-//! / imagePaste（截图粘贴落盘 → imagePasted / imagePasteFailed 回包）。
+//! / imagePaste（截图粘贴落盘 → imagePasted / imagePasteFailed 回包）
+//! / backupSave·readBackup·clearBackups（定时备份与崩溃恢复 → recoveryCandidates / backupContent 回包）。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
 //! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
 use serde_json::Value;
+
+/// backupSave 单标签载荷（仅脏且有路径的标签；text = 当前编辑器内容）
+pub(crate) struct BackupTab {
+    pub path: String,
+    pub text: String,
+}
 
 pub(crate) enum Inbound {
     Ready,
@@ -37,6 +44,12 @@ pub(crate) enum Inbound {
     ReadImage { path: String },
     /// 截图粘贴落盘（P3）：base64 图片数据 + md 文件路径（None = 未保存标签，上层回错提示先保存）
     ImagePaste { data_base64: String, md_path: Option<String> },
+    /// 定时备份（P3 Task 5）：自动保存 tick 附带，仅脏且有路径的标签；无回包
+    BackupSave { tabs: Vec<BackupTab> },
+    /// 读取某文件的备份文本（P3 Task 5 恢复流程用）→ backupContent 回包
+    ReadBackup { path: String },
+    /// 清空全部备份（P3 Task 5 横幅「忽略并清除」）；无回包
+    ClearBackups,
 }
 
 pub(crate) enum HostAction {
@@ -58,6 +71,9 @@ pub(crate) enum HostAction {
     FormatText { format: String, action: String, text: String },
     ReadImage(String),
     ImagePaste { data_base64: String, md_path: Option<String> },
+    BackupSave(Vec<BackupTab>),
+    ReadBackup(String),
+    ClearBackups,
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -202,6 +218,33 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 md_path: v.get("mdPath").and_then(Value::as_str).map(str::to_string),
             })
         }
+        "backupSave" => {
+            let arr = v
+                .get("tabs")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "backupSave 缺少 tabs 数组".to_string())?;
+            let mut tabs = Vec::with_capacity(arr.len());
+            for t in arr {
+                let path = t
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "backupSave 条目缺少 path".to_string())?;
+                let text = t
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "backupSave 条目缺少 text".to_string())?;
+                tabs.push(BackupTab { path: path.to_string(), text: text.to_string() });
+            }
+            Ok(Inbound::BackupSave { tabs })
+        }
+        "readBackup" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "readBackup 缺少 path".to_string())?;
+            Ok(Inbound::ReadBackup { path: path.to_string() })
+        }
+        "clearBackups" => Ok(Inbound::ClearBackups),
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -237,6 +280,9 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::ImagePaste { data_base64, md_path } => {
             HostAction::ImagePaste { data_base64, md_path }
         }
+        Inbound::BackupSave { tabs } => HostAction::BackupSave(tabs),
+        Inbound::ReadBackup { path } => HostAction::ReadBackup(path),
+        Inbound::ClearBackups => HostAction::ClearBackups,
     }
 }
 
@@ -310,6 +356,25 @@ pub(crate) fn outbound_image_pasted(path: &str) -> String {
 /// 截图粘贴失败（P3）：error 为用户可读提示（未保存标签 / 无法识别格式 / IO 失败等）
 pub(crate) fn outbound_image_paste_failed(error: &str) -> String {
     serde_json::json!({ "t": "imagePasteFailed", "error": error }).to_string()
+}
+
+/// 崩溃恢复候选（P3 Task 5）：启动期紧随 sessionRestore 下发（空列表不下发）；
+/// files = [{path=原路径, bak=备份文件名}]，前端据此显示横幅并走恢复/清除
+pub(crate) fn outbound_recovery_candidates(files: &[(String, String)]) -> String {
+    let arr: Vec<_> = files
+        .iter()
+        .map(|(p, b)| serde_json::json!({ "path": p, "bak": b }))
+        .collect();
+    serde_json::json!({ "t": "recoveryCandidates", "files": arr }).to_string()
+}
+
+/// 备份文本回包（P3 Task 5）：成功无 error 字段；失败 text 为空串、error 为错误信息
+pub(crate) fn outbound_backup_content(path: &str, text: &str, error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "backupContent", "path": path, "text": text, "error": e }),
+        None => serde_json::json!({ "t": "backupContent", "path": path, "text": text }),
+    }
+    .to_string()
 }
 
 #[cfg(test)]
@@ -592,6 +657,65 @@ mod tests {
         assert_eq!(v["t"], "imagePasteFailed");
         assert_eq!(v["error"], "请先保存文件，再粘贴截图");
         assert!(v.get("path").is_none());
+    }
+
+    #[test]
+    fn parses_p3_task5_backup_messages() {
+        // backupSave：完整载荷（多条）/ 空数组合法（无脏标签的 tick）
+        match parse_inbound(
+            r#"{"t":"backupSave","tabs":[{"path":"C:/a.md","text":"内容1"},{"path":"C:/b.sql","text":"内容2"}]}"#,
+        ).unwrap() {
+            Inbound::BackupSave { tabs } => {
+                assert_eq!(tabs.len(), 2);
+                assert_eq!(tabs[0].path, "C:/a.md");
+                assert_eq!(tabs[1].text, "内容2");
+            }
+            _ => panic!("backupSave 解析错误"),
+        }
+        assert!(matches!(
+            parse_inbound(r#"{"t":"backupSave","tabs":[]}"#).unwrap(),
+            Inbound::BackupSave { tabs } if tabs.is_empty()
+        ));
+        // 缺 tabs / 条目缺字段拒绝
+        assert!(parse_inbound(r#"{"t":"backupSave"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"backupSave","tabs":[{"path":"C:/a"}]}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"backupSave","tabs":"x"}"#).is_err());
+        // readBackup：缺 path 拒绝
+        match parse_inbound(r#"{"t":"readBackup","path":"C:/a.md"}"#).unwrap() {
+            Inbound::ReadBackup { path } => assert_eq!(path, "C:/a.md"),
+            _ => panic!("readBackup 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"readBackup"}"#).is_err());
+        // clearBackups 无载荷
+        assert!(matches!(parse_inbound(r#"{"t":"clearBackups"}"#).unwrap(), Inbound::ClearBackups));
+        // handle 映射透传
+        assert!(matches!(
+            handle(Inbound::ReadBackup { path: "C:/a.md".into() }),
+            HostAction::ReadBackup(p) if p == "C:/a.md"
+        ));
+    }
+
+    #[test]
+    fn outbound_p3_task5_backup_shapes() {
+        // recoveryCandidates：files 数组携带 path + bak
+        let v: Value = serde_json::from_str(&outbound_recovery_candidates(&[
+            ("C:/a.md".into(), "C__a.md-0123abcd.bak".into()),
+        ]))
+        .unwrap();
+        assert_eq!(v["t"], "recoveryCandidates");
+        assert_eq!(v["files"][0]["path"], "C:/a.md");
+        assert_eq!(v["files"][0]["bak"], "C__a.md-0123abcd.bak");
+        // backupContent：成功无 error 字段；失败 error 非空、text 为空串
+        let v: Value =
+            serde_json::from_str(&outbound_backup_content("C:/a.md", "恢复文本", None)).unwrap();
+        assert_eq!(v["t"], "backupContent");
+        assert_eq!(v["text"], "恢复文本");
+        assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
+        let v: Value =
+            serde_json::from_str(&outbound_backup_content("C:/a.md", "", Some("未找到该文件的备份")))
+                .unwrap();
+        assert_eq!(v["error"], "未找到该文件的备份");
+        assert_eq!(v["text"], "");
     }
 
     #[test]

@@ -7,7 +7,16 @@
 
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import { sendFileSave, sendFileSaveAs, sendFormatText, sendSessionSave, sendWindowClose } from '../bridge/client'
+import {
+  sendClearBackups,
+  sendFileOpen,
+  sendFileSave,
+  sendFileSaveAs,
+  sendFormatText,
+  sendReadBackup,
+  sendSessionSave,
+  sendWindowClose,
+} from '../bridge/client'
 import type { FileOpenedMessage, FormatAction, FormatKind, FormattedMessage, SessionPayload, SessionTabPayload } from '../bridge/protocol'
 import { langIdFromPath, loadMonaco } from '../monaco'
 
@@ -50,6 +59,10 @@ export const useDocuments = defineStore('documents', {
     formatRequest: null as { format: FormatKind; action: FormatAction } | null,
     /** 内容版本号：任一 model 内容变更即自增（P3 预览防抖重渲染的轻量信号） */
     contentVersion: 0,
+    /** 崩溃恢复候选（P3 Task 5）：recoveryCandidates 回包写入，横幅消费 */
+    recoveryCandidates: [] as string[],
+    /** 待应用的备份文本（P3 Task 5）：backupContent 早于标签入列时暂存，appendTab 完成后冲刷 */
+    pendingBackups: {} as Record<string, string>,
   }),
   getters: {
     activeTab(state): DocTab | null {
@@ -100,6 +113,13 @@ export const useDocuments = defineStore('documents', {
       })
       this.tabs.push(tab)
       this.activeIndex = this.tabs.length - 1
+      // P3 Task 5：恢复流程中 backupContent 可能早于标签入列（Monaco 装载等待期）——
+      // 暂存的备份文本在标签真正建好后回填（setValue 触发 dirty 监听自动置脏）
+      const pending = this.pendingBackups[path === null ? '' : path]
+      if (path !== null && pending !== undefined) {
+        delete this.pendingBackups[path]
+        model.setValue(pending)
+      }
     },
 
     /** fileOpened → 建标签（同路径去重激活）；Monaco 未就绪时先等单例装载 */
@@ -167,6 +187,40 @@ export const useDocuments = defineStore('documents', {
     /** recentFiles 回包 → 刷新文件菜单子菜单数据 */
     setRecentFiles(files: string[]): void {
       this.recentFiles = files
+    },
+
+    /* ---- P3 Task 5：崩溃恢复（横幅「逐个恢复 / 忽略并清除」） ---- */
+
+    /** recoveryCandidates 回包 → 记录候选路径（横幅显示依据） */
+    setRecoveryCandidates(paths: string[]): void {
+      this.recoveryCandidates = paths
+    },
+
+    /** 逐个恢复：每条 = 先开原文件（保留编码/格式识别）再读备份覆盖内容并置脏；
+     * postMessage FIFO 保证 fileOpened 先于 backupContent 被处理 */
+    startRecovery(): void {
+      for (const path of this.recoveryCandidates) {
+        sendFileOpen(path)
+        sendReadBackup(path)
+      }
+      this.recoveryCandidates = []
+    },
+
+    /** 忽略并清除：删除全部 .bak 后收起横幅 */
+    dismissRecovery(): void {
+      sendClearBackups()
+      this.recoveryCandidates = []
+    },
+
+    /** backupContent 回包：备份文本覆盖对应标签（置脏，交由用户/自动保存落盘）；
+     * 标签尚未入列时暂存（appendTab 完成后回填） */
+    applyBackup(path: string, text: string): void {
+      const tab = this.tabs.find((t) => t.path === path)
+      if (tab === undefined) {
+        this.pendingBackups[path] = text
+        return
+      }
+      tab.model.setValue(text)
     },
 
     /** Ctrl+S / 工具栏保存：当前内容 + 原编码写回；未保存标签转另存为 */

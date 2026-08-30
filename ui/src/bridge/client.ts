@@ -113,3 +113,18 @@ export function sendReadImage(path: string): void {
 export function sendImagePaste(dataBase64: string, mdPath: string | null): void {
   send({ t: 'imagePaste', dataBase64, mdPath })
 }
+
+/** 定时备份（P3 Task 5，fire-and-forget；宿主不回包） */
+export function sendBackupSave(tabs: { path: string; text: string }[]): void {
+  send({ t: 'backupSave', tabs })
+}
+
+/** 读取某文件的备份文本（P3 Task 5；宿主回 backupContent） */
+export function sendReadBackup(path: string): void {
+  send({ t: 'readBackup', path })
+}
+
+/** 清空全部备份（P3 Task 5 横幅「忽略并清除」，fire-and-forget） */
+export function sendClearBackups(): void {
+  send({ t: 'clearBackups' })
+}

@@ -83,6 +83,12 @@ export interface ReadImageMessage { t: 'readImage'; path: string }
 /** 粘贴截图落盘（P3）：dataBase64 = 纯 base64（无 data: 前缀）；mdPath = 目标 md 文件路径
  * （null = 未保存标签，宿主回 imagePasteFailed 提示先保存） */
 export interface ImagePasteMessage { t: 'imagePaste'; dataBase64: string; mdPath: string | null }
+/** 定时备份（P3 Task 5）：自动保存 tick 附带，仅脏且有路径的标签；宿主不回包 */
+export interface BackupSaveMessage { t: 'backupSave'; tabs: { path: string; text: string }[] }
+/** 读取某文件的备份文本（P3 Task 5 恢复流程；宿主回 backupContent） */
+export interface ReadBackupMessage { t: 'readBackup'; path: string }
+/** 清空全部备份（P3 Task 5 横幅「忽略并清除」）；宿主不回包 */
+export interface ClearBackupsMessage { t: 'clearBackups' }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -93,6 +99,7 @@ export type ClientMessage =
   | FormatTextMessage
   | ReadImageMessage
   | ImagePasteMessage
+  | BackupSaveMessage | ReadBackupMessage | ClearBackupsMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -128,6 +135,19 @@ export interface ImageDataMessage {
 export interface ImagePastedMessage { t: 'imagePasted'; path: string }
 /** 截图粘贴失败（P3）：error 为用户可读提示（未保存标签 / 无法识别格式 / IO 失败等） */
 export interface ImagePasteFailedMessage { t: 'imagePasteFailed'; error: string }
+/** 崩溃恢复候选（P3 Task 5）：启动期紧随 sessionRestore 下发（无候选不下发）；
+ * bak = 备份文件名（诊断用），恢复流程只消费 path */
+export interface RecoveryCandidatesMessage {
+  t: 'recoveryCandidates'
+  files: { path: string; bak: string }[]
+}
+/** 备份文本回包（P3 Task 5）：成功无 error 字段；失败 text 为空串 */
+export interface BackupContentMessage {
+  t: 'backupContent'
+  path: string
+  text: string
+  error?: string
+}
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
@@ -137,6 +157,7 @@ export type HostMessage =
   | FormattedMessage
   | ImageDataMessage
   | ImagePastedMessage | ImagePasteFailedMessage
+  | RecoveryCandidatesMessage | BackupContentMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -148,6 +169,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'formatted',
   'imageData',
   'imagePasted', 'imagePasteFailed',
+  'recoveryCandidates', 'backupContent',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -216,6 +238,21 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return typeof o.path === 'string' ? { t: 'imagePasted', path: o.path } : null
     case 'imagePasteFailed':
       return typeof o.error === 'string' ? { t: 'imagePasteFailed', error: o.error } : null
+    case 'recoveryCandidates':
+      return Array.isArray(o.files)
+        && o.files.every((f) => typeof f === 'object' && f !== null
+          && typeof (f as Record<string, unknown>).path === 'string'
+          && typeof (f as Record<string, unknown>).bak === 'string')
+        ? {
+            t: 'recoveryCandidates',
+            files: o.files as { path: string; bak: string }[],
+          }
+        : null
+    case 'backupContent':
+      return typeof o.path === 'string' && typeof o.text === 'string'
+        && (o.error === undefined || typeof o.error === 'string')
+        ? { t: 'backupContent', path: o.path, text: o.text, error: o.error }
+        : null
   }
 }
 

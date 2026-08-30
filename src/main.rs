@@ -12,6 +12,7 @@ mod bridge;
 mod host;
 mod settings;
 mod session;
+mod backup;
 
 use std::ffi::c_void;
 
@@ -122,6 +123,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_DESTROY => {
             save_settings_on_close(hwnd);
+            // 正常退出清空崩溃备份（P3 Task 5）：崩溃路径不走此处 → 下次启动可检出
+            backup::clear_all();
             PostQuitMessage(0);
             0
         }
@@ -257,6 +260,12 @@ fn main() {
                         // 会话恢复紧随 init 下发（null = 无会话，前端不必等待恢复）
                         let s = session::load();
                         wv.post_json(&bridge::outbound_session_restore(s.as_ref()));
+                        // 崩溃备份检测（P3 Task 5）：正常退出已清空备份目录，
+                        // 有残留 .bak 且新于原文件 = 上次异常退出 → 通知前端横幅
+                        let cands = backup::list_recoverable();
+                        if !cands.is_empty() {
+                            wv.post_json(&bridge::outbound_recovery_candidates(&cands));
+                        }
                     });
                 }
                 bridge::HostAction::WindowMin => {
@@ -328,6 +337,22 @@ fn main() {
                     let reply = flow_image_paste(&data_base64, md_path.as_deref());
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::BackupSave(tabs) => {
+                    // 自动保存 tick 附带（P3 Task 5）；写失败静默（下一 tick 重试）
+                    for t in &tabs {
+                        backup::write_backup(&t.path, &t.text);
+                    }
+                }
+                bridge::HostAction::ReadBackup(path) => {
+                    let reply = match backup::read_backup(&path) {
+                        Ok(text) => bridge::outbound_backup_content(&path, &text, None),
+                        Err(e) => bridge::outbound_backup_content(&path, "", Some(&e)),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::ClearBackups => {
+                    backup::clear_all();
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -363,10 +388,13 @@ fn flow_open(path: Option<&str>) -> String {
     }
 }
 
-/// fileSave：写回既有路径（保码）
+/// fileSave：写回既有路径（保码）；成功后清除该文件的崩溃备份（文件已比 bak 新）
 fn flow_save(path: &str, text: &str, encoding: Option<&str>) -> String {
     match host::write_file(path, text, encoding) {
-        Ok(_) => bridge::outbound_file_saved(path),
+        Ok(_) => {
+            backup::clear_for(path);
+            bridge::outbound_file_saved(path)
+        }
         Err(e) => bridge::outbound_file_io_error("save", &e),
     }
 }
