@@ -38,6 +38,8 @@ static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsiz
 static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex::new(None);
 /// 本次启动实际使用的 WebView2 UDF（cacheInfo.restartNeeded 与设置期望值比对用）
 static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+/// WebView2 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）
+static WEBVIEW_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -125,6 +127,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             apply_webview_bounds(hwnd);
             0
         }
+        WM_PAINT => {
+            // 壳先行启动画面：WebView2 孵化期（约 1-2 秒）原生绘制「正在启动」，
+            // 消除窗口出现到前端 Splash 之间的白屏；就绪后 WebView2 子窗口覆盖客户区，
+            // 本分支不再触发。ValidateRect 快速确认避免重复 WM_PAINT 洪泛。
+            if !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
+                paint_splash(hwnd);
+            }
+            ValidateRect(hwnd, std::ptr::null());
+            0
+        }
         WM_DESTROY => {
             save_settings_on_close(hwnd);
             // 正常退出清空崩溃备份（P3 Task 5）：崩溃路径不走此处 → 下次启动可检出
@@ -145,6 +157,73 @@ unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
     };
     GetClientRect(hwnd, &mut rc);
     (rc.right - rc.left, rc.bottom - rc.top)
+}
+
+/// 启动占位绘制：浅灰底（与 chrome 基色一致）+ 居中「CrabPad」标识与「正在启动…」
+unsafe fn paint_splash(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc.is_null() {
+        return;
+    }
+    let (w, h) = client_size(hwnd);
+    // 背景刷（与 WNDCLASSW hbrBackground 同色，避免色差闪变）
+    let brush = CreateSolidBrush(0x00F5F5F7);
+    let rc_bg = RECT { left: 0, top: 0, right: w, bottom: h };
+    FillRect(hdc, &rc_bg, brush);
+    DeleteObject(brush as _);
+    // 文字色：主字 --text / 次字 --text2（与前端 CSS 变量对齐）
+    let title: Vec<u16> = "CrabPad"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let hint: Vec<u16> = "正在启动，请稍候…"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
+    // 标题：28pt 半粗（近似前端 Splash 样式）；CreateFontW 契约见 windows-sys Gdi::CreateFontW
+    let font_big = CreateFontW(
+        -(28 * 96 / 72),
+        0, 0, 0,
+        FW_SEMIBOLD as i32,
+        0, 0, 0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        (DEFAULT_PITCH | FF_DONTCARE) as u32,
+        w!("Segoe UI"),
+    );
+    let font_small = CreateFontW(
+        -(13 * 96 / 72),
+        0, 0, 0,
+        FW_NORMAL as i32,
+        0, 0, 0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        (DEFAULT_PITCH | FF_DONTCARE) as u32,
+        w!("Segoe UI"),
+    );
+    // 主标识（深色 0x1d1d1f）
+    let old_text = SetTextColor(hdc, 0x001F1D1D);
+    let old_font = SelectObject(hdc, font_big as _);
+    let mut rc_t = RECT { left: 0, top: h / 2 - 76, right: w, bottom: h / 2 - 20 };
+    DrawTextW(hdc, title.as_ptr(), -1, &mut rc_t, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // 提示（次色 0x86868b）
+    SetTextColor(hdc, 0x008B8686);
+    SelectObject(hdc, font_small as _);
+    let mut rc_h = RECT { left: 0, top: h / 2 + 14, right: w, bottom: h / 2 + 44 };
+    DrawTextW(hdc, hint.as_ptr(), -1, &mut rc_h, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // 还原 GDI 状态
+    SelectObject(hdc, old_font);
+    SetTextColor(hdc, old_text);
+    SetBkMode(hdc, old_mode);
+    DeleteObject(font_big as _);
+    DeleteObject(font_small as _);
+    let _ = EndPaint(hwnd, &ps);
 }
 
 /// 读取主窗口句柄（0 = 窗口尚未创建；与写入侧 Release/Acquire 配对同步）
@@ -275,6 +354,8 @@ fn main() {
             return;
         }
         apply_webview_bounds(hwnd);
+        // 壳先行收尾：WebView2 已覆盖客户区，停用原生启动占位（此后 WM_PAINT 直通）
+        WEBVIEW_READY.store(true, std::sync::atomic::Ordering::Release);
         *SETTINGS.lock().unwrap() = Some(cfg); // WebView2 就绪后设置才生效（失败路径不落盘）
 
         // 桥消息分发（UI 线程回调）
