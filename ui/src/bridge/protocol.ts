@@ -10,7 +10,7 @@ import type { Connector, Rule } from '../find/engine'
 /** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应） */
 export type KeyAction =
   | 'save' | 'saveAs' | 'open' | 'find' | 'searchFiles'
-  | 'formatJson' | 'formatSql' | 'formatMd'
+  | 'formatDocument'
   | 'settings' | 'preview'
   | 'columnMode' | 'wordWrap'
 

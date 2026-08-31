@@ -24,6 +24,18 @@ declare interface MonacoTextModel extends MonacoDisposable {
   applyEdits(edits: MonacoEditOperation[]): void
   /** 当前语言 id（统一格式化分发 / 嗅探单向升级守卫用） */
   getLanguageId(): string
+  /** 全文长度（UTF-16 单元；选区格式化回包越界防御用） */
+  getValueLength(): number
+  /** 位置 → 偏移（UTF-16 单元；选区格式化请求记录用） */
+  getOffsetAt(position: MonacoCursorPosition): number
+  /** 偏移 → 位置（选区格式化回包写回定位用） */
+  getPositionAt(offset: number): MonacoCursorPosition
+  /** 模型级编辑（undo 栈可回退；选区格式化回写用——applyEdits 不进 undo 栈不可用） */
+  pushEditOperations(
+    beforeCursorState: MonacoSelection[] | null,
+    edits: MonacoEditOperation[],
+    cursorStateComputer: () => MonacoSelection[] | null,
+  ): MonacoSelection[] | null
 }
 
 /** 区间（IRange 形状；setSelection / 装饰共用） */

@@ -120,9 +120,7 @@ const KEY_ROWS = computed<readonly { action: KeyAction; label: string }[]>(() =>
   { action: 'find', label: t('key.find') },
   { action: 'searchFiles', label: t('key.searchFiles') },
   { action: 'preview', label: t('key.preview') },
-  { action: 'formatJson', label: t('key.formatJson') },
-  { action: 'formatSql', label: t('key.formatSql') },
-  { action: 'formatMd', label: t('key.formatMd') },
+  { action: 'formatDocument', label: t('key.formatDocument') },
   { action: 'columnMode', label: t('key.columnMode') },
   { action: 'wordWrap', label: t('key.wordWrap') },
 ])

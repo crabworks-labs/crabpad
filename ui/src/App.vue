@@ -149,15 +149,9 @@ function onKeydown(ev: KeyboardEvent): void {
     ev.preventDefault()
     if (ui.searchFilesVisible) ui.searchFilesVisible = false
     else ui.openSearchFiles()
-  } else if (matchesBinding(keys.formatJson, ev)) {
-    ev.preventDefault()
-    docs.formatActive('json', 'format')
-  } else if (matchesBinding(keys.formatSql, ev)) {
-    ev.preventDefault()
-    docs.formatActive('sql', 'format')
-  } else if (matchesBinding(keys.formatMd, ev)) {
-    ev.preventDefault()
-    docs.formatActive('markdown', 'format')
+  } else if (matchesBinding(keys.formatDocument, ev)) {
+    ev.preventDefault() // P4 统一格式化（IDEA 风格：选区优先，按语言自动分发）
+    docs.formatUnified()
   } else if (matchesBinding(keys.preview, ev)) {
     ev.preventDefault() // P3：Markdown 预览分屏开关（仅 Markdown 标签生效）
     ui.togglePreview()
