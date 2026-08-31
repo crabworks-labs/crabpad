@@ -1162,6 +1162,281 @@ pub fn format_md(text: &str) -> String {
     result
 }
 
+// ---------- XML 格式化（轻量美化） ----------
+
+/// XML 语法事件（扫描阶段产物）
+enum XmlEvent {
+    /// 开始标签（tag 为归一后的完整串，如 `<a x="1">`；self_closing 为 `<a/>` 形态）
+    Start { tag: String, name: String, self_closing: bool },
+    /// 结束标签（tag 为归一后的 `</a>`）
+    End { tag: String, name: String },
+    /// 文本节点（标签间原样内容）
+    Text(String),
+    /// CDATA 节（`<![CDATA[...]]>` 原样）
+    CData(String),
+    /// 注释 / 处理指令 / DOCTYPE（原样整段）
+    Misc(String),
+}
+
+/// 字节序列中查找 ASCII 子串（返回模式末尾后一位置；多字节内容字节值 ≥0x80 不与 ASCII 冲突）
+fn find_ascii(hay: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
+    let mut i = from;
+    while i + pat.len() <= hay.len() {
+        if &hay[i..i + pat.len()] == pat {
+            return Some(i + pat.len());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_xml_name_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b':' || b >= 0x80
+}
+
+fn is_xml_name_char(b: u8) -> bool {
+    is_xml_name_start(b) || b.is_ascii_digit() || b == b'.' || b == b'-'
+}
+
+/// XML 名字串校验（结束标签内容用）
+fn valid_xml_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty() && is_xml_name_start(b[0]) && b[1..].iter().all(|&c| is_xml_name_char(c))
+}
+
+/// 标签内部（名字与 '>' 之间）空白归一：引号外空白串折叠单空格，引号内逐字
+fn normalize_attrs(inner: &str) -> String {
+    let mut norm = String::with_capacity(inner.len());
+    let mut pending_space = false;
+    let mut in_quote: Option<char> = None;
+    for ch in inner.chars() {
+        match in_quote {
+            Some(q) => {
+                norm.push(ch);
+                if ch == q {
+                    in_quote = None;
+                }
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    if pending_space && !norm.is_empty() {
+                        norm.push(' ');
+                    }
+                    pending_space = false;
+                    in_quote = Some(ch);
+                    norm.push(ch);
+                } else if ch.is_whitespace() {
+                    pending_space = !norm.is_empty();
+                } else {
+                    if pending_space {
+                        norm.push(' ');
+                        pending_space = false;
+                    }
+                    norm.push(ch);
+                }
+            }
+        }
+    }
+    norm.trim().to_string()
+}
+
+/// 词法扫描：文本 → 事件流。未闭合注释/CDATA/PI/DOCTYPE/标签/属性引号、
+/// 非法标签名报中文错误。
+fn scan_xml(text: &str) -> Result<Vec<XmlEvent>, String> {
+    let b = text.as_bytes();
+    let mut events = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] != b'<' {
+            // 文本节点：到下一个 '<'（多字节字节值 ≥0x80，不与 '<' 冲突，切片边界安全）
+            let mut j = i;
+            while j < b.len() && b[j] != b'<' {
+                j += 1;
+            }
+            events.push(XmlEvent::Text(text[i..j].to_string()));
+            i = j;
+            continue;
+        }
+        if text[i..].starts_with("<!--") {
+            let end = find_ascii(b, i + 4, b"-->").ok_or("XML 语法错误: 未闭合的注释 <!--")?;
+            events.push(XmlEvent::Misc(text[i..end].to_string()));
+            i = end;
+        } else if text[i..].starts_with("<![CDATA[") {
+            let end = find_ascii(b, i + 9, b"]]>").ok_or("XML 语法错误: 未闭合的 CDATA 节")?;
+            events.push(XmlEvent::CData(text[i..end].to_string()));
+            i = end;
+        } else if text[i..].starts_with("<?") {
+            let end = find_ascii(b, i + 2, b"?>").ok_or("XML 语法错误: 未闭合的处理指令 <?")?;
+            events.push(XmlEvent::Misc(text[i..end].to_string()));
+            i = end;
+        } else if text[i..].starts_with("<!") {
+            // DOCTYPE：扫描到括号深度 0 的 '>'（内部子集 [..] 内允许出现标记文本）
+            let mut depth = 0usize;
+            let mut j = i + 2;
+            let mut end = None;
+            while j < b.len() {
+                match b[j] {
+                    b'[' => depth += 1,
+                    b']' => depth = depth.saturating_sub(1),
+                    b'>' if depth == 0 => {
+                        end = Some(j + 1);
+                        break;
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            let end = end.ok_or("XML 语法错误: 未闭合的 DOCTYPE 声明")?;
+            events.push(XmlEvent::Misc(text[i..end].to_string()));
+            i = end;
+        } else if text[i..].starts_with("</") {
+            let mut j = i + 2;
+            while j < b.len() && b[j] != b'>' {
+                j += 1;
+            }
+            if j >= b.len() {
+                return Err("XML 语法错误: 未闭合的结束标签".into());
+            }
+            let name = text[i + 2..j].trim();
+            if !valid_xml_name(name) {
+                return Err("XML 语法错误: 非法结束标签名".into());
+            }
+            events.push(XmlEvent::End { tag: format!("</{name}>"), name: name.to_string() });
+            i = j + 1;
+        } else {
+            // 开始标签：<name attrs...>（属性引号内的 '>' 不终止；`/>` 自闭合）
+            let mut j = i + 1;
+            if j >= b.len() || !is_xml_name_start(b[j]) {
+                return Err("XML 语法错误: 非法标签名".into());
+            }
+            while j < b.len() && is_xml_name_char(b[j]) {
+                j += 1;
+            }
+            let name = text[i + 1..j].to_string();
+            let mut k = j;
+            let mut quote = 0u8;
+            while k < b.len() {
+                let c = b[k];
+                if quote != 0 {
+                    if c == quote {
+                        quote = 0;
+                    }
+                } else if c == b'"' || c == b'\'' {
+                    quote = c;
+                } else if c == b'>' {
+                    break;
+                }
+                k += 1;
+            }
+            if k >= b.len() {
+                return Err(if quote != 0 {
+                    "XML 语法错误: 未闭合的属性引号".into()
+                } else {
+                    "XML 语法错误: 未闭合的标签".into()
+                });
+            }
+            let inner = normalize_attrs(&text[j..k]);
+            let (attrs, self_closing) = if inner.ends_with('/') {
+                (inner[..inner.len() - 1].trim_end().to_string(), true)
+            } else {
+                (inner, false)
+            };
+            let tag = if attrs.is_empty() {
+                format!("<{name}{}>", if self_closing { "/" } else { "" })
+            } else {
+                format!("<{name} {attrs}{}>", if self_closing { "/" } else { "" })
+            };
+            events.push(XmlEvent::Start { tag, name, self_closing });
+            i = k + 1;
+        }
+    }
+    Ok(events)
+}
+
+/// 轻量 XML 美化：标签独立成行 + 深度缩进（2 空格）；属性间空白归一（引号内逐字）；
+/// 纯文本元素（开标签+文本/CDATA+同名闭标签三连）单行内联；注释/PI/DOCTYPE/CDATA
+/// 原样保留。选区片段友好：孤儿结束标签原样输出不报错；空栈起步无上下文重排。
+/// 未闭合/不匹配结构报中文错误（与 format_sql 同风格）。不解析语义（DTD/命名空间不管）。
+pub fn format_xml(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let events = scan_xml(text)?;
+    let mut lines: Vec<String> = Vec::new();
+    let mut push = |depth: usize, s: &str| {
+        let mut l = String::with_capacity(s.len() + depth * 2);
+        for _ in 0..depth {
+            l.push_str("  ");
+        }
+        l.push_str(s);
+        lines.push(l);
+    };
+    let mut stack: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < events.len() {
+        match &events[i] {
+            XmlEvent::Misc(raw) => push(stack.len(), raw),
+            XmlEvent::CData(raw) => push(stack.len(), raw),
+            XmlEvent::Text(t) => {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    push(stack.len(), trimmed);
+                }
+            }
+            XmlEvent::Start { tag, name, self_closing } => {
+                if *self_closing {
+                    push(stack.len(), tag);
+                    i += 1;
+                    continue;
+                }
+                // 紧邻同名结束标签：空元素内联 <a></a>
+                if let Some(XmlEvent::End { tag: end_tag, name: end_name }) = events.get(i + 1) {
+                    if end_name == name {
+                        push(stack.len(), &format!("{tag}{end_tag}"));
+                        i += 2;
+                        continue;
+                    }
+                }
+                // Start + 文本/CDATA + 同名 End 三连：文本元素单行内联
+                if let (Some(mid), Some(XmlEvent::End { tag: end_tag, name: end_name })) =
+                    (events.get(i + 1), events.get(i + 2))
+                {
+                    let mid_str = match mid {
+                        XmlEvent::Text(t) => Some(t.trim().to_string()),
+                        XmlEvent::CData(c) => Some(c.clone()),
+                        _ => None,
+                    };
+                    if let Some(mid_str) = mid_str {
+                        if end_name == name {
+                            push(stack.len(), &format!("{tag}{mid_str}{end_tag}"));
+                            i += 3;
+                            continue;
+                        }
+                    }
+                }
+                push(stack.len(), tag);
+                stack.push(name.clone());
+            }
+            XmlEvent::End { tag, name } => {
+                match stack.pop() {
+                    Some(top) => {
+                        if top != *name {
+                            return Err(format!("XML 语法错误: 结束标签 </{name}> 与开始标签 <{top}> 不匹配"));
+                        }
+                        push(stack.len(), tag);
+                    }
+                    None => push(0, tag), // 选区片段孤儿结束标签：无上下文，原样输出
+                }
+            }
+        }
+        i += 1;
+    }
+    if let Some(name) = stack.last() {
+        return Err(format!("XML 语法错误: 元素 <{name}> 未闭合"));
+    }
+    Ok(lines.join("\n").trim_end().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,5 +1711,72 @@ mod tests {
         // 幂等：整理一次的结果再整理不变
         let once = format_md("正文\n# 标题\n\n\n\n* 项   ");
         assert_eq!(format_md(&once), once);
+    }
+
+    #[test]
+    fn xml_format_basic_and_attrs() {
+        assert_eq!(format_xml("<a><b>x</b></a>").unwrap(), "<a>\n  <b>x</b>\n</a>");
+        // 属性空白归一 + 引号内容原样 + 空元素内联
+        assert_eq!(
+            format_xml("<a  x=\"1\"   y='2  t' ></a>").unwrap(),
+            "<a x=\"1\" y='2  t'></a>"
+        );
+        assert_eq!(format_xml("<a />").unwrap(), "<a/>");
+        assert_eq!(format_xml("<a x=\"1\"/>").unwrap(), "<a x=\"1\"/>");
+        // 声明独立行 + 中文文本元素内联原样
+        assert_eq!(
+            format_xml("<?xml version=\"1.0\"?><a>你好</a>").unwrap(),
+            "<?xml version=\"1.0\"?>\n<a>你好</a>"
+        );
+        // 多层嵌套 + 已排版输入幂等
+        let pretty = "<root>\n  <item id=\"1\">文本</item>\n</root>";
+        assert_eq!(format_xml(pretty).unwrap(), pretty);
+    }
+
+    #[test]
+    fn xml_format_misc_nodes_and_multiline_text() {
+        // 注释独立行
+        assert_eq!(
+            format_xml("<a><!-- c --></a>").unwrap(),
+            "<a>\n  <!-- c -->\n</a>"
+        );
+        // CDATA 元素内联、内容逐字
+        assert_eq!(
+            format_xml("<a><![CDATA[x<y]]></a>").unwrap(),
+            "<a><![CDATA[x<y]]></a>"
+        );
+        // 混合内容：文本 trim 后独立成行
+        assert_eq!(format_xml("<a><b>1</b> tail </a>").unwrap(), "<a>\n  <b>1</b>\n  tail\n</a>");
+        // 多行文本元素：内联保留（trim 首尾，内部原样）
+        assert_eq!(format_xml("<a>l1\nl2</a>").unwrap(), "<a>l1\nl2</a>");
+        // DOCTYPE（含内部子集）原样独立行
+        let dtd = "<!DOCTYPE a [<!ELEMENT a (#PCDATA)>]><a>x</a>";
+        assert_eq!(format_xml(dtd).unwrap(), "<!DOCTYPE a [<!ELEMENT a (#PCDATA)>]>\n<a>x</a>");
+        assert_eq!(format_xml("   ").unwrap(), "", "纯空白返回空");
+    }
+
+    #[test]
+    fn xml_format_fragment_friendly() {
+        // 选区片段：孤儿结束标签原样输出（不报错）
+        assert_eq!(format_xml("</a>").unwrap(), "</a>");
+        assert_eq!(format_xml("<b>x</b></a>").unwrap(), "<b>x</b>\n</a>");
+        assert_eq!(format_xml("<a/><b/>").unwrap(), "<a/>\n<b/>");
+        // 兄弟片段 + 标签间空白折叠
+        assert_eq!(format_xml("<a>1</a>  <b>2</b>").unwrap(), "<a>1</a>\n<b>2</b>");
+    }
+
+    #[test]
+    fn xml_format_errors() {
+        assert!(format_xml("<a>").is_err(), "未闭合元素");
+        assert!(format_xml("<a><b></a>").is_err(), "结束标签不匹配");
+        assert!(format_xml("<a></b>").is_err(), "结束标签与栈顶不匹配");
+        assert!(format_xml("<!-- x").is_err(), "未闭合注释");
+        assert!(format_xml("<a><![CDATA[x</a>").is_err(), "未闭合 CDATA");
+        assert!(format_xml("<a><?pi x</a>").is_err(), "未闭合 PI");
+        assert!(format_xml("<3>").is_err(), "非法标签名");
+        assert!(format_xml("<a x=\"1></a>").is_err(), "未闭合属性引号");
+        // 错误信息中文化
+        let err = format_xml("<a>").unwrap_err();
+        assert!(err.contains("未闭合"), "错误信息应中文可读: {err}");
     }
 }

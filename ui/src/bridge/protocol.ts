@@ -60,7 +60,7 @@ export interface SessionPayload {
 }
 
 /** 格式化目标格式（formatText 上行 / formatted 下行同枚举；与 src/bridge.rs 白名单一致） */
-export type FormatKind = 'json' | 'sql' | 'markdown'
+export type FormatKind = 'json' | 'sql' | 'markdown' | 'xml'
 
 /** 格式化动作（minify 仅对 json 合法） */
 export type FormatAction = 'format' | 'minify'

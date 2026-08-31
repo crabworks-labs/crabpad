@@ -49,7 +49,7 @@ pub(crate) enum Inbound {
     RecentFiles,
     /// 会话快照落盘（tabs 数组原样持久化，宿主侧再规整/限幅）
     SessionSave { tabs: Value, active: i64 },
-    /// 格式化请求：format ∈ {json, sql, markdown}；action ∈ {format, minify}（minify 仅 json）
+    /// 格式化请求：format ∈ {json, sql, markdown, xml}；action ∈ {format, minify}（minify 仅 json）
     FormatText { format: String, action: String, text: String },
     /// 读取本地图片（P3 预览）：拒绝 `..` 路径穿越（与资源拦截同策略）
     ReadImage { path: String },
@@ -266,7 +266,7 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .get("format")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "formatText 缺少 format".to_string())?;
-            if !matches!(format, "json" | "sql" | "markdown") {
+            if !matches!(format, "json" | "sql" | "markdown" | "xml") {
                 return Err(format!("不支持的 format: {format}"));
             }
             let action = v
@@ -1038,6 +1038,10 @@ mod tests {
             Inbound::FormatText { format: ref f, .. } if f == "markdown"
         ));
         assert!(matches!(
+            parse_inbound(r#"{"t":"formatText","format":"xml","action":"format","text":"<a/>"}"#).unwrap(),
+            Inbound::FormatText { format: ref f, .. } if f == "xml"
+        ));
+        assert!(matches!(
             parse_inbound(r#"{"t":"formatText","format":"json","action":"minify","text":"{}"}"#).unwrap(),
             Inbound::FormatText { action: ref a, .. } if a == "minify"
         ));
@@ -1045,11 +1049,12 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"formatText"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"formatText","format":"json","action":"format"}"#).is_err());
         // 未知 format / action 拒绝
-        assert!(parse_inbound(r#"{"t":"formatText","format":"xml","action":"format","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatText","format":"yaml","action":"format","text":"x"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"formatText","format":"json","action":"pretty","text":"{}"}"#).is_err());
-        // minify 仅 json：sql/markdown 拒绝
+        // minify 仅 json：sql/markdown/xml 拒绝
         assert!(parse_inbound(r#"{"t":"formatText","format":"sql","action":"minify","text":"x"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"formatText","format":"markdown","action":"minify","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatText","format":"xml","action":"minify","text":"x"}"#).is_err());
         // handle 映射透传
         assert!(matches!(
             handle(Inbound::FormatText { format: "sql".into(), action: "format".into(), text: "select 1".into() }),

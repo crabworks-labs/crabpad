@@ -1001,6 +1001,7 @@ fn flow_format(format: &str, action: &str, text: &str) -> String {
         ("json", "minify") => lang::minify_json(text),
         ("sql", "format") => lang::format_sql(text),
         ("markdown", "format") => Ok(lang::format_md(text)),
+        ("xml", "format") => lang::format_xml(text),
         _ => Err("不支持的操作".to_string()), // 桥层已白名单校验，防御兜底
     };
     match result {
