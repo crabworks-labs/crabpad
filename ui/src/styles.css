@@ -1,13 +1,15 @@
-/* CrabPad 全局样式：苹果系 chrome 色板（与 P0 测试页同源）。
- * P3 深浅主题：变量在 :root（浅色）定义，深色组挂在 <html data-theme='dark'>
- * （App.vue watchEffect 驱动）；组件一律消费变量，主题切换零改动继承。 */
+/* P3 深浅主题：变量在 :root（浅色）定义，深色组挂在 <html data-theme='dark'>
+ * （App.vue watchEffect 驱动）；组件一律消费变量，主题切换零改动继承。
+ * 主题色系统「曜石黑 + 珊瑚光标」（方案 D）：accent 黑白反转（浅黑/深白），
+ * 珊瑚 #FF6B45 仅存在于 logo 品牌层；--accent-fg 为 accent 底上的前景色。 */
 :root {
   --chrome: #f5f5f7;
   --surface: #ffffff;
   --text: #1d1d1f;
   --text2: #86868b;
-  --accent: #007aff;
-  --accent-hover: #0069d9;
+  --accent: #1d1d1f;
+  --accent-hover: #3a3a3e;
+  --accent-fg: #ffffff;
   --border: #e8e8ed;
   --hover: #e8e8ed;
   --hover2: #dcdce1;
@@ -21,8 +23,9 @@
   --surface: #252528;
   --text: #e8e8ea;
   --text2: #98989d;
-  --accent: #0a84ff;
-  --accent-hover: #3a9bff;
+  --accent: #e8e8ea;
+  --accent-hover: #c8c8cc;
+  --accent-fg: #1d1d1f;
   --border: #3a3a3d;
   --hover: #3a3a3d;
   --hover2: #323236;
@@ -133,7 +136,7 @@ body {
   font-size: 12px; cursor: pointer;
   background: var(--hover); color: var(--text);
 }
-.main-area button.primary { background: var(--accent); color: #fff; }
+.main-area button.primary { background: var(--accent); color: var(--accent-fg); }
 .main-area button:hover { background: var(--hover2); }
 .main-area button.primary:hover { background: var(--accent); }
 .statusbar {
@@ -193,6 +196,10 @@ body {
 .editor-stack { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .editor-split { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .editor-host { flex: 1; min-height: 0; min-width: 0; }
+/* P4 同文件双视图：主/副编辑器并排（外层保持 flex:1 参与预览三栏布局） */
+.editor-host-split { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.editor-host-split .editor-host { flex: 1; }
+.editor-host-split .editor-host-secondary { border-left: 1px solid var(--border); }
 
 /* ---- P1：状态栏扩展 ---- */
 .statusbar .sb-path {
@@ -275,7 +282,7 @@ body {
 }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn:disabled { color: var(--text2); cursor: default; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .btn.link { border: 0; background: transparent; color: var(--accent); padding: 0; height: auto; }
 .btn.link:hover { background: transparent; text-decoration: underline; }
@@ -288,7 +295,7 @@ body {
   font-size: 12px; cursor: pointer;
 }
 .pill:hover { background: var(--hover); }
-.pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pill.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 
 /* 存储区（P3 Task 7 设置对话框） */
 .cache-path {
@@ -310,7 +317,7 @@ body {
 .toggle::after {
   content: ''; position: absolute; top: 2px; left: 2px;
   width: 18px; height: 18px; border-radius: 50%;
-  background: #fff; transition: left 0.15s ease;
+  background: var(--accent-fg); transition: left 0.15s ease;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 .toggle.on { background: var(--accent); }
@@ -339,6 +346,7 @@ body {
 .find-panel {
   display: flex; flex-direction: column; gap: 6px;
   flex-shrink: 0;
+  overflow-x: auto;
   padding: 8px 12px 7px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -362,7 +370,7 @@ body {
 }
 .find-cond .find-conn { width: 66px; flex-shrink: 0; }
 .find-cond .find-rule { width: 92px; flex-shrink: 0; }
-.find-cond .find-case { width: 70px; flex-shrink: 0; }
+.find-cond .find-case { width: 112px; flex-shrink: 0; }
 .find-cond input[type='text'] { flex: 1; min-width: 160px; }
 .find-cond .cond-remove {
   width: 22px; height: 22px; padding: 0;
@@ -376,10 +384,10 @@ body {
   color: var(--text2); font-size: 11px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.find-toolbar { display: flex; align-items: center; gap: 8px; }
+.find-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .find-status { color: var(--text2); font-size: 12px; flex-shrink: 0; }
 .find-hint { margin-left: auto; color: var(--text2); font-size: 11px; flex-shrink: 0; }
-.btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .btn.on:hover:not(:disabled) { background: var(--accent-hover); }
 
 /* 命中行整行装饰（Monaco decorations className 挂到全局文档树） */
@@ -435,6 +443,7 @@ body {
 
 /* 状态栏：大文件模式指示 */
 .statusbar .sb-large { color: #c47f17; }
+.statusbar .sb-column { color: #c47f17; }
 
 /* ---- P3 预览：Markdown 分屏面板（视觉基线 docs/prototype/md-preview.html） ---- */
 /* 分栏 P3 v1 固定 50/50（editor-split 内左右各 flex:1，不做拖拽分隔条） */
@@ -535,3 +544,205 @@ body {
   background: rgba(255, 59, 48, 0.06);
 }
 .preview-body .preview-fatal { color: #d94849; font-size: 13px; }
+
+/* ---- P4：主区（工作区侧栏 + 编辑区并排） ---- */
+.app-body { flex: 1; min-height: 0; display: flex; }
+
+/* ---- P4：工作区侧栏（Folder as Workspace） ---- */
+.workspace-pane {
+  width: 240px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  min-height: 0;
+}
+.workspace-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 8px 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.workspace-root {
+  flex: 1; min-width: 0;
+  font-size: 12px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.workspace-body {
+  flex: 1; min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0;
+  user-select: none;
+}
+.ws-node {
+  display: flex; align-items: center; gap: 4px;
+  height: 24px; padding-right: 8px;
+  font-size: 12px; color: var(--text);
+  cursor: pointer;
+  white-space: nowrap; overflow: hidden;
+}
+.ws-node:hover { background: var(--hover); }
+.ws-arrow {
+  width: 14px; flex-shrink: 0;
+  color: var(--text2); font-size: 10px;
+  display: inline-flex; justify-content: center;
+}
+.ws-file-dot { color: var(--text2); font-size: 5px; opacity: 0.7; }
+.ws-name { overflow: hidden; text-overflow: ellipsis; }
+.ws-status { padding: 8px 12px; color: var(--text2); font-size: 11px; }
+.ws-error { color: #d94849; }
+
+/* ---- P4：跨文件查找面板（标签栏与编辑区之间，复用 find-panel 视觉） ---- */
+.sif-panel {
+  display: flex; flex-direction: column; gap: 6px;
+  flex-shrink: 0;
+  overflow-x: auto;
+  padding: 8px 12px 7px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.sif-form { display: flex; align-items: center; gap: 6px; }
+.sif-form .sif-lead {
+  width: 34px; flex-shrink: 0;
+  font-size: 12px; color: var(--text2);
+}
+.sif-form input[type='text'] {
+  height: 26px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--text);
+  font-size: 12px; user-select: text;
+}
+.sif-form input[type='text']:focus {
+  outline: 2px solid rgba(0, 122, 255, 0.35);
+  outline-offset: 0;
+}
+.sif-form .sif-root { flex: 1; min-width: 200px; }
+.sif-form .sif-pattern { flex: 1; min-width: 160px; }
+.sif-form .sif-replace { width: 200px; flex-shrink: 0; }
+.sif-form .sif-filters { width: 170px; flex-shrink: 0; }
+.sif-status {
+  color: var(--text2); font-size: 11px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sif-results {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--chrome);
+}
+.sif-file + .sif-file { border-top: 1px solid var(--border); }
+.sif-file-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px; font-weight: 600; color: var(--text);
+  background: var(--surface);
+  position: sticky; top: 0;
+}
+.sif-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sif-file-count { color: var(--text2); font-size: 11px; font-weight: 400; flex-shrink: 0; }
+.sif-hit {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 2px 10px 2px 22px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--text2);
+}
+.sif-hit:hover { background: var(--hover); }
+.sif-line {
+  width: 44px; flex-shrink: 0;
+  text-align: right;
+  font-family: Consolas, monospace; font-size: 11px;
+}
+.sif-text {
+  flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--text);
+}
+.sif-text mark { background: rgba(255, 213, 79, 0.45); color: inherit; border-radius: 2px; }
+
+/* ---- P4：运行命令对话框 ---- */
+.run-modal { width: 520px; }
+.run-input {
+  flex: 1; min-width: 0; height: 28px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--text);
+  font-family: Consolas, monospace; font-size: 12px; user-select: text;
+}
+.run-input:focus {
+  outline: 2px solid rgba(0, 122, 255, 0.35);
+  outline-offset: 0;
+}
+.run-hint { margin: 8px 0 0; color: var(--text2); font-size: 11px; line-height: 1.6; }
+.run-history { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+
+/* ---- P4.1：现代化消息弹窗（替换原生 alert/confirm，视觉对齐 modal 家族） ---- */
+.msgbox-overlay {
+  position: fixed; inset: 0; z-index: 200; /* 高于 modal-overlay(150)：设置面板内弹出的提示压住面板 */
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.36);
+}
+.msgbox {
+  width: 400px; max-width: calc(100vw - 64px);
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+.msgbox-main { display: flex; align-items: flex-start; gap: 14px; padding: 22px 20px 16px 22px; }
+.msgbox-icon {
+  width: 38px; height: 38px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.msgbox-icon svg { width: 21px; height: 21px; }
+.msgbox-icon.info { background: rgba(128, 128, 138, 0.12); color: var(--text); }
+.msgbox-icon.success { background: rgba(52, 199, 89, 0.13); color: #2ea84f; }
+.msgbox-icon.warn { background: rgba(196, 127, 23, 0.13); color: #c47f17; }
+.msgbox-icon.error { background: rgba(255, 59, 48, 0.1); color: #ff3b30; }
+.msgbox-text { flex: 1; min-width: 0; padding-top: 1px; }
+.msgbox-text h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+.msgbox-text p {
+  font-size: 13px; line-height: 1.55; color: var(--text2);
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 40vh; overflow-y: auto;
+  user-select: text; /* 错误详情可选中复制 */
+}
+.msgbox-footer { display: flex; justify-content: flex-end; gap: 10px; padding: 4px 18px 16px; }
+/* 破坏性主按钮（关闭未保存标签/清理缓存等） */
+.btn.danger { background: #ff3b30; border-color: #ff3b30; color: #ffffff; }
+.btn.danger:hover { background: #e5342b; border-color: #e5342b; }
+
+/* 进出场：遮罩淡入淡出 + 卡片缩放弹入（cubic-bezier 快进缓停） */
+.msgbox-enter-active { transition: opacity 0.16s ease; }
+.msgbox-leave-active { transition: opacity 0.12s ease; }
+.msgbox-enter-from, .msgbox-leave-to { opacity: 0; }
+.msgbox-enter-active .msgbox { transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1); }
+.msgbox-enter-from .msgbox { transform: scale(0.92) translateY(10px); }
+.msgbox-leave-active .msgbox { transition: transform 0.12s ease; }
+.msgbox-leave-to .msgbox { transform: scale(0.97) translateY(6px); }
+
+/* ---- P4：打印视图（仅 @media print 可见；打印 = 文件名标题 + 等宽正文） ---- */
+.print-root { display: none; }
+.print-root h1 { font-size: 16px; margin: 0 0 12px; }
+.print-root pre {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+}
+@media print {
+  /* 隐藏全部屏幕 chrome，仅保留打印视图 */
+  .titlebar, .tabbar, .find-panel, .sif-panel, .statusbar,
+  .workspace-pane, .recovery-banner, .editor-area, .modal-overlay, .msgbox-overlay {
+    display: none !important;
+  }
+  .app-body { display: none !important; }
+  html, body, #app { height: auto; overflow: visible; }
+  body { background: #fff; color: #000; }
+  .app-shell { height: auto; overflow: visible; }
+  .print-root { display: block; }
+}

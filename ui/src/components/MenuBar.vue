@@ -1,31 +1,35 @@
 <script setup lang="ts">
-/** 菜单栏（P2 Task 1）：文件/编辑/视图/格式化/帮助五组下拉。
+/** 菜单栏（P2 Task 1）：文件/编辑/视图/格式化/运行/帮助六组下拉。
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
- * 文件菜单实装（打开/保存/另存为/最近文件子菜单/退出），格式化菜单实装
- * （JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4，作用于当前标签），
- * 编辑菜单实装（查找——P2 Task 6 多条件查找面板），
- * 视图菜单实装（Markdown 预览——P3 分屏 / 深色模式——P3 可勾选项 / 设置 /
- * 字号增减——P2 Task 5，快捷键提示取自 settings 键位表），
+ * 文件菜单实装（打开/保存/另存为/最近文件子菜单/打开文件夹为工作区/打印/退出），
+ * 格式化菜单实装（JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4），
+ * 编辑菜单实装（查找/文件间查找/注释/大小写/行操作子菜单——P4），
+ * 视图菜单实装（Markdown 预览/深色模式/分屏对照/工作区侧栏/设置/字号增减），
+ * 运行菜单实装（运行命令…——P4），
  * 帮助菜单实装（关于 CrabPad）。
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { sendFileOpen, sendRecentFiles } from '../bridge/client'
+import { sendFileOpen, sendRecentFiles, sendWorkspaceOpen } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
+import { t } from '../i18n'
+import { alertBox } from '../msgbox'
 import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单）；
- * checkable=可勾选项（常驻勾选列，checked 时显示 ✓，如「深色模式」） */
+ * submenu=通用子菜单（P4 行操作）；checkable=可勾选项（checked 时显示 ✓） */
 interface MenuEntry {
-  kind: 'item' | 'sep' | 'recent'
+  kind: 'item' | 'sep' | 'recent' | 'submenu'
   label?: string
   shortcut?: string
   disabled?: boolean
   checkable?: boolean
   checked?: boolean
   action?: () => void
+  /** submenu 子条目（kind='submenu' 时存在） */
+  children?: MenuEntry[]
 }
 
 interface MenuDef {
@@ -34,7 +38,7 @@ interface MenuDef {
   entries: MenuEntry[]
 }
 
-const emit = defineEmits<{ openSettings: [] }>()
+const emit = defineEmits<{ openSettings: []; print: [] }>()
 
 const docs = useDocuments()
 const settings = useSettings()
@@ -49,22 +53,33 @@ function hint(action: KeyAction): string | undefined {
   return key === '' ? undefined : key
 }
 
+/** 需要可编辑普通标签（P4：行操作/编辑动作禁用条件统一） */
+const noEditable = computed(() => {
+  const t = docs.activeTab
+  return t === null || t.large === true
+})
+
+/** Monaco 内置编辑动作包装（大小写/注释/行移动） */
+function monacoAction(id: string): () => void {
+  return () => docs.runEditorAction(id)
+}
+
 const menus = computed<MenuDef[]>(() => [
   {
     id: 'file',
-    label: '文件',
+    label: t('menu.file'),
     entries: [
-      { kind: 'item', label: '打开', shortcut: hint('open'), action: () => sendFileOpen() },
+      { kind: 'item', label: t('menu.open'), shortcut: hint('open'), action: () => sendFileOpen() },
       {
         kind: 'item',
-        label: '保存',
+        label: t('menu.save'),
         shortcut: hint('save'),
         disabled: !docs.activeTab,
         action: () => docs.saveActive(),
       },
       {
         kind: 'item',
-        label: '另存为',
+        label: t('menu.saveAs'),
         shortcut: hint('saveAs'),
         disabled: !docs.activeTab,
         action: () => docs.saveAsActive(),
@@ -72,50 +87,144 @@ const menus = computed<MenuDef[]>(() => [
       { kind: 'sep' },
       { kind: 'recent' },
       { kind: 'sep' },
-      { kind: 'item', label: '退出', action: () => docs.closeAllForExit() },
+      { kind: 'item', label: t('menu.openWorkspace'), action: () => sendWorkspaceOpen() },
+      { kind: 'sep' },
+      { kind: 'item', label: t('menu.print'), shortcut: 'Ctrl+P', disabled: !docs.activeTab, action: () => emit('print') },
+      { kind: 'sep' },
+      { kind: 'item', label: t('menu.exit'), action: () => docs.closeAllForExit() },
     ],
   },
   {
     id: 'edit',
-    label: '编辑',
+    label: t('menu.edit'),
     entries: [
       {
         kind: 'item',
-        label: '查找',
+        label: t('menu.find'),
         shortcut: hint('find'),
         disabled: !docs.activeTab,
         action: () => ui.openFindPanel(), // P2 Task 6：多条件查找面板（非模态）
+      },
+      {
+        kind: 'item',
+        label: t('menu.searchFiles'),
+        shortcut: hint('searchFiles'),
+        action: () => ui.openSearchFiles(), // P4：跨文件查找面板
+      },
+      { kind: 'sep' },
+      {
+        kind: 'item',
+        label: t('menu.lineComment'),
+        disabled: noEditable.value,
+        action: monacoAction('editor.action.commentLine'),
+      },
+      {
+        kind: 'item',
+        label: t('menu.blockComment'),
+        disabled: noEditable.value,
+        action: monacoAction('editor.action.blockComment'),
+      },
+      { kind: 'sep' },
+      {
+        kind: 'item',
+        label: t('menu.upper'),
+        disabled: noEditable.value,
+        action: monacoAction('editor.action.transformToUppercase'),
+      },
+      {
+        kind: 'item',
+        label: t('menu.lower'),
+        disabled: noEditable.value,
+        action: monacoAction('editor.action.transformToLowercase'),
+      },
+      {
+        kind: 'item',
+        label: t('menu.titlecase'),
+        disabled: noEditable.value,
+        action: monacoAction('editor.action.transformToTitlecase'),
+      },
+      { kind: 'sep' },
+      {
+        kind: 'submenu',
+        label: t('menu.lineOps'),
+        disabled: noEditable.value,
+        children: [
+          { kind: 'item', label: t('menu.sortAsc'), action: () => docs.applyLineTransform('sortAsc') },
+          { kind: 'item', label: t('menu.sortDesc'), action: () => docs.applyLineTransform('sortDesc') },
+          { kind: 'item', label: t('menu.dedup'), action: () => docs.applyLineTransform('dedup') },
+          { kind: 'item', label: t('menu.rmEmpty'), action: () => docs.applyLineTransform('rmEmpty') },
+          { kind: 'item', label: t('menu.transpose'), action: () => docs.transposeLines() },
+          { kind: 'sep' },
+          { kind: 'item', label: t('menu.moveUp'), action: monacoAction('editor.action.moveLinesUpAction') },
+          { kind: 'item', label: t('menu.moveDown'), action: monacoAction('editor.action.moveLinesDownAction') },
+          { kind: 'item', label: t('menu.copyLine'), action: monacoAction('editor.action.copyLinesDownAction') },
+          { kind: 'item', label: t('menu.deleteLine'), action: monacoAction('editor.action.deleteLines') },
+        ],
+      },
+      { kind: 'sep' },
+      {
+        kind: 'item',
+        label: t('menu.columnMode'),
+        shortcut: hint('columnMode'),
+        checkable: true,
+        checked: settings.editor.columnMode,
+        action: () => settings.toggleColumnMode(), // P4：列选择开关（全局，Alt+C 同款）
       },
     ],
   },
   {
     id: 'view',
-    label: '视图',
+    label: t('menu.view'),
     entries: [
       {
         kind: 'item',
-        label: 'Markdown 预览',
+        label: t('menu.preview'),
         shortcut: hint('preview'),
         action: () => ui.togglePreview(), // P3：分屏预览（仅 Markdown 标签生效，App.vue 分屏条件）
       },
       {
         kind: 'item',
-        label: '深色模式',
+        label: t('menu.split'),
+        checkable: true,
+        checked: ui.splitView,
+        action: () => ui.toggleSplitView(), // P4：同文件双视图
+      },
+      {
+        kind: 'item',
+        label: t('menu.workspacePane'),
+        checkable: true,
+        checked: ui.workspaceVisible && ui.workspaceRoot !== null,
+        disabled: ui.workspaceRoot === null,
+        action: () => {
+          ui.workspaceVisible = !ui.workspaceVisible
+        }, // P4：侧栏开关（工作区在文件菜单打开）
+      },
+      {
+        kind: 'item',
+        label: t('menu.dark'),
         checkable: true,
         checked: settings.editor.theme === 'dark',
         action: () => settings.toggleTheme(), // P3：深浅主题（全局 CSS + Monaco 双侧消费）
       },
-      { kind: 'item', label: '设置', shortcut: hint('settings'), action: () => emit('openSettings') },
+      {
+        kind: 'item',
+        label: t('menu.wordWrap'),
+        shortcut: hint('wordWrap'),
+        checkable: true,
+        checked: settings.editor.wordWrap,
+        action: () => settings.toggleWordWrap(), // P4：自动换行（列模式期间被强制 off）
+      },
+      { kind: 'item', label: t('menu.settings'), shortcut: hint('settings'), action: () => emit('openSettings') },
       { kind: 'sep' },
       {
         kind: 'item',
-        label: '字号增大',
+        label: t('menu.fontUp'),
         shortcut: 'Ctrl+=',
         action: () => settings.bumpFontSize(1),
       },
       {
         kind: 'item',
-        label: '字号减小',
+        label: t('menu.fontDown'),
         shortcut: 'Ctrl+-',
         action: () => settings.bumpFontSize(-1),
       },
@@ -123,32 +232,32 @@ const menus = computed<MenuDef[]>(() => [
   },
   {
     id: 'format',
-    label: '格式化',
+    label: t('menu.format'),
     entries: [
       {
         kind: 'item',
-        label: 'JSON 格式化',
+        label: t('menu.jsonFormat'),
         shortcut: hint('formatJson'),
         disabled: !docs.activeTab,
         action: () => docs.formatActive('json', 'format'),
       },
       {
         kind: 'item',
-        label: 'JSON 压缩',
+        label: t('menu.jsonMinify'),
         disabled: !docs.activeTab,
         action: () => docs.formatActive('json', 'minify'),
       },
       { kind: 'sep' },
       {
         kind: 'item',
-        label: 'SQL 格式化',
+        label: t('menu.sqlFormat'),
         shortcut: hint('formatSql'),
         disabled: !docs.activeTab,
         action: () => docs.formatActive('sql', 'format'),
       },
       {
         kind: 'item',
-        label: 'Markdown 整理',
+        label: t('menu.mdFormat'),
         shortcut: hint('formatMd'),
         disabled: !docs.activeTab,
         action: () => docs.formatActive('markdown', 'format'),
@@ -156,10 +265,17 @@ const menus = computed<MenuDef[]>(() => [
     ],
   },
   {
-    id: 'help',
-    label: '帮助',
+    id: 'run',
+    label: t('menu.run'),
     entries: [
-      { kind: 'item', label: '关于 CrabPad', action: () => window.alert('CrabPad 2.0 (P2)') },
+      { kind: 'item', label: t('menu.runCommand'), action: () => ui.openRunDialog() },
+    ],
+  },
+  {
+    id: 'help',
+    label: t('menu.help'),
+    entries: [
+      { kind: 'item', label: t('menu.about'), action: () => void alertBox('CrabPad 2.0 (P4)', { title: t('menu.about'), kind: 'info' }) },
     ],
   },
 ])
@@ -231,7 +347,7 @@ onBeforeUnmount(() => {
           <div v-if="entry.kind === 'sep'" class="menu-sep"></div>
 
           <div v-else-if="entry.kind === 'recent'" class="menu-item has-sub">
-            <span class="mi-label">最近文件</span>
+            <span class="mi-label">{{ t('menu.recent') }}</span>
             <span class="mi-arrow">&#x25B8;</span>
             <div class="submenu">
               <button
@@ -245,8 +361,27 @@ onBeforeUnmount(() => {
                 <span class="mi-label">{{ basename(f) }}</span>
               </button>
               <div v-if="docs.recentFiles.length === 0" class="menu-item disabled">
-                <span class="mi-label">暂无最近文件</span>
+                <span class="mi-label">{{ t('menu.recentEmpty') }}</span>
               </div>
+            </div>
+          </div>
+
+          <div v-else-if="entry.kind === 'submenu'" class="menu-item has-sub" :class="{ disabled: entry.disabled }">
+            <span class="mi-label">{{ entry.label }}</span>
+            <span class="mi-arrow">&#x25B8;</span>
+            <div class="submenu">
+              <template v-for="(child, ci) in entry.children ?? []" :key="ci">
+                <div v-if="child.kind === 'sep'" class="menu-sep"></div>
+                <button
+                  v-else
+                  class="menu-item"
+                  type="button"
+                  :disabled="entry.disabled"
+                  @click="entry.disabled ? null : (child.action?.(), (openId = null))"
+                >
+                  <span class="mi-label">{{ child.label }}</span>
+                </button>
+              </template>
             </div>
           </div>
 

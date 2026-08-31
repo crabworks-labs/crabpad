@@ -17,6 +17,8 @@ declare interface MonacoTextModel extends MonacoDisposable {
   setValue(newValue: string): void
   getLineCount(): number
   getLineContent(lineNumber: number): string
+  /** 行末列号（P4 行操作：区块替换的 endColumn） */
+  getLineMaxColumn(lineNumber: number): number
   onDidChangeContent(listener: () => void): MonacoDisposable
   /** 模型级编辑（P3 截图回填：非激活标签追加到文末用） */
   applyEdits(edits: MonacoEditOperation[]): void
@@ -59,6 +61,16 @@ declare interface MonacoCursorPosition {
   column: number
 }
 
+/** 选区（ISelection 形状；P4 行操作判定选区范围用） */
+declare interface MonacoSelection {
+  startLineNumber: number
+  startColumn: number
+  endLineNumber: number
+  endColumn: number
+  /** 选区是否为空（光标点，无选中内容） */
+  isEmpty(): boolean
+}
+
 declare interface MonacoEditorOptions {
   model?: MonacoTextModel | null
   fontFamily?: string
@@ -70,6 +82,8 @@ declare interface MonacoEditorOptions {
   theme?: string
   /** 大文件只读窗口模式（P3 Task 6） */
   readOnly?: boolean
+  /** 列模式（P4：true = 拖拽/Shift+方向键为列选择） */
+  columnSelection?: boolean
 }
 
 /** 编辑器动作（getAction 取得；如查找 actions.find） */
@@ -85,7 +99,7 @@ declare interface MonacoLayoutInfo {
 declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   setModel(model: MonacoTextModel | null): void
   getModel(): MonacoTextModel | null
-  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'minimap' | 'readOnly'>): void
+  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'columnSelection' | 'minimap' | 'readOnly'>): void
   addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
   getAction(id: string): MonacoEditorAction | null
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
@@ -96,6 +110,8 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   getPosition(): MonacoCursorPosition | null
   setPosition(position: MonacoCursorPosition): void
   setSelection(range: MonacoRange): void
+  /** 当前选区（P4 行操作：多行选区作用于选中行；null 兜底视作全文） */
+  getSelection(): MonacoSelection | null
   /** 光标处插入文本（P3 截图回填；source 仅作 undo 栈来源标记） */
   executeEdits(source: string | null, edits: MonacoEditOperation[]): boolean
   revealLine(lineNumber: number): void

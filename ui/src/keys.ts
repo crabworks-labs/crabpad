@@ -9,7 +9,8 @@ import type { KeyAction, KeyBindings } from './bridge/protocol'
 
 /** 全部可自定义动作（与设置面板表格、App.vue 分发表对应） */
 export const KEY_ACTIONS: readonly KeyAction[] = [
-  'save', 'saveAs', 'open', 'find', 'formatJson', 'formatSql', 'formatMd', 'settings', 'preview',
+  'save', 'saveAs', 'open', 'find', 'searchFiles', 'formatJson', 'formatSql', 'formatMd', 'settings', 'preview',
+  'columnMode', 'wordWrap',
 ]
 
 /** 快捷键默认表（设置面板「恢复默认」与 store 初值同源） */
@@ -18,11 +19,14 @@ export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   saveAs: 'Ctrl+Shift+S',
   open: 'Ctrl+O',
   find: 'Ctrl+F',
+  searchFiles: 'Ctrl+Shift+F',
   formatJson: 'Ctrl+Alt+J',
   formatSql: 'Ctrl+Alt+S',
   formatMd: 'Ctrl+Alt+M',
   settings: 'Ctrl+,',
   preview: 'Ctrl+Shift+V',
+  columnMode: 'Alt+C',
+  wordWrap: 'Alt+Z',
 }
 
 /** 可录制主键：单字母 / 数字 / F1-F12（标点仅保留给默认值匹配，不可录制） */
@@ -98,11 +102,11 @@ export function matchesBinding(binding: string, ev: KeyboardEvent): boolean {
   return b !== null && b === binding
 }
 
-/** 录制被拒原因文案（调用方保证非纯修饰键事件） */
-export function recordRejectReason(ev: KeyboardEvent): string {
+/** 录制被拒时的主键类别判断（文案 i18n 由调用方组词）：
+ * false = 主键不可录制（非字母/数字/F1-F12）；true = 主键合法但缺 Ctrl/Alt */
+export function isMissingModifier(ev: KeyboardEvent): boolean {
   const key = keyFromEvent(ev)
-  if (key === null || !RECORDABLE_KEY.test(key)) return '仅支持字母 / 数字 / F1-F12'
-  return '字母 / 数字需搭配 Ctrl 或 Alt'
+  return key !== null && RECORDABLE_KEY.test(key)
 }
 
 export { isLoneModifier }

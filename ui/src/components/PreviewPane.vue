@@ -14,6 +14,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onHostMessage, sendReadImage } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
+import { t } from '../i18n'
 import { loadPreviewLibs, renderMarkdown } from '../preview'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
@@ -52,7 +53,7 @@ async function render(): Promise<void> {
     await loadPreviewLibs()
   } catch (err) {
     console.error('[preview] 预览库装载失败', err)
-    html.value = '<p class="preview-fatal">预览组件装载失败</p>'
+    html.value = `<p class="preview-fatal">${t('pv.fatal')}</p>`
     return
   }
   if (gen !== renderGeneration) return // 等待期间又排了新渲染
@@ -85,16 +86,16 @@ function transformImages(sanitized: string, basePath: string | null): string {
     if (src.startsWith('http://') || src.startsWith('https://')) {
       box.className = 'remote-img'
       box.dataset.src = src
-      box.textContent = '远程图片 · 点击加载'
+      box.textContent = t('pv.remote')
     } else {
       const resolved = resolveLocalPath(src, basePath)
       if (resolved === null) {
         box.className = 'img-error'
-        box.textContent = '图片无法显示'
+        box.textContent = t('pv.imgFail')
       } else {
         box.className = 'img-pending'
         box.dataset.src = resolved
-        box.textContent = '图片加载中…'
+        box.textContent = t('pv.imgLoading')
       }
     }
     img.replaceWith(box)
@@ -158,7 +159,7 @@ function applyImage(slot: HTMLElement, dataUrl: string): void {
   if (!slot.isConnected) return
   if (dataUrl === '') {
     slot.className = 'img-error'
-    slot.textContent = '图片无法显示'
+    slot.textContent = t('pv.imgFail')
     return
   }
   const img = document.createElement('img')
@@ -172,13 +173,13 @@ function loadRemote(box: HTMLElement): void {
   const src = box.dataset.src
   if (src === undefined || box.classList.contains('loading')) return
   box.classList.add('loading')
-  box.textContent = '图片加载中…'
+  box.textContent = t('pv.imgLoading')
   const img = document.createElement('img')
   img.addEventListener('load', () => box.replaceWith(img))
   img.addEventListener('error', () => {
     box.classList.remove('loading')
     box.classList.add('img-error')
-    box.textContent = '加载失败'
+    box.textContent = t('pv.loadFail')
   })
   img.src = src
 }

@@ -34,6 +34,9 @@ import type {
   SliceSavedMessage,
 } from '../bridge/protocol'
 import { langIdFromPath, loadMonaco } from '../monaco'
+import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
+import { t, tf } from '../i18n'
+import { alertBox, confirmBox } from '../msgbox'
 
 /** 大文件只读窗口的默认行数（每次 readLines 请求量；宿主上限 2000） */
 export const LARGE_WINDOW_LINES = 500
@@ -86,7 +89,7 @@ let nextTabId = 1
 
 /** 路径 → 文件名（兼容 / 与 \；null = 未保存标签） */
 export function basename(path: string | null): string {
-  if (path === null) return '未命名'
+  if (path === null) return t('doc.unsaved')
   const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
   return i >= 0 ? path.slice(i + 1) : path
 }
@@ -97,6 +100,9 @@ export const useDocuments = defineStore('documents', {
     activeIndex: -1,
     /** 另存为发起时记录的原 model（fileSaved 回包据此替换标签路径；model 比对不受 null 路径歧义影响） */
     saveAsModel: null as MonacoTextModel | null,
+    /** 手动保存发起时记录的路径（fileSaveMissing 回包据此区分手动/自动保存：
+     * 匹配才弹确认框；自动保存 tick 不设标记 → 静默跳过保持 dirty） */
+    missingConfirmPath: null as string | null,
     /** 最近文件（宿主 recentFiles 回包；文件菜单子菜单消费） */
     recentFiles: [] as string[],
     /** Monaco 编辑器实例（EditorHost 挂载时注册；格式化写回时保持光标位置用） */
@@ -113,6 +119,8 @@ export const useDocuments = defineStore('documents', {
     recoveryCandidates: [] as string[],
     /** 待应用的备份文本（P3 Task 5）：backupContent 早于标签入列时暂存，appendTab 完成后冲刷 */
     pendingBackups: {} as Record<string, string>,
+    /** 待定位行（P4 跨文件跳转）：openAndReveal 对未打开文件记录，标签就绪后冲刷 */
+    pendingReveals: {} as Record<string, number>,
   }),
   getters: {
     activeTab(state): DocTab | null {
@@ -181,9 +189,11 @@ export const useDocuments = defineStore('documents', {
       const dup = this.tabs.findIndex((t) => t.path === msg.path)
       if (dup >= 0) {
         this.activeIndex = dup
+        this.flushPendingReveal(msg.path)
         return
       }
       await this.appendTab(msg.path, msg.text, msg.encoding, msg.format, false)
+      this.flushPendingReveal(msg.path)
     },
 
     /** fileLarge → 大文件只读标签（P3 Task 6）：不整体载入，先请求首屏窗口 */
@@ -191,13 +201,57 @@ export const useDocuments = defineStore('documents', {
       const dup = this.tabs.findIndex((t) => t.path === msg.path)
       if (dup >= 0) {
         this.activeIndex = dup
+        this.flushPendingReveal(msg.path)
         return
       }
-      await this.appendTab(msg.path, '加载中…', msg.encoding, msg.format, false, true)
+      await this.appendTab(msg.path, t('common.loading'), msg.encoding, msg.format, false, true)
       const tab = this.tabs[this.tabs.length - 1]
       tab.large = true
       tab.largeState = { startLine: 1, windowLines: 0, totalLines: 0, windowSize: LARGE_WINDOW_LINES, pending: true }
+      const revealLine = this.pendingReveals[msg.path]
+      if (revealLine !== undefined) {
+        // P4 跳转目标是大文件：直接以命中行为中心开窗（代替首屏窗口请求）
+        delete this.pendingReveals[msg.path]
+        tab.largeState.pending = false
+        this.loadLargeWindow(revealLine)
+        return
+      }
       sendReadLines(msg.path, msg.encoding, 1, LARGE_WINDOW_LINES)
+    },
+
+    /** P4 跳转统一入口：在已激活就绪的标签内定位行（大文件走窗口加载） */
+    revealInTab(path: string, line: number): void {
+      const tab = this.tabs.find((t) => t.path === path)
+      const editor = this.editor
+      if (tab === undefined || this.activeTab !== tab || editor === null) return
+      if (tab.large === true) {
+        this.loadLargeWindow(line)
+        return
+      }
+      const maxLine = tab.model.getLineCount()
+      const target = Math.min(Math.max(1, line), maxLine)
+      editor.setPosition({ lineNumber: target, column: 1 })
+      editor.revealLineInCenter(target)
+    },
+
+    /** P4 跨文件跳转：pendingReveals 冲刷到已就绪标签 */
+    flushPendingReveal(path: string): void {
+      const line = this.pendingReveals[path]
+      if (line === undefined) return
+      delete this.pendingReveals[path]
+      this.revealInTab(path, line)
+    },
+
+    /** P4 跨文件跳转：未打开则记录待定位行并打开，已打开直接定位 */
+    openAndReveal(path: string, line: number): void {
+      const existing = this.tabs.findIndex((t) => t.path === path)
+      if (existing >= 0) {
+        this.activeIndex = existing
+        this.revealInTab(path, line)
+        return
+      }
+      this.pendingReveals[path] = line
+      sendFileOpen(path)
     },
 
     /** linesRead → 重建大文件标签的窗口内容（滚动驱动自动换窗）。
@@ -338,20 +392,24 @@ export const useDocuments = defineStore('documents', {
       sendWindowClose()
     },
 
-    closeTab(i: number): void {
+    /** 关闭标签：脏标签先弹确认（danger 主按钮「关闭」；await 期间用户可继续操作，
+     * 确认后按关闭瞬间重查标签位置——索引可能已变化） */
+    async closeTab(i: number): Promise<void> {
       const tab = this.tabs[i]
       if (!tab) return
-      if (tab.dirty && !window.confirm(`「${basename(tab.path)}」尚未保存，确定关闭？`)) return
+      if (tab.dirty && !(await confirmBox(tf('doc.closeConfirm', basename(tab.path)), { kind: 'warn', danger: true, confirmLabel: t('common.close') }))) return
+      const idx = this.tabs.indexOf(tab) // 重查：弹窗期间标签可能被移动/关闭
+      if (idx < 0) return
       if (this.saveAsModel === tab.model) this.saveAsModel = null
       if (this.sliceModel === tab.model) this.sliceModel = null
-      this.tabs.splice(i, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
+      this.tabs.splice(idx, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
       tab.model.dispose()
       if (this.tabs.length === 0) {
         this.activeIndex = -1
-      } else if (i < this.activeIndex) {
+      } else if (idx < this.activeIndex) {
         this.activeIndex -= 1
-      } else if (i === this.activeIndex) {
-        this.activeIndex = Math.min(i, this.tabs.length - 1)
+      } else if (idx === this.activeIndex) {
+        this.activeIndex = Math.min(idx, this.tabs.length - 1)
       }
     },
 
@@ -420,6 +478,7 @@ export const useDocuments = defineStore('documents', {
         this.saveAsActive()
         return
       }
+      this.missingConfirmPath = tab.path
       sendFileSave(tab.path, tab.model.getValue(), tab.encoding)
     },
 
@@ -433,6 +492,7 @@ export const useDocuments = defineStore('documents', {
 
     /** fileSaved → 清 dirty；另存为场景替换标签路径（model URI 保持不变，P1 可接受） */
     handleFileSaved(path: string): void {
+      if (this.missingConfirmPath === path) this.missingConfirmPath = null
       if (this.saveAsModel !== null) {
         const model = this.saveAsModel
         this.saveAsModel = null
@@ -445,6 +505,21 @@ export const useDocuments = defineStore('documents', {
       }
       const tab = this.tabs.find((t) => t.path === path)
       if (tab) tab.dirty = false
+    },
+
+    /** fileSaveMissing → 原路径文件已被移动/删除：仅手动保存（missingConfirmPath 匹配）
+     * 弹确认，确定后 force 重发在原路径重建；自动保存 tick 静默跳过（标签保持 dirty） */
+    async handleFileSaveMissing(path: string): Promise<void> {
+      if (path !== this.missingConfirmPath) return
+      this.missingConfirmPath = null
+      const rebuild = await confirmBox(tf('doc.saveMissing', basename(path)), {
+        kind: 'warn',
+        confirmLabel: t('doc.saveMissingRebuild'),
+      })
+      if (!rebuild) return
+      const tab = this.tabs.find((tp) => tp.path === path)
+      if (tab === undefined) return // 确认期间标签可能已关闭
+      sendFileSave(path, tab.model.getValue(), tab.encoding, true)
     },
 
     /** EditorHost 挂载/卸载时注册编辑器实例（markRaw 避免 Vue 代理包裹 Monaco 内部对象） */
@@ -473,7 +548,7 @@ export const useDocuments = defineStore('documents', {
       if (req.format !== msg.format || req.action !== msg.action) return
       if (!this.tabs.some((t) => t.model === model)) return // 标签已关闭，丢弃
       if (msg.error !== undefined) {
-        window.alert(`格式化失败：${msg.error}`)
+        void alertBox(tf('doc.formatFail', msg.error), { kind: 'error' })
         return
       }
       const editor = this.editor
@@ -506,6 +581,86 @@ export const useDocuments = defineStore('documents', {
           sendReadLines(msg.path, t.encoding, Math.min(ls.startLine, maxStart), ls.windowSize)
         }
       }
+    },
+
+    /* ---- P4 编辑菜单：行操作 / Monaco 内置编辑动作 ---- */
+
+    /** 行操作（排序/去重/删空行）：多行选区作用于选中行，无选区/单行选区作用于全文；
+     * 变换无变化时不动 model（避免空编辑进 undo 栈）；大文件只读标签禁用 */
+    applyLineTransform(kind: 'sortAsc' | 'sortDesc' | 'dedup' | 'rmEmpty'): void {
+      const editor = this.editor
+      const tab = this.activeTab
+      if (editor === null || tab === null || tab.large === true) return
+      const model = editor.getModel()
+      if (model === null) return
+      const sel = editor.getSelection()
+      const total = model.getLineCount()
+      const full = sel === null || (sel.startLineNumber === sel.endLineNumber && sel.isEmpty())
+      const start = full ? 1 : sel.startLineNumber
+      const end = full ? total : sel.endLineNumber
+      const lines: string[] = []
+      for (let i = start; i <= end; i++) lines.push(model.getLineContent(i))
+      const transformed =
+        kind === 'sortAsc' ? sortAscending(lines)
+        : kind === 'sortDesc' ? sortDescending(lines)
+        : kind === 'dedup' ? removeDuplicateLines(lines)
+        : removeEmptyLines(lines)
+      if (
+        transformed.length === lines.length
+        && transformed.every((l, i) => l === lines[i])
+      ) return
+      editor.executeEdits('line-ops', [
+        {
+          range: {
+            startLineNumber: start,
+            startColumn: 1,
+            endLineNumber: end,
+            endColumn: model.getLineMaxColumn(end),
+          },
+          text: transformed.join('\n'),
+        },
+      ])
+      // 选区跟随变换块（下次同类操作继续作用于该块）
+      const lastLine = Math.max(1, start + transformed.length - 1)
+      editor.setSelection({ startLineNumber: start, startColumn: 1, endLineNumber: lastLine, endColumn: 1 })
+    },
+
+    /** 行转置：当前行与上一行交换（首行 no-op）；大文件只读标签禁用 */
+    transposeLines(): void {
+      const editor = this.editor
+      const tab = this.activeTab
+      if (editor === null || tab === null || tab.large === true) return
+      const model = editor.getModel()
+      const sel = editor.getSelection()
+      if (model === null || sel === null) return
+      const lineNo = sel.startLineNumber
+      if (lineNo <= 1) return
+      const out = transposeWithPrevious(
+        [model.getLineContent(lineNo - 1), model.getLineContent(lineNo)],
+        1,
+      )
+      if (out === null) return
+      editor.executeEdits('line-ops', [
+        {
+          range: {
+            startLineNumber: lineNo - 1,
+            startColumn: 1,
+            endLineNumber: lineNo,
+            endColumn: model.getLineMaxColumn(lineNo),
+          },
+          text: out.join('\n'),
+        },
+      ])
+      // 光标跟随原内容行（现位于上一行）
+      editor.setPosition({ lineNumber: lineNo - 1, column: sel.startColumn })
+    },
+
+    /** Monaco 内置编辑动作统一入口（大小写/注释/复制行/移动行/删除行）：
+     * 大文件只读标签禁用；动作不存在静默忽略（语言无块注释支持等） */
+    runEditorAction(actionId: string): void {
+      const editor = this.editor
+      if (editor === null || this.activeTab?.large === true) return
+      void editor.getAction(actionId)?.run()
     },
   },
 })

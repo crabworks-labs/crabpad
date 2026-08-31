@@ -10,7 +10,9 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPortableSet } from '../bridge/client'
 import type { HostMessage, KeyAction } from '../bridge/protocol'
-import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, recordRejectReason } from '../keys'
+import { t, tf } from '../i18n'
+import { alertBox, confirmBox } from '../msgbox'
+import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier } from '../keys'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
@@ -35,19 +37,22 @@ watch(
       keys: { ...d.keys },
       autoLoadRemoteImages: d.autoLoadRemoteImages,
       largeFileMB: d.largeFileMB,
+      locale: d.locale,
+      columnMode: d.columnMode,
+      wordWrap: d.wordWrap,
     })
   },
   { deep: true },
 )
 
-/* ---- 编辑器：字体 / 字号 / 行间距三档 ---- */
+/* ---- 编辑器：字体 / 字号 / 行间距三档 + 界面语言 ---- */
 
 const FONT_OPTIONS = [
   { value: 'Consolas', label: 'Consolas' },
   { value: 'Cascadia Code', label: 'Cascadia Code' },
   { value: 'Courier New', label: 'Courier New' },
-  { value: 'SimSun', label: '宋体 SimSun' },
-  { value: 'Microsoft YaHei', label: '微软雅黑 Microsoft YaHei' },
+  { value: 'SimSun', label: 'SimSun' },
+  { value: 'Microsoft YaHei', label: 'Microsoft YaHei' },
 ]
 
 /** 当前字体不在候选内（手改 settings.json 等）时补显一项，避免下拉空白 */
@@ -56,11 +61,11 @@ const fontOptions = computed(() => {
   return [{ value: draft.fontFamily, label: draft.fontFamily }, ...FONT_OPTIONS]
 })
 
-const LINE_HEIGHT_OPTIONS = [
-  { value: 1.0, label: '1倍' },
-  { value: 1.5, label: '1.5倍' },
-  { value: 2.0, label: '2倍' },
-]
+const LINE_HEIGHT_OPTIONS = computed(() => [
+  { value: 1.0, label: t('st.lh1') },
+  { value: 1.5, label: t('st.lh15') },
+  { value: 2.0, label: t('st.lh2') },
+])
 
 function bumpFontSize(delta: number): void {
   draft.fontSize = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, draft.fontSize + delta))
@@ -108,27 +113,32 @@ function clampInterval(): void {
 
 /* ---- 快捷键：录制 / 冲突 / 恢复默认 ---- */
 
-const KEY_ROWS: readonly { action: KeyAction; label: string }[] = [
-  { action: 'save', label: '保存' },
-  { action: 'saveAs', label: '另存为' },
-  { action: 'open', label: '打开' },
-  { action: 'find', label: '查找' },
-  { action: 'preview', label: 'Markdown 预览' },
-  { action: 'formatJson', label: '格式化JSON' },
-  { action: 'formatSql', label: '格式化SQL' },
-  { action: 'formatMd', label: '格式化Markdown' },
-]
-
-const RECORD_HINT = '请按下新组合键…（Esc 取消 / Backspace 清除）'
+const KEY_ROWS = computed<readonly { action: KeyAction; label: string }[]>(() => [
+  { action: 'save', label: t('key.save') },
+  { action: 'saveAs', label: t('key.saveAs') },
+  { action: 'open', label: t('key.open') },
+  { action: 'find', label: t('key.find') },
+  { action: 'searchFiles', label: t('key.searchFiles') },
+  { action: 'preview', label: t('key.preview') },
+  { action: 'formatJson', label: t('key.formatJson') },
+  { action: 'formatSql', label: t('key.formatSql') },
+  { action: 'formatMd', label: t('key.formatMd') },
+  { action: 'columnMode', label: t('key.columnMode') },
+  { action: 'wordWrap', label: t('key.wordWrap') },
+])
 
 /** 正在录制的动作（null = 无） */
 const recordingAction = ref<KeyAction | null>(null)
 /** 录制提示文案（被拒原因替换展示） */
-const recordHint = ref(RECORD_HINT)
+const recordHint = ref(t('key.recordHint'))
+
+function resetRecordHint(): void {
+  recordHint.value = t('key.recordHint')
+}
 
 function startRecord(action: KeyAction): void {
   recordingAction.value = action
-  recordHint.value = RECORD_HINT
+  resetRecordHint()
 }
 
 function resetKey(action: KeyAction): void {
@@ -144,8 +154,8 @@ function resetAllKeys(): void {
 /** 冲突集合：非空绑定串出现 ≥2 次的行（面板可编辑动作范围内） */
 const conflictBindings = computed(() => {
   const counts = new Map<string, number>()
-  for (const { action } of KEY_ROWS) {
-    const b = draft.keys[action]
+  for (const row of KEY_ROWS.value) {
+    const b = draft.keys[row.action]
     if (b !== '') counts.set(b, (counts.get(b) ?? 0) + 1)
   }
   const dup = new Set<string>()
@@ -162,23 +172,26 @@ function handleRecordKey(ev: KeyboardEvent): void {
   ev.preventDefault()
   if (ev.key === 'Escape') {
     recordingAction.value = null
-    recordHint.value = RECORD_HINT
+    resetRecordHint()
     return
   }
   if (ev.key === 'Backspace' || ev.key === 'Delete') {
     draft.keys[recordingAction.value as KeyAction] = '' // 清除 = 无快捷键
     recordingAction.value = null
-    recordHint.value = RECORD_HINT
+    resetRecordHint()
     return
   }
   const binding = eventToRecordableBinding(ev)
   if (binding === null) {
-    if (!isLoneModifier(ev)) recordHint.value = recordRejectReason(ev) // 纯修饰键静默等待
+    // 纯修饰键静默等待；被拒原因按主键类别组词（i18n）
+    if (!isLoneModifier(ev)) {
+      recordHint.value = isMissingModifier(ev) ? t('key.rejectMod') : t('key.rejectKey')
+    }
     return
   }
   draft.keys[recordingAction.value as KeyAction] = binding
   recordingAction.value = null
-  recordHint.value = RECORD_HINT
+  resetRecordHint()
 }
 
 /** 对话框级按键：录制优先；非录制期 Esc = 取消回滚。
@@ -209,7 +222,7 @@ const cacheBusy = ref(false)
 
 /** sizeBytes 人性化（B/KB/MB/GB，1 位小数；-1 = 未知） */
 function humanSize(n: number): string {
-  if (n < 0) return '未知'
+  if (n < 0) return t('st.unknown')
   if (n < 1024) return `${n} B`
   const units = ['KB', 'MB', 'GB', 'TB']
   let v = n / 1024
@@ -221,7 +234,7 @@ function humanSize(n: number): string {
   return `${v.toFixed(1)} ${units[i]}`
 }
 
-const cacheSizeText = computed(() => (cacheSize.value === null ? '统计中…' : humanSize(cacheSize.value)))
+const cacheSizeText = computed(() => (cacheSize.value === null ? t('st.statting') : humanSize(cacheSize.value)))
 
 function handleCacheMessage(msg: HostMessage): void {
   switch (msg.t) {
@@ -239,23 +252,23 @@ function handleCacheMessage(msg: HostMessage): void {
       break
     case 'cacheSetDone':
       cacheBusy.value = false
-      if (msg.error !== undefined) alert(`缓存位置设置失败：${msg.error}`)
+      if (msg.error !== undefined) void alertBox(tf('st.cacheSetFail', msg.error), { kind: 'error' })
       else {
         cacheRestart.value = true
-        alert('缓存位置已修改，重启后生效')
+        void alertBox(t('st.cacheSetDone'), { kind: 'success' })
         sendCacheInfo() // 回读设置值 + 体积
       }
       break
     case 'cacheCleanScheduled':
-      alert('已计划清理，下次启动时执行')
+      void alertBox(t('st.cleanScheduled'), { kind: 'success' })
       break
     case 'portableSetDone':
       cacheBusy.value = false
-      if (msg.error !== undefined) alert(`切换失败：${msg.error}`)
+      if (msg.error !== undefined) void alertBox(tf('st.portableFail', msg.error), { kind: 'error' })
       else {
         cachePortable.value = !cachePortable.value
         cacheRestart.value = true
-        alert('已切换便携模式，重启后生效')
+        void alertBox(t('st.portableDone'), { kind: 'success' })
         sendCacheInfo()
       }
       break
@@ -273,8 +286,8 @@ function browseCache(): void {
   sendCacheBrowse()
 }
 
-function cleanCache(): void {
-  if (confirm('将清除 WebView2 缓存内容（不影响设置与文件），在下次启动时执行。确定？')) {
+async function cleanCache(): Promise<void> {
+  if (await confirmBox(t('st.cleanConfirm'), { kind: 'warn', danger: true })) {
     sendCacheClean()
   }
 }
@@ -318,24 +331,24 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="modal-overlay" @mousedown.self="cancel()">
-    <div class="modal" role="dialog" aria-label="设置">
+    <div class="modal" role="dialog" aria-label="Settings">
       <header class="modal-header">
-        <h2>设置</h2>
+        <h2>{{ t('st.title') }}</h2>
       </header>
 
       <div class="modal-body">
         <section class="settings-section">
-          <h3>编辑器</h3>
+          <h3>{{ t('st.editor') }}</h3>
           <div class="field-row">
-            <label>字体</label>
+            <label>{{ t('st.font') }}</label>
             <select v-model="draft.fontFamily">
               <option v-for="f in fontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
             </select>
           </div>
           <div class="field-row">
-            <label>字号</label>
+            <label>{{ t('st.fontSize') }}</label>
             <div class="stepper">
-              <button type="button" title="减小" :disabled="draft.fontSize <= 10" @click="bumpFontSize(-1)">&#x2212;</button>
+              <button type="button" :title="t('st.fontDec')" :disabled="draft.fontSize <= 10" @click="bumpFontSize(-1)">&#x2212;</button>
               <input
                 v-model.number="draft.fontSize"
                 type="number"
@@ -343,12 +356,12 @@ onBeforeUnmount(() => {
                 max="24"
                 @change="clampFontSize"
               />
-              <button type="button" title="增大" :disabled="draft.fontSize >= 24" @click="bumpFontSize(1)">&#xFF0B;</button>
+              <button type="button" :title="t('st.fontInc')" :disabled="draft.fontSize >= 24" @click="bumpFontSize(1)">&#xFF0B;</button>
             </div>
-            <span class="hint">10 – 24，改动即时生效</span>
+            <span class="hint">{{ t('st.fontSizeHint') }}</span>
           </div>
           <div class="field-row">
-            <label>行间距</label>
+            <label>{{ t('st.lineHeight') }}</label>
             <div class="pill-group">
               <button
                 v-for="lh in LINE_HEIGHT_OPTIONS"
@@ -363,22 +376,29 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="field-row">
-            <label>远程图片</label>
+            <label>{{ t('st.lang') }}</label>
+            <select v-model="draft.locale">
+              <option value="zh">中文</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.remoteImages') }}</label>
             <button
               type="button"
               class="toggle"
               :class="{ on: draft.autoLoadRemoteImages }"
-              :title="draft.autoLoadRemoteImages ? '自动加载' : '点击加载'"
+              :title="draft.autoLoadRemoteImages ? t('st.autoLoadTitle') : t('st.clickLoadTitle')"
               @click="draft.autoLoadRemoteImages = !draft.autoLoadRemoteImages"
             ></button>
-            <span class="hint">{{ draft.autoLoadRemoteImages ? '预览自动加载' : '点击占位盒加载' }}</span>
+            <span class="hint">{{ draft.autoLoadRemoteImages ? t('st.autoLoadOn') : t('st.autoLoadOff') }}</span>
           </div>
           <div class="field-row">
-            <label>大文件阈值</label>
+            <label>{{ t('st.largeThreshold') }}</label>
             <div class="stepper">
               <button
                 type="button"
-                title="减少"
+                :title="t('st.dec')"
                 :disabled="draft.largeFileMB <= 1"
                 @click="bumpLargeFileMB(-1)"
               >&#x2212;</button>
@@ -391,34 +411,56 @@ onBeforeUnmount(() => {
               />
               <button
                 type="button"
-                title="增加"
+                :title="t('st.inc')"
                 :disabled="draft.largeFileMB >= 2048"
                 @click="bumpLargeFileMB(1)"
               >&#xFF0B;</button>
             </div>
-            <span class="hint">MB（超过进入只读窗口模式），1 – 2048</span>
+            <span class="hint">{{ t('st.largeHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.columnMode') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.columnMode }"
+              :title="draft.columnMode ? t('st.on') : t('st.off')"
+              @click="draft.columnMode = !draft.columnMode"
+            ></button>
+            <span class="hint">{{ t('st.columnHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.wordWrap') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.wordWrap }"
+              :title="draft.wordWrap ? t('st.on') : t('st.off')"
+              @click="draft.wordWrap = !draft.wordWrap"
+            ></button>
+            <span class="hint">{{ draft.wordWrap ? t('st.on') : t('st.off') }}</span>
           </div>
         </section>
 
         <section class="settings-section">
-          <h3>自动保存</h3>
+          <h3>{{ t('st.autosave') }}</h3>
           <div class="field-row">
-            <label>启用</label>
+            <label>{{ t('st.enabled') }}</label>
             <button
               type="button"
               class="toggle"
               :class="{ on: draft.autosave.enabled }"
-              :title="draft.autosave.enabled ? '开' : '关'"
+              :title="draft.autosave.enabled ? t('st.on') : t('st.off')"
               @click="draft.autosave.enabled = !draft.autosave.enabled"
             ></button>
-            <span class="hint">{{ draft.autosave.enabled ? '开' : '关' }}</span>
+            <span class="hint">{{ draft.autosave.enabled ? t('st.on') : t('st.off') }}</span>
           </div>
           <div class="field-row">
-            <label>间隔</label>
+            <label>{{ t('st.interval') }}</label>
             <div class="stepper">
               <button
                 type="button"
-                title="减少"
+                :title="t('st.dec')"
                 :disabled="!draft.autosave.enabled || draft.autosave.intervalSec <= 3"
                 @click="bumpInterval(-1)"
               >&#x2212;</button>
@@ -432,49 +474,49 @@ onBeforeUnmount(() => {
               />
               <button
                 type="button"
-                title="增加"
+                :title="t('st.inc')"
                 :disabled="!draft.autosave.enabled || draft.autosave.intervalSec >= 60"
                 @click="bumpInterval(1)"
               >&#xFF0B;</button>
             </div>
-            <span class="hint">秒（3 – 60）</span>
+            <span class="hint">{{ t('st.intervalHint') }}</span>
           </div>
         </section>
 
         <section class="settings-section">
-          <h3>存储</h3>
+          <h3>{{ t('st.storage') }}</h3>
           <div class="field-row">
-            <label>缓存位置</label>
-            <input class="cache-path" :value="cacheUdf ?? '默认'" readonly title="WebView2 缓存目录" />
-            <button type="button" class="btn" :disabled="cachePortable || cacheBusy" @click="browseCache">浏览…</button>
-            <span class="hint">{{ cachePortable ? '便携模式固定 Data\\WebView2' : '修改后重启生效' }}</span>
+            <label>{{ t('st.cacheLoc') }}</label>
+            <input class="cache-path" :value="cacheUdf ?? t('st.default')" readonly :title="t('st.cacheTitle')" />
+            <button type="button" class="btn" :disabled="cachePortable || cacheBusy" @click="browseCache">{{ t('common.browse') }}</button>
+            <span class="hint">{{ cachePortable ? t('st.portableFixed') : t('st.cacheChange') }}</span>
           </div>
           <div class="field-row">
-            <label>占用大小</label>
+            <label>{{ t('st.cacheSize') }}</label>
             <span class="cache-size">{{ cacheSizeText }}</span>
-            <button type="button" class="btn" :disabled="cacheBusy" @click="refreshCache">刷新</button>
-            <button type="button" class="btn" :disabled="cacheBusy" @click="cleanCache">清理</button>
-            <span class="hint">清理在下次启动时执行</span>
+            <button type="button" class="btn" :disabled="cacheBusy" @click="refreshCache">{{ t('st.refresh') }}</button>
+            <button type="button" class="btn" :disabled="cacheBusy" @click="cleanCache">{{ t('st.clean') }}</button>
+            <span class="hint">{{ t('st.cleanHint') }}</span>
           </div>
           <div class="field-row">
-            <label>便携模式</label>
+            <label>{{ t('st.portable') }}</label>
             <button
               type="button"
               class="toggle"
               :class="{ on: cachePortable }"
-              :title="cachePortable ? '开' : '关'"
+              :title="cachePortable ? t('st.on') : t('st.off')"
               :disabled="cacheBusy"
               @click="togglePortable"
             ></button>
-            <span class="hint">{{ cachePortable ? '数据随 exe 目录存放，便于 U 盘携带' : '数据存于 %APPDATA%，点击切换为随 exe 目录携带' }}</span>
+            <span class="hint">{{ cachePortable ? t('st.portableOn') : t('st.portableOff') }}</span>
           </div>
-          <p v-if="cacheRestart" class="cache-restart-note">存储设置已变更，重启后生效</p>
+          <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
         </section>
 
         <section class="settings-section">
           <div class="section-head">
-            <h3>快捷键</h3>
-            <button type="button" class="btn link" @click="resetAllKeys">恢复全部默认</button>
+            <h3>{{ t('st.keys') }}</h3>
+            <button type="button" class="btn link" @click="resetAllKeys">{{ t('st.resetAllKeys') }}</button>
           </div>
           <div
             v-for="row in KEY_ROWS"
@@ -484,7 +526,7 @@ onBeforeUnmount(() => {
           >
             <span class="key-name">{{ row.label }}</span>
             <span v-if="recordingAction === row.action" class="keycap recording">{{ recordHint }}</span>
-            <span v-else-if="draft.keys[row.action] === ''" class="keycap none">无快捷键</span>
+            <span v-else-if="draft.keys[row.action] === ''" class="keycap none">{{ t('st.noKey') }}</span>
             <span v-else class="keycap">{{ draft.keys[row.action] }}</span>
             <button
               type="button"
@@ -492,27 +534,27 @@ onBeforeUnmount(() => {
               :disabled="recordingAction !== null && recordingAction !== row.action"
               @click="startRecord(row.action)"
             >
-              {{ recordingAction === row.action ? '录制中…' : '修改' }}
+              {{ recordingAction === row.action ? t('st.recording') : t('st.modify') }}
             </button>
             <button type="button" class="btn" :disabled="recordingAction !== null" @click="resetKey(row.action)">
-              恢复默认
+              {{ t('st.reset') }}
             </button>
-            <span v-if="isConflict(row.action)" class="conflict-warn">与其他快捷键冲突</span>
+            <span v-if="isConflict(row.action)" class="conflict-warn">{{ t('st.conflict') }}</span>
           </div>
-          <p v-if="conflictBindings.size > 0" class="keys-conflict-banner">存在重复快捷键，请先解决冲突再保存。</p>
+          <p v-if="conflictBindings.size > 0" class="keys-conflict-banner">{{ t('st.conflictBanner') }}</p>
         </section>
       </div>
 
       <footer class="modal-footer">
-        <button type="button" class="btn" @click="cancel()">取消</button>
+        <button type="button" class="btn" @click="cancel()">{{ t('common.cancel') }}</button>
         <button
           type="button"
           class="btn primary"
           :disabled="conflictBindings.size > 0"
-          :title="conflictBindings.size > 0 ? '存在重复快捷键' : undefined"
+          :title="conflictBindings.size > 0 ? t('st.conflictTitle') : undefined"
           @click="save()"
         >
-          保存
+          {{ t('common.save') }}
         </button>
       </footer>
     </div>

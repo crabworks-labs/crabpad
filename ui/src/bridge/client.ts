@@ -75,8 +75,13 @@ export function sendFileOpen(path?: string): void {
   send(path === undefined ? { t: 'fileOpen' } : { t: 'fileOpen', path })
 }
 
-export function sendFileSave(path: string, text: string, encoding?: string): void {
-  send(encoding === undefined ? { t: 'fileSave', path, text } : { t: 'fileSave', path, text, encoding })
+/** force = 原路径文件丢失确认后重建（宿主对未带 force 且文件不存在的保存回 fileSaveMissing） */
+export function sendFileSave(path: string, text: string, encoding?: string, force?: boolean): void {
+  const msg: { t: 'fileSave'; path: string; text: string; encoding?: string; force?: true } =
+    { t: 'fileSave', path, text }
+  if (encoding !== undefined) msg.encoding = encoding
+  if (force === true) msg.force = true
+  send(msg)
 }
 
 export function sendFileSaveAs(text: string, encoding?: string): void {
@@ -179,4 +184,47 @@ export function sendCacheClean(): void {
 /** 便携模式切换（P3 Task 7；宿主回 portableSetDone，重启生效） */
 export function sendPortableSet(enabled: boolean): void {
   send({ t: 'portableSet', enabled })
+}
+
+/** 打开工作区（P4；宿主弹目录选择对话框，回 workspaceRoot） */
+export function sendWorkspaceOpen(): void {
+  send({ t: 'workspaceOpen' })
+}
+
+/** 列目录一层（P4 工作区懒加载展开；宿主回 workspaceEntries） */
+export function sendWorkspaceList(path: string): void {
+  send({ t: 'workspaceList', path })
+}
+
+/** 通用目录选择（P4；宿主回 folderPicked，null = 取消） */
+export function sendPickFolder(): void {
+  send({ t: 'pickFolder' })
+}
+
+/** 跨文件查找（P4；宿主回 searchInFilesResult） */
+export function sendSearchInFiles(
+  root: string,
+  pattern: string,
+  caseSensitive: boolean,
+  wholeWord: boolean,
+  filters: string[],
+): void {
+  send({ t: 'searchInFiles', root, pattern, caseSensitive, wholeWord, filters })
+}
+
+/** 跨文件替换（P4；宿主回 replaceInFilesResult；替换前文本由宿主留底备份） */
+export function sendReplaceInFiles(
+  root: string,
+  pattern: string,
+  replacement: string,
+  caseSensitive: boolean,
+  wholeWord: boolean,
+  filters: string[],
+): void {
+  send({ t: 'replaceInFiles', root, pattern, replacement, caseSensitive, wholeWord, filters })
+}
+
+/** 运行外部命令（P4 运行菜单；宿主分离启动，回 runCommandResult） */
+export function sendRunCommand(command: string): void {
+  send({ t: 'runCommand', command })
 }

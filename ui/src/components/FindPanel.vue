@@ -14,7 +14,6 @@ import type { HostMessage } from '../bridge/protocol'
 import {
   CONNECTOR_OPTIONS,
   RULE_OPTIONS,
-  describe,
   firstHit,
   hasEmptyCondition,
   matchLines,
@@ -22,11 +21,23 @@ import {
   type FindCondition,
   type Rule,
 } from '../find/engine'
+import { t, tf } from '../i18n'
 import { useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
 
 const docs = useDocuments()
 const ui = useUi()
+
+/** 本地化人读摘要（引擎 describe 的 i18n 版，见 engine.ts 中文原版） */
+function describeLocalized(conds: FindCondition[]): string {
+  return conds
+    .map((c, i) => {
+      const conn = i === 0 || c.connector === null ? '' : `${t(`conn.${c.connector ?? 'and'}`)} `
+      const cs = c.caseSensitive ? `（${t('find.caseSensitive')}）` : ''
+      return `${conn}${t(`rule.${c.rule}`)}“${c.text}”${cs}`
+    })
+    .join(' ')
+}
 
 /* ---- 条件草稿（模块级：面板关闭再打开不丢失，本次会话内保留） ---- */
 
@@ -123,10 +134,10 @@ function persistHistory(): void {
   }
 }
 
-/** 执行查找（命中导航）时记录：describe() 摘要去重置顶，最多 8 条 */
+/** 执行查找（命中导航）时记录：describe 摘要去重置顶，最多 8 条 */
 function pushHistory(): void {
   if (hasEmptyCondition(conditions)) return
-  const summary = describe(conditions)
+  const summary = describeLocalized(conditions)
   const snapshot = conditions.map((c) => ({
     connector: c.connector,
     rule: c.rule,
@@ -355,14 +366,14 @@ function gotoPrev(): void {
 /* ---- 展示 ---- */
 
 const hasEmpty = computed(() => hasEmptyCondition(conditions))
-const summaryText = computed(() => describe(conditions))
+const summaryText = computed(() => describeLocalized(conditions))
 const statusText = computed(() => {
-  if (hasEmpty.value) return '请填写条件文本'
+  if (hasEmpty.value) return t('find.emptyPrompt')
   const n = matchedLines.value.length
-  if (n === 0) return '无匹配'
+  if (n === 0) return t('find.noMatch')
   const i = matchIndex.value
-  const trunc = searchTruncated.value ? '（超 10000 处已截断）' : ''
-  return i < 0 ? `共 ${n} 行命中${trunc}` : `第 ${i + 1}/${n} 处 · 共 ${n} 行命中${trunc}`
+  const trunc = searchTruncated.value ? t('find.truncated') : ''
+  return i < 0 ? tf('find.totalHits', n, trunc) : tf('find.posOf', i + 1, n, n, trunc)
 })
 
 function close(): void {
@@ -435,7 +446,7 @@ onBeforeUnmount(() => {
   <div ref="rootEl" class="find-panel" @keydown="onPanelKeydown">
     <div v-if="history.length > 0" class="find-history">
       <button type="button" class="find-history-toggle" @click="historyOpen = !historyOpen">
-        历史（{{ history.length }}）{{ historyOpen ? '▾' : '▸' }}
+        {{ tf('find.history', history.length) }}{{ historyOpen ? '▾' : '▸' }}
       </button>
       <div v-if="historyOpen" class="find-history-chips">
         <button
@@ -453,44 +464,44 @@ onBeforeUnmount(() => {
       <select
         v-if="i > 0"
         class="find-conn"
-        title="与上一条件的组合方式"
+        :title="t('find.connTitle')"
         :value="c.connector ?? 'and'"
         @change="onConnectorChange(c, $event)"
       >
-        <option v-for="o in CONNECTOR_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+        <option v-for="o in CONNECTOR_OPTIONS" :key="o.value" :value="o.value">{{ t(`conn.${o.value}`) }}</option>
       </select>
-      <span v-else class="find-lead">查找</span>
+      <span v-else class="find-lead">{{ t('find.lead') }}</span>
 
       <select class="find-rule" :value="c.rule" @change="onRuleChange(c, $event)">
-        <option v-for="o in RULE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+        <option v-for="o in RULE_OPTIONS" :key="o.value" :value="o.value">{{ t(`rule.${o.value}`) }}</option>
       </select>
 
-      <input v-model="c.text" type="text" placeholder="条件文本" spellcheck="false" />
+      <input v-model="c.text" type="text" :placeholder="t('find.placeholder')" spellcheck="false" />
 
       <select
         class="find-case"
-        title="是否区分大小写"
+        :title="t('find.caseTitle')"
         :value="c.caseSensitive ? 'sensitive' : 'insensitive'"
         @change="onCaseChange(c, $event)"
       >
-        <option value="insensitive">不区分</option>
-        <option value="sensitive">区分</option>
+        <option value="insensitive">{{ t('find.caseInsensitive') }}</option>
+        <option value="sensitive">{{ t('find.caseSensitive') }}</option>
       </select>
 
-      <button type="button" class="cond-remove" title="移除此条件" @click="removeCondition(i)">&#x2715;</button>
+      <button type="button" class="cond-remove" :title="t('find.removeCond')" @click="removeCondition(i)">&#x2715;</button>
     </div>
 
-    <button type="button" class="btn find-add" @click="addCondition">+ 添加条件</button>
+    <button type="button" class="btn find-add" @click="addCondition">{{ t('find.add') }}</button>
 
     <div v-if="!hasEmpty" class="find-summary" :title="summaryText">{{ summaryText }}</div>
 
     <div class="find-toolbar">
       <span class="find-status">{{ statusText }}</span>
       <button type="button" class="btn" :disabled="hasEmpty || matchedLines.length === 0" @click="gotoPrev">
-        &#x2191; 上一个
+        {{ t('find.prev') }}
       </button>
       <button type="button" class="btn" :disabled="hasEmpty || matchedLines.length === 0" @click="gotoNext">
-        &#x2193; 下一个
+        {{ t('find.next') }}
       </button>
       <button
         type="button"
@@ -499,10 +510,10 @@ onBeforeUnmount(() => {
         :disabled="hasEmpty || matchedLines.length === 0"
         @click="toggleHighlight"
       >
-        全部高亮
+        {{ t('find.highlightAll') }}
       </button>
-      <button type="button" class="btn" @click="close">关闭</button>
-      <span class="find-hint">按行匹配 · 不支持跨行</span>
+      <button type="button" class="btn" @click="close">{{ t('find.close') }}</button>
+      <span class="find-hint">{{ t('find.hint') }}</span>
     </div>
   </div>
 </template>

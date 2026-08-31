@@ -1,20 +1,23 @@
 <script setup lang="ts">
-/** P2 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + 标签栏 + Monaco 编辑器 + 状态栏
- * + 设置对话框 + 多条件查找面板；全局快捷键集中于本组件且由 settings.keys
- * 键位表驱动（P2 Task 5：可自定义、settingsLoaded 后响应式重绑；Ctrl+= / Ctrl+- 字号
- * 增减为固定键位），查找键位在捕获期拦截切换面板（P2 Task 6），桥消息接线见
- * onHostMessage；P2 Task 3：自动保存定时器（会话快照 + 脏文件写回）；
- * P2 Task 4：格式化回包写回当前标签；P3：深浅主题（theme → html[data-theme]）。
- * 启动加载画面统一由宿主原生 splash 承担（单一加载层），本组件就绪后发 ready。 */
+/** 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + [工作区侧栏] + 标签栏 + Monaco 编辑器
+ * + 状态栏 + 设置对话框 + 多条件查找面板 + 跨文件查找面板 + 运行命令对话框；
+ * 全局快捷键集中于本组件且由 settings.keys 键位表驱动（查找键位捕获期拦截切换面板；
+ * Ctrl+= / Ctrl+- 字号、Ctrl+P 打印为固定键位），桥消息接线见 onHostMessage；
+ * 自动保存定时器（会话快照 + 脏文件写回）；深浅主题；P4：workspaceRoot 回包
+ * 写入 ui store（侧栏随 visible 展示）、打印走 @media print 专用打印视图。 */
 
-import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import EditorHost from './components/EditorHost.vue'
 import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
+import MessageBox from './components/MessageBox.vue'
 import PreviewPane from './components/PreviewPane.vue'
+import RunDialog from './components/RunDialog.vue'
+import SearchInFilesPanel from './components/SearchInFilesPanel.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import StatusBar from './components/StatusBar.vue'
 import TabBar from './components/TabBar.vue'
+import WorkspacePane from './components/WorkspacePane.vue'
 import {
   onHostMessage,
   sendBackupSave,
@@ -30,8 +33,10 @@ import {
 } from './bridge/client'
 import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
+import { t, tf } from './i18n'
+import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
-import { useDocuments } from './stores/documents'
+import { basename, useDocuments } from './stores/documents'
 import { useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
 
@@ -125,7 +130,7 @@ function onFindKeyCapture(ev: KeyboardEvent): void {
 /** 全局快捷键唯一入口（EditorHost 不注册 Monaco addCommand，避免双发）。
  * 键位来自 settings.keys（设置面板可改，响应式即时生效）；模态对话框打开期间不触发 */
 function onKeydown(ev: KeyboardEvent): void {
-  if (ev.defaultPrevented || ui.settingsOpen) return
+  if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible) return
   const keys = settings.keys
   if (matchesBinding(keys.save, ev)) {
     ev.preventDefault()
@@ -136,6 +141,14 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if (matchesBinding(keys.open, ev)) {
     ev.preventDefault()
     sendFileOpen()
+  } else if (matchesBinding(keys.find, ev)) {
+    // 冒泡期兜底（编辑器持焦时由捕获期 onFindKeyCapture 先行处理）
+    ev.preventDefault()
+    ui.toggleFindPanel()
+  } else if (matchesBinding(keys.searchFiles, ev)) {
+    ev.preventDefault()
+    if (ui.searchFilesVisible) ui.searchFilesVisible = false
+    else ui.openSearchFiles()
   } else if (matchesBinding(keys.formatJson, ev)) {
     ev.preventDefault()
     docs.formatActive('json', 'format')
@@ -151,6 +164,15 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if (matchesBinding(keys.settings, ev)) {
     ev.preventDefault()
     ui.openSettings()
+  } else if (matchesBinding(keys.columnMode, ev)) {
+    ev.preventDefault() // P4：列模式开关（编辑菜单同款 action）
+    settings.toggleColumnMode()
+  } else if (matchesBinding(keys.wordWrap, ev)) {
+    ev.preventDefault() // P4：自动换行开关（视图菜单同款 action）
+    settings.toggleWordWrap()
+  } else if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'KeyP') {
+    ev.preventDefault() // P4：打印（拦截浏览器默认打印对话框，走打印视图）
+    printCurrent()
   } else if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'Equal') {
     ev.preventDefault() // 字号增大（固定键位 Ctrl+=，非键位表项）
     settings.bumpFontSize(1)
@@ -160,16 +182,30 @@ function onKeydown(ev: KeyboardEvent): void {
   }
 }
 
+/* ---- P4 打印：@media print 隐藏 chrome、仅输出打印视图（文件名标题 + 正文 pre）。
+ * window.print 为同步调用，printing 标志驱动下一帧渲染打印节点，完成后复位 ---- */
+const printing = ref(false)
+
+function printCurrent(): void {
+  const tab = docs.activeTab
+  if (tab === null) return
+  printing.value = true
+  void nextTick(() => {
+    window.print()
+    printing.value = false
+  })
+}
+
 /** fileIOError 的 op → 动词（P3 Task 6 扩展 readLines/search/slice） */
 function ioOpLabel(op: string): string {
   const labels: Record<string, string> = {
-    open: '打开',
-    saveAs: '另存',
-    readLines: '读取',
-    search: '查找',
-    slice: '切片保存',
+    open: t('doc.ioOpen'),
+    saveAs: t('doc.ioSaveAs'),
+    readLines: t('doc.ioRead'),
+    search: t('doc.ioSearch'),
+    slice: t('doc.ioSlice'),
   }
-  return labels[op] ?? '保存'
+  return labels[op] ?? t('doc.ioSave')
 }
 
 onHostMessage((msg) => {
@@ -189,8 +225,11 @@ onHostMessage((msg) => {
     case 'fileSaved':
       docs.handleFileSaved(msg.path)
       break
+    case 'fileSaveMissing':
+      void docs.handleFileSaveMissing(msg.path)
+      break
     case 'fileIOError':
-      window.alert(`文件${ioOpLabel(msg.op)}失败：${msg.error}`)
+      void alertBox(tf('doc.ioFail', ioOpLabel(msg.op), msg.error), { kind: 'error' })
       break
     case 'settingsLoaded':
       useSettings().applyEditor(msg.editor)
@@ -210,8 +249,15 @@ onHostMessage((msg) => {
       docs.setRecoveryCandidates(msg.files.map((f) => f.path))
       break
     case 'backupContent':
-      if (msg.error !== undefined) window.alert(`恢复备份失败（${msg.path}）：${msg.error}`)
+      if (msg.error !== undefined) void alertBox(tf('doc.recoveryFail', msg.path, msg.error), { kind: 'error' })
       else docs.applyBackup(msg.path, msg.text)
+      break
+    case 'workspaceRoot':
+      // P4 工作区：选中目录即设根并展开侧栏（null = 用户取消，静默）
+      if (msg.path !== null) {
+        ui.workspaceRoot = msg.path
+        ui.workspaceVisible = true
+      }
       break
     default:
       break // init/echoReply：P0 兼容消息，暂不处理
@@ -247,35 +293,41 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <header class="titlebar">
       <span class="title">CrabPad</span>
-      <MenuBar @open-settings="ui.openSettings()" />
+      <MenuBar @open-settings="ui.openSettings()" @print="printCurrent()" />
       <div class="drag-region" @mousedown="onDragStart"></div>
       <div class="window-controls">
-        <button title="最小化" @click="sendWindowMin()">&#x2013;</button>
-        <button title="最大化/还原" @click="sendWindowMax()">&#x25A1;</button>
-        <button title="关闭" class="close" @click="requestClose()">&#x2715;</button>
+        <button :title="t('win.min')" @click="sendWindowMin()">&#x2013;</button>
+        <button :title="t('win.max')" @click="sendWindowMax()">&#x25A1;</button>
+        <button :title="t('win.close')" class="close" @click="requestClose()">&#x2715;</button>
       </div>
     </header>
 
-    <div class="editor-area">
-      <TabBar v-if="docs.tabs.length > 0" />
-      <RecoveryBanner v-if="docs.recoveryCandidates.length > 0" />
-      <Transition name="find">
-        <FindPanel v-if="ui.findPanelVisible" />
-      </Transition>
-      <div class="editor-stack">
-        <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口） -->
-        <div v-if="docs.activeTab?.large" class="large-mode-bar">
-          <span>大文件 · 只读窗口</span>
-          <button type="button" class="btn" @click="docs.editLargeRegion()">编辑此区域</button>
-        </div>
-        <div class="editor-split">
-          <EditorHost @ready="onEditorReady" />
-          <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50） -->
-          <PreviewPane v-if="previewOn" />
-        </div>
-        <div v-if="docs.tabs.length === 0" class="main-area">
-          <span>暂无打开的文件</span>
-          <button class="primary" @click="openFile">打开文件</button>
+    <div class="app-body">
+      <WorkspacePane v-if="ui.workspaceVisible" />
+      <div class="editor-area">
+        <TabBar v-if="docs.tabs.length > 0" />
+        <RecoveryBanner v-if="docs.recoveryCandidates.length > 0" />
+        <Transition name="find">
+          <FindPanel v-if="ui.findPanelVisible" />
+        </Transition>
+        <Transition name="find">
+          <SearchInFilesPanel v-if="ui.searchFilesVisible" />
+        </Transition>
+        <div class="editor-stack">
+          <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口） -->
+          <div v-if="docs.activeTab?.large" class="large-mode-bar">
+            <span>{{ t('main.large') }}</span>
+            <button type="button" class="btn" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</button>
+          </div>
+          <div class="editor-split">
+            <EditorHost @ready="onEditorReady" />
+            <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50） -->
+            <PreviewPane v-if="previewOn" />
+          </div>
+          <div v-if="docs.tabs.length === 0" class="main-area">
+            <span>{{ t('main.empty') }}</span>
+            <button class="primary" @click="openFile">{{ t('main.open') }}</button>
+          </div>
         </div>
       </div>
     </div>
@@ -283,5 +335,14 @@ onBeforeUnmount(() => {
     <StatusBar />
 
     <SettingsDialog v-if="ui.settingsOpen" />
+    <RunDialog v-if="ui.runDialogVisible" />
+    <!-- 全局消息弹窗（原生 alert/confirm 的现代化替代，唯一实例） -->
+    <MessageBox />
+
+    <!-- P4 打印视图：仅 @media print 下可见（styles.css），printing 标志驱动渲染窗口 -->
+    <div v-if="printing" class="print-root">
+      <h1>{{ basename(docs.activeTab?.path ?? null) }}</h1>
+      <pre>{{ docs.activeTab?.model.getValue() ?? '' }}</pre>
+    </div>
   </div>
 </template>

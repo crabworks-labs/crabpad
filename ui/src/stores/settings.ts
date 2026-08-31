@@ -7,6 +7,7 @@
 import { defineStore } from 'pinia'
 import { sendSettingsPut } from '../bridge/client'
 import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings } from '../bridge/protocol'
+import { setLocale } from '../i18n'
 import { DEFAULT_KEYS, KEY_ACTIONS, normalizeBinding } from '../keys'
 
 /** 字号上下限（设置面板步进器同源） */
@@ -62,6 +63,9 @@ export const useSettings = defineStore('settings', {
       keys: { ...DEFAULT_KEYS },
       autoLoadRemoteImages: false,
       largeFileMB: 32,
+      locale: 'zh',
+      columnMode: false,
+      wordWrap: true,
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -114,6 +118,16 @@ export const useSettings = defineStore('settings', {
       if (typeof patch.largeFileMB === 'number') {
         next.largeFileMB = clampInt(patch.largeFileMB, LARGE_FILE_MB_MIN, LARGE_FILE_MB_MAX)
       }
+      if (patch.locale === 'zh' || patch.locale === 'en') {
+        next.locale = patch.locale
+      }
+      if (typeof patch.columnMode === 'boolean') {
+        next.columnMode = patch.columnMode
+      }
+      if (typeof patch.wordWrap === 'boolean') {
+        next.wordWrap = patch.wordWrap
+      }
+      setLocale(next.locale)
       this.editor = next
     },
 
@@ -156,6 +170,18 @@ export const useSettings = defineStore('settings', {
     /** P3 深浅主题切换（视图菜单「深色模式」勾选项）：App.vue/EditorHost 响应式消费，防抖落盘 */
     toggleTheme(): void {
       this.editor.theme = this.editor.theme === 'dark' ? 'light' : 'dark'
+      this.persistEditorSoon()
+    },
+
+    /** P4 列模式开关（编辑菜单/Alt+C）：columnSelection + 强制不换行，EditorHost 消费 */
+    toggleColumnMode(): void {
+      this.editor.columnMode = !this.editor.columnMode
+      this.persistEditorSoon()
+    },
+
+    /** P4 自动换行开关（视图菜单/Alt+Z；列模式期间被 EditorHost 强制覆盖为 off） */
+    toggleWordWrap(): void {
+      this.editor.wordWrap = !this.editor.wordWrap
       this.persistEditorSoon()
     },
   },

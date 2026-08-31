@@ -2,7 +2,10 @@
  * + 设置面板开关（菜单「设置」/ 快捷键 Ctrl+, → App.vue 消费，P2 Task 5）
  * + 多条件查找面板开关/聚焦请求（P2 Task 6：Ctrl+F 捕获期拦截 → App.vue 消费）
  * + Markdown 预览开关与滚动同步比例（P3：Ctrl+Shift+V → App.vue 分屏；EditorHost
- *   节流写入 previewScrollRatio → PreviewPane 消费）。 */
+ *   节流写入 previewScrollRatio → PreviewPane 消费）
+ * + P4：同文件双视图分屏（splitView → EditorHost 第二编辑器）/ 工作区侧栏
+ * （workspaceRoot + workspaceVisible → WorkspacePane）/ 跨文件查找面板
+ * （searchFilesVisible → SearchInFilesPanel）/ 运行命令对话框（runDialogVisible）。 */
 
 import { defineStore } from 'pinia'
 
@@ -19,6 +22,18 @@ export const useUi = defineStore('ui', {
     previewVisible: false,
     /** 编辑器 → 预览的滚动比例（0-1；EditorHost 节流写入，PreviewPane 反向消费） */
     previewScrollRatio: 0,
+    /** P4 同文件双视图分屏开关（EditorHost 副编辑器实例随此创建/销毁） */
+    splitView: false,
+    /** P4 工作区根目录（null = 未打开工作区；workspaceRoot 回包写入） */
+    workspaceRoot: null as string | null,
+    /** P4 工作区侧栏可见性 */
+    workspaceVisible: false,
+    /** P4 跨文件查找面板可见性（Ctrl+Shift+F / 编辑菜单） */
+    searchFilesVisible: false,
+    /** P4 跨文件查找面板聚焦请求计数（面板打开/再次唤起时聚焦查找输入） */
+    searchFilesFocusTick: 0,
+    /** P4 运行命令对话框可见性 */
+    runDialogVisible: false,
   }),
   actions: {
     setCursor(line: number, column: number): void {
@@ -44,6 +59,23 @@ export const useUi = defineStore('ui', {
     /** 视图菜单「Markdown 预览」/ Ctrl+Shift+V：开 ↔ 关（App.vue 据此分屏） */
     togglePreview(): void {
       this.previewVisible = !this.previewVisible
+    },
+    /** P4 视图菜单「分屏对照」：开 ↔ 关（EditorHost 副编辑器） */
+    toggleSplitView(): void {
+      this.splitView = !this.splitView
+    },
+    /** P4 跨文件查找面板：开 ↔ 关 */
+    toggleSearchFiles(): void {
+      this.searchFilesVisible = !this.searchFilesVisible
+    },
+    /** P4 编辑菜单/快捷键唤起跨文件查找：确保可见并聚焦输入 */
+    openSearchFiles(): void {
+      this.searchFilesVisible = true
+      this.searchFilesFocusTick += 1
+    },
+    /** P4 运行菜单「运行命令…」 */
+    openRunDialog(): void {
+      this.runDialogVisible = true
     },
   },
 })

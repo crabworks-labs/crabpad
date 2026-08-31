@@ -9,9 +9,10 @@ import type { Connector, Rule } from '../find/engine'
 
 /** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应） */
 export type KeyAction =
-  | 'save' | 'saveAs' | 'open' | 'find'
+  | 'save' | 'saveAs' | 'open' | 'find' | 'searchFiles'
   | 'formatJson' | 'formatSql' | 'formatMd'
   | 'settings' | 'preview'
+  | 'columnMode' | 'wordWrap'
 
 /** 快捷键绑定表（值如 "Ctrl+Alt+J"，规范形见 ui/src/keys.ts；空串 = 无快捷键） */
 export type KeyBindings = Record<KeyAction, string>
@@ -19,7 +20,8 @@ export type KeyBindings = Record<KeyAction, string>
 /** editor 设置子树（键值由前端定义；settingsPut 时宿主整体替换，须全量发送）：
  * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.5/2.0 三档）、theme 深浅主题
  * （P3，'light' | 'dark'）、autosave 自动保存、keys 快捷键表（P2 Task 5）、
- * autoLoadRemoteImages 预览远程图片直载（P3）、largeFileMB 大文件阈值（P3 Task 6，MB） */
+ * autoLoadRemoteImages 预览远程图片直载（P3）、largeFileMB 大文件阈值（P3 Task 6，MB）、
+ * locale 界面语言（P4，'zh' | 'en'） */
 export interface EditorSettings {
   fontFamily?: string
   fontSize?: number
@@ -29,6 +31,11 @@ export interface EditorSettings {
   keys?: KeyBindings
   autoLoadRemoteImages?: boolean
   largeFileMB?: number
+  locale?: 'zh' | 'en'
+  /** 列模式（P4：Monaco columnSelection，全局编辑器状态，非 per-tab） */
+  columnMode?: boolean
+  /** 自动换行（P4：列模式期间被强制 off，退出恢复） */
+  wordWrap?: boolean
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
@@ -70,8 +77,9 @@ export interface ShellOpenMessage { t: 'shellOpen'; url: string }
 export interface EchoMessage { t: 'echo'; text: string }
 /** 无 path = 宿主弹系统打开对话框 */
 export interface FileOpenMessage { t: 'fileOpen'; path?: string }
-/** encoding 省略 = UTF-8 无 BOM */
-export interface FileSaveMessage { t: 'fileSave'; path: string; text: string; encoding?: string }
+/** encoding 省略 = UTF-8 无 BOM；force = 原路径文件丢失确认后重建（宿主对未带 force
+ * 且文件不存在的保存回 fileSaveMissing，不写盘） */
+export interface FileSaveMessage { t: 'fileSave'; path: string; text: string; encoding?: string; force?: true }
 /** 另存为（宿主弹保存对话框），回包 fileSaved 携带新路径 */
 export interface FileSaveAsMessage { t: 'fileSaveAs'; text: string; encoding?: string }
 export interface SettingsGetMessage { t: 'settingsGet' }
@@ -128,6 +136,33 @@ export interface CacheBrowseMessage { t: 'cacheBrowse' }
 export interface CacheCleanMessage { t: 'cacheClean' }
 /** 便携模式切换（P3 Task 7；宿主回 portableSetDone，重启生效） */
 export interface PortableSetMessage { t: 'portableSet'; enabled: boolean }
+/** 打开工作区（P4：宿主弹目录选择对话框，回 workspaceRoot；null = 取消） */
+export interface WorkspaceOpenMessage { t: 'workspaceOpen' }
+/** 列目录一层（P4 工作区懒加载展开；宿主回 workspaceEntries） */
+export interface WorkspaceListMessage { t: 'workspaceList'; path: string }
+/** 通用目录选择（P4 查找面板浏览按钮；宿主回 folderPicked，null = 取消） */
+export interface PickFolderMessage { t: 'pickFolder' }
+/** 跨文件查找（P4；filters = 通配模式列表（空 = 全部）；宿主回 searchInFilesResult） */
+export interface SearchInFilesMessage {
+  t: 'searchInFiles'
+  root: string
+  pattern: string
+  caseSensitive: boolean
+  wholeWord: boolean
+  filters: string[]
+}
+/** 跨文件替换（P4；载荷语义同 searchInFiles + replacement；宿主回 replaceInFilesResult） */
+export interface ReplaceInFilesMessage {
+  t: 'replaceInFiles'
+  root: string
+  pattern: string
+  replacement: string
+  caseSensitive: boolean
+  wholeWord: boolean
+  filters: string[]
+}
+/** 运行外部命令（P4 运行菜单；宏替换由前端完成；宿主回 runCommandResult） */
+export interface RunCommandMessage { t: 'runCommand'; command: string }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -141,6 +176,8 @@ export type ClientMessage =
   | BackupSaveMessage | ReadBackupMessage | ClearBackupsMessage
   | ReadLinesMessage | WriteSliceMessage | SearchFileMessage
   | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
+  | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
+  | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -151,6 +188,9 @@ export interface FileOpenedMessage { t: 'fileOpened'; path: string; text: string
 /** 打开对话框被取消 */
 export interface FileOpenCancelledMessage { t: 'fileOpenCancelled' }
 export interface FileSavedMessage { t: 'fileSaved'; path: string }
+/** 保存守卫（P3 后迭代）：原路径文件不存在（被移动/删除）且未带 force——前端确认
+ * 是否仍保存到原路径（确认后 force 重建）；自动保存场景静默跳过保持 dirty */
+export interface FileSaveMissingMessage { t: 'fileSaveMissing'; path: string }
 /** op: "open" | "save" | "saveAs" */
 export interface FileIOErrorMessage { t: 'fileIOError'; op: string; error: string }
 export interface SettingsLoadedMessage { t: 'settingsLoaded'; editor: EditorSettings }
@@ -238,10 +278,42 @@ export interface CachePickedMessage { t: 'cachePicked'; path: string | null }
 export interface CacheCleanScheduledMessage { t: 'cacheCleanScheduled' }
 /** 便携模式切换结果（P3 Task 7）：成功无 error 且 restartNeeded=true；失败附 error */
 export interface PortableSetDoneMessage { t: 'portableSetDone'; restartNeeded: boolean; error?: string }
+/** 工作区根目录选择结果（P4）：path = null 表示取消 */
+export interface WorkspaceRootMessage { t: 'workspaceRoot'; path: string | null }
+/** 目录条目回包（P4 工作区侧栏）：成功无 error 字段；失败 entries 为空 + error */
+export interface WorkspaceEntriesMessage {
+  t: 'workspaceEntries'
+  path: string
+  entries: { name: string; dir: boolean; size: number }[]
+  error?: string
+}
+/** 通用目录选择结果（P4）：path = null 表示取消 */
+export interface FolderPickedMessage { t: 'folderPicked'; path: string | null }
+/** 跨文件查找结果（P4）：results = [{path, hits: [{line, text}]}]；
+ * truncated = 超 2000 命中截断；scanned/skipped = 扫描与跳过（二进制/超限）文件数 */
+export interface SearchInFilesResultMessage {
+  t: 'searchInFilesResult'
+  results: { path: string; hits: { line: number; text: string }[] }[]
+  truncated: boolean
+  scanned: number
+  skipped: number
+  error?: string
+}
+/** 跨文件替换结果（P4）：errors = 逐文件失败信息（部分成功语义） */
+export interface ReplaceInFilesResultMessage {
+  t: 'replaceInFilesResult'
+  files: number
+  replacements: number
+  errors: string[]
+  error?: string
+}
+/** 运行外部命令结果（P4）：成功 ok=true；失败附 error */
+export interface RunCommandResultMessage { t: 'runCommandResult'; ok: boolean; error?: string }
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
-  | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileIOErrorMessage
+  | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileSaveMissingMessage
+  | FileIOErrorMessage
   | SettingsLoadedMessage | RecentFilesListMessage
   | SessionRestoreMessage
   | FormattedMessage
@@ -251,12 +323,14 @@ export type HostMessage =
   | FileLargeMessage | LinesReadMessage | SearchResultMessage | SliceSavedMessage
   | CacheInfoResultMessage | CacheSetDoneMessage | CachePickedMessage
   | CacheCleanScheduledMessage | PortableSetDoneMessage
+  | WorkspaceRootMessage | WorkspaceEntriesMessage | FolderPickedMessage
+  | SearchInFilesResultMessage | ReplaceInFilesResultMessage | RunCommandResultMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
 const HOST_TYPES: ReadonlySet<string> = new Set([
   'init', 'echoReply',
-  'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileIOError',
+  'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileSaveMissing', 'fileIOError',
   'settingsLoaded', 'recentFiles',
   'sessionRestore',
   'formatted',
@@ -265,6 +339,8 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'recoveryCandidates', 'backupContent',
   'fileLarge', 'linesRead', 'searchResult', 'sliceSaved',
   'cacheInfoResult', 'cacheSetDone', 'cachePicked', 'cacheCleanScheduled', 'portableSetDone',
+  'workspaceRoot', 'workspaceEntries', 'folderPicked',
+  'searchInFilesResult', 'replaceInFilesResult', 'runCommandResult',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -297,6 +373,8 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return { t: 'fileOpenCancelled' }
     case 'fileSaved':
       return typeof o.path === 'string' ? { t: 'fileSaved', path: o.path } : null
+    case 'fileSaveMissing':
+      return typeof o.path === 'string' ? { t: 'fileSaveMissing', path: o.path } : null
     case 'fileIOError':
       return typeof o.op === 'string' && typeof o.error === 'string'
         ? { t: 'fileIOError', op: o.op, error: o.error }
@@ -397,6 +475,63 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         : null
     case 'cacheCleanScheduled':
       return { t: 'cacheCleanScheduled' }
+    case 'workspaceRoot':
+      return o.path === null || typeof o.path === 'string'
+        ? { t: 'workspaceRoot', path: o.path }
+        : null
+    case 'folderPicked':
+      return o.path === null || typeof o.path === 'string'
+        ? { t: 'folderPicked', path: o.path }
+        : null
+    case 'workspaceEntries':
+      return typeof o.path === 'string' && Array.isArray(o.entries)
+        && o.entries.every((e) => typeof e === 'object' && e !== null
+          && typeof (e as Record<string, unknown>).name === 'string'
+          && typeof (e as Record<string, unknown>).dir === 'boolean'
+          && typeof (e as Record<string, unknown>).size === 'number')
+        && (o.error === undefined || typeof o.error === 'string')
+        ? {
+            t: 'workspaceEntries',
+            path: o.path,
+            entries: o.entries as { name: string; dir: boolean; size: number }[],
+            error: o.error,
+          }
+        : null
+    case 'searchInFilesResult':
+      return Array.isArray(o.results) && typeof o.truncated === 'boolean'
+        && typeof o.scanned === 'number' && typeof o.skipped === 'number'
+        && o.results.every((r) => typeof r === 'object' && r !== null
+          && typeof (r as Record<string, unknown>).path === 'string'
+          && Array.isArray((r as Record<string, unknown>).hits)
+          && ((r as Record<string, unknown>).hits as unknown[]).every((h) => typeof h === 'object' && h !== null
+            && typeof (h as Record<string, unknown>).line === 'number'
+            && typeof (h as Record<string, unknown>).text === 'string'))
+        && (o.error === undefined || typeof o.error === 'string')
+        ? {
+            t: 'searchInFilesResult',
+            results: o.results as { path: string; hits: { line: number; text: string }[] }[],
+            truncated: o.truncated,
+            scanned: o.scanned,
+            skipped: o.skipped,
+            error: o.error,
+          }
+        : null
+    case 'replaceInFilesResult':
+      return typeof o.files === 'number' && typeof o.replacements === 'number'
+        && Array.isArray(o.errors) && o.errors.every((e) => typeof e === 'string')
+        && (o.error === undefined || typeof o.error === 'string')
+        ? {
+            t: 'replaceInFilesResult',
+            files: o.files,
+            replacements: o.replacements,
+            errors: o.errors as string[],
+            error: o.error,
+          }
+        : null
+    case 'runCommandResult':
+      return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
+        ? { t: 'runCommandResult', ok: o.ok, error: o.error }
+        : null
   }
 }
 

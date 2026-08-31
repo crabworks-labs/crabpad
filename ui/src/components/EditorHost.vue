@@ -3,12 +3,16 @@
  * + 设置实时应用（字体/字号/行间距，P2 Task 5）+ 滚动比例采集（P3 预览同步）
  * + Monaco 主题跟随 settings（P3 深浅主题）+ 截图粘贴成文件（P3：Markdown 标签内
  * 拦截 image/* 剪贴板 → 宿主落盘 assets/ → 光标处插入 ![截图](相对路径)）。
+ * P4：同文件双视图分屏（ui.splitView → 副编辑器实例，同一 model 独立滚动/视口，
+ * 主编辑器保持 documents.editor 引用职责：格式化写回/查找面板定位）。
  * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理；本组件仅注册 Ctrl+F
  * 覆盖 Monaco 内置查找（P3 查找接管：内置部件不再弹出，改开多条件查找面板）。 */
 
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onHostMessage, sendImagePaste } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
+import { tf } from '../i18n'
+import { alertBox } from '../msgbox'
 import { loadMonaco } from '../monaco'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
@@ -19,6 +23,10 @@ const emit = defineEmits<{ ready: [] }>()
 /** Monaco 字体栈：设置值 + monospace 兜底（未覆盖字形/缺字体时保等宽） */
 function fontCss(family: string): string {
   return `${family}, monospace`
+}
+/** P4 有效换行：列模式强制 off（逻辑列=视觉列），否则随用户设置 */
+function effectiveWrap(): 'on' | 'off' {
+  return settings.editor.columnMode ? 'off' : settings.editor.wordWrap ? 'on' : 'off'
 }
 const docs = useDocuments()
 const settings = useSettings()
@@ -46,7 +54,8 @@ onMounted(async () => {
     lineHeight: Math.round(settings.fontSize * settings.lineHeight),
     automaticLayout: true,
     minimap: { enabled: false },
-    wordWrap: 'on',
+    wordWrap: effectiveWrap(),
+    columnSelection: settings.editor.columnMode,
   })
   // P3 深浅主题：持久化主题在建实例后立即应用（默认 vs 仅闪现于深色用户首帧）
   monaco.editor.setTheme(settings.editor.theme === 'dark' ? 'vs-dark' : 'vs')
@@ -112,26 +121,80 @@ function onEditorScroll(e: { scrollTop: number }): void {
 // sync：closeTab 摘除标签后立即切走 model，再 dispose 旧 model
 watch(
   () => docs.activeTab?.model ?? null,
-  (m) => editor?.setModel(m),
+  (m) => {
+    editor?.setModel(m)
+    secondaryEditor?.setModel(m)
+  },
   { flush: 'sync' },
 )
 
 // P3 Task 6：大文件标签切入时编辑器转只读（large 标签创建后不变，激活切换驱动）
 watch(
   () => docs.activeTab,
-  (tab) => editor?.updateOptions({ readOnly: tab?.large === true }),
+  (tab) => {
+    const ro = tab?.large === true
+    editor?.updateOptions({ readOnly: ro })
+    secondaryEditor?.updateOptions({ readOnly: ro })
+  },
 )
 
 // 设置实时生效（P2 Task 5 设置面板 live 预览）：字体/字号/行间距变更即刻刷 Monaco
 watch(
   () => [settings.fontFamily, settings.fontSize, settings.lineHeight] as const,
   ([fontFamily, fontSize, lineHeight]) => {
-    editor?.updateOptions({
+    const opts = {
       fontFamily: fontCss(fontFamily),
       fontSize,
       lineHeight: Math.round(fontSize * lineHeight),
-    })
+    }
+    editor?.updateOptions(opts)
+    secondaryEditor?.updateOptions(opts)
   },
+)
+
+// P4 列模式/自动换行：双实例同步（columnSelection 与 readOnly 正交；切换保留光标与选区——Monaco 既有行为）
+watch(
+  () => [settings.editor.columnMode, settings.editor.wordWrap] as const,
+  ([columnMode]) => {
+    const opts = { columnSelection: columnMode, wordWrap: effectiveWrap() }
+    editor?.updateOptions(opts)
+    secondaryEditor?.updateOptions(opts)
+  },
+)
+
+/* ---- P4 同文件双视图分屏：ui.splitView → 副编辑器实例（同一 model，独立视口/滚动；
+ * Ctrl+F 接管与主一致；光标上报双实例并接（焦点侧最后触发）；
+ * 主编辑器保持 documents.editor 职责不变 ---- */
+
+const secondaryContainer = ref<HTMLElement | null>(null)
+let secondaryEditor: MonacoStandaloneCodeEditor | null = null
+
+watch(
+  () => ui.splitView,
+  async (on) => {
+    if (on) {
+      await nextTick()
+      const m = monacoApi
+      if (m === null || secondaryContainer.value === null) return
+      secondaryEditor = m.editor.create(secondaryContainer.value, {
+        model: docs.activeTab?.model ?? null,
+        fontFamily: fontCss(settings.fontFamily),
+        fontSize: settings.fontSize,
+        lineHeight: Math.round(settings.fontSize * settings.lineHeight),
+        automaticLayout: true,
+        minimap: { enabled: false },
+        wordWrap: effectiveWrap(),
+        columnSelection: settings.editor.columnMode,
+        readOnly: docs.activeTab?.large === true,
+      })
+      secondaryEditor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyF, () => ui.openFindPanel())
+      secondaryEditor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
+    } else {
+      secondaryEditor?.dispose()
+      secondaryEditor = null
+    }
+  },
+  { immediate: false },
 )
 
 // P3 深浅主题实时切换（视图菜单「深色模式」/ settingsLoaded）：Monaco vs / vs-dark
@@ -182,7 +245,7 @@ function onPaste(ev: ClipboardEvent): void {
 function onHostMsg(msg: HostMessage): void {
   if (msg.t === 'imagePasteFailed') {
     pendingPastes.shift()
-    window.alert(`粘贴截图失败：${msg.error}`)
+    void alertBox(tf('doc.pasteFail', msg.error), { kind: 'error' })
     return
   }
   if (msg.t !== 'imagePasted') return
@@ -215,11 +278,16 @@ onBeforeUnmount(() => {
   pendingPastes.length = 0
   monacoApi = null
   docs.setEditor(null)
+  secondaryEditor?.dispose()
+  secondaryEditor = null
   editor?.dispose()
   editor = null
 })
 </script>
 
 <template>
-  <div ref="container" class="editor-host"></div>
+  <div class="editor-host-split">
+    <div ref="container" class="editor-host"></div>
+    <div v-if="ui.splitView" ref="secondaryContainer" class="editor-host editor-host-secondary"></div>
+  </div>
 </template>
