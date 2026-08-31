@@ -43,6 +43,10 @@ static WEBVIEW_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// 启动占位深色主题：settings.editor.theme 启动早期判定（窗口类背景刷与
 /// paint_splash 配色共同消费，保证深色用户无浅色闪变）
 static SPLASH_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 启动占位品牌 logo（exe 资源 ID 1 crabpad.ico，替代 emoji）：按所需像素尺寸
+/// 缓存复用，跨屏 DPI 变更（尺寸不符）时重载；WM_DESTROY 统一销毁
+static SPLASH_LOGO: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static SPLASH_LOGO_SIZE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// 启动占位动画定时器 ID：16ms 触发重绘进度条；WebView2 就绪后 KillTimer
 const SPLASH_TIMER_ID: usize = 1;
 /// 启动占位兜底超时定时器 ID：10s 内未收到前端 ready 强制显示 WebView
@@ -136,8 +140,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_PAINT => {
-            // 壳先行启动画面：WebView2 孵化期（约 1-2 秒）原生绘制与前端 Splash.vue
-            // 同构的画面（🦀 + CrabPad + 不定态进度条），消除窗口出现到前端 Splash
+            // 壳先行启动画面：WebView2 孵化期（约 1-2 秒）原生绘制与前端 boot-splash
+            // 同构的画面（logo + CrabPad + 不定态进度条），消除窗口出现到前端就绪
             // 之间的白屏与跳变；就绪后 WebView2 子窗口覆盖客户区，本分支不再触发。
             // ValidateRect 快速确认避免重复 WM_PAINT 洪泛。
             if !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
@@ -145,6 +149,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             ValidateRect(hwnd, std::ptr::null());
             0
+        }
+        WM_ERASEBKGND => {
+            // 孵化期占位走双缓冲自绘（BitBlt 全覆盖客户区），跳过系统背景擦除，
+            // 消除「擦成纯背景 → 逐图元重画」之间的可视闪烁；就绪后恢复默认擦除
+            // （边缘 5px 边框带仍依赖背景刷）
+            if !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
         }
         WM_TIMER => {
             // 孵化期进度条动画：整窗失效触发重绘（就绪后 KillTimer + WEBVIEW_READY 双保险）
@@ -161,6 +175,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_DESTROY => {
             save_settings_on_close(hwnd);
+            // 清理 splash logo 缓存句柄（0 = 未加载）
+            let logo = SPLASH_LOGO.swap(0, std::sync::atomic::Ordering::AcqRel);
+            if logo != 0 {
+                DestroyIcon(logo as HICON);
+            }
             // 正常退出清空崩溃备份（P3 Task 5）：崩溃路径不走此处 → 下次启动可检出
             backup::clear_all();
             PostQuitMessage(0);
@@ -181,7 +200,7 @@ unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-/// splash 字体：-高度 为像素制字符高度（weight/face 与 styles.css 对齐）
+/// splash 字体：-高度 为像素制字符高度（weight/face 与前端 CSS 对齐）
 unsafe fn splash_font(h: i32, weight: i32, face: windows_sys::core::PCWSTR) -> HFONT {
     CreateFontW(
         -h,
@@ -206,11 +225,40 @@ unsafe fn dt_measure(hdc: HDC, font: HFONT, s: &[u16]) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-/// 启动占位绘制：与前端 Splash.vue/styles.css 严格同构——🦀 + CrabPad 品牌行
+/// 启动占位品牌 logo（替代 emoji 🦀）：exe 资源 ID 1（crabpad.ico，与窗口图标
+/// 同源），按所需物理像素尺寸加载（ICO 多尺寸帧自动选最近）并缓存复用。
+unsafe fn splash_logo(size: i32) -> HICON {
+    let cached = SPLASH_LOGO.load(std::sync::atomic::Ordering::Acquire);
+    if cached != 0 && SPLASH_LOGO_SIZE.load(std::sync::atomic::Ordering::Acquire) == size {
+        return cached as HICON;
+    }
+    if cached != 0 {
+        DestroyIcon(cached as HICON);
+        SPLASH_LOGO.store(0, std::sync::atomic::Ordering::Release);
+    }
+    let hinst = GetModuleHandleW(std::ptr::null());
+    let hicon = LoadImageW(
+        hinst,
+        1 as windows_sys::core::PCWSTR, // assets/crabpad.rc：资源 ID 1 主图标
+        IMAGE_ICON,
+        size,
+        size,
+        LR_DEFAULTCOLOR,
+    ) as HICON;
+    if !hicon.is_null() {
+        SPLASH_LOGO.store(hicon as isize, std::sync::atomic::Ordering::Release);
+        SPLASH_LOGO_SIZE.store(size, std::sync::atomic::Ordering::Release);
+    }
+    hicon
+}
+
+/// 启动占位绘制：与前端 boot-splash 严格同构——logo + CrabPad 品牌行
 /// （横排 gap 10）→ 14 → 120×3 胶囊进度条 → 14 → 「正在启动，请稍候…」，
 /// 字号 30/28/12、间距 14 均为前端逻辑像素 × DPI；配色随 settings.editor.theme
 /// 深浅切换（与 CSS 变量同值，COLORREF = 0x00BBGGRR）；进度条为 1.1s ease-in-out
 /// 不定态滑动（SPLASH_TIMER_ID 定时重绘驱动），WebView2 就绪后前端无缝接管。
+/// 双缓冲：全部图元先画进内存位图，一次 BitBlt 上屏——16ms 定时重绘不逐图元
+/// 直写屏幕，消除「FillRect 抹掉内容 → 逐图元画回」间隙造成的闪烁。
 unsafe fn paint_splash(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -223,60 +271,74 @@ unsafe fn paint_splash(hwnd: HWND) {
     let (bg, text, text2, accent, bar_track) =
         if SPLASH_DARK.load(std::sync::atomic::Ordering::Acquire) {
             // 深色组：--chrome #1e1e20 / --text #e8e8ea / --text2 #98989d
-            // / --accent #0a84ff / --border #3a3a3d
-            (0x00201E1Eu32, 0x00EAE8E8, 0x009D9898, 0x00FF840A, 0x003D3A3A)
+            // / --accent #e8e8ea（曜石黑主题：深色 accent 为白）/ --border #3a3a3d
+            (0x00201E1Eu32, 0x00EAE8E8, 0x009D9898, 0x00EAE8E8, 0x003D3A3A)
         } else {
             // 浅色组：--chrome #f5f5f7 / --text #1d1d1f / --text2 #86868b
-            // / --accent #007aff / --border #e8e8ed
-            (0x00F7F5F5, 0x001F1D1D, 0x008B8686, 0x00FF7A00, 0x00EDE8E8)
+            // / --accent #1d1d1f（曜石黑主题：浅色 accent 为黑）/ --border #e8e8ed
+            (0x00F7F5F5, 0x001F1D1D, 0x008B8686, 0x001F1D1D, 0x00EDE8E8)
         };
+
+    // 双缓冲画布：与窗口 DC 同尺寸兼容位图
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    let old_bmp = SelectObject(mem, bmp as _);
+
     let brush = CreateSolidBrush(bg);
     let rc_bg = RECT { left: 0, top: 0, right: w, bottom: h };
-    FillRect(hdc, &rc_bg, brush);
+    FillRect(mem, &rc_bg, brush);
     DeleteObject(brush as _);
 
-    let font_emoji = splash_font(px(30), FW_NORMAL as i32, w!("Segoe UI Emoji"));
     let font_word = splash_font(px(28), FW_SEMIBOLD as i32, w!("Segoe UI"));
     let font_hint = splash_font(px(12), FW_NORMAL as i32, w!("Segoe UI"));
-    let emoji: Vec<u16> = "\u{1F980}".encode_utf16().chain(std::iter::once(0)).collect();
     let word: Vec<u16> = "CrabPad".encode_utf16().chain(std::iter::once(0)).collect();
     let hint: Vec<u16> = "正在启动，请稍候…"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let (emoji_w, emoji_h) = dt_measure(hdc, font_emoji, &emoji);
     let (word_w, word_h) = dt_measure(hdc, font_word, &word);
     let (_, hint_h) = dt_measure(hdc, font_hint, &hint);
+    let logo_size = px(30);
+    let logo = splash_logo(logo_size);
 
-    // 垂直布局：brand(max(emoji,word)) → 14 → bar(120×3) → 14 → hint，整体垂直居中
-    let brand_h = word_h.max(emoji_h);
+    // 垂直布局：brand(max(logo,word)) → 14 → bar(120×3) → 14 → hint，整体垂直居中
+    let brand_h = word_h.max(logo_size);
     let total = brand_h + px(14) + px(3) + px(14) + hint_h;
     let top = h / 2 - total / 2;
-    let brand_w = emoji_w + px(10) + word_w;
+    let brand_w = logo_size + px(10) + word_w;
     let bx = w / 2 - brand_w / 2;
 
-    let old_mode = SetBkMode(hdc, TRANSPARENT as i32);
-    // 品牌行：emoji 与 word 各自在 brand 带内垂直居中（对齐 flex align-center）
-    let old_font = SelectObject(hdc, font_emoji);
-    let e_top = top + (brand_h - emoji_h) / 2;
-    let mut rc_e = RECT { left: bx, top: e_top, right: bx + emoji_w, bottom: e_top + emoji_h };
-    DrawTextW(hdc, emoji.as_ptr(), -1, &mut rc_e, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    let old_text = SetTextColor(hdc, text);
-    SelectObject(hdc, font_word);
-    let w_left = bx + emoji_w + px(10);
+    let old_mode = SetBkMode(mem, TRANSPARENT as i32);
+    // 品牌行：logo 与 word 各自在 brand 带内垂直居中（对齐 flex align-center）
+    if !logo.is_null() {
+        DrawIconEx(
+            mem,
+            bx,
+            top + (brand_h - logo_size) / 2,
+            logo,
+            logo_size,
+            logo_size,
+            0,
+            std::ptr::null_mut(),
+            DI_NORMAL,
+        );
+    }
+    let old_text = SetTextColor(mem, text);
+    let old_font = SelectObject(mem, font_word);
+    let w_left = bx + logo_size + px(10);
     let mut rc_w = RECT { left: w_left, top: top, right: w_left + word_w, bottom: top + brand_h };
-    DrawTextW(hdc, word.as_ptr(), -1, &mut rc_w, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, word.as_ptr(), -1, &mut rc_w, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     // 进度条：胶囊底（border 色）+ 40% 宽 accent 填充自左滑出至右；
-    // 相位取开机毫秒，1.1s ease-in-out 循环（与 CSS splash-slide 同参数，
+    // 相位取开机毫秒，1.1s ease-in-out 循环（与 CSS boot-slide 同参数，
     // easeInOutQuad 近似 cubic-bezier(0.42,0,0.58,1)）
     let (bar_l, bar_t) = (w / 2 - px(60), top + brand_h + px(14));
     let (bar_r, bar_b) = (bar_l + px(120), bar_t + px(3));
     let null_pen = CreatePen(PS_NULL as i32, 0, 0);
-    let old_pen = SelectObject(hdc, null_pen as _);
+    let old_pen = SelectObject(mem, null_pen as _);
     let track_brush = CreateSolidBrush(bar_track);
-    let old_brush = SelectObject(hdc, track_brush as _);
-    RoundRect(hdc, bar_l, bar_t, bar_r + 1, bar_b + 1, px(3), px(3));
+    let old_brush = SelectObject(mem, track_brush as _);
+    RoundRect(mem, bar_l, bar_t, bar_r + 1, bar_b + 1, px(3), px(3));
     let fill_w = px(48); // 40% × 120
     let phase = (GetTickCount() % 1100) as f64 / 1100.0;
     let ease = if phase < 0.5 {
@@ -285,12 +347,12 @@ unsafe fn paint_splash(hwnd: HWND) {
         1.0 - (2.0 * phase - 2.0).powi(2) / 2.0
     };
     let fill_x = bar_l as f64 - fill_w as f64 + ease * ((bar_r - bar_l) + fill_w) as f64;
-    SaveDC(hdc);
-    IntersectClipRect(hdc, bar_l, bar_t, bar_r + 1, bar_b + 1); // 对齐 overflow:hidden
+    SaveDC(mem);
+    IntersectClipRect(mem, bar_l, bar_t, bar_r + 1, bar_b + 1); // 对齐 overflow:hidden
     let fill_brush = CreateSolidBrush(accent);
-    SelectObject(hdc, fill_brush as _);
+    SelectObject(mem, fill_brush as _);
     RoundRect(
-        hdc,
+        mem,
         fill_x as i32,
         bar_t,
         fill_x as i32 + fill_w + 1,
@@ -298,27 +360,32 @@ unsafe fn paint_splash(hwnd: HWND) {
         px(3),
         px(3),
     );
-    RestoreDC(hdc, -1);
+    RestoreDC(mem, -1);
 
     // 提示行
-    SetTextColor(hdc, text2);
-    SelectObject(hdc, font_hint);
+    SetTextColor(mem, text2);
+    SelectObject(mem, font_hint);
     let h_top = bar_b + px(14);
     let mut rc_h = RECT { left: 0, top: h_top, right: w, bottom: h_top + hint_h };
-    DrawTextW(hdc, hint.as_ptr(), -1, &mut rc_h, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, hint.as_ptr(), -1, &mut rc_h, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     // 还原 GDI 状态并清理自建对象
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    SelectObject(hdc, old_font);
-    SetTextColor(hdc, old_text);
-    SetBkMode(hdc, old_mode);
+    SelectObject(mem, old_brush);
+    SelectObject(mem, old_pen);
+    SelectObject(mem, old_font);
+    SetTextColor(mem, old_text);
+    SetBkMode(mem, old_mode);
     DeleteObject(track_brush as _);
     DeleteObject(fill_brush as _);
     DeleteObject(null_pen as _);
-    DeleteObject(font_emoji as _);
     DeleteObject(font_word as _);
     DeleteObject(font_hint as _);
+
+    // 一次上屏（原子替换整帧，配合 WM_ERASEBKGND 拦截 → 无可视闪烁）
+    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old_bmp);
+    DeleteObject(bmp as _);
+    DeleteDC(mem);
     let _ = EndPaint(hwnd, &ps);
 }
 
