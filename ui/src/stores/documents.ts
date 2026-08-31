@@ -35,6 +35,7 @@ import type {
 } from '../bridge/protocol'
 import { FORMAT_NAME_BY_LANG, langIdFromPath, loadMonaco } from '../monaco'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
+import { sniffLanguage, type SniffKind } from '../sniff'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 
@@ -82,10 +83,21 @@ export interface DocTab {
   largeState?: LargeState
   /** 切片映射（P3 Task 6；存在时 Ctrl+S 走 writeSlice 而非 fileSave） */
   sliceOf?: SliceInfo | null
+  /** 嗅探防抖定时器 id（未保存标签 plaintext 期内容变更 800ms 后嗅探） */
+  sniffTimer?: number
 }
 
 /** 标签 id 发号器（模块级单调递增；未保存标签虚拟 URI 亦用之保证唯一） */
 let nextTabId = 1
+
+/** 嗅探命中 languageId → 状态栏格式显示名（与宿主 fileOpened 格式名同风格；
+ * 'Markdown' 值使预览门控 previewOn 对嗅探升级的标签自然生效） */
+const SNIFF_FORMAT_NAME: Record<SniffKind, string> = {
+  json: 'JSON',
+  sql: 'SQL',
+  markdown: 'Markdown',
+  xml: 'XML',
+}
 
 /** 路径 → 文件名（兼容 / 与 \；null = 未保存标签） */
 export function basename(path: string | null): string {
@@ -154,10 +166,20 @@ export const useDocuments = defineStore('documents', {
       // 语言 tokenize 是纯开销（Log 高亮价值低且重），换取滚动流畅
       const langId = plainLang ? 'plaintext' : (path !== null ? langIdFromPath(path) : 'plaintext')
       const model = monaco.editor.createModel(text, langId, uri)
+      // 未保存标签初始嗅探（会话恢复的未保存内容即此路径）：命中即升级语言（单向）
+      let sniffed: string | null = null
+      if (path === null && !plainLang) {
+        const hit = sniffLanguage(text)
+        if (hit !== null) {
+          monaco.editor.setModelLanguage(model, hit)
+          sniffed = SNIFF_FORMAT_NAME[hit]
+        }
+      }
       // 宿主对 xml/yaml 等发「纯文本」：languageId 可识别时状态栏显示专名（仅显示层；
       // Markdown 预览门控格式名不受影响——.md 宿主名本就正确）
-      const displayName =
+      const displayName = sniffed ?? (
         format === '纯文本' && langId !== 'plaintext' ? (FORMAT_NAME_BY_LANG[langId] ?? format) : format
+      )
       const tab: DocTab = {
         id,
         path,
@@ -173,6 +195,16 @@ export const useDocuments = defineStore('documents', {
         const t = this.tabs.find((x) => x.model === model)
         if (t && !t.large) t.dirty = true
         this.contentVersion += 1
+        // 未保存标签内容变更防抖嗅探（已升级具体语言的不再嗅探——单向）
+        if (t && !t.large && t.path === null && model.getLanguageId() === 'plaintext') {
+          if (t.sniffTimer !== undefined) window.clearTimeout(t.sniffTimer)
+          t.sniffTimer = window.setTimeout(() => {
+            t.sniffTimer = undefined
+            if (model.getLanguageId() === 'plaintext') {
+              this.upgradeSniffLanguage(t, sniffLanguage(model.getValue()))
+            }
+          }, 800)
+        }
       })
       this.tabs.push(tab)
       this.activeIndex = this.tabs.length - 1
@@ -403,6 +435,7 @@ export const useDocuments = defineStore('documents', {
       if (idx < 0) return
       if (this.saveAsModel === tab.model) this.saveAsModel = null
       if (this.sliceModel === tab.model) this.sliceModel = null
+      if (tab.sniffTimer !== undefined) window.clearTimeout(tab.sniffTimer) // 嗅探防抖定时器随标签终止
       this.tabs.splice(idx, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
       tab.model.dispose()
       if (this.tabs.length === 0) {
@@ -526,6 +559,15 @@ export const useDocuments = defineStore('documents', {
     /** EditorHost 挂载/卸载时注册编辑器实例（markRaw 避免 Vue 代理包裹 Monaco 内部对象） */
     setEditor(editor: MonacoStandaloneCodeEditor | null): void {
       this.editor = editor === null ? null : markRaw(editor)
+    },
+
+    /** 嗅探结果落地：升级语言 + 状态栏显示名（单向；plaintext 守卫双重检查防竞态） */
+    upgradeSniffLanguage(tab: DocTab, hit: SniffKind | null): void {
+      if (hit === null || tab.model.getLanguageId() !== 'plaintext') return
+      tab.format = SNIFF_FORMAT_NAME[hit]
+      void loadMonaco().then((m) => {
+        if (tab.model.getLanguageId() === 'plaintext') m.editor.setModelLanguage(tab.model, hit)
+      })
     },
 
     /** 发起当前标签格式化（P2 Task 4）：记录目标 model 后发 formatText；
