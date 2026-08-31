@@ -5,6 +5,10 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=assets/crabpad.ico");
     println!("cargo:rerun-if-changed=assets/crabpad.rc");
+    // 文件类型图标（rc 引用，缺一编译失败）
+    for t in ["txt", "log", "sql", "md", "json"] {
+        println!("cargo:rerun-if-changed=assets/crabpad-{t}.ico");
+    }
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
     }
