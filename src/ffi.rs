@@ -35,6 +35,43 @@ unsafe extern "system" {
     pub(crate) fn GetTickCount() -> u32;
     pub(crate) fn GetCurrentThreadId() -> u32;
     pub(crate) fn GetLocalTime(lpsystemtime: *mut SYSTEMTIME);
+    fn GetLastError() -> u32;
+}
+
+/// 分离启动外部命令（P4 运行菜单）：整条命令行交 CreateProcessW 解析
+/// （DETACHED_PROCESS 不接管控制台、不等待、不重定向——N++ Run 同语义）。
+/// 命令行缓冲须传可变指针（CreateProcessW 约定可能写入该缓冲）。
+pub(crate) fn run_command_detached(command_line: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW, DETACHED_PROCESS,
+    };
+    let mut cmd: Vec<u16> = command_line.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            cmd.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            DETACHED_PROCESS,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        return Err(format!("无法启动命令（错误码 {code}）"));
+    }
+    unsafe {
+        windows_sys::Win32::Foundation::CloseHandle(pi.hProcess);
+        windows_sys::Win32::Foundation::CloseHandle(pi.hThread);
+    }
+    Ok(())
 }
 
 /// 本地时间戳 yyyymmdd-hhmmss（P3 截图文件名用；std SystemTime 无本地时区，

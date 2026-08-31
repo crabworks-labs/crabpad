@@ -38,6 +38,8 @@ static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsiz
 static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex::new(None);
 /// 本次启动实际使用的 WebView2 UDF（cacheInfo.restartNeeded 与设置期望值比对用）
 static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+/// 命令行待打开文件（shell 关联 "%1" 启动）：前端 ready（Init）后经 flow_open 下发
+static STARTUP_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// WebView2 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）
 static WEBVIEW_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 启动占位深色主题：settings.editor.theme 启动早期判定（窗口类背景刷与
@@ -519,6 +521,9 @@ fn main() {
         // 等首帧渲染（未接 NavigationCompleted 回调，工具场景可接受的简化），
         // 截 PNG 后自动退出；path 缺省 %TEMP%\crabpad-shot.png
         let shot_path = shot_target();
+        // 命令行文件参数（shell 关联启动 "%1"）：Init 时作为首个打开的文件下发
+        let open_path = startup_open(&std::env::args().collect::<Vec<_>>());
+        *STARTUP_OPEN.lock().unwrap() = open_path;
         // UDF 解析（P3 Task 7）：便携 Data\WebView2 > 自定义 cache.udfPath > %LOCALAPPDATA% 默认
         let Some(udf) = settings::active_udf(&cfg) else {
             let wmsg: Vec<u16> = "无法确定用户数据目录（LOCALAPPDATA 环境缺失）。"
@@ -565,6 +570,11 @@ fn main() {
                         if !cands.is_empty() {
                             wv.post_json(&bridge::outbound_recovery_candidates(&cands));
                         }
+                        // 启动文件（关联双击/命令行）：紧随 init 下发，复用 fileOpen 全链路
+                        //（含大文件 fileLarge 通道与 recent 记录，前端零特判）
+                        if let Some(p) = STARTUP_OPEN.lock().unwrap().take() {
+                            wv.post_json(&flow_open(Some(&p)));
+                        }
                     });
                 }
                 bridge::HostAction::WindowMin => {
@@ -592,8 +602,8 @@ fn main() {
                     let reply = flow_open(path.as_deref());
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::FileSave { path, text, encoding } => {
-                    let reply = flow_save(&path, &text, encoding.as_deref());
+                bridge::HostAction::FileSave { path, text, encoding, force } => {
+                    let reply = flow_save(&path, &text, encoding.as_deref(), force);
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::FileSaveAs { text, encoding } => {
@@ -732,6 +742,55 @@ fn main() {
                     };
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::WorkspaceOpen => {
+                    let picked =
+                        host::prompt_pick_folder().map(|p| p.to_string_lossy().into_owned());
+                    let reply = bridge::outbound_workspace_root(picked.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::WorkspaceList(path) => {
+                    let reply = match host::list_dir(&path) {
+                        Ok(entries) => bridge::outbound_workspace_entries(&path, &entries, None),
+                        Err(e) => bridge::outbound_workspace_entries(&path, &[], Some(&e)),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::PickFolder => {
+                    let picked =
+                        host::prompt_pick_folder().map(|p| p.to_string_lossy().into_owned());
+                    let reply = bridge::outbound_folder_picked(picked.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::SearchInFiles { root, pattern, case_sensitive, whole_word, filters } => {
+                    let reply = match host::search_in_files(
+                        &root, &pattern, case_sensitive, whole_word, &filters,
+                    ) {
+                        Ok(r) => bridge::outbound_search_in_files(
+                            &r.results, r.truncated, r.scanned, r.skipped, None,
+                        ),
+                        Err(e) => bridge::outbound_search_in_files(&[], false, 0, 0, Some(&e)),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters } => {
+                    let reply = match host::replace_in_files(
+                        &root, &pattern, &replacement, case_sensitive, whole_word, &filters,
+                        &backup::write_backup, // 替换前文本留底（崩溃恢复目录可找回）
+                    ) {
+                        Ok(stats) => bridge::outbound_replace_in_files(
+                            stats.files, stats.replacements, &stats.errors, None,
+                        ),
+                        Err(e) => bridge::outbound_replace_in_files(0, 0, &[], Some(&e)),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::RunCommand(command) => {
+                    let reply = match ffi::run_command_detached(&command) {
+                        Ok(()) => bridge::outbound_run_command(true, None),
+                        Err(e) => bridge::outbound_run_command(false, Some(&e)),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
@@ -766,6 +825,84 @@ fn shot_target() -> Option<String> {
                 std::env::temp_dir().join("crabpad-shot.png").to_string_lossy().into_owned()
             }),
     )
+}
+
+/// 解析启动待打开文件：首个非 flag 参数（shell 关联双击 "%1" 传绝对路径）。
+/// `--shot <path>` 的路径值、其余 `--` 开头 flag 均跳过；无则 None
+fn startup_open(args: &[String]) -> Option<String> {
+    let mut it = args.iter().skip(1).peekable();
+    while let Some(a) = it.next() {
+        if a == "--shot" {
+            // --shot 后随非 flag 参数 = 截图目标路径（见 shot_target），不作为打开文件
+            if it.peek().is_some_and(|s| !s.starts_with("--")) {
+                it.next();
+            }
+        } else if !a.starts_with("--") {
+            return Some(a.clone());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{flow_save, startup_open};
+
+    fn args(v: &[&str]) -> Vec<String> {
+        std::iter::once("crabpad.exe")
+            .chain(v.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn startup_open_first_plain_arg_wins() {
+        assert_eq!(
+            startup_open(&args(&[r"D:\doc\a.txt"])),
+            Some(r"D:\doc\a.txt".to_string())
+        );
+    }
+
+    #[test]
+    fn startup_open_skips_flags_and_shot_value() {
+        // --shot 带路径值：值被消费，不误认为待打开文件
+        assert_eq!(
+            startup_open(&args(&["--shot", r"C:\t\s.png", r"D:\b.sql"])),
+            Some(r"D:\b.sql".to_string())
+        );
+        // --shot 缺省路径：紧随的非 flag 参数是截图目标（与 shot_target 同语义被消费），非待打开文件
+        assert_eq!(startup_open(&args(&["--dev-ui", "--shot", r"D:\c.md"])), None);
+        // 纯 flag / 空：无待打开文件
+        assert_eq!(startup_open(&args(&["--dev-ui"])), None);
+        assert_eq!(startup_open(&args(&[])), None);
+    }
+
+    /// flow_save 存在性守卫：文件丢失未 force → fileSaveMissing 且不写盘；
+    /// force → 重建；文件存在 → 直接写回无需 force
+    #[test]
+    fn flow_save_missing_guard() {
+        let dir = std::env::temp_dir().join(format!("crabpad_flow_save_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("g.txt");
+        let ps = p.to_string_lossy().into_owned();
+
+        // 文件不存在且未 force：不写盘，回 fileSaveMissing（前端确认场景）
+        let reply = flow_save(&ps, "a", None, false);
+        assert!(reply.contains(r#""t":"fileSaveMissing""#));
+        assert!(!p.exists());
+
+        // force：确认后在原路径重建，回 fileSaved
+        let reply = flow_save(&ps, "a", None, true);
+        assert!(reply.contains(r#""t":"fileSaved""#));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a");
+
+        // 文件存在：正常写回，不需要 force
+        let reply = flow_save(&ps, "b", None, false);
+        assert!(reply.contains(r#""t":"fileSaved""#));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "b");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 // ---------- 文件 IO 编排（host 纯文件层 + settings 状态 + 桥回发构造） ----------
@@ -823,8 +960,13 @@ fn flow_open(path: Option<&str>) -> String {
     }
 }
 
-/// fileSave：写回既有路径（保码）；成功后清除该文件的崩溃备份（文件已比 bak 新）
-fn flow_save(path: &str, text: &str, encoding: Option<&str>) -> String {
+/// fileSave：写回既有路径（保码）；成功后清除该文件的崩溃备份（文件已比 bak 新）。
+/// 原路径文件不存在（被外部移动/删除）且未带 force：不写盘，回 fileSaveMissing
+/// 交前端确认（避免静默在原路径重建）；force = 确认后重建
+fn flow_save(path: &str, text: &str, encoding: Option<&str>, force: bool) -> String {
+    if !force && !std::path::Path::new(path).exists() {
+        return bridge::outbound_file_save_missing(path);
+    }
     match host::write_file(path, text, encoding) {
         Ok(_) => {
             backup::clear_for(path);

@@ -9,7 +9,11 @@
 //! linesRead / sliceSaved / searchResult 回包）
 //! / cacheInfo·cacheSetUdf·cacheBrowse·cacheClean·portableSet（P3 Task 7 缓存位置与
 //! 便携模式 → cacheInfoResult / cacheSetDone / cachePicked / cacheCleanScheduled /
-//! portableSetDone 回包）。
+//! portableSetDone 回包）
+//! / P4 新增：workspaceOpen·workspaceList（文件夹工作区侧栏 → workspaceRoot /
+//! workspaceEntries 回包）/ pickFolder（通用目录选择 → folderPicked 回包）
+//! / searchInFiles·replaceInFiles（跨文件查找替换 → searchInFilesResult /
+//! replaceInFilesResult 回包）/ runCommand（运行外部命令 → runCommandResult 回包）。
 //! 白名单语义：未知 t / 非法载荷一律 Err，由调用方忽略。
 //! 【镜像契约】本文件消息表必须与 ui/src/bridge/protocol.ts 保持一致。
 
@@ -34,7 +38,7 @@ pub(crate) enum Inbound {
     /// 打开文件；None = 宿主弹系统对话框
     FileOpen { path: Option<String> },
     /// 保存到既有路径（encoding 省略 = UTF-8 无 BOM）
-    FileSave { path: String, text: String, encoding: Option<String> },
+    FileSave { path: String, text: String, encoding: Option<String>, force: bool },
     /// 另存为（弹对话框）
     FileSaveAs { text: String, encoding: Option<String> },
     /// 请求 editor 设置子树
@@ -80,6 +84,31 @@ pub(crate) enum Inbound {
     CacheClean,
     /// 便携模式切换（P3 Task 7：迁移设置/会话/备份到 exe\Data\ 或迁回）→ portableSetDone 回包
     PortableSet { enabled: bool },
+    /// 打开工作区（P4：弹目录选择对话框）→ workspaceRoot 回包（null = 取消）
+    WorkspaceOpen,
+    /// 列目录一层（P4 工作区侧栏懒加载展开）→ workspaceEntries 回包
+    WorkspaceList { path: String },
+    /// 通用目录选择（P4 跨文件查找面板浏览按钮）→ folderPicked 回包（null = 取消）
+    PickFolder,
+    /// 跨文件查找（P4）：filters = 分号通配模式拆分列表（空 = 全部）→ searchInFilesResult 回包
+    SearchInFiles {
+        root: String,
+        pattern: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        filters: Vec<String>,
+    },
+    /// 跨文件替换（P4）：载荷语义同 searchInFiles + replacement → replaceInFilesResult 回包
+    ReplaceInFiles {
+        root: String,
+        pattern: String,
+        replacement: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        filters: Vec<String>,
+    },
+    /// 运行外部命令（P4 运行菜单；宏替换由前端完成，宿主只负责分离启动）→ runCommandResult 回包
+    RunCommand { command: String },
 }
 
 pub(crate) enum HostAction {
@@ -92,7 +121,7 @@ pub(crate) enum HostAction {
     ShellOpen(String),
     EchoReply(String),
     FileOpen(Option<String>),
-    FileSave { path: String, text: String, encoding: Option<String> },
+    FileSave { path: String, text: String, encoding: Option<String>, force: bool },
     FileSaveAs { text: String, encoding: Option<String> },
     SettingsGet,
     SettingsPut(Value),
@@ -119,6 +148,25 @@ pub(crate) enum HostAction {
     CacheBrowse,
     CacheClean,
     PortableSet(bool),
+    WorkspaceOpen,
+    WorkspaceList(String),
+    PickFolder,
+    SearchInFiles {
+        root: String,
+        pattern: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        filters: Vec<String>,
+    },
+    ReplaceInFiles {
+        root: String,
+        pattern: String,
+        replacement: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        filters: Vec<String>,
+    },
+    RunCommand(String),
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -181,6 +229,7 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 path: path.to_string(),
                 text: text.to_string(),
                 encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                force: v.get("force").and_then(Value::as_bool).unwrap_or(false),
             })
         }
         "fileSaveAs" => {
@@ -412,7 +461,94 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .ok_or_else(|| "portableSet 缺少 enabled 布尔值".to_string())?;
             Ok(Inbound::PortableSet { enabled })
         }
+        "workspaceOpen" => Ok(Inbound::WorkspaceOpen),
+        "workspaceList" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "workspaceList 缺少 path".to_string())?;
+            if path.trim().is_empty() {
+                return Err("workspaceList path 不能为空".to_string());
+            }
+            Ok(Inbound::WorkspaceList { path: path.to_string() })
+        }
+        "pickFolder" => Ok(Inbound::PickFolder),
+        "searchInFiles" | "replaceInFiles" => {
+            let is_replace = t == "replaceInFiles";
+            let root = v
+                .get("root")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{t} 缺少 root"))?;
+            if root.trim().is_empty() {
+                return Err(format!("{t} root 不能为空"));
+            }
+            let pattern = v
+                .get("pattern")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{t} 缺少 pattern"))?;
+            if pattern.is_empty() {
+                return Err(format!("{t} pattern 不能为空"));
+            }
+            let replacement = if is_replace {
+                v.get("replacement")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "replaceInFiles 缺少 replacement".to_string())?
+                    .to_string()
+            } else {
+                String::new()
+            };
+            let case_sensitive = v.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false);
+            let whole_word = v.get("wholeWord").and_then(Value::as_bool).unwrap_or(false);
+            let filters = parse_filters(v.get("filters"))?;
+            if is_replace {
+                Ok(Inbound::ReplaceInFiles {
+                    root: root.to_string(),
+                    pattern: pattern.to_string(),
+                    replacement,
+                    case_sensitive,
+                    whole_word,
+                    filters,
+                })
+            } else {
+                Ok(Inbound::SearchInFiles {
+                    root: root.to_string(),
+                    pattern: pattern.to_string(),
+                    case_sensitive,
+                    whole_word,
+                    filters,
+                })
+            }
+        }
+        "runCommand" => {
+            let command = v
+                .get("command")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "runCommand 缺少 command".to_string())?;
+            if command.trim().is_empty() {
+                return Err("runCommand command 不能为空".to_string());
+            }
+            Ok(Inbound::RunCommand { command: command.to_string() })
+        }
         other => Err(format!("未知消息类型: {other}")),
+    }
+}
+
+/// filters 载荷解析：字符串数组，逐项 trim、去空（空串模式无意义）；缺省 = 空（全部文件）
+fn parse_filters(v: Option<&Value>) -> Result<Vec<String>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for f in arr {
+                let s = f.as_str().ok_or("filters 须为字符串数组")?;
+                let t = s.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err("filters 须为字符串数组".to_string()),
     }
 }
 
@@ -432,8 +568,8 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         }
         Inbound::Echo { text } => HostAction::EchoReply(text),
         Inbound::FileOpen { path } => HostAction::FileOpen(path),
-        Inbound::FileSave { path, text, encoding } => {
-            HostAction::FileSave { path, text, encoding }
+        Inbound::FileSave { path, text, encoding, force } => {
+            HostAction::FileSave { path, text, encoding, force }
         }
         Inbound::FileSaveAs { text, encoding } => HostAction::FileSaveAs { text, encoding },
         Inbound::SettingsGet => HostAction::SettingsGet,
@@ -464,6 +600,16 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::CacheBrowse => HostAction::CacheBrowse,
         Inbound::CacheClean => HostAction::CacheClean,
         Inbound::PortableSet { enabled } => HostAction::PortableSet(enabled),
+        Inbound::WorkspaceOpen => HostAction::WorkspaceOpen,
+        Inbound::WorkspaceList { path } => HostAction::WorkspaceList(path),
+        Inbound::PickFolder => HostAction::PickFolder,
+        Inbound::SearchInFiles { root, pattern, case_sensitive, whole_word, filters } => {
+            HostAction::SearchInFiles { root, pattern, case_sensitive, whole_word, filters }
+        }
+        Inbound::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters } => {
+            HostAction::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters }
+        }
+        Inbound::RunCommand { command } => HostAction::RunCommand(command),
     }
 }
 
@@ -488,6 +634,11 @@ pub(crate) fn outbound_file_open_cancelled() -> String {
 /// 文件保存成功
 pub(crate) fn outbound_file_saved(path: &str) -> String {
     serde_json::json!({ "t": "fileSaved", "path": path }).to_string()
+}
+
+/// 原路径文件不存在（被移动/删除）且未带 force：先不写盘，交前端确认是否重建
+pub(crate) fn outbound_file_save_missing(path: &str) -> String {
+    serde_json::json!({ "t": "fileSaveMissing", "path": path }).to_string()
 }
 
 /// 文件 IO 错误（op: "open" | "save" | "saveAs"）
@@ -640,6 +791,94 @@ pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
     .to_string()
 }
 
+/// 工作区根目录选择结果（P4）：path = null 表示用户取消
+pub(crate) fn outbound_workspace_root(path: Option<&str>) -> String {
+    serde_json::json!({ "t": "workspaceRoot", "path": path }).to_string()
+}
+
+/// 目录条目回包（P4 工作区侧栏）：成功无 error 字段；失败 entries 为空数组 + error
+pub(crate) fn outbound_workspace_entries(
+    path: &str,
+    entries: &[crate::host::DirEntryInfo],
+    error: Option<&str>,
+) -> String {
+    let arr: Vec<_> = entries
+        .iter()
+        .map(|e| serde_json::json!({ "name": e.name, "dir": e.dir, "size": e.size }))
+        .collect();
+    match error {
+        Some(e) => serde_json::json!({ "t": "workspaceEntries", "path": path, "entries": arr, "error": e }),
+        None => serde_json::json!({ "t": "workspaceEntries", "path": path, "entries": arr }),
+    }
+    .to_string()
+}
+
+/// 通用目录选择结果（P4）：path = null 表示用户取消
+pub(crate) fn outbound_folder_picked(path: Option<&str>) -> String {
+    serde_json::json!({ "t": "folderPicked", "path": path }).to_string()
+}
+
+/// 跨文件查找结果（P4）：成功无 error 字段；results = [{path, hits: [{line, text}]}]
+pub(crate) fn outbound_search_in_files(
+    results: &[crate::host::FileHits],
+    truncated: bool,
+    scanned: usize,
+    skipped: usize,
+    error: Option<&str>,
+) -> String {
+    let arr: Vec<_> = results
+        .iter()
+        .map(|f| {
+            let hits: Vec<_> = f
+                .hits
+                .iter()
+                .map(|(line, text)| serde_json::json!({ "line": line, "text": text }))
+                .collect();
+            serde_json::json!({ "path": f.path, "hits": hits })
+        })
+        .collect();
+    match error {
+        Some(e) => serde_json::json!({
+            "t": "searchInFilesResult", "results": [], "truncated": truncated,
+            "scanned": scanned, "skipped": skipped, "error": e,
+        }),
+        None => serde_json::json!({
+            "t": "searchInFilesResult", "results": arr, "truncated": truncated,
+            "scanned": scanned, "skipped": skipped,
+        }),
+    }
+    .to_string()
+}
+
+/// 跨文件替换结果（P4）：成功无 error 字段；errors = 逐文件失败信息（部分成功语义）
+pub(crate) fn outbound_replace_in_files(
+    files: usize,
+    replacements: usize,
+    errors: &[String],
+    error: Option<&str>,
+) -> String {
+    match error {
+        Some(e) => serde_json::json!({
+            "t": "replaceInFilesResult", "files": files, "replacements": replacements,
+            "errors": errors, "error": e,
+        }),
+        None => serde_json::json!({
+            "t": "replaceInFilesResult", "files": files, "replacements": replacements,
+            "errors": errors,
+        }),
+    }
+    .to_string()
+}
+
+/// 运行外部命令结果（P4）：成功 ok=true；失败附 error
+pub(crate) fn outbound_run_command(ok: bool, error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "runCommandResult", "ok": ok, "error": e }),
+        None => serde_json::json!({ "t": "runCommandResult", "ok": ok }),
+    }
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,18 +938,24 @@ mod tests {
             Inbound::FileOpen { path: Some(p) } => assert_eq!(p, "C:/a.md"),
             _ => panic!("fileOpen 解析错误"),
         }
-        // fileSave 完整 + 可选 encoding
+        // fileSave 完整 + 可选 encoding（force 缺省 false）
         match parse_inbound(r#"{"t":"fileSave","path":"C:/a.md","text":"x"}"#).unwrap() {
-            Inbound::FileSave { path, text, encoding } => {
+            Inbound::FileSave { path, text, encoding, force } => {
                 assert_eq!(path, "C:/a.md");
                 assert_eq!(text, "x");
                 assert!(encoding.is_none());
+                assert!(!force);
             }
             _ => panic!("fileSave 解析错误"),
         }
         assert!(matches!(
             parse_inbound(r#"{"t":"fileSave","path":"C:/a","text":"x","encoding":"GBK"}"#).unwrap(),
-            Inbound::FileSave { encoding: Some(ref e), .. } if e == "GBK"
+            Inbound::FileSave { encoding: Some(ref e), force: false, .. } if e == "GBK"
+        ));
+        // fileSave force=true（文件丢失确认后重建）
+        assert!(matches!(
+            parse_inbound(r#"{"t":"fileSave","path":"C:/a","text":"x","force":true}"#).unwrap(),
+            Inbound::FileSave { force: true, .. }
         ));
         // fileSave 缺字段拒绝
         assert!(parse_inbound(r#"{"t":"fileSave","path":"C:/a"}"#).is_err());
@@ -1163,6 +1408,10 @@ mod tests {
         assert_eq!(v["t"], "fileSaved");
         assert_eq!(v["path"], "C:/a.md");
 
+        let v: Value = serde_json::from_str(&outbound_file_save_missing("C:/a.md")).unwrap();
+        assert_eq!(v["t"], "fileSaveMissing");
+        assert_eq!(v["path"], "C:/a.md");
+
         let v: Value = serde_json::from_str(&outbound_file_io_error("save", "拒绝访问")).unwrap();
         assert_eq!(v["t"], "fileIOError");
         assert_eq!(v["op"], "save");
@@ -1173,5 +1422,150 @@ mod tests {
 
         let v: Value = serde_json::from_str(&outbound_settings_loaded(&serde_json::json!({"fontSize": 14}))).unwrap();
         assert_eq!(v["editor"]["fontSize"], 14);
+    }
+
+    /* ---------- P4：工作区 / 跨文件查找替换 / 运行命令 ---------- */
+
+    #[test]
+    fn parses_p4_workspace_messages() {
+        // workspaceOpen / pickFolder 无载荷
+        assert!(matches!(parse_inbound(r#"{"t":"workspaceOpen"}"#).unwrap(), Inbound::WorkspaceOpen));
+        assert!(matches!(parse_inbound(r#"{"t":"pickFolder"}"#).unwrap(), Inbound::PickFolder));
+        // workspaceList：完整 / 空 path 拒绝 / 缺 path 拒绝
+        match parse_inbound(r#"{"t":"workspaceList","path":"D:\\proj"}"#).unwrap() {
+            Inbound::WorkspaceList { path } => assert_eq!(path, "D:\\proj"),
+            _ => panic!("workspaceList 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"workspaceList","path":" "}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"workspaceList"}"#).is_err());
+        // handle 映射透传
+        assert!(matches!(handle(Inbound::WorkspaceOpen), HostAction::WorkspaceOpen));
+        assert!(matches!(
+            handle(Inbound::WorkspaceList { path: "D:\\p".into() }),
+            HostAction::WorkspaceList(p) if p == "D:\\p"
+        ));
+    }
+
+    #[test]
+    fn parses_p4_search_in_files() {
+        // searchInFiles：完整载荷（filters 缺省 = 空数组、trim 去空）
+        match parse_inbound(
+            r#"{"t":"searchInFiles","root":"D:\\proj","pattern":"ERROR","caseSensitive":true,"wholeWord":false,"filters":["*.md"," ","*.txt"]}"#,
+        )
+        .unwrap()
+        {
+            Inbound::SearchInFiles { root, pattern, case_sensitive, whole_word, filters } => {
+                assert_eq!(root, "D:\\proj");
+                assert_eq!(pattern, "ERROR");
+                assert!(case_sensitive);
+                assert!(!whole_word);
+                assert_eq!(filters, vec!["*.md", "*.txt"]);
+            }
+            _ => panic!("searchInFiles 解析错误"),
+        }
+        // filters 缺省 / null 均为空
+        assert!(matches!(
+            parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x"}"#).unwrap(),
+            Inbound::SearchInFiles { filters: ref f, .. } if f.is_empty()
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x","filters":null}"#).unwrap(),
+            Inbound::SearchInFiles { filters: ref f, .. } if f.is_empty()
+        ));
+        // 空 pattern / 空 root / 非字符串数组 filters 拒绝
+        assert!(parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":""}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchInFiles","root":"","pattern":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x","filters":"*.md"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x","filters":[1]}"#).is_err());
+        // replaceInFiles：replacement 必填
+        match parse_inbound(
+            r#"{"t":"replaceInFiles","root":"D:\\p","pattern":"a","replacement":"b","caseSensitive":false,"wholeWord":true}"#,
+        )
+        .unwrap()
+        {
+            Inbound::ReplaceInFiles { replacement, whole_word, .. } => {
+                assert_eq!(replacement, "b");
+                assert!(whole_word);
+            }
+            _ => panic!("replaceInFiles 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"replaceInFiles","root":"D:\\p","pattern":"a"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_p4_run_command() {
+        match parse_inbound(r#"{"t":"runCommand","command":"notepad.exe $(FULL_CURRENT_PATH)"}"#).unwrap() {
+            Inbound::RunCommand { command } => {
+                assert_eq!(command, "notepad.exe $(FULL_CURRENT_PATH)")
+            }
+            _ => panic!("runCommand 解析错误"),
+        }
+        // 空白 / 缺 command 拒绝
+        assert!(parse_inbound(r#"{"t":"runCommand","command":"  "}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"runCommand"}"#).is_err());
+        // handle 映射透传
+        assert!(matches!(
+            handle(Inbound::RunCommand { command: "cmd".into() }),
+            HostAction::RunCommand(c) if c == "cmd"
+        ));
+    }
+
+    #[test]
+    fn outbound_p4_shapes() {
+        // workspaceRoot / folderPicked：path / null（取消）
+        let v: Value = serde_json::from_str(&outbound_workspace_root(Some("D:\\proj"))).unwrap();
+        assert_eq!(v["t"], "workspaceRoot");
+        assert_eq!(v["path"], "D:\\proj");
+        let v: Value = serde_json::from_str(&outbound_workspace_root(None)).unwrap();
+        assert!(v["path"].is_null());
+        let v: Value = serde_json::from_str(&outbound_folder_picked(Some("D:\\x"))).unwrap();
+        assert_eq!(v["t"], "folderPicked");
+
+        // workspaceEntries：条目数组（dir 优先）+ 失败形态
+        let entries = vec![
+            crate::host::DirEntryInfo { name: "src".into(), dir: true, size: 0 },
+            crate::host::DirEntryInfo { name: "a.md".into(), dir: false, size: 12 },
+        ];
+        let v: Value = serde_json::from_str(&outbound_workspace_entries("D:\\p", &entries, None)).unwrap();
+        assert_eq!(v["t"], "workspaceEntries");
+        assert_eq!(v["entries"][0]["name"], "src");
+        assert_eq!(v["entries"][0]["dir"], true);
+        assert_eq!(v["entries"][1]["size"], 12);
+        assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
+        let v: Value =
+            serde_json::from_str(&outbound_workspace_entries("D:\\p", &[], Some("无法读取目录"))).unwrap();
+        assert_eq!(v["error"], "无法读取目录");
+
+        // searchInFilesResult：results 树 + 统计字段
+        let results = vec![crate::host::FileHits {
+            path: "D:\\p\\a.md".into(),
+            hits: vec![(3, "ERROR here".into()), (7, "another ERROR".into())],
+        }];
+        let v: Value =
+            serde_json::from_str(&outbound_search_in_files(&results, true, 12, 1, None)).unwrap();
+        assert_eq!(v["t"], "searchInFilesResult");
+        assert_eq!(v["results"][0]["path"], "D:\\p\\a.md");
+        assert_eq!(v["results"][0]["hits"][0]["line"], 3);
+        assert_eq!(v["results"][0]["hits"][0]["text"], "ERROR here");
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["scanned"], 12);
+        assert_eq!(v["skipped"], 1);
+
+        // replaceInFilesResult：files/replacements/errors
+        let v: Value =
+            serde_json::from_str(&outbound_replace_in_files(3, 9, &[], None)).unwrap();
+        assert_eq!(v["t"], "replaceInFilesResult");
+        assert_eq!(v["files"], 3);
+        assert_eq!(v["replacements"], 9);
+        assert_eq!(v["errors"].as_array().map(Vec::len), Some(0));
+
+        // runCommandResult：成功 / 失败
+        let v: Value = serde_json::from_str(&outbound_run_command(true, None)).unwrap();
+        assert_eq!(v["t"], "runCommandResult");
+        assert_eq!(v["ok"], true);
+        assert!(v.get("error").is_none());
+        let v: Value = serde_json::from_str(&outbound_run_command(false, Some("错误码 2"))).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "错误码 2");
     }
 }

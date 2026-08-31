@@ -489,6 +489,243 @@ pub(crate) fn search_file(
     Ok((hits, truncated))
 }
 
+// ---------- 工作区目录列表（P4 文件夹工作区） ----------
+
+/// 目录条目（一层；dir 优先 + 名称不区分大小写排序）
+pub(crate) struct DirEntryInfo {
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+}
+
+/// 列目录一层。reparse point（符号链接/junction）的 file_type().is_dir() 为 false
+/// → 归为文件，天然不会展开成环
+pub(crate) fn list_dir(path: &str) -> Result<Vec<DirEntryInfo>, String> {
+    let rd = std::fs::read_dir(path).map_err(|e| format!("无法读取目录: {e}"))?;
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let dir = ft.is_dir();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let size = if dir { 0 } else { entry.metadata().map(|m| m.len()).unwrap_or(0) };
+        out.push(DirEntryInfo { name, dir, size });
+    }
+    out.sort_by(|a, b| match (a.dir, b.dir) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    Ok(out)
+}
+
+// ---------- 跨文件查找 / 替换（P4 Find in Files） ----------
+
+/// 单文件查找体积上限（超过跳过并计 skipped）
+const SIF_MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// 总命中行上限（超限置 truncated 提前停扫）
+const SIF_MAX_TOTAL_HITS: usize = 2000;
+/// 扫描文件数上限
+const SIF_MAX_FILES: usize = 20000;
+/// 回包预览行长上限（超长行截断，防单行撑爆桥消息）
+const SIF_PREVIEW_CHARS: usize = 300;
+
+/// 单文件命中集合（行号 1-based + 预览文本）
+pub(crate) struct FileHits {
+    pub path: String,
+    pub hits: Vec<(u64, String)>,
+}
+
+/// 整树查找结果
+pub(crate) struct SearchTreeResult {
+    pub results: Vec<FileHits>,
+    pub truncated: bool,
+    pub scanned: usize,
+    pub skipped: usize,
+}
+
+/// 替换统计
+pub(crate) struct ReplaceStats {
+    pub files: usize,
+    pub replacements: usize,
+    pub errors: Vec<String>,
+}
+
+/// 过滤器匹配（分号分隔已拆分的模式列表；空 = 全部）。
+/// 模式支持 "*.ext"（扩展名）与裸名；"*"/"*.*" 视为全匹配；比较不区分大小写
+fn filter_accept(filters: &[String], file_name: &str) -> bool {
+    if filters.is_empty() {
+        return true;
+    }
+    let lower = file_name.to_lowercase();
+    filters.iter().any(|raw| {
+        let f = raw.to_lowercase();
+        if f == "*" || f == "*.*" {
+            return true;
+        }
+        match f.strip_prefix("*.") {
+            Some(ext) if !ext.is_empty() => lower.ends_with(&format!(".{ext}")),
+            _ => lower == f,
+        }
+    })
+}
+
+/// 递归收集 root 下通过过滤器的常规文件（迭代 DFS；超 SIF_MAX_FILES 停止）
+fn walk_files(root: &Path, filters: &[String]) -> (Vec<PathBuf>, bool) {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            if out.len() >= SIF_MAX_FILES {
+                truncated = true;
+                return (out, truncated);
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            let p = entry.path();
+            if ft.is_dir() {
+                stack.push(p); // reparse point 目录 is_dir()=false，不入栈 → 无环
+            } else {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if filter_accept(filters, &name) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    (out, truncated)
+}
+
+/// 整树查找：逐文件读入（检测编码）→ 逐行 plain_find_all → 命中行入列。
+/// 二进制（解码后含 NUL）与超限文件计 skipped
+pub(crate) fn search_in_files(
+    root: &str,
+    pattern: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    filters: &[String],
+) -> Result<SearchTreeResult, String> {
+    let root_path = Path::new(root);
+    if !root_path.is_dir() {
+        return Err(format!("目录不存在或不可访问: {root}"));
+    }
+    let (files, mut truncated) = walk_files(root_path, filters);
+    let mut results: Vec<FileHits> = Vec::new();
+    let mut scanned = 0usize;
+    let mut skipped = 0usize;
+    let mut total_hits = 0usize;
+    for path in &files {
+        scanned += 1;
+        if std::fs::metadata(path).map(|m| m.len() > SIF_MAX_FILE_BYTES).unwrap_or(true) {
+            skipped += 1;
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            skipped += 1;
+            continue;
+        };
+        let (enc, _) = Encoding::detect(&bytes);
+        let text = enc.decode(&bytes);
+        if text.contains('\0') {
+            skipped += 1; // 二进制内容跳过
+            continue;
+        }
+        let mut hits: Vec<(u64, String)> = Vec::new();
+        for (i, line) in text.split('\n').enumerate() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if !find::plain_find_all(line, pattern, case_sensitive, whole_word).is_empty() {
+                let preview: String = line.chars().take(SIF_PREVIEW_CHARS).collect();
+                hits.push(((i + 1) as u64, preview));
+            }
+        }
+        if !hits.is_empty() {
+            total_hits += hits.len();
+            results.push(FileHits { path: path.to_string_lossy().into_owned(), hits });
+            if total_hits >= SIF_MAX_TOTAL_HITS {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    Ok(SearchTreeResult { results, truncated, scanned, skipped })
+}
+
+/// 按原编码回写（BOM 有无跟随原文件；与 write_file 的显式编码语义互补）
+pub(crate) fn write_file_preserve(path: &str, text: &str, encoding: &str, with_bom: bool) -> Result<(), String> {
+    let enc = Encoding::from_name(encoding).ok_or_else(|| format!("不支持的编码: {encoding}"))?;
+    let mut bytes = enc.encode(text);
+    if with_bom {
+        if let Some(bom) = enc.bom_bytes() {
+            bytes.splice(0..0, bom.iter().copied());
+        }
+    }
+    std::fs::write(Path::new(path), bytes).map_err(|e| format!("无法写入: {e}"))
+}
+
+/// 整树替换：逐文件读入 → 逐行 plain_replace → 有变化先经 on_backup 留底
+/// （main 传 backup::write_backup，可从恢复目录找回原文本）再按原编码 + BOM 标志回写。
+/// 单文件失败计入 errors 继续（尽量完成其余文件）
+pub(crate) fn replace_in_files(
+    root: &str,
+    pattern: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    filters: &[String],
+    on_backup: &dyn Fn(&str, &str),
+) -> Result<ReplaceStats, String> {
+    let root_path = Path::new(root);
+    if !root_path.is_dir() {
+        return Err(format!("目录不存在或不可访问: {root}"));
+    }
+    let (files, _) = walk_files(root_path, filters);
+    let mut stats = ReplaceStats { files: 0, replacements: 0, errors: Vec::new() };
+    for path in &files {
+        let ps = path.to_string_lossy().into_owned();
+        if std::fs::metadata(path).map(|m| m.len() > SIF_MAX_FILE_BYTES).unwrap_or(true) {
+            continue; // 与查找侧一致：超限文件静默跳过（结果面板已提示 skipped 语义）
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                stats.errors.push(format!("{ps}: 读取失败 {e}"));
+                continue;
+            }
+        };
+        let (enc, had_bom) = Encoding::detect(&bytes);
+        let text = enc.decode(&bytes);
+        if text.contains('\0') {
+            continue; // 二进制内容跳过
+        }
+        let replaced: String = text
+            .split('\n')
+            .map(|line| {
+                let (body, cr) = match line.strip_suffix('\r') {
+                    Some(b) => (b, "\r"),
+                    None => (line, ""),
+                };
+                format!("{}{cr}", find::plain_replace(body, pattern, replacement, case_sensitive, whole_word))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if replaced == text {
+            continue;
+        }
+        let n = text.split('\n').zip(replaced.split('\n'))
+            .filter(|(a, b)| a != b)
+            .count();
+        // 留底：替换前文本经回调写入崩溃备份目录（恢复横幅可找回）
+        on_backup(&ps, &text);
+        if let Err(e) = write_file_preserve(&ps, &replaced, enc.name(), had_bom) {
+            stats.errors.push(format!("{ps}: 写入失败 {e}"));
+            continue;
+        }
+        stats.files += 1;
+        stats.replacements += n;
+    }
+    Ok(stats)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -790,6 +1027,143 @@ mod tests {
         assert!(hits.is_empty());
         assert!(search_file(&ps, Some("UTF-16LE"), &[]).is_err());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /* ---------- P4：目录列表 / 跨文件查找替换 ---------- */
+
+    /// 跨文件测试目录（嵌套 + 多格式 + GBK + BOM 文件；tag 隔离并行测试目录）
+    fn sif_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crabpad_sif_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.log"), "INFO ok\nERROR one\nnormal\nERROR two\n").unwrap();
+        std::fs::write(dir.join("b.md"), "# T\n错误出现\n").unwrap();
+        std::fs::write(dir.join("sub/c.log"), "error deep\nfine\n").unwrap();
+        // BOM 的 UTF-8：替换回写保码保 BOM
+        let bom_path = dir.join("bom.txt");
+        std::fs::write(&bom_path, [0xEF, 0xBB, 0xBF].iter().chain(b"ERROR bom\n").copied().collect::<Vec<u8>>()).unwrap();
+        // 无 BOM GBK
+        let gbk_path = dir.join("g.txt");
+        std::fs::write(&gbk_path, Encoding::Gbk.encode(&"错误甲\n正常\n")).unwrap();
+        // 二进制（含 NUL）应跳过
+        std::fs::write(dir.join("bin.log"), b"ERROR\x00binary").unwrap();
+        dir
+    }
+
+    /// list_dir：目录优先 + 名称排序 + 文件大小
+    #[test]
+    fn list_dir_orders_dirs_first() {
+        let dir = sif_test_dir("ls");
+        let entries = list_dir(&dir.to_string_lossy()).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"sub") && names.contains(&"a.log"));
+        // 目录排在所有文件前
+        assert!(entries[0].dir, "首条应为目录: {:?}", names);
+        assert!(!entries.iter().any(|e| e.dir && e.name == "a.log"));
+        let a = entries.iter().find(|e| e.name == "a.log").unwrap();
+        assert!(!a.dir);
+        assert!(a.size > 0);
+        // 不存在目录拒绝
+        assert!(list_dir("Z:/definitely/not/exist").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// search_in_files：递归命中 + 过滤器 + 大小写/整词 + 二进制跳过
+    #[test]
+    fn search_in_files_walk_and_filters() {
+        let dir = sif_test_dir("sw");
+        let root = dir.to_string_lossy().into_owned();
+
+        // 全部文件、不区分大小写：a.log(2) + sub/c.log(1) + bom.txt(1)
+        let r = search_in_files(&root, "error", false, false, &[]).unwrap();
+        assert_eq!(r.scanned, 6);
+        assert_eq!(r.skipped, 1, "二进制 bin.log 应计 skipped");
+        assert!(!r.truncated);
+        assert_eq!(r.results.len(), 3);
+        let a = r.results.iter().find(|f| f.path.ends_with("a.log")).unwrap();
+        assert_eq!(a.hits.len(), 2);
+        assert_eq!(a.hits[0].0, 2);
+        assert_eq!(a.hits[0].1, "ERROR one");
+
+        // 过滤器 *.log：b.md/bom.txt 排除
+        let r = search_in_files(&root, "error", false, false, &["*.log".into()]).unwrap();
+        assert!(r.results.iter().all(|f| f.path.ends_with(".log")));
+
+        // 区分大小写：sub/c.log 小写 error 不命中 → 2 文件
+        let r = search_in_files(&root, "ERROR", true, false, &[]).unwrap();
+        assert_eq!(r.results.len(), 2);
+
+        // 中文 GBK 文件命中
+        let r = search_in_files(&root, "错误", false, false, &[]).unwrap();
+        assert!(r.results.iter().any(|f| f.path.ends_with("g.txt")));
+
+        // 不存在根目录拒绝 / 空 pattern 由桥层拦截（此处不测）
+        assert!(search_in_files("Z:/definitely/not/exist", "x", false, false, &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// replace_in_files：保码保 BOM 回写 + 留底回调 + 统计 + CRLF 保留
+    /// （备份留底由 main 注入 backup::write_backup；此处 no-op，避免测试写真实备份目录）
+    #[test]
+    fn replace_in_files_preserves_encoding_and_bom() {
+        let dir = sif_test_dir("rp");
+        let root = dir.to_string_lossy().into_owned();
+        let backed_up: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let hook = |p: &str, t: &str| {
+            assert_eq!(t.len() > 0, true, "留底应为替换前非空文本");
+            backed_up.lock().unwrap().push(p.to_string());
+        };
+
+        let stats = replace_in_files(&root, "error", "FIX", false, false, &[], &hook).unwrap();
+        // a.log(2) + sub/c.log(1) + bom.txt(1) = 3 文件 4 处
+        assert_eq!(stats.files, 3);
+        assert_eq!(stats.replacements, 4);
+        assert!(stats.errors.is_empty());
+
+        // 内容替换正确
+        let a = std::fs::read_to_string(dir.join("a.log")).unwrap();
+        assert_eq!(a, "INFO ok\nFIX one\nnormal\nFIX two\n");
+
+        // BOM 保留
+        let bom_raw = std::fs::read(dir.join("bom.txt")).unwrap();
+        assert_eq!(&bom_raw[..3], &[0xEF, 0xBB, 0xBF]);
+        assert!(bom_raw.ends_with(b"FIX bom\n"));
+
+        // GBK 保码
+        let g_raw = std::fs::read(dir.join("g.txt")).unwrap();
+        assert_eq!(g_raw, Encoding::Gbk.encode(&"错误甲\n正常\n"), "无命中文件不应被改写");
+
+        // CRLF 文件行尾保留
+        let crlf = dir.join("crlf.txt");
+        std::fs::write(&crlf, "ERROR x\r\nplain\r\n").unwrap();
+        replace_in_files(&root, "ERROR", "Y", true, false, &["crlf.txt".into()], &hook).unwrap();
+        assert_eq!(std::fs::read_to_string(&crlf).unwrap(), "Y x\r\nplain\r\n");
+
+        // 留底回调覆盖全部被改写文件（第一轮 3 + crlf 1）
+        assert_eq!(backed_up.lock().unwrap().len(), 4);
+
+        // 不存在根目录拒绝
+        assert!(replace_in_files("Z:/definitely/not/exist", "a", "b", false, false, &[], &hook).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// write_file_preserve：BOM 标志两种形态
+    #[test]
+    fn write_file_preserve_bom_flag() {
+        let dir = std::env::temp_dir().join(format!("crabpad_wfp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("x.txt");
+        let ps = p.to_string_lossy().into_owned();
+        write_file_preserve(&ps, "内容", "UTF-8", true).unwrap();
+        let raw = std::fs::read(&p).unwrap();
+        assert_eq!(&raw[..3], &[0xEF, 0xBB, 0xBF]);
+        write_file_preserve(&ps, "内容", "UTF-8", false).unwrap();
+        let raw = std::fs::read(&p).unwrap();
+        assert_ne!(raw[0], 0xEF, "无 BOM 形态不应写入 BOM");
+        // 不支持的编码名拒绝
+        assert!(write_file_preserve(&ps, "x", "Latin-1", false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

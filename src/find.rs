@@ -119,6 +119,96 @@ pub(crate) fn line_matches(conds: &[Condition], line: &str) -> bool {
     result == Some(true)
 }
 
+/* ---------- 单模式查找/替换（P4 跨文件查找替换；pattern 非空由桥层保证） ---------- */
+
+/// 命中区间（原串字节偏移，左闭右开）
+pub(crate) struct PlainHit {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// 大小写归一 + 原串字节偏移映射：每原字符恒输出 1 个归一字符（多输出 lowercase
+/// 的罕见特例保守原样，与整串 to_lowercase 在常见字符集一致），char 序号 1:1 可映射
+fn lowercase_map(s: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(s.len());
+    let mut offs = Vec::with_capacity(s.len() + 1);
+    for (i, c) in s.char_indices() {
+        offs.push(i);
+        let mut it = c.to_lowercase();
+        let first = it.next().unwrap();
+        if it.next().is_none() {
+            out.push(first);
+        } else {
+            out.push(c);
+        }
+    }
+    offs.push(s.len());
+    (out, offs)
+}
+
+/// 命中区间两侧是否均为词边界（整词模式；词内字符定义与 is_word_char 一致）
+fn word_boundary(hay: &str, start: usize, end: usize) -> bool {
+    let before = hay[..start].chars().next_back();
+    let after = if end < hay.len() { hay[end..].chars().next() } else { None };
+    !is_word_char(before) && !is_word_char(after)
+}
+
+/// 区分大小写全部命中（hay 上顺序扫描；pattern 非空保证前进）
+fn find_all_cs(hay: &str, pat: &str, whole_word: bool) -> Vec<PlainHit> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = hay[from..].find(pat) {
+        let s = from + rel;
+        let e = s + pat.len();
+        if !whole_word || word_boundary(hay, s, e) {
+            out.push(PlainHit { start: s, end: e });
+        }
+        from = e;
+    }
+    out
+}
+
+/// 单行全部命中（大小写/整词可选；返回原串字节区间，升序不重叠）
+pub(crate) fn plain_find_all(line: &str, pattern: &str, case_sensitive: bool, whole_word: bool) -> Vec<PlainHit> {
+    if case_sensitive {
+        return find_all_cs(line, pattern, whole_word);
+    }
+    let (nh, offs) = lowercase_map(line);
+    let np: String = lowercase_map(pattern).0;
+    let pat_chars = np.chars().count();
+    let hits = find_all_cs(&nh, &np, whole_word);
+    hits.iter()
+        .map(|h| {
+            // 归一串字节位置 → char 序号 → 原串字节偏移（char 序号 1:1）
+            let k = nh[..h.start].chars().count();
+            PlainHit { start: offs[k], end: offs[k + pat_chars] }
+        })
+        .collect()
+}
+
+/// 单行全部替换（命中语义与 plain_find_all 一致）
+pub(crate) fn plain_replace(
+    line: &str,
+    pattern: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> String {
+    let hits = plain_find_all(line, pattern, case_sensitive, whole_word);
+    if hits.is_empty() {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    for h in &hits {
+        out.push_str(&line[cursor..h.start]);
+        out.push_str(replacement);
+        cursor = h.end;
+    }
+    out.push_str(&line[cursor..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +303,50 @@ mod tests {
         // 空文本 / 空条件恒 false
         assert!(!line_matches(&[cond(None, Rule::Contains, "", false)], line));
         assert!(!line_matches(&[], line));
+    }
+
+    /* ---------- P4 单模式查找/替换 ---------- */
+
+    /// 大小写敏感/不敏感、整词/包含的命中区间与替换结果
+    #[test]
+    fn plain_find_and_replace_semantics() {
+        let line = "Error error ERROR errored errors";
+
+        // 区分大小写包含
+        let hits = plain_find_all(line, "Error", true, false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(&line[hits[0].start..hits[0].end], "Error");
+
+        // 不区分大小写包含：5 处
+        assert_eq!(plain_find_all(line, "error", false, false).len(), 5);
+
+        // 整词：errored/errors 不算（右侧词字符）
+        assert_eq!(plain_find_all(line, "error", false, true).len(), 3);
+
+        // 替换：不敏感包含全换（errored = error+ed → BUGed；errors → BUGs）
+        assert_eq!(plain_replace(line, "error", "BUG", false, false), "BUG BUG BUG BUGed BUGs");
+
+        // 替换：整词只换 3 处（errored/errors 保持原样）
+        assert_eq!(plain_replace(line, "error", "BUG", false, true), "BUG BUG BUG errored errors");
+
+        // 中文不敏感替换 + 命中区间正确
+        let zh = "错误一 错误二 正常";
+        assert_eq!(plain_replace(zh, "错误", "[X]", true, false), "[X]一 [X]二 正常");
+
+        // 无命中返回原串克隆
+        assert_eq!(plain_replace(zh, "不存在", "Y", false, false), zh);
+    }
+
+    /// 大小写归一映射：中文/ASCII 混排的不敏感命中区间映射回原串字节偏移
+    #[test]
+    fn plain_find_ci_offset_mapping() {
+        let line = "中文ABC中文abc DEF";
+        // 不敏感匹配 "abc"（归一后在中文后仍能正确映射回原串字节区间）
+        let hits = plain_find_all(line, "abc", false, false);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(&line[hits[0].start..hits[0].end], "ABC");
+        assert_eq!(&line[hits[1].start..hits[1].end], "abc");
+        // 替换拼接正确（无残留/无丢字）
+        assert_eq!(plain_replace(line, "abc", "x", false, false), "中文x中文x DEF");
     }
 }
