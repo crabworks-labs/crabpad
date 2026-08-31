@@ -36,8 +36,47 @@ async function doLoad(): Promise<MonacoApi> {
   })
   const monaco = window.monaco
   if (!monaco) throw new Error('editor.main 加载后 monaco 全局缺失')
+  registerBasicLanguages(monaco, req)
   installWorkerFallback(base)
   return monaco
+}
+
+/** 基础语法块点亮清单：languageId → vendored chunk 模块名（min/vs/ 下文件名去 .js；
+ * 0.56 官方包同源构建，hash 已核对一致）。json/css/html/ts(typescript/javascript) 由
+ * editor.main 自带贡献块注册，不在此列。Monaco 按需懒加载 chunk：注册期零成本，
+ * 模型 createModel 指定 languageId 后首次 tokenize 才装载。 */
+const LANG_CHUNKS: Readonly<Record<string, string>> = {
+  sql: 'sql-32GpJSV2',
+  markdown: 'markdown-C_rD0bIw',
+  xml: 'xml-cZjNDqDT',
+  yaml: 'yaml-A1fOIdH6',
+  ini: 'ini-CsNwO04R',
+  bat: 'bat-C397hTD6',
+  powershell: 'powershell-B-7ap1zc',
+  shell: 'shell-ClXCKCEW',
+  java: 'java-CI4ZMsH9',
+  python: 'python-CqWUUgfu',
+  rust: 'rust-Bfetafyc',
+  go: 'go-D_hbi-Jt',
+  csharp: 'csharp-CX28MZyh',
+  php: 'php-D_kh-9LK',
+  lua: 'lua-DtygF91M',
+  cpp: 'cpp-CkKPQIni',
+}
+
+/** 注册基础语言：chunk 为标准 Monarch {conf, language} AMD 导出，
+ * 经 loader 的 Promise 交给 Monaco 语言注册表（其内部按需 setLanguageConfiguration/
+ * setMonarchTokensProvider）。chunk 模块依赖 editor 内核（已装载），无循环。 */
+function registerBasicLanguages(monaco: MonacoApi, req: MonacoAmdRequire): void {
+  for (const [id, chunk] of Object.entries(LANG_CHUNKS)) {
+    monaco.languages.registerLanguage({
+      id,
+      loader: () =>
+        new Promise((resolve, reject) => {
+          req([`vs/${chunk}`], (m) => resolve(m as { conf?: unknown; language?: unknown }), reject)
+        }),
+    })
+  }
 }
 
 function injectScript(src: string): Promise<void> {
@@ -83,6 +122,7 @@ const LANG_BY_EXT: Readonly<Record<string, string>> = {
   sh: 'shell',
   log: 'plaintext',
   txt: 'plaintext',
+  svg: 'xml',
   css: 'css',
   js: 'javascript',
   ts: 'typescript',
@@ -104,4 +144,13 @@ const LANG_BY_EXT: Readonly<Record<string, string>> = {
 export function langIdFromPath(path: string): string {
   const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
   return LANG_BY_EXT[ext] ?? 'plaintext'
+}
+
+/** languageId → 状态栏格式显示名（宿主按扩展名只识别五种，其余发「纯文本」；
+ * 名称为专名，与界面语言无关） */
+export const FORMAT_NAME_BY_LANG: Readonly<Record<string, string>> = {
+  json: 'JSON', sql: 'SQL', markdown: 'Markdown', xml: 'XML', yaml: 'YAML',
+  ini: 'INI', bat: 'BAT', powershell: 'PowerShell', shell: 'Shell', java: 'Java',
+  python: 'Python', rust: 'Rust', go: 'Go', csharp: 'C#', php: 'PHP', lua: 'Lua',
+  cpp: 'C/C++', javascript: 'JavaScript', typescript: 'TypeScript', css: 'CSS', html: 'HTML',
 }

@@ -33,7 +33,7 @@ import type {
   SessionTabPayload,
   SliceSavedMessage,
 } from '../bridge/protocol'
-import { langIdFromPath, loadMonaco } from '../monaco'
+import { FORMAT_NAME_BY_LANG, langIdFromPath, loadMonaco } from '../monaco'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
@@ -150,19 +150,20 @@ export const useDocuments = defineStore('documents', {
       const uri = path !== null
         ? monaco.Uri.parse(`file:///${path.replace(/\\/g, '/')}`)
         : monaco.Uri.parse(`inmemory://unsaved-${id}`)
-      const model = monaco.editor.createModel(
-        text,
-        // plainLang（大文件只读标签）强制 plaintext：500 行窗口高频换窗时
-        // 语言 tokenize 是纯开销（Log 高亮价值低且重），换取滚动流畅
-        plainLang ? 'plaintext' : (path !== null ? langIdFromPath(path) : 'plaintext'),
-        uri,
-      )
+      // plainLang（大文件只读标签）强制 plaintext：500 行窗口高频换窗时
+      // 语言 tokenize 是纯开销（Log 高亮价值低且重），换取滚动流畅
+      const langId = plainLang ? 'plaintext' : (path !== null ? langIdFromPath(path) : 'plaintext')
+      const model = monaco.editor.createModel(text, langId, uri)
+      // 宿主对 xml/yaml 等发「纯文本」：languageId 可识别时状态栏显示专名（仅显示层；
+      // Markdown 预览门控格式名不受影响——.md 宿主名本就正确）
+      const displayName =
+        format === '纯文本' && langId !== 'plaintext' ? (FORMAT_NAME_BY_LANG[langId] ?? format) : format
       const tab: DocTab = {
         id,
         path,
         text,
         encoding,
-        format,
+        format: displayName,
         dirty,
         model: markRaw(model),
       }

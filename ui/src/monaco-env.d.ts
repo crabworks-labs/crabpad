@@ -22,6 +22,8 @@ declare interface MonacoTextModel extends MonacoDisposable {
   onDidChangeContent(listener: () => void): MonacoDisposable
   /** 模型级编辑（P3 截图回填：非激活标签追加到文末用） */
   applyEdits(edits: MonacoEditOperation[]): void
+  /** 当前语言 id（统一格式化分发 / 嗅探单向升级守卫用） */
+  getLanguageId(): string
 }
 
 /** 区间（IRange 形状；setSelection / 装饰共用） */
@@ -134,6 +136,14 @@ declare interface MonacoApi {
     setModelLanguage(model: MonacoTextModel, languageId: string): void
     /** 全局主题（P3 深浅主题：'vs' | 'vs-dark'） */
     setTheme(theme: string): void
+  }
+  languages: {
+    /** 注册语言（vendored 语法块 shim 用；loader 懒装载 Monarch {conf, language}） */
+    registerLanguage(registration: {
+      id: string
+      extensions?: string[]
+      loader?: () => Promise<{ conf?: unknown; language?: unknown }>
+    }): void
   }
   Uri: { parse(value: string): MonacoUri }
   KeyMod: { CtrlCmd: number; WinCtrl: number; chord(firstPart: number, secondPart: number): number }
