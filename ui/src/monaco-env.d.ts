@@ -98,6 +98,8 @@ declare interface MonacoEditorOptions {
   readOnly?: boolean
   /** 列模式（P4：true = 拖拽/Shift+方向键为列选择） */
   columnSelection?: boolean
+  /** 彩虹括号（成对括号按嵌套层级着色） */
+  bracketPairColorization?: { enabled: boolean }
 }
 
 /** 编辑器动作（getAction 取得；如查找 actions.find） */
@@ -113,7 +115,7 @@ declare interface MonacoLayoutInfo {
 declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   setModel(model: MonacoTextModel | null): void
   getModel(): MonacoTextModel | null
-  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'columnSelection' | 'minimap' | 'readOnly'>): void
+  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'columnSelection' | 'bracketPairColorization' | 'minimap' | 'readOnly'>): void
   addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
   getAction(id: string): MonacoEditorAction | null
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable

@@ -56,6 +56,7 @@ onMounted(async () => {
     minimap: { enabled: false },
     wordWrap: effectiveWrap(),
     columnSelection: settings.editor.columnMode,
+    bracketPairColorization: { enabled: settings.editor.rainbowBrackets },
   })
   // P3 深浅主题：持久化主题在建实例后立即应用（默认 vs 仅闪现于深色用户首帧）
   monaco.editor.setTheme(settings.editor.theme === 'dark' ? 'vs-dark' : 'vs')
@@ -162,6 +163,16 @@ watch(
   },
 )
 
+// 彩虹括号实时开关（双实例同步；仅对有括号文法的语言生效）
+watch(
+  () => settings.editor.rainbowBrackets,
+  (on) => {
+    const opts = { bracketPairColorization: { enabled: on } }
+    editor?.updateOptions(opts)
+    secondaryEditor?.updateOptions(opts)
+  },
+)
+
 /* ---- P4 同文件双视图分屏：ui.splitView → 副编辑器实例（同一 model，独立视口/滚动；
  * Ctrl+F 接管与主一致；光标上报双实例并接（焦点侧最后触发）；
  * 主编辑器保持 documents.editor 职责不变 ---- */
@@ -185,6 +196,7 @@ watch(
         minimap: { enabled: false },
         wordWrap: effectiveWrap(),
         columnSelection: settings.editor.columnMode,
+        bracketPairColorization: { enabled: settings.editor.rainbowBrackets },
         readOnly: docs.activeTab?.large === true,
       })
       secondaryEditor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyF, () => ui.openFindPanel())

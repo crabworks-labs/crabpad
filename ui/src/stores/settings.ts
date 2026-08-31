@@ -66,6 +66,7 @@ export const useSettings = defineStore('settings', {
       locale: 'zh',
       columnMode: false,
       wordWrap: true,
+      rainbowBrackets: true,
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -126,6 +127,9 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.wordWrap === 'boolean') {
         next.wordWrap = patch.wordWrap
+      }
+      if (typeof patch.rainbowBrackets === 'boolean') {
+        next.rainbowBrackets = patch.rainbowBrackets
       }
       setLocale(next.locale)
       this.editor = next

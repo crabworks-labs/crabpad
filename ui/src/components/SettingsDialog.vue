@@ -40,6 +40,7 @@ watch(
       locale: d.locale,
       columnMode: d.columnMode,
       wordWrap: d.wordWrap,
+      rainbowBrackets: d.rainbowBrackets,
     })
   },
   { deep: true },
@@ -437,6 +438,17 @@ onBeforeUnmount(() => {
               @click="draft.wordWrap = !draft.wordWrap"
             ></button>
             <span class="hint">{{ draft.wordWrap ? t('st.on') : t('st.off') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.rainbow') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.rainbowBrackets }"
+              :title="draft.rainbowBrackets ? t('st.on') : t('st.off')"
+              @click="draft.rainbowBrackets = !draft.rainbowBrackets"
+            ></button>
+            <span class="hint">{{ t('st.rainbowHint') }}</span>
           </div>
         </section>
 

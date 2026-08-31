@@ -36,6 +36,9 @@ export interface EditorSettings {
   columnMode?: boolean
   /** 自动换行（P4：列模式期间被强制 off，退出恢复） */
   wordWrap?: boolean
+  /** 彩虹括号（Monaco bracketPairColorization；仅对有括号文法的语言生效——
+   * json/css/html/js/xml 等，sql/markdown/plaintext 无括号文法不显示） */
+  rainbowBrackets?: boolean
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
