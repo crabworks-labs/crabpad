@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /** 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + [工作区侧栏] + 标签栏 + Monaco 编辑器
  * + 状态栏 + 设置对话框 + 多条件查找面板 + 跨文件查找面板 + 运行命令对话框；
- * 全局快捷键集中于本组件且由 settings.keys 键位表驱动（查找键位捕获期拦截切换面板；
+ * 全局快捷键集中于本组件且由 settings.keys 键位表驱动（查找与行操作/列模式为捕获期
+ * 拦截——前者防 Monaco 抢 Ctrl+F，后者抢在 Monaco 内置 Ctrl+D/Ctrl+Y 等之前；
  * Ctrl+= / Ctrl+- 字号、Ctrl+P 打印为固定键位），桥消息接线见 onHostMessage；
  * 自动保存定时器（会话快照 + 脏文件写回）；深浅主题；P4：workspaceRoot 回包
  * 写入 ui store（侧栏随 visible 展示）、打印走 @media print 专用打印视图。 */
@@ -33,6 +34,7 @@ import {
 } from './bridge/client'
 import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
+import { previewKind } from './preview'
 import { t, tf } from './i18n'
 import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
@@ -110,9 +112,9 @@ function openFile(): void {
   sendFileOpen()
 }
 
-/** P3：预览分屏条件 = 开关开启 && 当前标签为 Markdown（否则全幅编辑器；
- * 非 Markdown 标签下开关状态保留，切回即恢复分屏） */
-const previewOn = computed(() => ui.previewVisible && docs.activeTab?.format === 'Markdown')
+/** P3/P4：预览分屏条件 = 开关开启 && 当前标签有预览种类（Markdown/SVG；
+ * 无预览标签下开关状态保留，切回即恢复分屏） */
+const previewOn = computed(() => ui.previewVisible && previewKind(docs.activeTab) !== null)
 
 /** 查找键位捕获期拦截（P2 Task 6）：编辑器持焦时 Ctrl+F 先被 Monaco 内置查找消费，
  * 故在 window 捕获期拦下（阻断 Monaco 与本组件冒泡分发）切换多条件查找面板；
@@ -125,6 +127,37 @@ function onFindKeyCapture(ev: KeyboardEvent): void {
   const inPanel = ev.target instanceof Element && ev.target.closest('.find-panel') !== null
   if (ui.findPanelVisible && inPanel) ui.focusFindPanel()
   else ui.toggleFindPanel()
+}
+
+/** 编辑器域快捷键捕获期拦截（P4 行操作/列模式，IDEA 默认键位）：Ctrl+D / Ctrl+Y /
+ * Alt+Shift+方向 / Alt+Shift+Insert 与 Monaco 内置绑定冲突（多光标、redo、复制行、
+ * 列选），须先于 Monaco 持焦时的冒泡处理拦下；行操作四键需可编辑普通标签
+ * （大文件只读标签放行原生行为），列模式与菜单一致不分标签状态 */
+function onEditKeyCapture(ev: KeyboardEvent): void {
+  if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible) return
+  const keys = settings.keys
+  const editable = docs.activeTab !== null && docs.activeTab.large !== true
+  if (editable && matchesBinding(keys.copyLine, ev)) {
+    ev.preventDefault()
+    ev.stopPropagation()
+    docs.runEditorAction('editor.action.copyLinesDownAction')
+  } else if (editable && matchesBinding(keys.deleteLine, ev)) {
+    ev.preventDefault()
+    ev.stopPropagation()
+    docs.runEditorAction('editor.action.deleteLines')
+  } else if (editable && matchesBinding(keys.moveLineUp, ev)) {
+    ev.preventDefault()
+    ev.stopPropagation()
+    docs.runEditorAction('editor.action.moveLinesUpAction')
+  } else if (editable && matchesBinding(keys.moveLineDown, ev)) {
+    ev.preventDefault()
+    ev.stopPropagation()
+    docs.runEditorAction('editor.action.moveLinesDownAction')
+  } else if (matchesBinding(keys.columnMode, ev)) {
+    ev.preventDefault() // 编辑菜单「列模式」同款 action（键位表驱动）
+    ev.stopPropagation()
+    settings.toggleColumnMode()
+  }
 }
 
 /** 全局快捷键唯一入口（EditorHost 不注册 Monaco addCommand，避免双发）。
@@ -158,9 +191,6 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if (matchesBinding(keys.settings, ev)) {
     ev.preventDefault()
     ui.openSettings()
-  } else if (matchesBinding(keys.columnMode, ev)) {
-    ev.preventDefault() // P4：列模式开关（编辑菜单同款 action）
-    settings.toggleColumnMode()
   } else if (matchesBinding(keys.wordWrap, ev)) {
     ev.preventDefault() // P4：自动换行开关（视图菜单同款 action）
     settings.toggleWordWrap()
@@ -260,6 +290,7 @@ onHostMessage((msg) => {
 
 onMounted(() => {
   window.addEventListener('keydown', onFindKeyCapture, true) // 捕获期：先于 Monaco 内置 Ctrl+F
+  window.addEventListener('keydown', onEditKeyCapture, true) // 捕获期：先于 Monaco 内置行操作/列选键
   window.addEventListener('keydown', onKeydown)
   restartAutosave()
   // ready 不在此发：见上方「启动就绪信号」——待 Monaco+编辑器就绪后统一发送
@@ -278,6 +309,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onFindKeyCapture, true)
+  window.removeEventListener('keydown', onEditKeyCapture, true)
   window.removeEventListener('keydown', onKeydown)
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
 })

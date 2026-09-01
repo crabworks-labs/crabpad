@@ -123,6 +123,10 @@ const KEY_ROWS = computed<readonly { action: KeyAction; label: string }[]>(() =>
   { action: 'searchFiles', label: t('key.searchFiles') },
   { action: 'preview', label: t('key.preview') },
   { action: 'formatDocument', label: t('key.formatDocument') },
+  { action: 'moveLineUp', label: t('key.moveLineUp') },
+  { action: 'moveLineDown', label: t('key.moveLineDown') },
+  { action: 'copyLine', label: t('key.copyLine') },
+  { action: 'deleteLine', label: t('key.deleteLine') },
   { action: 'columnMode', label: t('key.columnMode') },
   { action: 'wordWrap', label: t('key.wordWrap') },
 ])
@@ -138,6 +142,7 @@ function resetRecordHint(): void {
 
 function startRecord(action: KeyAction): void {
   recordingAction.value = action
+  resetModTrack() // 新录制会话清零（已按修饰由快照兜底）
   resetRecordHint()
 }
 
@@ -168,6 +173,44 @@ function isConflict(action: KeyAction): boolean {
   return b !== '' && conflictBindings.value.has(b)
 }
 
+/** 录制期修饰键按下轨迹（keydown 置位 / keyup 延迟清位）：键盘语义或系统热键会在
+ * 主键事件窗口瞬时"弹起"修饰键（小键盘方向键触发 Shift 完整 keyup→主键→keydown
+ * 恢复序列、Alt+Shift 撞 Windows 输入法切换热键），仅凭事件快照会录出残缺组合
+ * （如 Alt+Shift+Up 录成 Alt+Up）。keyup 清位设 60ms 宽限窗：瞬时弹起序列吸收为
+ * 完整修饰集，真实松手 60ms 后照常清除（松手后立刻按主键时修饰已无效，不会误录）。 */
+const modTrack = { ctrl: false, alt: false, shift: false }
+const modClearTimers: { ctrl: number; alt: number; shift: number } = { ctrl: 0, alt: 0, shift: 0 }
+
+function clearModTimer(k: 'ctrl' | 'alt' | 'shift'): void {
+  if (modClearTimers[k] !== 0) {
+    window.clearTimeout(modClearTimers[k])
+    modClearTimers[k] = 0
+  }
+}
+
+function trackModKey(ev: KeyboardEvent, down: boolean): void {
+  const k = ev.key === 'Control' || ev.key === 'OS' ? 'ctrl'
+    : ev.key === 'Alt' ? 'alt'
+    : ev.key === 'Shift' ? 'shift'
+    : null
+  if (k === null) return
+  clearModTimer(k)
+  if (down) modTrack[k] = true
+  else {
+    modClearTimers[k] = window.setTimeout(() => {
+      modTrack[k] = false
+      modClearTimers[k] = 0
+    }, 60)
+  }
+}
+
+function resetModTrack(): void {
+  for (const k of ['ctrl', 'alt', 'shift'] as const) {
+    clearModTimer(k)
+    modTrack[k] = false
+  }
+}
+
 function handleRecordKey(ev: KeyboardEvent): void {
   ev.preventDefault()
   if (ev.key === 'Escape') {
@@ -181,7 +224,7 @@ function handleRecordKey(ev: KeyboardEvent): void {
     resetRecordHint()
     return
   }
-  const binding = eventToRecordableBinding(ev)
+  const binding = eventToRecordableBinding(ev, modTrack)
   if (binding === null) {
     // 纯修饰键静默等待；被拒原因按主键类别组词（i18n）
     if (!isLoneModifier(ev)) {
@@ -198,6 +241,7 @@ function handleRecordKey(ev: KeyboardEvent): void {
  * 捕获阶段 + stopPropagation 阻断 App.vue 全局快捷键（模态期间不触发保存/格式化等） */
 function onDialogKeydown(ev: KeyboardEvent): void {
   ev.stopPropagation()
+  trackModKey(ev, true)
   if (recordingAction.value !== null) {
     handleRecordKey(ev)
     return
@@ -206,6 +250,11 @@ function onDialogKeydown(ev: KeyboardEvent): void {
     ev.preventDefault()
     cancel()
   }
+}
+
+/** 修饰键释放跟踪（与 onDialogKeydown 的置位配对；对话框常驻监听，非录制期也维护轨迹） */
+function onDialogKeyup(ev: KeyboardEvent): void {
+  trackModKey(ev, false)
 }
 
 /* ---- 存储区（P3 Task 7）：缓存位置 / 占用统计 / 便携模式（宿主桥即时生效，重启应用） ---- */
@@ -316,6 +365,7 @@ function save(): void {
 onMounted(() => {
   settings.flushPendingPersist() // 冲刷字号增减等挂起的防抖落盘，保证快照与磁盘一致
   window.addEventListener('keydown', onDialogKeydown, true)
+  window.addEventListener('keyup', onDialogKeyup, true)
   sendCacheInfo() // 存储区（P3 Task 7）：打开即查缓存信息
   unsubCache = onHostMessage(handleCacheMessage)
 })
@@ -324,6 +374,8 @@ let unsubCache: (() => void) | null = null
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onDialogKeydown, true)
+  window.removeEventListener('keyup', onDialogKeyup, true)
+  resetModTrack() // 清宽限窗定时器，防卸载后回调触空引用
   unsubCache?.()
   unsubCache = null
 })

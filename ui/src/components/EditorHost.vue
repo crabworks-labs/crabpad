@@ -14,6 +14,7 @@ import type { HostMessage } from '../bridge/protocol'
 import { tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { loadMonaco } from '../monaco'
+import { previewKind } from '../preview'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -102,8 +103,8 @@ function onEditorScroll(e: { scrollTop: number }): void {
     }, 80)
     return
   }
-  // Markdown 预览同步
-  if (!ui.previewVisible || tab === null || tab.format !== 'Markdown') return
+  // 预览滚动同步（Markdown；SVG 单图无溢出，PreviewPane 守卫天然跳过）
+  if (!ui.previewVisible || previewKind(tab) !== 'markdown') return
   const sh = editor.getScrollHeight()
   const vh = editor.getLayoutInfo().height
   if (sh - vh <= 0) return // 编辑器无溢出不同步

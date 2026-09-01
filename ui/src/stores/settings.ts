@@ -177,7 +177,8 @@ export const useSettings = defineStore('settings', {
       this.persistEditorSoon()
     },
 
-    /** P4 列模式开关（编辑菜单/Alt+C）：columnSelection + 强制不换行，EditorHost 消费 */
+    /** P4 列模式开关（编辑菜单/IDEA 键位 Alt+Shift+Insert，键位表可改）：
+     * columnSelection + 强制不换行，EditorHost 消费 */
     toggleColumnMode(): void {
       this.editor.columnMode = !this.editor.columnMode
       this.persistEditorSoon()

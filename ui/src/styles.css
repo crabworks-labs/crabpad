@@ -97,7 +97,7 @@ body {
   box-shadow: var(--shadow-menu);
 }
 .menu-item {
-  display: flex; align-items: center; gap: 24px;
+  display: flex; align-items: center;
   width: 100%; padding: 6px 10px;
   border: 0; background: transparent; border-radius: 5px;
   font-size: 13px; color: var(--text); text-align: left;
@@ -106,10 +106,11 @@ body {
 .menu-item:hover:not(.disabled):not(:disabled) { background: var(--hover); }
 .menu-item:disabled, .menu-item.disabled { color: var(--text2); cursor: default; }
 .mi-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mi-shortcut { color: var(--text2); font-size: 12px; flex-shrink: 0; }
-.mi-arrow { color: var(--text2); font-size: 11px; flex-shrink: 0; }
-/* 可勾选菜单项的勾选列（视图「深色模式」）：常驻占位防切换跳动，checked 显示 ✓ */
-.mi-check { width: 16px; flex-shrink: 0; font-size: 12px; color: var(--text); }
+/* 快捷键/子菜单箭头右对齐（与文字最小间距 24px，防长文字收缩时贴死） */
+.mi-shortcut { margin-left: 24px; color: var(--text2); font-size: 12px; flex-shrink: 0; }
+.mi-arrow { margin-left: 24px; color: var(--text2); font-size: 11px; flex-shrink: 0; }
+/* 勾选列：全部菜单项（含子菜单项）常驻占位，✓列与文字小间距，保证各行文字左对齐同一起点 */
+.mi-check { width: 16px; margin-right: 8px; flex-shrink: 0; font-size: 12px; color: var(--text); }
 .menu-sep { height: 1px; background: var(--border); margin: 4px 8px; }
 .has-sub { position: relative; }
 .submenu {
@@ -152,17 +153,24 @@ body {
 }
 
 /* ---- P1：标签栏 ---- */
-.tabbar {
+/* 标签栏行（P4）：可滚动标签区 + 右侧固定操作区（统一预览按钮不随标签滚动） */
+.tabbar-row {
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   height: 34px;
+  flex-shrink: 0;
   background: var(--chrome);
   border-bottom: 1px solid var(--border);
-  padding: 4px 8px 0;
+}
+.tabbar {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  padding: 4px 0 0 8px;
   gap: 4px;
   overflow-x: auto;
   overflow-y: hidden;
-  flex-shrink: 0;
 }
 .tab {
   display: flex;
@@ -190,6 +198,31 @@ body {
   color: var(--text2); font-size: 11px; line-height: 1;
 }
 .tab .tab-close:hover { background: var(--hover2); color: var(--text); }
+
+/* 标签栏右侧操作区：统一预览按钮（P4；⧉ 分屏意象，点亮 = 预览开启） */
+.tabbar-actions {
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  flex-shrink: 0;
+}
+.tabbar-actions .preview-toggle {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tabbar-actions .preview-toggle:hover:not(:disabled) { background: var(--hover2); color: var(--text); }
+.tabbar-actions .preview-toggle.on { color: var(--accent); }
+.tabbar-actions .preview-toggle:disabled { opacity: 0.35; cursor: default; }
 
 /* ---- P1：编辑器宿主（editor-stack 提供定位上下文给空态遮罩） ---- */
 .editor-area { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -545,6 +578,18 @@ body {
 }
 .preview-body .preview-fatal { color: #d94849; font-size: 13px; }
 
+/* ---- P4：SVG 预览（preview-kind svg；单图居中自适应，无版心收束/滚动） ---- */
+.preview-svg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+/* 覆写 .preview-body > * 的 760px 版心收束：SVG 容器/图按可视区自适应 */
+.preview-svg > * { max-width: 100% !important; max-height: 100%; }
+.preview-svg img { max-width: 100%; max-height: 100%; border: 1px solid var(--border); border-radius: 8px; margin: 0 auto; }
+.preview-svg .img-error { flex-shrink: 0; }
+
 /* ---- P4：主区（工作区侧栏 + 编辑区并排） ---- */
 .app-body { flex: 1; min-height: 0; display: flex; }
 
@@ -736,7 +781,7 @@ body {
 }
 @media print {
   /* 隐藏全部屏幕 chrome，仅保留打印视图 */
-  .titlebar, .tabbar, .find-panel, .sif-panel, .statusbar,
+  .titlebar, .tabbar-row, .find-panel, .sif-panel, .statusbar,
   .workspace-pane, .recovery-banner, .editor-area, .modal-overlay, .msgbox-overlay {
     display: none !important;
   }

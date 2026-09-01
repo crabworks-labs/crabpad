@@ -3,7 +3,8 @@
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/打开文件夹为工作区/打印/退出），
  * 格式化菜单实装（JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4），
- * 编辑菜单实装（查找/文件间查找/注释/大小写/行操作子菜单——P4），
+ * 编辑菜单实装（查找/文件间查找/注释/大小写/行操作子菜单——P4，行操作四键与列模式
+ * 走 IDEA 键位：Ctrl+D/Ctrl+Y/Alt+Shift+↑↓/Alt+Shift+Insert，捕获期分发见 App.vue），
  * 视图菜单实装（Markdown 预览/深色模式/分屏对照/工作区侧栏/设置/字号增减），
  * 运行菜单实装（运行命令…——P4），
  * 帮助菜单实装（关于 CrabPad）。
@@ -19,7 +20,8 @@ import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单）；
- * submenu=通用子菜单（P4 行操作）；checkable=可勾选项（checked 时显示 ✓） */
+ * submenu=通用子菜单（P4 行操作，子条目同构支持 shortcut）；
+ * checkable=可勾选项（✓ 显于勾选占位列）；模板统一 [勾选占位][label][shortcut][▸] */
 interface MenuEntry {
   kind: 'item' | 'sep' | 'recent' | 'submenu'
   label?: string
@@ -44,8 +46,8 @@ const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
 const root = ref<HTMLElement | null>(null)
-/** 当前展开的菜单 id（null=全部收起） */
-const openId = ref<string | null>(null)
+/** 当前展开的菜单 id（null=全部收起）——临时：截图验证用，默认展开编辑菜单 */
+const openId = ref<string | null>('edit')
 
 /** 快捷键提示统一取键位表（自定义后菜单提示同步；空串 = 无快捷键则隐藏） */
 function hint(action: KeyAction): string | undefined {
@@ -155,10 +157,10 @@ const menus = computed<MenuDef[]>(() => [
           { kind: 'item', label: t('menu.rmEmpty'), action: () => docs.applyLineTransform('rmEmpty') },
           { kind: 'item', label: t('menu.transpose'), action: () => docs.transposeLines() },
           { kind: 'sep' },
-          { kind: 'item', label: t('menu.moveUp'), action: monacoAction('editor.action.moveLinesUpAction') },
-          { kind: 'item', label: t('menu.moveDown'), action: monacoAction('editor.action.moveLinesDownAction') },
-          { kind: 'item', label: t('menu.copyLine'), action: monacoAction('editor.action.copyLinesDownAction') },
-          { kind: 'item', label: t('menu.deleteLine'), action: monacoAction('editor.action.deleteLines') },
+          { kind: 'item', label: t('menu.moveUp'), shortcut: hint('moveLineUp'), action: monacoAction('editor.action.moveLinesUpAction') },
+          { kind: 'item', label: t('menu.moveDown'), shortcut: hint('moveLineDown'), action: monacoAction('editor.action.moveLinesDownAction') },
+          { kind: 'item', label: t('menu.copyLine'), shortcut: hint('copyLine'), action: monacoAction('editor.action.copyLinesDownAction') },
+          { kind: 'item', label: t('menu.deleteLine'), shortcut: hint('deleteLine'), action: monacoAction('editor.action.deleteLines') },
         ],
       },
       { kind: 'sep' },
@@ -168,7 +170,7 @@ const menus = computed<MenuDef[]>(() => [
         shortcut: hint('columnMode'),
         checkable: true,
         checked: settings.editor.columnMode,
-        action: () => settings.toggleColumnMode(), // P4：列选择开关（全局，Alt+C 同款）
+        action: () => settings.toggleColumnMode(), // P4：列选择开关（全局，IDEA 键位 Alt+Shift+Insert 同款）
       },
     ],
   },
@@ -332,6 +334,7 @@ onBeforeUnmount(() => {
           <div v-if="entry.kind === 'sep'" class="menu-sep"></div>
 
           <div v-else-if="entry.kind === 'recent'" class="menu-item has-sub">
+            <span class="mi-check"></span>
             <span class="mi-label">{{ t('menu.recent') }}</span>
             <span class="mi-arrow">&#x25B8;</span>
             <div class="submenu">
@@ -343,15 +346,18 @@ onBeforeUnmount(() => {
                 :title="f"
                 @click="openRecent(f)"
               >
+                <span class="mi-check"></span>
                 <span class="mi-label">{{ basename(f) }}</span>
               </button>
               <div v-if="docs.recentFiles.length === 0" class="menu-item disabled">
+                <span class="mi-check"></span>
                 <span class="mi-label">{{ t('menu.recentEmpty') }}</span>
               </div>
             </div>
           </div>
 
           <div v-else-if="entry.kind === 'submenu'" class="menu-item has-sub" :class="{ disabled: entry.disabled }">
+            <span class="mi-check"></span>
             <span class="mi-label">{{ entry.label }}</span>
             <span class="mi-arrow">&#x25B8;</span>
             <div class="submenu">
@@ -364,7 +370,9 @@ onBeforeUnmount(() => {
                   :disabled="entry.disabled"
                   @click="entry.disabled ? null : (child.action?.(), (openId = null))"
                 >
+                  <span class="mi-check"></span>
                   <span class="mi-label">{{ child.label }}</span>
+                  <span v-if="child.shortcut" class="mi-shortcut">{{ child.shortcut }}</span>
                 </button>
               </template>
             </div>
@@ -378,7 +386,7 @@ onBeforeUnmount(() => {
             :disabled="entry.disabled"
             @click="choose(entry)"
           >
-            <span v-if="entry.checkable" class="mi-check">{{ entry.checked ? '✓' : '' }}</span>
+            <span class="mi-check">{{ entry.checkable && entry.checked ? '✓' : '' }}</span>
             <span class="mi-label">{{ entry.label }}</span>
             <span v-if="entry.shortcut" class="mi-shortcut">{{ entry.shortcut }}</span>
           </button>

@@ -427,6 +427,65 @@ unsafe fn apply_webview_bounds(hwnd: HWND) {
     });
 }
 
+/// 枚举全部显示器（物理像素）：(显示器全矩形, 工作区矩形)。失败返回空表（校验放行）。
+unsafe fn collect_screens() -> Vec<(RECT, RECT)> {
+    static SCREENS: std::sync::Mutex<Vec<(RECT, RECT)>> = std::sync::Mutex::new(Vec::new());
+    unsafe extern "system" fn on_monitor(
+        hmon: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        _: LPARAM,
+    ) -> windows_sys::core::BOOL {
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+            if let Ok(mut v) = SCREENS.lock() {
+                v.push((mi.rcMonitor, mi.rcWork));
+            }
+        }
+        1
+    }
+    if let Ok(mut v) = SCREENS.lock() {
+        v.clear();
+    }
+    EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(on_monitor), 0);
+    SCREENS.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+/// 保存的窗口几何校验（纯函数，可单测）。screens = (显示器全矩形, 工作区矩形) 列表。
+/// 规则：与所有显示器都无交集（整体在屏外）→ None（调用方回默认位置）；
+/// 有交集 → 取交集面积最大的屏为目标屏，尺寸压入其工作区、左上角平移进工作区。
+/// screens 为空（枚举失败）保守原样放行。
+fn sanitize_window_geom(g: &settings::WindowGeom, screens: &[(RECT, RECT)]) -> Option<settings::WindowGeom> {
+    if screens.is_empty() {
+        return Some(*g);
+    }
+    let (wl, wt, wr, wb) = (g.x, g.y, g.x + g.w, g.y + g.h);
+    let mut best: Option<(i64, RECT)> = None;
+    for &(mon, work) in screens {
+        let (il, it, ir, ib) = (
+            wl.max(mon.left),
+            wt.max(mon.top),
+            wr.min(mon.right),
+            wb.min(mon.bottom),
+        );
+        if ir <= il || ib <= it {
+            continue;
+        }
+        let area = ((ir - il) as i64) * ((ib - it) as i64);
+        if best.as_ref().map_or(true, |(a, _)| area > *a) {
+            best = Some((area, work));
+        }
+    }
+    // 交集面积最大的屏的工作区（无交集时 best=None → 回默认）
+    let work = best?.1;
+    let w = g.w.min(work.right - work.left);
+    let h = g.h.min(work.bottom - work.top);
+    let x = g.x.clamp(work.left, (work.right - w).max(work.left));
+    let y = g.y.clamp(work.top, (work.bottom - h).max(work.top));
+    Some(settings::WindowGeom { x, y, w, h, maximized: g.maximized })
+}
+
 fn main() {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
@@ -468,7 +527,13 @@ fn main() {
             cfg.cache.clean_on_exit = false;
             settings::save(&cfg);
         }
-        let geom = cfg.window;
+        // 保存几何校验：拔外接屏/改分辨率后，上次窗口可能整体或大部分落在屏幕外
+        // （表现如设置面板按钮不可见不可点）。与所有显示器无交集 → 回默认位置尺寸；
+        // 有交集 → 尺寸压入目标屏工作区、左上角平移进工作区（几何合法则原样放行）
+        let geom = cfg
+            .window
+            .as_ref()
+            .and_then(|g| sanitize_window_geom(g, &collect_screens()));
         let (x, y, w, h) = match geom {
             Some(g) => (g.x, g.y, g.w, g.h),
             None => (CW_USEDEFAULT, CW_USEDEFAULT, INIT_W, INIT_H),
@@ -846,7 +911,16 @@ fn startup_open(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{flow_save, startup_open};
+    use super::{flow_save, sanitize_window_geom, startup_open};
+    use crate::settings::WindowGeom;
+    use windows_sys::Win32::Foundation::RECT;
+
+    fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
+        RECT { left: l, top: t, right: r, bottom: b }
+    }
+    fn geom(x: i32, y: i32, w: i32, h: i32) -> WindowGeom {
+        WindowGeom { x, y, w, h, maximized: false }
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         std::iter::once("crabpad.exe")
@@ -861,6 +935,57 @@ mod tests {
             startup_open(&args(&[r"D:\doc\a.txt"])),
             Some(r"D:\doc\a.txt".to_string())
         );
+    }
+
+    /// 真机环境校验：EnumDisplayMonitors 至少枚举到一块显示器（sanitize 前提）
+    #[test]
+    fn collect_screens_enumerates_real_displays() {
+        let s = unsafe { super::collect_screens() };
+        assert!(!s.is_empty(), "EnumDisplayMonitors 应枚举到至少一块显示器");
+        for (mon, work) in &s {
+            assert!(work.right >= work.left && work.bottom >= work.top);
+            assert!(mon.right >= work.left && mon.bottom >= work.top);
+        }
+    }
+
+    /// 窗口几何校验：完全在所有屏外（拔外接屏残留）→ 弃用回默认
+    #[test]
+    fn sanitize_geom_offscreen_dropped() {
+        let screens = [(rect(0, 0, 1440, 960), rect(0, 0, 1440, 928))];
+        // 2400×1600 @ (200,200)：右下均超屏，但与主屏有交集 → clamp 而非丢弃
+        let g = sanitize_window_geom(&geom(200, 200, 2400, 1600), &screens).unwrap();
+        assert_eq!((g.x, g.y, g.w, g.h), (0, 0, 1440, 928));
+        // 整体在屏外（原屏已拔）→ None 回默认
+        assert_eq!(sanitize_window_geom(&geom(3000, 2000, 800, 600), &screens), None);
+        assert_eq!(sanitize_window_geom(&geom(-3000, -2000, 800, 600), &screens), None);
+    }
+
+    /// 窗口几何校验：合法几何原样放行（含跨屏、maximized 标志保留）
+    #[test]
+    fn sanitize_geom_valid_passthrough() {
+        let screens = [(rect(0, 0, 1440, 960), rect(0, 0, 1440, 928))];
+        assert_eq!(sanitize_window_geom(&geom(100, 100, 1100, 640), &screens), Some(geom(100, 100, 1100, 640)));
+        let mut g = geom(100, 100, 1100, 640);
+        g.maximized = true;
+        assert_eq!(sanitize_window_geom(&g, &screens).map(|r| r.maximized), Some(true));
+        // screens 空（枚举失败）→ 保守放行任意几何
+        assert_eq!(sanitize_window_geom(&geom(5000, 5000, 800, 600), &[]), Some(geom(5000, 5000, 800, 600)));
+    }
+
+    /// 窗口几何校验：多屏时取交集面积最大的屏 clamp
+    #[test]
+    fn sanitize_geom_multimon_picks_overlapping_screen() {
+        let screens = [
+            (rect(0, 0, 1440, 960), rect(0, 0, 1440, 928)),
+            (rect(1440, 0, 3840, 2160), rect(1440, 0, 3840, 2100)),
+        ];
+        // 主要落在副屏（2400×1600 大窗口，与主屏无交集、副屏全覆盖）→ clamp 到副屏工作区；
+        // 左边界被拉回工作区左缘（w=工作区宽 → x 活动区间收缩为单点）
+        let g = sanitize_window_geom(&geom(1600, 100, 2400, 1600), &screens).unwrap();
+        assert_eq!((g.x, g.y, g.w, g.h), (1440, 100, 2400, 1600));
+        // 平移：左上角越界拉回工作区
+        let g2 = sanitize_window_geom(&geom(3000, -500, 800, 600), &screens).unwrap();
+        assert_eq!((g2.x, g2.y), (3000, 0));
     }
 
     #[test]

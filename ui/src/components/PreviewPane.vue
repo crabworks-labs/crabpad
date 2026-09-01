@@ -1,21 +1,24 @@
 <script setup lang="ts">
-/** Markdown 预览面板（P3 Task 1+2）：右侧分屏渲染当前 Markdown 标签。
- * - 渲染管线：loadPreviewLibs（vendored marked+DOMPurify）→ renderMarkdown（净化 HTML）
- *   → DOMParser 离散文档改写 <img>（远程 → 懒加载占位盒；本地 → 挂起占位盒，
+/** 预览面板（P3 Task 1+2 + P4 SVG）：右侧分屏渲染当前标签（Markdown / SVG）。
+ * - Markdown 渲染管线：loadPreviewLibs（vendored marked+DOMPurify）→ renderMarkdown
+ *   （净化 HTML）→ DOMParser 离散文档改写 <img>（远程 → 懒加载占位盒；本地 → 挂起占位盒，
  *   src 不落入 DOM，浏览器不会先行拉取）→ v-html 挂载后消费占位盒
  *   （本地经 readImage 桥取 data URL 并缓存；远程点击或 autoLoadRemoteImages 直载）。
+ * - SVG 渲染管线（P4）：model 内容 → svgToDataUrl → 单 <img>（浏览器安全静态模式，
+ *   脚本不执行、外链不加载）；残缺 SVG 由 img onerror 显示错误盒，不打断输入。
  * - 重渲染：documents.contentVersion / activeIndex 变化 → 300ms 防抖；
  *   渲染代数隔离迟到图片回包；滚动比例跨渲染近似保持。
- * - 滚动同步（Task 2）：编辑器 → ui.previewScrollRatio → 本面板 scrollTo；
+ * - 滚动同步（Task 2，仅 Markdown）：编辑器 → ui.previewScrollRatio → 本面板 scrollTo；
  *   本面板滚动 → 反向比例 → editor.setScrollTop。双向各 100ms 节流 + syncing
- *   守卫 + 微差忽略，避免反馈回环；任一侧无溢出则跳过该方向同步。
+ *   守卫 + 微差忽略，避免反馈回环；任一侧无溢出则跳过该方向同步（SVG 单图
+ *   无溢出，双向守卫天然跳过，零特判）。
  * 注意：分栏比例 P3 v1 固定 50/50（不做拖拽分隔条）。 */
 
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onHostMessage, sendReadImage } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
-import { loadPreviewLibs, renderMarkdown } from '../preview'
+import { loadPreviewLibs, previewKind, renderMarkdown, svgToDataUrl } from '../preview'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -25,8 +28,12 @@ const settings = useSettings()
 const ui = useUi()
 
 const body = ref<HTMLElement | null>(null)
-/** v-html 绑定的净化 HTML（已含图片占位盒改写） */
+/** v-html 绑定的净化 HTML（Markdown；已含图片占位盒改写） */
 const html = ref('')
+/** SVG 预览 data URL（P4；kind 为 svg 时 html 置空、本值驱动 <img>） */
+const svgUrl = ref('')
+/** SVG img 解码失败标记（onerror 置位 → 错误盒；编辑中间态正常现象） */
+const svgError = ref(false)
 
 /* ---- 渲染（防抖 300ms + 代数隔离） ---- */
 
@@ -47,8 +54,18 @@ async function render(): Promise<void> {
   const tab = docs.activeTab
   if (tab === null) {
     html.value = ''
+    svgUrl.value = ''
+    svgError.value = false
     return
   }
+  // SVG 分支（P4）：data URL 单图，不依赖预览库；错误态由 img onerror 呈现
+  if (previewKind(tab) === 'svg') {
+    svgUrl.value = svgToDataUrl(tab.model.getValue())
+    svgError.value = false
+    html.value = ''
+    return
+  }
+  svgUrl.value = ''
   try {
     await loadPreviewLibs()
   } catch (err) {
@@ -269,7 +286,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="preview-pane">
+    <!-- SVG 分支（P4）：单 img 居中自适应；onerror → 错误盒（编辑中间态不打断输入） -->
+    <div v-if="svgUrl !== ''" ref="body" class="preview-body preview-svg" @scroll="onPreviewScroll">
+      <div v-if="svgError" class="img-error">{{ t('pv.imgFail') }}</div>
+      <img v-else :src="svgUrl" alt="" @error="svgError = true" />
+    </div>
     <div
+      v-else
       ref="body"
       class="preview-body"
       v-html="html"

@@ -7,12 +7,14 @@
 
 import type { Connector, Rule } from '../find/engine'
 
-/** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应） */
+/** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应）。
+ * P4 行操作/列模式四键走 IDEA 默认键位（Ctrl+D/Ctrl+Y/Alt+Shift+Up|Down），分发见 App.vue 捕获期 */
 export type KeyAction =
   | 'save' | 'saveAs' | 'open' | 'find' | 'searchFiles'
   | 'formatDocument'
   | 'settings' | 'preview'
   | 'columnMode' | 'wordWrap'
+  | 'copyLine' | 'deleteLine' | 'moveLineUp' | 'moveLineDown'
 
 /** 快捷键绑定表（值如 "Ctrl+Alt+J"，规范形见 ui/src/keys.ts；空串 = 无快捷键） */
 export type KeyBindings = Record<KeyAction, string>
