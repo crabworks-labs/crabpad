@@ -151,14 +151,10 @@ declare interface MonacoApi {
     /** 全局主题（P3 深浅主题：'vs' | 'vs-dark'） */
     setTheme(theme: string): void
   }
-  languages: {
-    /** 注册语言（vendored 语法块 shim 用；loader 懒装载 Monarch {conf, language}） */
-    registerLanguage(registration: {
-      id: string
-      extensions?: string[]
-      loader?: () => Promise<{ conf?: unknown; language?: unknown }>
-    }): void
-  }
+  /** 注意：本 vendored 构建的 window.monaco.languages 为 editor.api 裁剪版，
+   * 仅含 LSP provider 注册器（registerCompletionItemProvider 等），**无 registerLanguage**——
+   * 语言注册走 editor.main 模块导出的内核 languages（见 monaco.ts registerBasicLanguages） */
+  languages: Record<string, unknown>
   Uri: { parse(value: string): MonacoUri }
   KeyMod: { CtrlCmd: number; WinCtrl: number; chord(firstPart: number, secondPart: number): number }
   KeyCode: { KeyS: number; KeyF: number }

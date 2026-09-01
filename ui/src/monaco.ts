@@ -29,16 +29,34 @@ async function doLoad(): Promise<MonacoApi> {
   const req = window.require
   if (!req) throw new Error('Monaco loader 注入失败')
   req.config({ paths: { vs: base.replace(/\/$/, '') } })
-  await new Promise<void>((resolve, reject) => {
-    req(['vs/editor/editor.main'], () => resolve(), (err) => {
-      reject(err instanceof Error ? err : new Error(`editor.main 加载失败: ${String(err)}`))
-    })
+  const entry = await new Promise<MonacoEditorMainExports>((resolve, reject) => {
+    req(
+      ['vs/editor/editor.main'],
+      (mod) => resolve(mod as MonacoEditorMainExports),
+      (err) => {
+        reject(err instanceof Error ? err : new Error(`editor.main 加载失败: ${String(err)}`))
+      },
+    )
   })
   const monaco = window.monaco
   if (!monaco) throw new Error('editor.main 加载后 monaco 全局缺失')
-  registerBasicLanguages(monaco, req)
+  // 语言注册必须走 editor.main 模块导出的内核 languages API：本 vendored 构建的
+  // window.monaco.languages（editor.api 版）被裁剪，无 registerLanguage——
+  // 2026-09-01 空白事故：误用全局版抛 TypeError → loadMonaco 整体失败 → 编辑器不创建
+  registerBasicLanguages(entry.languages, req)
   installWorkerFallback(base)
   return monaco
+}
+
+/** editor.main 模块导出（AMD 回调首参）：languages 为编辑器内核版（含 registerLanguage） */
+interface MonacoEditorMainExports {
+  languages?: {
+    registerLanguage?: (registration: {
+      id: string
+      extensions?: string[]
+      loader?: () => Promise<{ conf?: unknown; language?: unknown }>
+    }) => void
+  }
 }
 
 /** 基础语法块点亮清单：languageId → vendored chunk 模块名（min/vs/ 下文件名去 .js；
@@ -64,12 +82,18 @@ const LANG_CHUNKS: Readonly<Record<string, string>> = {
   cpp: 'cpp-CkKPQIni',
 }
 
-/** 注册基础语言：chunk 为标准 Monarch {conf, language} AMD 导出，
- * 经 loader 的 Promise 交给 Monaco 语言注册表（其内部按需 setLanguageConfiguration/
- * setMonarchTokensProvider）。chunk 模块依赖 editor 内核（已装载），无循环。 */
-function registerBasicLanguages(monaco: MonacoApi, req: MonacoAmdRequire): void {
+/** 注册基础语言：chunk 为标准 Monarch {conf, language} AMD 导出，经 loader 的
+ * Promise 交给 Monaco 语言注册表（其内部按需 setLanguageConfiguration/
+ * setMonarchTokensProvider）。chunk 模块依赖 editor 内核（已装载），无循环。
+ * 防御：registerLanguage 不可用（构建再裁剪）时跳过点亮——仅无语法高亮，不影响核心功能。 */
+function registerBasicLanguages(languages: MonacoEditorMainExports['languages'], req: MonacoAmdRequire): void {
+  const register = languages?.registerLanguage
+  if (typeof register !== 'function') {
+    console.warn('[monaco] languages.registerLanguage 不可用，跳过基础语言点亮')
+    return
+  }
   for (const [id, chunk] of Object.entries(LANG_CHUNKS)) {
-    monaco.languages.registerLanguage({
+    register({
       id,
       loader: () =>
         new Promise((resolve, reject) => {
