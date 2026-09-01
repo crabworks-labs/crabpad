@@ -49,6 +49,7 @@ watch(
 /* ---- 编辑器：字体 / 字号 / 行间距三档 + 界面语言 ---- */
 
 const FONT_OPTIONS = [
+  { value: 'Cascadia Mono', label: 'Cascadia Mono' },
   { value: 'Consolas', label: 'Consolas' },
   { value: 'Cascadia Code', label: 'Cascadia Code' },
   { value: 'Courier New', label: 'Courier New' },

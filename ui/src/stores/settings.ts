@@ -55,7 +55,7 @@ function mergeKeys(patch: unknown, base: KeyBindings): KeyBindings {
 export const useSettings = defineStore('settings', {
   state: () => ({
     editor: {
-      fontFamily: 'Consolas',
+      fontFamily: 'Cascadia Mono',
       fontSize: 13,
       lineHeight: 1.0,
       theme: 'light',
