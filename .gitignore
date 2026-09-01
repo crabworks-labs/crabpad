@@ -6,6 +6,7 @@
 .worktrees/
 **/*/dist
 /dist
+ui/*.log
 /shot.png
 .superpowers
 docs
