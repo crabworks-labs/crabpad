@@ -478,14 +478,14 @@ fn is_sql_kw(lower: &str) -> bool {
     SQL_KEYWORDS.contains(&lower)
 }
 
-/// 顶层换行的子句关键字
+/// 顶层换行的子句关键字（CASE/END 是表达式结构词，走 CASE 块缩进逻辑，不在此列）
 fn is_sql_clause(lower: &str) -> bool {
     matches!(
         lower,
         "select" | "from" | "where" | "group" | "having" | "order" | "limit" | "offset"
             | "union" | "except" | "intersect" | "set" | "values" | "insert" | "update"
             | "delete" | "into" | "returning" | "with" | "create" | "alter" | "drop"
-            | "begin" | "commit" | "rollback" | "case" | "when" | "then" | "else" | "end"
+            | "begin" | "commit" | "rollback" | "when" | "then" | "else"
             | "and" | "or" | "on" | "add" | "join"
     )
 }
@@ -762,10 +762,20 @@ pub fn format_sql(text: &str) -> Result<String, String> {
     // 顶层逗号续行的对齐列（发出子句关键字时刷新；None = 无关键字上下文，兜底缩进 2）
     let mut align_col: Option<usize> = None;
     // 括号结构感知（子查询多级缩进）：kinds[k] = 第 k 层括号是否子查询
-    // （true = 括号内子句换行缩进/逗号续行/闭括号独行；false = 值列表·函数实参等豁免）
+    // （true = 括号内子句换行缩进/逗号续行；false = 值列表·函数实参等豁免）。
+    // 跟随式（2026-09-01 定稿）：'(' 跟随前词不换行，')' 就地跟随不独占一行
     let mut kinds: Vec<bool> = Vec::new();
     // 进括号前的外层对齐列快照（')' 恢复，防内层子句覆盖外层逗号对齐）
     let mut align_stack: Vec<Option<usize>> = Vec::new();
+    // CASE 块深度计数：>0 时处于 CASE 块内——WHEN/ELSE 换行缩进一级、END 回退，
+    // 普通子句换行抑制（THEN/ELSE 表达式里的 FROM/WHERE 不换行；子查询括号内
+    // 因深度增加自动解除抑制）
+    let mut case_depth: usize = 0;
+    // 各层 CASE 头快照：(括号 depth, 对齐列)。WHEN/ELSE/END 按列对齐 CASE 后首词；
+    // 子句抑制只在「当前括号深度 == CASE 开启深度」时生效（进子查询即恢复断行）
+    let mut case_stack: Vec<(usize, usize)> = Vec::new();
+    // 刚发出子查询 '('（其间只允许空白/注释）：首个 SELECT 跟随括号不换行
+    let mut after_open_paren = false;
     let mut i = 0usize;
 
     let push_indent = |out: &mut String, depth: usize| {
@@ -913,36 +923,86 @@ pub fn format_sql(text: &str) -> Result<String, String> {
             // 跟随词（by/into）保持在引导子句同一行；连接词（and/or/on）换行后缩进一级
             let follower = matches!(lower.as_str(), "by" | "into");
             let connector = matches!(lower.as_str(), "and" | "or" | "on");
-            // 顶层/子查询内子句 → 换行（深度无关：豁免括号内的值/实参不含子句关键字，
-            // JOIN 紧跟修饰符时不换行）
+            // CASE 块：WHEN/ELSE 换行缩进一级（随当前括号深度），END 换行回退与 CASE 平齐；
+            // 块内普通子句换行抑制（THEN/ELSE 表达式里的 FROM/WHERE 不换行）
+            let in_case = case_depth > 0;
+            let is_case_head = lower == "case";
+            let is_when_else = matches!(lower.as_str(), "when" | "else");
+            let is_end = lower == "end";
+            if is_case_head {
+                case_depth += 1;
+                case_stack.push((depth, align_col.unwrap_or(depth * 2 + 2)));
+            }
+            // CASE 块内子句抑制判定：仅当前括号深度与 CASE 开启深度相同（子查询括号
+            // 内深度更大，恢复断行——IN (SELECT ... FROM) 的 FROM 正常换行缩进）
+            let case_suppress = in_case
+                && case_stack.last().is_some_and(|&(d, _)| d == depth);
+            // 首个 WHEN 跟随 CASE 同行；后续 WHEN/ELSE/END 断行按 CASE 对齐列
+            let lead_when = is_when_else && last_word == "case";
+            // 子句/连接词判定：CASE 块内不触发普通换行
             let trigger = if is_join_word(&lower) {
                 !is_join_word(&last_word)
             } else {
                 is_sql_clause(&lower)
             };
-            let clause_start = is_kw && !follower && trigger && !at_line_start;
-            if clause_start {
+            let clause_start =
+                !case_suppress && !is_end && is_kw && !follower && trigger && !at_line_start;
+            // 子查询跟随式：'(' 后的首个 SELECT 不换行（跟随括号），后续子句正常断行
+            let lead_select = after_open_paren && lower == "select";
+            let clause_start = clause_start && !lead_select;
+            let case_break = in_case && (is_when_else || is_end) && !at_line_start && !lead_when;
+            if after_open_paren && !lead_select {
+                // '(', 首词非 SELECT（WITH 等）也解除跟随态
+                after_open_paren = false;
+            }
+            if clause_start || case_break {
                 out.push('\n');
                 at_line_start = true;
                 pending_space = false;
             }
             if at_line_start {
-                // 连接词（AND/OR/ON）缩进一级，其余子句关键字随当前括号深度
-                push_indent(&mut out, depth + usize::from(connector));
+                // 连接词（AND/OR/ON）缩进一级；WHEN/ELSE/END 按所属 CASE 头的对齐列
+                // 平铺（SELECT 列表内 CASE 的 WHEN 对齐 CASE 后首词）；
+                // CASE 块内的子查询括号（depth 已大于 CASE 开启深度）子句再叠一级——
+                // WHEN 分支表达式内的 FROM 比子查询常态更深一层
+                if in_case && (is_when_else || is_end) {
+                    let col = case_stack.last().map_or(depth * 2, |&(_, c)| c);
+                    for _ in 0..col {
+                        out.push(' ');
+                    }
+                } else if in_case && depth > case_stack.last().map_or(usize::MAX, |&(d, _)| d) {
+                    push_indent(&mut out, depth + 1);
+                } else {
+                    push_indent(&mut out, depth + usize::from(connector));
+                }
                 at_line_start = false;
             } else if pending_space && !out.is_empty() && !out.ends_with('\n') {
                 out.push(' ');
             }
+            // END 出栈时机：换行与对齐取列之后（上面的 case_stack 读取所属 CASE 头）
+            if is_end && in_case {
+                case_depth -= 1;
+                case_stack.pop();
+            }
+            // 子句头发出前的行内长度（对齐列计算：子句头宽 = 发出后差值）
+            let head_start = sql_line_len(&out);
             if is_kw {
                 out.push_str(&lower.to_uppercase());
             } else {
                 out.push_str(word);
             }
-            // 子句头（含 JOIN 修饰短语与 BY/INTO 跟随词）刷新逗号续行对齐列（首项将输出
-            // 在本行末 +1 空格处，顶层与子查询内均如此）；列表中段关键字（AS/DESC/IN 等）
-            // 与连接词（AND/OR/ON，保留所属子句对齐）不刷新
+            // 子句头（含 JOIN 修饰短语与 BY/INTO 跟随词）刷新逗号续行对齐列。
+            // 顶层 = 绝对列（首项在本行末 +1）；子查询括号内 = 相对内容块对齐
+            // （depth*2 缩进 + 子句头宽 + 1，外层前缀不计入——FROM (SELECT a,⏎
+            // 续行对齐内容块 SELECT 后）；列表中段关键字（AS/DESC/IN 等）与
+            // 连接词（AND/OR/ON，保留所属子句对齐）不刷新
             if is_kw && !connector && (trigger || follower || is_join_word(&lower)) {
-                align_col = Some(sql_line_len(&out) + 1);
+                let col = if depth > 0 {
+                    depth * 2 + (sql_line_len(&out) - head_start) + 1
+                } else {
+                    sql_line_len(&out) + 1
+                };
+                align_col = Some(col);
             }
             last_word = lower;
             // 函数调用：紧跟 '(' 不加空格
@@ -958,7 +1018,8 @@ pub fn format_sql(text: &str) -> Result<String, String> {
                 }
                 out.push('(');
                 // 括号分类（子查询 vs 豁免）：子查询清空对齐列（内层子句关键字将重设），
-                // 外层值入栈待 ')' 恢复；豁免括号内容不分行，快照仅防异常污染
+                // 外层值入栈待 ')' 恢复；豁免括号（值列表/函数实参/列清单）内容不分行。
+                // 跟随式：'(' 跟随前词，内层首个子句关键字自行断行缩进
                 let subq = opens_subquery(b, i);
                 align_stack.push(align_col);
                 if subq {
@@ -967,18 +1028,15 @@ pub fn format_sql(text: &str) -> Result<String, String> {
                 kinds.push(subq);
                 depth += 1;
                 pending_space = false;
+                after_open_paren = subq; // 子查询括号：首个 SELECT 跟随（豁免括号无子句词）
             }
             b')' => {
-                let subq = kinds.pop().unwrap_or(false);
+                kinds.pop();
                 if let Some(saved) = align_stack.pop() {
                     align_col = saved;
                 }
                 depth = depth.saturating_sub(1);
-                // 子查询闭括号独占一行，缩进回退到外层深度；豁免括号 ')' 行内跟随
-                if subq && !at_line_start && !out.ends_with('\n') {
-                    out.push('\n');
-                    push_indent(&mut out, depth);
-                }
+                // 跟随式（2026-09-01 定稿）：')' 就地跟随不独占一行（后随 AS 别名/逗号续排）
                 out.push(')');
                 pending_space = true;
             }
@@ -1586,10 +1644,10 @@ mod tests {
             format_sql("select * from a left join b on a.id=b.id").unwrap(),
             "SELECT *\nFROM a\nLEFT JOIN b\n  ON a.id = b.id"
         );
-        // FROM 子查询：括号内子句换行缩进一级，')' 归属行回退；别名跟随闭括号
+        // FROM 子查询（跟随式）：'(' 跟随前词，内层子句换行缩进一级，')' 就地跟随别名
         assert_eq!(
             format_sql("select * from (select a from t) s").unwrap(),
-            "SELECT *\nFROM (\n  SELECT a\n  FROM t\n) s"
+            "SELECT *\nFROM (SELECT a\n  FROM t) s"
         );
         assert_eq!(
             format_sql("select id, name from users order by id desc limit 10").unwrap(),
@@ -1645,20 +1703,21 @@ mod tests {
         );
     }
 
-    /// 子查询多级缩进（2026-09-01 用户实测：子查询挤成一行无格式化）：
-    /// '(' 后首个子句关键字换行并按嵌套深度缩进，')' 归属行回退一级，别名/别名表
-    /// 跟随闭括号；函数调用与 VALUES/IN 值列表括号不拆行（豁免名单）。
+    /// 子查询跟随式缩进（2026-09-01 用户定稿：'(' 不独占一行）+ CASE WHEN 块缩进：
+    /// - 子查询：'(' 跟随前词，内层子句换行缩进一级，')' 就地跟随（别名/AS 同行续排）
+    /// - CASE：WHEN/ELSE 换行缩进一级（随当前深度），END 回退；块内普通子句换行抑制
+    /// - 豁免括号（VALUES/IN 值列表、函数实参）保持行内不拆
     #[test]
     fn sql_format_subquery_nesting() {
-        // 两级嵌套：深度逐级 +2
+        // 两级嵌套：深度逐级 +2，')' 就地跟随
         assert_eq!(
             format_sql("select * from (select * from (select a from t) x) y").unwrap(),
-            "SELECT *\nFROM (\n  SELECT *\n  FROM (\n    SELECT a\n    FROM t\n  ) x\n) y"
+            "SELECT *\nFROM (SELECT *\n  FROM (SELECT a\n    FROM t) x) y"
         );
-        // WHERE 表达式子查询 + 深度内 AND 缩进
+        // WHERE 表达式子查询（跟随式）+ 深度内 AND 缩进
         assert_eq!(
             format_sql("select a from t where a in (select b from u where c=1 and d=2)").unwrap(),
-            "SELECT a\nFROM t\nWHERE a IN (\n  SELECT b\n  FROM u\n  WHERE c = 1\n    AND d = 2\n)"
+            "SELECT a\nFROM t\nWHERE a IN (SELECT b\n  FROM u\n  WHERE c = 1\n    AND d = 2)"
         );
         // 函数调用括号不拆（count( 无空格、括号内不换行）
         assert_eq!(
@@ -1678,17 +1737,44 @@ mod tests {
         // 深度内逗号续行：对齐到深度内子句关键字后
         assert_eq!(
             format_sql("select * from (select a,b from t) s").unwrap(),
-            "SELECT *\nFROM (\n  SELECT a,\n         b\n  FROM t\n) s"
+            "SELECT *\nFROM (SELECT a,\n         b\n  FROM t) s"
         );
-        // CTE：AS ( 子查询同样拆行缩进；多个 CTE 逗号对齐 WITH 后（同 FROM 多表规则）
+        // CTE：AS ( 子查询跟随式；多个 CTE 逗号对齐 WITH 后
         assert_eq!(
             format_sql("with x as (select a from t), y as (select b from u) select * from x").unwrap(),
-            "WITH x AS (\n  SELECT a\n  FROM t\n),\n     y AS (\n  SELECT b\n  FROM u\n)\nSELECT *\nFROM x"
+            "WITH x AS (SELECT a\n  FROM t),\n     y AS (SELECT b\n  FROM u)\nSELECT *\nFROM x"
         );
         // 括号前有行注释：下一词非 select（是注释）→ 豁免，不拆行（保守降级）
         assert_eq!(
             format_sql("select count(*) -- 总数\nfrom t").unwrap(),
             "SELECT count(*) -- 总数\nFROM t"
+        );
+    }
+
+    /// CASE WHEN 块缩进（2026-09-01 用户实测未实现）：
+    /// WHEN/ELSE 换行并缩进一级（随所在深度），END 回退与 CASE 对齐；
+    /// CASE 块内不触发普通子句换行（FROM/WHERE 在 THEN 表达式里常见）。
+    #[test]
+    fn sql_format_case_when() {
+        // 基本形态：SELECT 列表内的 CASE
+        assert_eq!(
+            format_sql("select case when a=1 then 'x' when a=2 then 'y' else 'z' end from t").unwrap(),
+            "SELECT CASE WHEN a = 1 THEN 'x'\n       WHEN a = 2 THEN 'y'\n       ELSE 'z'\n       END\nFROM t"
+        );
+        // 用户样例：标量子查询（跟随式）+ AS 别名
+        assert_eq!(
+            format_sql("select (select max(id) from t) as mx from u").unwrap(),
+            "SELECT (SELECT max(id)\n  FROM t) AS mx\nFROM u"
+        );
+        // CASE 嵌套子查询：THEN 内子查询跟随式缩进随深度
+        assert_eq!(
+            format_sql("select case when a in (select b from u) then 1 else 0 end from t").unwrap(),
+            "SELECT CASE WHEN a IN (SELECT b\n    FROM u) THEN 1\n       ELSE 0\n       END\nFROM t"
+        );
+        // WHERE 内 CASE + 深度叠加（CASE 在子查询里再缩进一级）
+        assert_eq!(
+            format_sql("select a from t where a in (select case when b=1 then 2 end from u)").unwrap(),
+            "SELECT a\nFROM t\nWHERE a IN (SELECT CASE WHEN b = 1 THEN 2\n         END\n  FROM u)"
         );
     }
 
