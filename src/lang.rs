@@ -734,6 +734,31 @@ pub fn format_sql(text: &str) -> Result<String, String> {
 
     while i < b.len() {
         let c = b[i];
+        // 非 ASCII 字符（瀚高/神通等国产库允许裸中文标识符）：连续非 ASCII 及后随的
+        // 标识符字符（字母/数字/_/$/.，与下方单词分支的字符集一致）整体按切片拷贝。
+        // 修复（2026-09-01）：此前落入标点兜底分支逐字节 `as char`，UTF-8 多字节
+        // 序列被拆成 Latin-1 乱码（"用" → "ç\x94¨"）
+        if c >= 0x80 {
+            let mut j = i + 1;
+            while j < b.len()
+                && (b[j] >= 0x80
+                    || b[j].is_ascii_alphanumeric()
+                    || b[j] == b'_'
+                    || b[j] == b'$'
+                    || b[j] == b'.')
+            {
+                j += 1;
+            }
+            if pending_space && !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(&text[i..j]);
+            last_word.clear();
+            at_line_start = false; // 与单词分支一致：已输出内容，后续子句可换行
+            pending_space = true;
+            i = j;
+            continue;
+        }
         // 行注释 -- 或 #
         if (c == b'-' && i + 1 < b.len() && b[i + 1] == b'-') || c == b'#' {
             if pending_space && !out.is_empty() && !out.ends_with('\n') {
@@ -1523,6 +1548,27 @@ mod tests {
         assert_eq!(
             format_sql("-- 用户订单统计\nselect u.name from users u").unwrap(),
             "-- 用户订单统计\nSELECT u.name\nFROM users u"
+        );
+    }
+
+    /// 冒烟事故回归（2026-09-01 用户实测）：裸中文标识符（瀚高/神通等国产库允许）
+    /// 被逐字节 as char 拆成 Latin-1 乱码（"用" → "ç\x94¨"）；字符串/注释内中文一直正常，
+    /// 因为它们按切片拷贝——只有标识符走标点兜底分支。
+    #[test]
+    fn sql_format_chinese_identifiers() {
+        assert_eq!(
+            format_sql("select 姓名,年龄 from 用户表 where 姓名='张三'").unwrap(),
+            "SELECT 姓名,\n年龄\nFROM 用户表\nWHERE 姓名 = '张三'"
+        );
+        // 中文别名 + 字符串内容原样
+        assert_eq!(
+            format_sql("select 姓名 as 名称 from t").unwrap(),
+            "SELECT 姓名 AS 名称\nFROM t"
+        );
+        // 中文+数字混合标识符（列1 等）不被拆开
+        assert_eq!(
+            format_sql("select 列1 from t").unwrap(),
+            "SELECT 列1\nFROM t"
         );
     }
 
