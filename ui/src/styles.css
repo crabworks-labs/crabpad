@@ -288,7 +288,7 @@ button, input, select, textarea { font-family: inherit; }
 .tabbar .tab-new.ws-toggle { font-size: 13px; }
 .tabbar .tab-new.ws-toggle.on { color: var(--accent); }
 
-/* 标签栏右侧操作区：统一预览按钮（P4；⧉ 分屏意象，点亮 = 预览开启） */
+/* 标签栏右侧操作区：统一预览按钮（P4；👁 预览意象，点亮 = 预览开启） */
 .tabbar-actions {
   display: flex;
   align-items: center;
@@ -305,7 +305,7 @@ button, input, select, textarea { font-family: inherit; }
   border-radius: 5px;
   background: transparent;
   color: var(--text2);
-  font-size: var(--ui-font-size);
+  font-size: 13px; /* emoji 字形（👁 非等宽符号），固定字号防随界面字号缩放失衡 */
   line-height: 1;
   cursor: pointer;
 }

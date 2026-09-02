@@ -6,7 +6,6 @@
  * 行右侧固定操作区：统一预览按钮（P4）——不区分文件类型的单一入口，
  * 可预览性由 previewKind 按当前标签门控（Markdown/SVG），不可预览置灰；
  * 点亮态 = 预览已开启（与非 Markdown 标签下保留开关状态的语义一致）。 */
-
 import { computed } from 'vue'
 import { sendWorkspaceOpen } from '../bridge/client'
 import { t } from '../i18n'
@@ -69,7 +68,7 @@ function onTabContextMenu(ev: MouseEvent, tabId: number): void {
         :disabled="!previewable"
         :title="previewable ? t('tab.preview') : t('pv.unsupported')"
         @click="ui.togglePreview()"
-      >&#x29C9;</button>
+      >&#x1F441;</button>
     </div>
   </div>
 </template>
