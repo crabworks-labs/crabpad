@@ -1,0 +1,110 @@
+# AGENTS.md — CrabPad
+
+本文件是给 AI 编码代理的工作说明。在 CrabPad 仓库改代码的任务，请先读本文件并遵守约定。
+
+## 项目是什么
+
+CrabPad 是一个 **Rust 薄宿主 + WebView2 渲染 + Monaco 编辑器** 的轻量文本编辑器（Windows 优先）。
+**不是**纯原生自绘（2026-08-28 起全面 Web 化，见 docs/superpowers/specs/2026-08-28-crabpad-web-rewrite-design.md）。
+
+- 窗口外壳：Rust + Win32（无边框圆角窗口、边缘缩放、DPI 感知、单消息循环）
+- UI 渲染：WebView2 Evergreen（系统 Runtime，不随包分发 Chromium），整个 UI 是一个 HTML 应用
+- 前端工程：`ui/`（Vue 3 + Vite + TypeScript + Pinia；dist 为本地构建产物，不入库）
+- 编辑内核：Monaco（vendored 静态资源，`ui/public/vendor/monaco/`）
+- Markdown 预览：marked.js + DOMPurify（vendored）
+- Rust 宿主服务：文件 IO/编码检测（chardetng/encoding_rs）、格式化（lang.rs）、备份、设置持久化
+
+## 分期状态
+
+- **P0（已实施）**：宿主壳——WebView2 COM 手写 FFI、资源内嵌、桥协议、窗口控制
+- **P1（已实施，Task 1-7）**：Monaco 编辑器 + 标签 + 文件 IO + 设置持久化；build.rs 内嵌 dist（升序表+二分查找，缺 dist 回退 assets/ui），单文件 release 链路端到端打通（dist 曾入库，2026-08-30 起移出版本库）
+- **P2（已实施）**：全 chrome HTML 化——菜单栏组件（后并入标题栏一行）+ 状态栏 + 设置面板（字体/字号/行间距三档/快捷键自定义，实时生效）、多条件查找面板（汉字规则组合）、自动保存与会话恢复、JSON/SQL/Markdown 格式化（经桥调 lang.rs，不在前端重复实现）、Inno Setup 安装包
+- **P3（已实施）**：Markdown 预览（marked+DOMPurify，分屏/滚动同步/图片本地 base64+远程懒加载）、查找接管（查找历史/深浅主题/截图粘贴成文件）、定时备份与崩溃恢复、大文件模式（只读窗口/切片编辑/流式查找/滚动驱动自动换窗）、缓存位置与便携模式、`--shot` CapturePreview 截图回归基建
+- **P3 后迭代**：SQL 格式化多字符运算符修正、Markdown 预览 UMD 被 Monaco AMD define 截胡修复、启动三段统一（壳先行原生启动画面消除白屏，前端 Splash 组件已移除）、修饰键+滚轮纵向列选择（键位表 `columnSelect`，默认 Alt+滚轮，EditorHost 捕获期接管）
+- **P4（已实施/迭代中）**：
+  - 工作区：打开文件夹为工作区 + 侧栏目录树（懒加载展开）+ 最近的工作区子菜单（置顶去重截断 10、单条删除、重启自动恢复上次工作区）
+  - 编辑增强（IDEA 键位）：行/块注释、大小写、行操作（排序/去重/删空行/转置/复制/删除/移动行）、列模式（columnSelection，默认 Alt+Shift+Insert）、自动换行、中文字体/界面字体
+  - 统一格式化：编辑器右键菜单接管（JSON minify/escape/unescape + XML/SQL/Markdown 格式化，随界面语言），菜单栏格式化组移除
+  - 同文件分屏对照（双视图）、跨文件查找/替换（工作区根目录 + 通配过滤 + 部分成功语义）、运行外部命令（RunDialog 宏替换）
+  - SVG 预览（img + data URL，前端闭环零宿主改动）、文件类型图标（Lucide SVG 覆盖全扩展名）
+  - JSONC 支持（复用 json 高亮 + 容错格式化）、文件关联图标补全、可选双层代码签名门控
+
+## 目录速览
+
+| 路径 | 用途 |
+|---|---|
+| `src/main.rs` | 窗口外壳：wndproc（NCCALCSIZE/CHITTEST/SIZE）、消息循环、桥接线 |
+| `src/webview2/` | COM 手写 FFI：`com.rs`（IID/vtable）、`handlers.rs`（回调+资源拦截）、`loader.rs`（dll 释放装载）、`mod.rs`（环境创建封装） |
+| `src/bridge.rs` | 桥协议：postMessage JSON 解析/白名单分发（与 ui/src/bridge/protocol.ts/ 镜像） |
+| `src/host.rs`（P1） | 文件 IO/编码检测/格式化/备份/最近文件/工作区列目录/跨文件查找替换/运行命令等宿主服务 |
+| `src/settings.rs`（P1） | 设置持久化（窗口几何/最近文件/最近工作区/editor 子树/cache 子树） |
+| `src/lang.rs` | JSON/SQL/Markdown/XML 格式化、格式识别、编码检测（纯函数，测试覆盖） |
+| `src/backup.rs`（P3） | 定时备份 .bak 与崩溃恢复候选 |
+| `src/session.rs`（P2） | 会话快照 session.json 读写 |
+| `src/cache.rs`（P3） | 缓存位置 UDF/便携模式/启动清理编排 |
+| `src/find.rs`（P3） | 查找条件模型（多条件组合，大文件流式查找与前端 engine.ts 共享语义） |
+| `src/assets.rs` | 内嵌资源表二分查找 |
+| `src/ffi.rs` | user32/dwmapi/shell32/kernel32 窗口级 FFI 集中声明 |
+| `ui/dist/`（P1+） | 前端构建产物（**本地产物不入库**，.gitignore 排除；build.rs 构建时内嵌进 exe，磁盘缺失时回退 `assets/ui/` P0 静态页并告警） |
+| `assets/webview2/` | WebView2Loader.dll（x64）+ WebView2.h（SDK 头文件，COM 声明唯一权威） |
+| `ui/`（P1） | Vue3+Vite+TS 前端工程（构建需 Node 22+；产物 dist 不入库，本机一次构建长期有效） |
+| `build.rs` | 图标资源编译 + 前端资源字节表生成 |
+| `docs/superpowers/specs/` | 设计规格（Web 化重构的总纲） |
+
+## 硬性约定（违反即返工）
+
+1. **任何 crate 依赖新增需先确认**。WebView2 经手写 COM FFI 集成（禁 wry/webview2-com 等封装库）；
+   windows-sys 允许加 feature（已用：Formatting/UI_WindowsAndMessaging/System_LibraryLoader/に命名/Int）。
+2. **COM 声明的唯一权威是 `assets/webview2/WebView2.h`**。IID/vtable 槽位任何改动必须回查该头文件；
+   `com.rs` 的槽位数量契约测试（字节数=8×槽位数）不得删除。
+3. **单消息循环**：主窗口 GetMessageW 循环唯一；WebView2 回调经消息循环派发，创建期泵用 PeekMessageW。
+4. **桥协议白名单**：`src/bridge.rs` 与 `ui/src/bridge/protocol.ts` 必须镜像；未知 `t` 忽略；
+   `shellOpen` 只允许 http/https；资源路径拒绝 `..`/`localhost`（readImage/workspace 路径校验同策略）。
+5. **前端资源内嵌**：release 产物是单文件 exe；`ui/dist/` 为本地构建产物**不入库**（.gitignore
+   排除，禁止 force-add）——前端改动后先 `cd ui && npm run build` 再 cargo build，build.rs
+   构建时从磁盘内嵌；全新 clone 需先构建前端（Node 22+），否则回退 assets/ui 静态页。
+   dev 用 `npm run dev` + `cargo run -- --dev-ui` 激活（P1 实装）。
+6. **窗口边距契约**：非最大化时 WebView2 四边内缩 5px（可调边框带）；最大化铺满工作区。
+7. **bridge 是唯一命令/文件接口**：前端不经网络/bridge 直达内核；底 layer 的 `::deploy` 仅在 WebView2 兼容层。
+8. 未经确认不重构 `webview2/` 模块边界与桥协议消息表。
+
+## 关键函数/位置索引
+
+| 功能 | 位置 |
+|---|---|
+| 窗口过程/边界跟随 | `src/main.rs` |
+| WebView2 创建 | `webview2::create`（`src/webview2/mod.rs`） |
+| 命名空间/IID/vtable | `src/webview2/com.rs`（对照 `assets/webview2/WebView2.h`） |
+| 回调/资源拦截 | `wrr_invoke`（`src/webview2/handlers.rs`） |
+| 桥分发 | `src/bridge.rs`（调用方法与参数） |
+| loader/库装载 | `webview2::loader`（`src/webview2/loader.rs`，`%LOCALAPPDATA%\CrabPad\runtime\`） |
+| 资源表生成 | `build.rs`（ui/dist，回退 assets/ui → OUT_DIR/assets_table.rs，路径升序表 + `src/assets.rs` 二分查找） |
+
+## 构建 / 验证（本机）
+
+```sh
+rustup default stable-x86_64-pc-windows-msvc
+cargo check --bin crabpad --offline     # 最快编译校验
+cargo test --bin crabpad --offline      # lang/bridge/com/handlers/loader/assets 单测
+cargo build --offline --release         # release 构建（需磁盘上已有 ui/dist；无则先构建前端）
+target\release\crabpad.exe              # 手动冒烟
+```
+
+> 前端改动（P1 起）：`cd ui && npm run build` 后再 cargo build（dist 不入库，无需提交）；开发期 `npm run dev` 走 Vite HMR。
+> 环境提醒：360 杀毒可能锁编译产物 target\，遇构建失败先暂停防护。
+> WebView2 排障：设 `CRABPAD_DIAG=1` 运行，create 全流程 HRESULT/回调线程/QI IID 落盘
+> `%LOCALAPPDATA%\CrabPad\diag.log`。COM 回调出参对象若要在 Invoke 返回后持有，必须先 AddRef
+> （P0 血训：漏 AddRef → 对象被 loader 释放 → 悬垂指针 → 一切方法报 0x802A000C）。
+> 代码签名（可选门控）：设 `CRABPAD_SIGNTOOL_CMD`（普通命令行，Inno 占位符约定：`$q`=字面
+> 引号、`$f`=待签文件）后跑 `tools\build-installer.ps1`，双层签名（内层 crabpad.exe + ISCC 签
+> setup.exe/卸载器，签名后自验）；未设置则跳过，与无签名构建完全一致。版本号三处同步：
+> `tools/crabpad.iss`、`assets/crabpad.rc` VERSIONINFO、`tools/build-installer.ps1` 产物名。
+
+## 工作方式建议
+
+- **先读代码再动手**：改 COM 声明前先开 `assets/webview2/WebView2.h` 对照槽位。
+- **单步单任务**：一次一个可验证小改动；COM/FFI 改动必须跑全套 check/test/release + 冒烟。
+- **如遇冲突先问**：方案与协议/COM 声明/分期边界冲突时先请示。
+- **完成后给验证**：交代跑过的命令与结果。
+- **代码质量标准**：`cargo check` 零警告（P0 已清零），新增代码遵循高内聚低耦合；
+  诊断/排查期临时代码（日志插桩、探针、对照实验）在收尾时清理或门控化，不进主干。
