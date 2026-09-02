@@ -711,8 +711,11 @@ button, input, select, textarea { font-family: inherit; }
 }
 .workspace-head {
   display: flex; align-items: center; gap: 6px;
-  padding: 8px 8px 8px 12px;
+  /* 高度跟随右侧 .tabbar-row（其内容撑 35px；此处 min-height 35 + 同 border 对齐） */
+  min-height: 35px;
+  padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .workspace-root {
   flex: 1; min-width: 0;
