@@ -36,6 +36,8 @@ pub(crate) struct Settings {
     /// None = 无记录（首次启动用默认位置）
     pub window: Option<WindowGeom>,
     pub recent: Vec<String>,
+    /// 最近工作区（文件夹工作区历史；菜单「最近的工作区」消费）
+    pub recent_workspaces: Vec<String>,
     /// 前端 editor 设置子树（fontSize/lineHeight 等），键值由前端定义
     pub editor: Value,
     pub cache: CacheSettings,
@@ -46,6 +48,7 @@ impl Default for Settings {
         Settings {
             window: None,
             recent: Vec::new(),
+            recent_workspaces: Vec::new(),
             editor: json!({ "fontSize": 14, "lineHeight": 1.0 }),
             cache: CacheSettings::default(),
         }
@@ -193,6 +196,14 @@ pub(crate) fn load() -> Settings {
             .collect();
         s.recent.truncate(10);
     }
+    if let Some(arr) = v.get("recentWorkspaces").and_then(Value::as_array) {
+        s.recent_workspaces = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        s.recent_workspaces.truncate(10);
+    }
     if let Some(ed) = v.get("editor").filter(|e| e.is_object()) {
         s.editor = ed.clone();
     }
@@ -215,6 +226,7 @@ pub(crate) fn save(s: &Settings) {
             "x": g.x, "y": g.y, "w": g.w, "h": g.h, "maximized": g.maximized,
         })),
         "recent": s.recent,
+        "recentWorkspaces": s.recent_workspaces,
         "editor": s.editor,
         "cache": {
             "udfPath": s.cache.udf_path,
@@ -230,6 +242,13 @@ pub(crate) fn push_recent(s: &mut Settings, path: &str) {
     s.recent.retain(|p| !p.eq_ignore_ascii_case(path));
     s.recent.insert(0, path.to_string());
     s.recent.truncate(10);
+}
+
+/// 最近工作区更新：置顶去重截断 10（与 push_recent 同惯例）
+pub(crate) fn push_recent_workspace(s: &mut Settings, path: &str) {
+    s.recent_workspaces.retain(|p| !p.eq_ignore_ascii_case(path));
+    s.recent_workspaces.insert(0, path.to_string());
+    s.recent_workspaces.truncate(10);
 }
 
 /// APPDATA 环境变量互斥锁：settings/session 测试均临时改写进程级 APPDATA（测试默认
@@ -276,6 +295,57 @@ mod tests {
         assert!(!s.recent[1..].contains(&"f5.txt".to_string()));
     }
 
+    #[test]
+    fn push_recent_workspace_dedup_truncate() {
+        let mut s = Settings::default();
+        for i in 0..11 {
+            push_recent_workspace(&mut s, &format!("D:\\ws{i}"));
+        }
+        assert_eq!(s.recent_workspaces.len(), 10);
+        assert_eq!(s.recent_workspaces[0], "D:\\ws10");
+        // 重复打开置顶去重（Windows 路径不区分大小写）
+        push_recent_workspace(&mut s, "d:\\ws5");
+        assert_eq!(s.recent_workspaces[0], "d:\\ws5");
+        assert_eq!(s.recent_workspaces.len(), 10);
+        assert!(!s.recent_workspaces[1..].iter().any(|p| p.eq_ignore_ascii_case("D:\\ws5")));
+    }
+
+    /// recentWorkspaces 子树容错：非数组忽略回默认；非字符串元素过滤；save/load 往返
+    #[test]
+    fn recent_workspaces_subtree_roundtrip() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("crabpad_settings_wsws_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &dir) };
+        let path = settings_path().expect("APPDATA 已设置，路径可得");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 非数组 → 忽略（保持默认空）
+        std::fs::write(&path, r#"{"recentWorkspaces":"bogus"}"#).unwrap();
+        assert_eq!(load().recent_workspaces.len(), 0);
+        // 非字符串元素被过滤；合法元素读取
+        std::fs::write(&path, r#"{"recentWorkspaces":["D:\\a","D:\\b",42,"D:\\c"]}"#).unwrap();
+        let loaded = load();
+        assert_eq!(
+            loaded.recent_workspaces,
+            vec!["D:\\a".to_string(), "D:\\b".to_string(), "D:\\c".to_string()]
+        );
+        // push + save 往返
+        let mut s = loaded;
+        push_recent_workspace(&mut s, "D:\\d");
+        save(&s);
+        assert_eq!(
+            load().recent_workspaces,
+            vec!["D:\\d".to_string(), "D:\\a".to_string(), "D:\\b".to_string(), "D:\\c".to_string()]
+        );
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// BOM 容错：带 UTF-8 BOM 的 settings.json（记事本等编辑器产物）须正常加载，
     /// 而非静默回默认值导致退出保存时覆盖用户设置
     #[test]
@@ -313,6 +383,7 @@ mod tests {
         let mut s = Settings {
             window: Some(WindowGeom { x: 10, y: 20, w: 800, h: 600, maximized: true }),
             recent: vec!["a.md".into()],
+            recent_workspaces: Vec::new(),
             editor: json!({ "fontSize": 16 }),
             cache: CacheSettings::default(),
         };
