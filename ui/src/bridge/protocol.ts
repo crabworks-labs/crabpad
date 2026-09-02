@@ -154,6 +154,10 @@ export interface CacheCleanMessage { t: 'cacheClean' }
 export interface PortableSetMessage { t: 'portableSet'; enabled: boolean }
 /** 打开工作区（P4：宿主弹目录选择对话框，回 workspaceRoot；null = 取消） */
 export interface WorkspaceOpenMessage { t: 'workspaceOpen' }
+/** 查询最近工作区列表（P4 后迭代；宿主回 recentWorkspacesList） */
+export interface RecentWorkspacesMessage { t: 'recentWorkspaces' }
+/** 打开指定最近工作区（P4 后迭代；宿主校验目录后回 workspaceRoot，null = 目录不存在） */
+export interface WorkspaceOpenPathMessage { t: 'workspaceOpenPath'; path: string }
 /** 列目录一层（P4 工作区懒加载展开；宿主回 workspaceEntries） */
 export interface WorkspaceListMessage { t: 'workspaceList'; path: string }
 /** 通用目录选择（P4 查找面板浏览按钮；宿主回 folderPicked，null = 取消） */
@@ -193,6 +197,7 @@ export type ClientMessage =
   | ReadLinesMessage | WriteSliceMessage | SearchFileMessage
   | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
   | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
+  | RecentWorkspacesMessage | WorkspaceOpenPathMessage
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage
 
 /* ---------- Host → Client ---------- */
@@ -211,6 +216,8 @@ export interface FileSaveMissingMessage { t: 'fileSaveMissing'; path: string }
 export interface FileIOErrorMessage { t: 'fileIOError'; op: string; error: string }
 export interface SettingsLoadedMessage { t: 'settingsLoaded'; editor: EditorSettings }
 export interface RecentFilesListMessage { t: 'recentFiles'; files: string[] }
+/** 最近工作区列表（P4 后迭代；paths 置顶最新） */
+export interface RecentWorkspacesListMessage { t: 'recentWorkspacesList'; paths: string[] }
 /** 启动期会话下发（init 后紧随；null = 无可恢复会话） */
 export interface SessionRestoreMessage { t: 'sessionRestore'; session: SessionPayload | null }
 /** 格式化结果：成功无 error 字段；失败 error 为错误信息且 text 为空串 */
@@ -331,6 +338,7 @@ export type HostMessage =
   | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileSaveMissingMessage
   | FileIOErrorMessage
   | SettingsLoadedMessage | RecentFilesListMessage
+  | RecentWorkspacesListMessage
   | SessionRestoreMessage
   | FormattedMessage
   | ImageDataMessage
@@ -347,7 +355,7 @@ export type HostMessage =
 const HOST_TYPES: ReadonlySet<string> = new Set([
   'init', 'echoReply',
   'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileSaveMissing', 'fileIOError',
-  'settingsLoaded', 'recentFiles',
+  'settingsLoaded', 'recentFiles', 'recentWorkspacesList',
   'sessionRestore',
   'formatted',
   'imageData',
@@ -400,6 +408,10 @@ export function parseHostMessage(v: unknown): HostMessage | null {
     case 'recentFiles':
       return Array.isArray(o.files) && o.files.every((f) => typeof f === 'string')
         ? { t: 'recentFiles', files: o.files as string[] }
+        : null
+    case 'recentWorkspacesList':
+      return Array.isArray(o.paths) && o.paths.every((p) => typeof p === 'string')
+        ? { t: 'recentWorkspacesList', paths: o.paths as string[] }
         : null
     case 'sessionRestore': {
       // null = 无会话（合法）；非 null 且形状非法 → 整条消息忽略

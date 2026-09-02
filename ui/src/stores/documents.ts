@@ -117,6 +117,8 @@ export const useDocuments = defineStore('documents', {
     missingConfirmPath: null as string | null,
     /** 最近文件（宿主 recentFiles 回包；文件菜单子菜单消费） */
     recentFiles: [] as string[],
+    /** 最近工作区（宿主 recentWorkspacesList 回包；文件菜单子菜单消费） */
+    recentWorkspaces: [] as string[],
     /** Monaco 编辑器实例（EditorHost 挂载时注册；格式化写回时保持光标位置用） */
     editor: null as MonacoStandaloneCodeEditor | null,
     /** 在途格式化请求：目标 model（回包据此写回，防激活切换/标签关闭错位） */
@@ -455,6 +457,11 @@ export const useDocuments = defineStore('documents', {
     /** recentFiles 回包 → 刷新文件菜单子菜单数据 */
     setRecentFiles(files: string[]): void {
       this.recentFiles = files
+    },
+
+    /** recentWorkspacesList 回包 → 刷新文件菜单子菜单数据 */
+    setRecentWorkspaces(paths: string[]): void {
+      this.recentWorkspaces = paths
     },
 
     /* ---- P3 Task 5：崩溃恢复（横幅「逐个恢复 / 忽略并清除」） ---- */

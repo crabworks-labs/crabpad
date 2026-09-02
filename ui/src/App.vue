@@ -290,6 +290,9 @@ onHostMessage((msg) => {
     case 'recentFiles':
       docs.setRecentFiles(msg.files)
       break
+    case 'recentWorkspacesList':
+      docs.setRecentWorkspaces(msg.paths)
+      break
     case 'fileOpenCancelled':
       break // 用户取消对话框，静默
     case 'recoveryCandidates':

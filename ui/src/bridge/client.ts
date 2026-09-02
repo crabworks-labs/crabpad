@@ -196,6 +196,16 @@ export function sendWorkspaceList(path: string): void {
   send({ t: 'workspaceList', path })
 }
 
+/** 查询最近工作区（P4 后迭代；宿主回 recentWorkspacesList） */
+export function sendRecentWorkspaces(): void {
+  send({ t: 'recentWorkspaces' })
+}
+
+/** 打开指定最近工作区（P4 后迭代；宿主回 workspaceRoot，null = 目录不存在） */
+export function sendWorkspaceOpenPath(path: string): void {
+  send({ t: 'workspaceOpenPath', path })
+}
+
 /** 通用目录选择（P4；宿主回 folderPicked，null = 取消） */
 export function sendPickFolder(): void {
   send({ t: 'pickFolder' })

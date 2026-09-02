@@ -12,7 +12,7 @@
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { sendFileOpen, sendRecentFiles, sendWorkspaceOpen } from '../bridge/client'
+import { sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
 import { t } from '../i18n'
 import { alertBox } from '../msgbox'
@@ -21,10 +21,11 @@ import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单）；
+ * recentWorkspace=最近工作区（hover 弹子菜单，P4 后迭代）；
  * submenu=通用子菜单（P4 行操作，子条目同构支持 shortcut）；
  * checkable=可勾选项（✓ 显于勾选占位列）；模板统一 [勾选占位][label][shortcut][▸] */
 interface MenuEntry {
-  kind: 'item' | 'sep' | 'recent' | 'submenu'
+  kind: 'item' | 'sep' | 'recent' | 'recentWorkspace' | 'submenu'
   label?: string
   shortcut?: string
   disabled?: boolean
@@ -91,6 +92,7 @@ const menus = computed<MenuDef[]>(() => [
       { kind: 'recent' },
       { kind: 'sep' },
       { kind: 'item', label: t('menu.openWorkspace'), action: () => sendWorkspaceOpen() },
+      { kind: 'recentWorkspace' },
       { kind: 'sep' },
       { kind: 'item', label: t('menu.print'), shortcut: 'Ctrl+P', disabled: !docs.activeTab, action: () => emit('print') },
       { kind: 'sep' },
@@ -256,7 +258,11 @@ const menus = computed<MenuDef[]>(() => [
 
 function open(id: string): void {
   openId.value = id
-  if (id === 'file') sendRecentFiles() // 展开文件菜单时刷新最近文件（宿主回包后响应式更新）
+  // 展开文件菜单时刷新最近文件/工作区（宿主回包后响应式更新）
+  if (id === 'file') {
+    sendRecentFiles()
+    sendRecentWorkspaces()
+  }
 }
 
 /** 标题按下开/收；mousedown 阻止默认，避免菜单抢走编辑器焦点 */
@@ -281,6 +287,11 @@ function choose(entry: MenuEntry): void {
 
 function openRecent(path: string): void {
   sendFileOpen(path)
+  openId.value = null
+}
+
+function openRecentWorkspace(path: string): void {
+  sendWorkspaceOpenPath(path)
   openId.value = null
 }
 
@@ -339,6 +350,29 @@ onBeforeUnmount(() => {
               <div v-if="docs.recentFiles.length === 0" class="menu-item disabled">
                 <span class="mi-check"></span>
                 <span class="mi-label">{{ t('menu.recentEmpty') }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div v-else-if="entry.kind === 'recentWorkspace'" class="menu-item has-sub">
+            <span class="mi-check"></span>
+            <span class="mi-label">{{ t('menu.recentWorkspaces') }}</span>
+            <span class="mi-arrow">&#x25B8;</span>
+            <div class="submenu">
+              <button
+                v-for="w in docs.recentWorkspaces"
+                :key="w"
+                class="menu-item"
+                type="button"
+                :title="w"
+                @click="openRecentWorkspace(w)"
+              >
+                <span class="mi-check"></span>
+                <span class="mi-label">{{ basename(w) }}</span>
+              </button>
+              <div v-if="docs.recentWorkspaces.length === 0" class="menu-item disabled">
+                <span class="mi-check"></span>
+                <span class="mi-label">{{ t('menu.recentWorkspaceEmpty') }}</span>
               </div>
             </div>
           </div>
