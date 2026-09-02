@@ -3,7 +3,7 @@ name = "crabpad"
 version = "2.0.0"
 edition = "2024"
 build = "build.rs"
-description = "CrabPad - Rust native lightweight text editor (Notepad++-like, Scintilla engine, Apple-style UI)"
+description = "CrabPad - lightweight text editor (Rust thin host + WebView2 + Monaco, Notepad++-like)"
 
 # 老电脑友好：体积优先 + 全量链接 + 剥离符号 + 直接 abort
 [profile.release]
