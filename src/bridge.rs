@@ -89,6 +89,10 @@ pub(crate) enum Inbound {
     WorkspaceOpen,
     /// 列目录一层（P4 工作区侧栏懒加载展开）→ workspaceEntries 回包
     WorkspaceList { path: String },
+    /// 查询最近工作区列表（P4 后迭代）→ recentWorkspacesList 回包
+    RecentWorkspaces,
+    /// 打开指定工作区（P4 后迭代；宿主校验目录存在）→ workspaceRoot 回包（null = 目录不存在）
+    WorkspaceOpenPath { path: String },
     /// 通用目录选择（P4 跨文件查找面板浏览按钮）→ folderPicked 回包（null = 取消）
     PickFolder,
     /// 跨文件查找（P4）：filters = 分号通配模式拆分列表（空 = 全部）→ searchInFilesResult 回包
@@ -127,6 +131,8 @@ pub(crate) enum HostAction {
     SettingsGet,
     SettingsPut(Value),
     RecentFiles,
+    RecentWorkspaces,
+    WorkspaceOpenPath(String),
     SessionSave { tabs: Value, active: i64 },
     FormatText { format: String, action: String, text: String },
     ReadImage(String),
@@ -463,6 +469,17 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             Ok(Inbound::PortableSet { enabled })
         }
         "workspaceOpen" => Ok(Inbound::WorkspaceOpen),
+        "recentWorkspaces" => Ok(Inbound::RecentWorkspaces),
+        "workspaceOpenPath" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "workspaceOpenPath 缺少 path".to_string())?;
+            if path.trim().is_empty() {
+                return Err("workspaceOpenPath path 不能为空".to_string());
+            }
+            Ok(Inbound::WorkspaceOpenPath { path: path.to_string() })
+        }
         "workspaceList" => {
             let path = v
                 .get("path")
@@ -576,6 +593,8 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::SettingsGet => HostAction::SettingsGet,
         Inbound::SettingsPut { editor } => HostAction::SettingsPut(editor),
         Inbound::RecentFiles => HostAction::RecentFiles,
+        Inbound::RecentWorkspaces => HostAction::RecentWorkspaces,
+        Inbound::WorkspaceOpenPath { path } => HostAction::WorkspaceOpenPath(path),
         Inbound::SessionSave { tabs, active } => HostAction::SessionSave { tabs, active },
         Inbound::FormatText { format, action, text } => {
             HostAction::FormatText { format, action, text }
@@ -655,6 +674,11 @@ pub(crate) fn outbound_settings_loaded(editor: &Value) -> String {
 /// 最近文件列表
 pub(crate) fn outbound_recent_files(files: &[String]) -> String {
     serde_json::json!({ "t": "recentFiles", "files": files }).to_string()
+}
+
+/// 最近工作区列表回包（P4 后迭代；paths 置顶最新）
+pub(crate) fn outbound_recent_workspaces(paths: &[String]) -> String {
+    serde_json::json!({ "t": "recentWorkspacesList", "paths": paths }).to_string()
 }
 
 /// 会话恢复（启动期紧随 init 下发；null = 无可恢复会话，前端不必等待）
@@ -1461,6 +1485,34 @@ mod tests {
             handle(Inbound::WorkspaceList { path: "D:\\p".into() }),
             HostAction::WorkspaceList(p) if p == "D:\\p"
         ));
+    }
+
+    #[test]
+    fn parses_recent_workspace_messages() {
+        // recentWorkspaces 无载荷
+        assert!(matches!(parse_inbound(r#"{"t":"recentWorkspaces"}"#).unwrap(), Inbound::RecentWorkspaces));
+        // workspaceOpenPath：完整 / 空 path 拒绝 / 缺 path 拒绝
+        match parse_inbound(r#"{"t":"workspaceOpenPath","path":"D:\\proj"}"#).unwrap() {
+            Inbound::WorkspaceOpenPath { path } => assert_eq!(path, "D:\\proj"),
+            _ => panic!("workspaceOpenPath 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"workspaceOpenPath","path":" "}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"workspaceOpenPath"}"#).is_err());
+        // handle 映射透传
+        assert!(matches!(handle(Inbound::RecentWorkspaces), HostAction::RecentWorkspaces));
+        assert!(matches!(
+            handle(Inbound::WorkspaceOpenPath { path: "D:\\p".into() }),
+            HostAction::WorkspaceOpenPath(p) if p == "D:\\p"
+        ));
+    }
+
+    #[test]
+    fn outbound_recent_workspaces_shape() {
+        let v: Value = serde_json::from_str(&outbound_recent_workspaces(&["D:\\a".into(), "D:\\b".into()])).unwrap();
+        assert_eq!(v["t"], "recentWorkspacesList");
+        assert_eq!(v["paths"], serde_json::json!(["D:\\a", "D:\\b"]));
+        let v: Value = serde_json::from_str(&outbound_recent_workspaces(&[])).unwrap();
+        assert_eq!(v["paths"], serde_json::json!([]));
     }
 
     #[test]

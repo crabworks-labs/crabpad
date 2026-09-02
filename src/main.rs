@@ -629,6 +629,19 @@ fn main() {
                         // 会话恢复紧随 init 下发（null = 无会话，前端不必等待恢复）
                         let s = session::load();
                         wv.post_json(&bridge::outbound_session_restore(s.as_ref()));
+                        // 最近工作区恢复（P4 后迭代）：上次工作区目录仍存在 → 复用
+                        // workspaceRoot 回包展开侧栏；不写回 settings（避免启动写盘），
+                        // 目录丢失静默跳过
+                        let last_ws = SETTINGS
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(|s| s.recent_workspaces.first().cloned());
+                        if let Some(ws) = last_ws {
+                            if std::path::Path::new(&ws).is_dir() {
+                                wv.post_json(&bridge::outbound_workspace_root(Some(&ws)));
+                            }
+                        }
                         // 崩溃备份检测（P3 Task 5）：正常退出已清空备份目录，
                         // 有残留 .bak 且新于原文件 = 上次异常退出 → 通知前端横幅
                         let cands = backup::list_recoverable();
@@ -693,6 +706,25 @@ fn main() {
                         Some(s) => bridge::outbound_recent_files(&s.recent),
                         None => bridge::outbound_recent_files(&[]),
                     };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::RecentWorkspaces => {
+                    let reply = match SETTINGS.lock().unwrap().as_ref() {
+                        Some(s) => bridge::outbound_recent_workspaces(&s.recent_workspaces),
+                        None => bridge::outbound_recent_workspaces(&[]),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::WorkspaceOpenPath(path) => {
+                    // 目录存在 → 记录并回根；不存在 → 回 null（前端静默，列表条目保留）
+                    let ok = std::path::Path::new(&path).is_dir();
+                    if ok {
+                        if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                            settings::push_recent_workspace(s, &path);
+                            settings::save(s);
+                        }
+                    }
+                    let reply = bridge::outbound_workspace_root(if ok { Some(path.as_str()) } else { None });
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::SessionSave { tabs, active } => {
@@ -810,6 +842,13 @@ fn main() {
                 bridge::HostAction::WorkspaceOpen => {
                     let picked =
                         host::prompt_pick_folder().map(|p| p.to_string_lossy().into_owned());
+                    // 选定即记录最近工作区（取消不记录）
+                    if let Some(p) = picked.as_deref() {
+                        if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                            settings::push_recent_workspace(s, p);
+                            settings::save(s);
+                        }
+                    }
                     let reply = bridge::outbound_workspace_root(picked.as_deref());
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
