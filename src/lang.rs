@@ -141,7 +141,7 @@ pub fn detect(path: Option<&Path>) -> Format {
         .map(|e| e.to_string_lossy().to_ascii_lowercase());
     match ext.as_deref() {
         Some("md" | "markdown") => Format::Markdown,
-        Some("json") => Format::Json,
+        Some("json" | "jsonc") => Format::Json,
         Some("log") => Format::Log,
         Some("sql") => Format::Sql,
         _ => Format::Plain,
@@ -699,14 +699,23 @@ pub fn validate_json(text: &str) -> Result<(), String> {
 }
 
 pub fn format_json(text: &str) -> Result<String, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("JSON 语法错误: {e}"))?;
-    serde_json::to_string_pretty(&v).map_err(|e| format!("格式化失败: {e}"))
+    // 严格 JSON 走 serde 快路径（行为与历史版本一致）
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        return serde_json::to_string_pretty(&v).map_err(|e| format!("格式化失败: {e}"));
+    }
+    // JSONC 容错：带注释/尾随逗号的 JSON 走保留注释格式化（.jsonc 文件如 settings.json）
+    format_jsonc(text)
 }
 
 pub fn minify_json(text: &str) -> Result<String, String> {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        return serde_json::to_string(&v).map_err(|e| format!("压缩失败: {e}"));
+    }
+    // JSONC 容错：剥注释与尾随逗号后重试（压缩语义本就不保留注释）
+    let toks = jsonc_tokens(text)?;
+    let strict = jsonc_strict_text(&toks);
     let v: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("JSON 语法错误: {e}"))?;
+        serde_json::from_str(&strict).map_err(|e| format!("JSON 语法错误: {e}"))?;
     serde_json::to_string(&v).map_err(|e| format!("压缩失败: {e}"))
 }
 
@@ -727,6 +736,314 @@ pub fn unescape_json(text: &str) -> Result<String, String> {
         serde_json::Value::String(s) => Ok(s),
         _ => Err("内容不是 JSON 字符串字面量（需整体含外层引号）".into()),
     }
+}
+
+// ---------- JSONC（带注释 JSON）容错格式化 ----------
+//
+// 严格 JSON 解析失败（注释/尾随逗号）时的回退路径：手写 tokenizer + 递归下降重排，
+// 格式化后注释保留（VS Code settings.json/tsconfig.json 等文件格式化不丢注释）。
+// 无注释文本的输出与 serde_json::to_string_pretty 逐字节一致（缩进 2 空格）。
+
+/// JSONC token（原文保留；注释含界定符）
+#[derive(Debug, Clone)]
+enum JTok {
+    /// 字符串字面量（含外层引号）
+    Str(String),
+    /// 数字原文（合法性由剥离注释后的 serde 校验兜底）
+    Num(String),
+    /// 字面量（true/false/null；其他标识符由 serde 兜底拒绝）
+    Lit(String),
+    /// 标点 { } [ ] : ,
+    Punct(char),
+    /// 行注释（// 起至行尾，不含换行）
+    LineComment(String),
+    /// 块注释（含 /* */）
+    BlockComment(String),
+}
+
+impl JTok {
+    fn text(&self) -> String {
+        match self {
+            JTok::Punct(c) => c.to_string(),
+            JTok::Str(s) | JTok::Num(s) | JTok::Lit(s)
+            | JTok::LineComment(s) | JTok::BlockComment(s) => s.clone(),
+        }
+    }
+}
+
+/// JSONC 词法分析：字符串内不识别注释（转义跳过）；非法字符报错（含字节偏移）
+fn jsonc_tokens(text: &str) -> Result<Vec<JTok>, String> {
+    let b = text.as_bytes();
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'"' => {
+                let start = i;
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None => return Err(format!("JSON 语法错误: 字符串未闭合（偏移 {start}）")),
+                        Some(b'\\') => i += 2, // 越过转义符与后一字符
+                        Some(b'"') => {
+                            i += 1;
+                            break;
+                        }
+                        Some(_) => i += 1,
+                    }
+                }
+                toks.push(JTok::Str(text[start..i].to_string()));
+            }
+            b'/' => {
+                if b.get(i + 1) == Some(&b'/') {
+                    let start = i;
+                    i += 2;
+                    while i < b.len() && b[i] != b'\n' {
+                        i += 1;
+                    }
+                    toks.push(JTok::LineComment(text[start..i].to_string()));
+                } else if b.get(i + 1) == Some(&b'*') {
+                    let start = i;
+                    i += 2;
+                    let mut closed = false;
+                    while i < b.len() {
+                        if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                            i += 2;
+                            closed = true;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if !closed {
+                        return Err(format!("JSON 语法错误: 块注释未闭合（偏移 {start}）"));
+                    }
+                    toks.push(JTok::BlockComment(text[start..i].to_string()));
+                } else {
+                    return Err(format!("JSON 语法错误: 非法字符 '/'（偏移 {i}）"));
+                }
+            }
+            b'{' | b'}' | b'[' | b']' | b':' | b',' => {
+                toks.push(JTok::Punct(c as char));
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                    i += 1;
+                }
+                toks.push(JTok::Num(text[start..i].to_string()));
+            }
+            b'a'..=b'z' => {
+                let start = i;
+                while i < b.len() && b[i].is_ascii_lowercase() {
+                    i += 1;
+                }
+                toks.push(JTok::Lit(text[start..i].to_string()));
+            }
+            _ => {
+                // 回退到多字节 UTF-8 序列首（i 可能停在续字节上），取完整字符报错
+                let mut s = i;
+                while s > 0 && (b[s] & 0xC0) == 0x80 {
+                    s -= 1;
+                }
+                let ch = text[s..].chars().next().unwrap();
+                return Err(format!("JSON 语法错误: 非法字符 '{ch}'（偏移 {s}）"));
+            }
+        }
+    }
+    Ok(toks)
+}
+
+/// token 流重组为严格 JSON 文本：丢弃注释与尾随逗号（minify 回退与格式化结果校验共用）
+fn jsonc_strict_text(toks: &[JTok]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i] {
+            JTok::LineComment(_) | JTok::BlockComment(_) => {}
+            JTok::Punct(',') => {
+                // 尾随逗号（后随仅注释即闭合）连同其后注释一并跳过
+                let mut j = i + 1;
+                while matches!(
+                    toks.get(j),
+                    Some(JTok::LineComment(_)) | Some(JTok::BlockComment(_))
+                ) {
+                    j += 1;
+                }
+                if matches!(toks.get(j), Some(JTok::Punct('}')) | Some(JTok::Punct(']'))) {
+                    i += 1;
+                    continue;
+                }
+                out.push(',');
+            }
+            t => out.push_str(&t.text()),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 追加 2 空格 × ind 层缩进（与 serde_json pretty 一致）
+fn jsonc_pad(out: &mut String, ind: usize) {
+    for _ in 0..ind {
+        out.push_str("  ");
+    }
+}
+
+/// 递归下降格式化器：token 位置 i 只进不退
+struct JsoncFmt<'a> {
+    t: &'a [JTok],
+    i: usize,
+}
+
+impl<'a> JsoncFmt<'a> {
+    fn peek(&self) -> Option<&JTok> {
+        self.t.get(self.i)
+    }
+
+    /// 收集连续注释（不越过其他 token）
+    fn collect_comments(&mut self) -> Vec<&'a JTok> {
+        let mut v = Vec::new();
+        while matches!(
+            self.peek(),
+            Some(JTok::LineComment(_)) | Some(JTok::BlockComment(_))
+        ) {
+            v.push(&self.t[self.i]);
+            self.i += 1;
+        }
+        v
+    }
+
+    /// 值：前导注释独立成行（罕见位置，如 "k": // c\n 1）后接值本体
+    fn fmt_value(&mut self, ind: usize, out: &mut String) -> Result<(), String> {
+        let cmts = self.collect_comments();
+        if !cmts.is_empty() {
+            for c in &cmts {
+                out.push('\n');
+                jsonc_pad(out, ind);
+                out.push_str(&c.text());
+            }
+            out.push('\n');
+            jsonc_pad(out, ind);
+        }
+        match self.peek() {
+            Some(JTok::Punct('{')) => self.fmt_container(ind, out, true),
+            Some(JTok::Punct('[')) => self.fmt_container(ind, out, false),
+            Some(JTok::Str(s)) | Some(JTok::Num(s)) | Some(JTok::Lit(s)) => {
+                out.push_str(s);
+                self.i += 1;
+                Ok(())
+            }
+            Some(_) => Err("JSON 语法错误: 此处应为值".into()),
+            None => Err("JSON 语法错误: 意外结束（缺少值）".into()),
+        }
+    }
+
+    /// 容器（对象/数组同构，obj 区分成员头）。
+    /// 语法：{ (成员 (, 成员)*)? ,? }——尾随逗号容忍并消除（规范重发）。
+    /// 注释归属：开括号/分隔逗号后的注释为成员前导（独立行）；
+    /// 成员值后的注释为行内（跟值同行）；闭括号前的注释为容器尾注（独立行）。
+    fn fmt_container(&mut self, ind: usize, out: &mut String, obj: bool) -> Result<(), String> {
+        let open = if obj { '{' } else { '[' };
+        let close = if obj { '}' } else { ']' };
+        out.push(open);
+        self.i += 1;
+        let mut first = true;
+        loop {
+            let mut had_comma = false;
+            if !first {
+                if let Some(JTok::Punct(',')) = self.peek() {
+                    self.i += 1;
+                    had_comma = true;
+                }
+            }
+            let cmts = self.collect_comments();
+            match self.peek() {
+                Some(JTok::Punct(c)) if *c == close => {
+                    if !(first && cmts.is_empty()) {
+                        for c in &cmts {
+                            out.push('\n');
+                            jsonc_pad(out, ind + 1);
+                            out.push_str(&c.text());
+                        }
+                        out.push('\n');
+                        jsonc_pad(out, ind);
+                    }
+                    out.push(close);
+                    self.i += 1;
+                    return Ok(());
+                }
+                _ if !first && !had_comma => {
+                    return Err("JSON 语法错误: 成员之间缺少 ','".into());
+                }
+                _ => {}
+            }
+            if first {
+                out.push('\n');
+            } else {
+                out.push_str(",\n");
+            }
+            for c in &cmts {
+                jsonc_pad(out, ind + 1);
+                out.push_str(&c.text());
+                out.push('\n');
+            }
+            if obj {
+                match self.peek() {
+                    Some(JTok::Str(k)) => {
+                        jsonc_pad(out, ind + 1);
+                        out.push_str(k);
+                        self.i += 1;
+                    }
+                    _ => return Err("JSON 语法错误: 对象成员应为 \"键\": 值".into()),
+                }
+                match self.peek() {
+                    Some(JTok::Punct(':')) => {
+                        out.push_str(": ");
+                        self.i += 1;
+                    }
+                    _ => return Err("JSON 语法错误: 键后缺少 ':'".into()),
+                }
+            } else {
+                jsonc_pad(out, ind + 1);
+            }
+            self.fmt_value(ind + 1, out)?;
+            let trail = self.collect_comments();
+            for c in &trail {
+                out.push(' ');
+                out.push_str(&c.text());
+            }
+            first = false;
+        }
+    }
+}
+
+/// JSONC 保留注释格式化（无注释输出与 serde_json pretty 逐字节一致）。
+/// 输出前将剥离注释/尾随逗号的重组文本过 serde 校验（数字/字面量兜底）。
+fn format_jsonc(text: &str) -> Result<String, String> {
+    let toks = jsonc_tokens(text)?;
+    let mut f = JsoncFmt { t: &toks, i: 0 };
+    let mut out = String::new();
+    for c in &f.collect_comments() {
+        out.push_str(&c.text());
+        out.push('\n');
+    }
+    f.fmt_value(0, &mut out)?;
+    for c in &f.collect_comments() {
+        out.push('\n');
+        out.push_str(&c.text());
+    }
+    if f.i != toks.len() {
+        return Err("JSON 语法错误: 值后存在多余内容".into());
+    }
+    let strict = jsonc_strict_text(&toks);
+    if let Err(e) = serde_json::from_str::<serde_json::Value>(&strict) {
+        return Err(format!("JSON 语法错误: {e}"));
+    }
+    Ok(out)
 }
 
 // ---------- SQL 格式化（轻量美化） ----------
@@ -1626,6 +1943,7 @@ mod tests {
         assert_eq!(detect(Some(Path::new("a.md"))), Format::Markdown);
         assert_eq!(detect(Some(Path::new("a.MARKDOWN"))), Format::Markdown);
         assert_eq!(detect(Some(Path::new("a.json"))), Format::Json);
+        assert_eq!(detect(Some(Path::new("a.jsonc"))), Format::Json);
         assert_eq!(detect(Some(Path::new("a.log"))), Format::Log);
         assert_eq!(detect(Some(Path::new("a.SQL"))), Format::Sql);
         assert_eq!(detect(Some(Path::new("a.txt"))), Format::Plain);
@@ -1906,6 +2224,65 @@ mod tests {
         assert!(unescape_json(r#"{"a":1}"#).is_err());
         // 首尾空白容忍
         assert_eq!(unescape_json("  \"{\\\"a\\\":1}\"  ").unwrap(), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn jsonc_format_matches_serde_pretty_when_no_comments() {
+        // 无注释 JSONC 路径输出应与 serde pretty 逐字节一致（含空容器）
+        let src = r#"{"a":[1,2,{"b":null}],"c":{},"d":[],"e":true,"f":"s"}"#;
+        let expect =
+            serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(src).unwrap())
+                .unwrap();
+        assert_eq!(format_jsonc(src).unwrap(), expect);
+    }
+
+    #[test]
+    fn jsonc_format_keeps_comments_and_drops_trailing_commas() {
+        let src = "{\n  // 名称\n  \"name\": \"crab\", /* 行内 */\n  \"list\": [\n    1, // 一\n    2, // 二\n  ], // 尾\n  \"obj\": { \"x\": true },\n}\n// 尾注\n";
+        let out = format_json(src).unwrap();
+        // 注释全保留（值前导/值后行内/容器尾注/文档级）
+        assert!(out.contains("// 名称"), "{out}");
+        assert!(out.contains("/* 行内 */"), "{out}");
+        assert!(out.contains("// 一"), "{out}");
+        assert!(out.contains("// 二"), "{out}");
+        assert!(out.contains("// 尾\n"), "{out}");
+        assert!(out.ends_with("// 尾注"), "{out}");
+        // 尾随逗号消除：闭括号前不得再出现逗号
+        assert!(!out.contains(",\n  ]"), "{out}");
+        assert!(!out.contains(",\n}"), "{out}");
+        // 缩进为 2 空格层级
+        assert!(out.contains("\n  \"name\""), "{out}");
+        assert!(out.contains("\n    1"), "{out}");
+    }
+
+    #[test]
+    fn jsonc_string_slashes_not_treated_as_comments() {
+        // 字符串内的 // 与 /* */ 不剥离
+        let src = "{\n  // u\n  \"url\": \"http://x/*y*/z\", // r\n  \"re\": \"a//b\" // t\n}";
+        let out = format_json(src).unwrap();
+        assert!(out.contains("\"http://x/*y*/z\""), "{out}");
+        assert!(out.contains("\"a//b\""), "{out}");
+    }
+
+    #[test]
+    fn jsonc_minify_and_escape_tolerant() {
+        // 压缩：剥注释与尾随逗号
+        assert_eq!(
+            minify_json("{\n  // c\n  \"a\": 1, /* b */ \"b\": [1, 2,],\n}\n").unwrap(),
+            r#"{"a":1,"b":[1,2]}"#
+        );
+        // 转义随 minify 自动容错
+        assert_eq!(escape_json("// c\n{\"a\":1}").unwrap(), r#""{\"a\":1}""#);
+    }
+
+    #[test]
+    fn jsonc_syntax_errors() {
+        assert!(format_json("{\"a\":1 \"b\":2}").is_err()); // 成员间缺逗号
+        assert!(format_json("{\"a\":1,,}").is_err()); // 连续逗号
+        assert!(format_json("{\"a\":\"b}").is_err()); // 字符串未闭合
+        assert!(format_json("/* 未闭合").is_err()); // 块注释未闭合
+        assert!(format_json("{\"a\":1} x").is_err()); // 值后多余内容
+        assert!(format_json("{\"a\":truex}").is_err()); // 非法字面量（serde 兜底）
     }
 
     #[test]

@@ -133,6 +133,9 @@ function installWorkerFallback(base: string): void {
 /** 扩展名 → monaco language id（与宿主格式识别 lang.rs 呼应；未知一律 plaintext） */
 const LANG_BY_EXT: Readonly<Record<string, string>> = {
   json: 'json',
+  // JSONC（带注释 JSON，如 VS Code settings.json/tsconfig.json）复用 json 语言：
+  // Monaco 的 json tokenizer 本身按 JSONC 规则实现（注释/尾随逗号可正常高亮）
+  jsonc: 'json',
   md: 'markdown',
   markdown: 'markdown',
   sql: 'sql',
