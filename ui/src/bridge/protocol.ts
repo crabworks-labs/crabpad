@@ -9,12 +9,15 @@ import type { Connector, Rule } from '../find/engine'
 
 /** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应）。
  * 行操作/列模式/注释/大小写/行变换走 IDEA 键位（Ctrl+D/Ctrl+Y/Alt+Shift+↑↓/
- * Alt+Shift+Insert/Ctrl+⇧U/L/T/Alt+Shift+S/D/R/E/T），捕获期分发见 App.vue */
+ * Alt+Shift+Insert/Ctrl+⇧U/L/T/Alt+Shift+S/D/R/E/T），捕获期分发见 App.vue。
+ * columnSelect 为滚轮组合绑定（默认 Alt+滚轮，主键 Wheel；键盘事件不可达，
+ * 仅 EditorHost 滚轮捕获与设置面板滚轮录制消费） */
 export type KeyAction =
   | 'save' | 'saveAs' | 'open' | 'newFile' | 'find' | 'searchFiles'
   | 'formatDocument'
   | 'settings' | 'preview'
   | 'columnMode' | 'wordWrap'
+  | 'columnSelect'
   | 'copyLine' | 'deleteLine' | 'moveLineUp' | 'moveLineDown'
   | 'lineComment' | 'blockComment'
   | 'upper' | 'lower' | 'titlecase'

@@ -284,11 +284,19 @@ button, input, select, textarea { font-family: inherit; }
   cursor: pointer; flex-shrink: 0;
 }
 .tabbar .tab-new:hover { background: var(--hover2); color: var(--text); }
-/* 标签行首工作区开关（📁；无根 = 弹打开对话框，点亮 = 侧栏展开） */
-.tabbar .tab-new.ws-toggle { font-size: 13px; }
-.tabbar .tab-new.ws-toggle.on { color: var(--accent); }
 
-/* 标签栏右侧操作区：统一预览按钮（P4；👁 预览意象，点亮 = 预览开启） */
+/* 标签行首工作区开关 / 右侧预览开关（Lucide 双态 SVG）：
+ * 点亮 = 品牌珊瑚色底横线（与标签脏点同源）；图标随状态整体切换 */
+.tabbar .tab-new.ws-toggle { position: relative; }
+.tabbar .tab-new.ws-toggle.on { color: var(--text); }
+.tabbar .tab-new.ws-toggle.on::after {
+  content: ""; position: absolute; left: 50%; bottom: 0;
+  transform: translateX(-50%);
+  width: 12px; height: 2.5px; border-radius: 2px; background: var(--brand, #FF6B45);
+}
+.tabbar .tab-new.ws-toggle svg { transition: opacity .15s ease, transform .15s ease; }
+
+/* 标签栏右侧操作区：统一预览按钮（P4；Lucide eye/eye-off 双态，点亮 = 预览开启） */
 .tabbar-actions {
   display: flex;
   align-items: center;
@@ -296,8 +304,9 @@ button, input, select, textarea { font-family: inherit; }
   flex-shrink: 0;
 }
 .tabbar-actions .preview-toggle {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+  margin: 2px 0 1px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -305,12 +314,17 @@ button, input, select, textarea { font-family: inherit; }
   border-radius: 5px;
   background: transparent;
   color: var(--text2);
-  font-size: 13px; /* emoji 字形（👁 非等宽符号），固定字号防随界面字号缩放失衡 */
-  line-height: 1;
   cursor: pointer;
+  position: relative;
 }
 .tabbar-actions .preview-toggle:hover:not(:disabled) { background: var(--hover2); color: var(--text); }
-.tabbar-actions .preview-toggle.on { color: var(--accent); }
+.tabbar-actions .preview-toggle.on { color: var(--text); }
+.tabbar-actions .preview-toggle.on::after {
+  content: ""; position: absolute; left: 50%; bottom: 0;
+  transform: translateX(-50%);
+  width: 12px; height: 2.5px; border-radius: 2px; background: var(--brand, #FF6B45);
+}
+.tabbar-actions .preview-toggle svg { transition: opacity .15s ease, transform .15s ease; }
 .tabbar-actions .preview-toggle:disabled { opacity: 0.35; cursor: default; }
 
 /* ---- P1：编辑器宿主（editor-stack 提供定位上下文给空态遮罩） ---- */

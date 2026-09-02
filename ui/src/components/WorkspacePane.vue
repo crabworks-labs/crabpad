@@ -104,10 +104,7 @@ watch(
   { immediate: true },
 )
 
-/** 关闭侧栏（保留 workspaceRoot——视图菜单可再唤起同一工作区） */
-function closePane(): void {
-  ui.workspaceVisible = false
-}
+/** 关闭侧栏走标签栏行首工作区开关（唯一开关，本组件头部无 ✕） */
 
 let offHost: (() => void) | null = null
 onMounted(() => {
@@ -123,7 +120,6 @@ onBeforeUnmount(() => {
   <aside v-if="ui.workspaceRoot !== null" class="workspace-pane">
     <div class="workspace-head">
       <span class="workspace-root" :title="ui.workspaceRoot">{{ basename(ui.workspaceRoot) }}</span>
-      <button type="button" class="cond-remove" :title="t('ws.collapse')" @click="closePane">&#x2715;</button>
     </div>
     <div class="workspace-body">
       <div

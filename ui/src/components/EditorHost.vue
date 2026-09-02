@@ -13,6 +13,7 @@ import { onHostMessage, sendImagePaste } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { tf } from '../i18n'
 import { alertBox } from '../msgbox'
+import { matchesWheelBinding } from '../keys'
 import { loadMonaco } from '../monaco'
 import { previewKind } from '../preview'
 import { useDocuments } from '../stores/documents'
@@ -63,10 +64,16 @@ function effectiveWrap(): 'on' | 'off' {
 }
 
 const container = ref<HTMLElement | null>(null)
+/** 滚轮列选择监听挂载点（编辑区分屏容器；捕获期先于 Monaco 内部 wheel 监听） */
+const splitRoot = ref<HTMLElement | null>(null)
 let editor: MonacoStandaloneCodeEditor | null = null
 let monacoApi: MonacoApi | null = null
 
 onMounted(async () => {
+  // 滚轮列选择：捕获期先于 Monaco 内部 wheel 监听（preventDefault + stopPropagation
+  // 拦下其滚动），仅修饰键组合命中时接管；mousedown 亦捕获期复位会话
+  splitRoot.value?.addEventListener('wheel', onWheelCapture, { capture: true, passive: false })
+  splitRoot.value?.addEventListener('mousedown', onWheelSelectReset, true)
   let monaco: MonacoApi
   try {
     monaco = await loadMonaco()
@@ -153,13 +160,14 @@ function onEditorScroll(e: { scrollTop: number }): void {
 }
 
 // sync：closeTab 摘除标签后立即切走 model，再 dispose 旧 model；
-// 换 model 同步重挂单行监听（P4 单行 JSON 不折行的内容事件源）
+// 换 model 同步重挂单行监听（P4 单行 JSON 不折行的内容事件源）+ 滚轮列选择会话复位
 watch(
   () => docs.activeTab?.model ?? null,
   (m) => {
     editor?.setModel(m)
     secondaryEditor?.setModel(m)
     refreshSingleLine()
+    wheelCol = null
   },
   { flush: 'sync' },
 )
@@ -247,6 +255,102 @@ watch(
   { immediate: false },
 )
 
+/* ---- P4 修饰键+滚轮纵向列选择（键位表 columnSelect，默认 Alt+滚轮）：
+ * 按住修饰键滚动 = 以当前光标/选区为锚逐行纵向块选（多光标选区，列跨度取锚选区
+ * 列区间，短行按行尾钳位）；反向滚动回收，越过锚点即翻转方向。裸滚轮 / 修饰不符
+ * 放行原生滚动并结束会话；mousedown、切 model、选区被用户改动（签名比对）均重锚。
+ * 大文件只读标签不接管（保留滚动驱动换窗）。 ---- */
+
+/** 滚轮列选择会话（同 model 内连续滚动共享锚点与行距累积） */
+interface WheelColumnSession {
+  model: MonacoTextModel
+  anchorLine: number
+  startCol: number
+  endCol: number
+  /** 有符号行数：正 = 锚点向下扩展，负 = 向上 */
+  extent: number
+  /** 滚轮 deltaY 累积（像素；每 WHEEL_LINE_PX 折算 1 行，触控板微滚动平滑累积） */
+  acc: number
+  /** 本会话最后应用的选区签名（下次滚动比对，检测用户点击/输入等选区改动） */
+  sig: string
+}
+
+let wheelCol: WheelColumnSession | null = null
+/** 每行选择的滚轮像素当量（对齐 Monaco 默认滚速观感） */
+const WHEEL_LINE_PX = 40
+
+/** 选区签名（行:列-行:列 串接；与 setSelections 构造集一致比对） */
+function selectionSig(sels: MonacoSelection[]): string {
+  return sels.map((s) => `${s.startLineNumber}:${s.startColumn}-${s.endLineNumber}:${s.endColumn}`).join('|')
+}
+
+/** 会话复位：裸滚轮 / mousedown / 切 model 时调用 */
+function onWheelSelectReset(): void {
+  wheelCol = null
+}
+
+function onWheelCapture(ev: WheelEvent): void {
+  const binding = settings.keyFor('columnSelect')
+  if (binding === '' || !matchesWheelBinding(binding, ev)) {
+    wheelCol = null // 裸滚轮 / 修饰不符：结束会话并放行原生滚动
+    return
+  }
+  const target = ev.target
+  const ed = target instanceof Node && secondaryEditor !== null
+    && secondaryContainer.value !== null && secondaryContainer.value.contains(target)
+    ? secondaryEditor
+    : editor
+  const tab = docs.activeTab
+  if (ed === null || tab === null || tab.large === true || tab.model !== ed.getModel()) return
+  if (ev.deltaY === 0) return // 纯横向滚动（斜轮）：不接管
+  ev.preventDefault()
+  ev.stopPropagation() // 拦下 Monaco 自身滚动（含 Alt 快滚）
+  const model = tab.model
+  const lineCount = model.getLineCount()
+  // 重锚：无会话 / 换 model / 选区已被用户改动（点击、输入、方向键移动）
+  if (wheelCol === null || wheelCol.model !== model || selectionSig(ed.getSelections()) !== wheelCol.sig) {
+    const sel = ed.getSelection()
+    if (sel === null) return
+    const anchorLine = sel.startLineNumber
+    // 单行选区保留列跨度；多行流式选区锚行取到行尾（矩形近似）
+    const endCol = sel.endLineNumber === sel.startLineNumber
+      ? Math.max(sel.startColumn, sel.endColumn)
+      : model.getLineMaxColumn(anchorLine)
+    wheelCol = {
+      model,
+      anchorLine,
+      startCol: sel.startColumn,
+      endCol,
+      extent: sel.endLineNumber - sel.startLineNumber,
+      acc: 0,
+      sig: '',
+    }
+  }
+  const s = wheelCol
+  s.acc += ev.deltaMode === 1 ? ev.deltaY * WHEEL_LINE_PX : ev.deltaY
+  const lines = Math.trunc(s.acc / WHEEL_LINE_PX)
+  s.acc -= lines * WHEEL_LINE_PX
+  if (lines === 0) return // 不足一行：累积（触控板）
+  s.extent = Math.max(1 - s.anchorLine, Math.min(lineCount - s.anchorLine, s.extent + lines))
+  const top = Math.min(s.anchorLine, s.anchorLine + s.extent)
+  const bottom = Math.max(s.anchorLine, s.anchorLine + s.extent)
+  const sels: MonacoISelection[] = []
+  for (let ln = top; ln <= bottom; ln++) {
+    const maxCol = model.getLineMaxColumn(ln)
+    const c1 = Math.min(s.startCol, maxCol)
+    const c2 = Math.min(s.endCol, maxCol)
+    sels.push({
+      selectionStartLineNumber: ln, selectionStartColumn: c1,
+      positionLineNumber: ln, positionColumn: c2,
+      startLineNumber: ln, startColumn: c1,
+      endLineNumber: ln, endColumn: c2,
+    })
+  }
+  ed.setSelections(sels)
+  ed.revealLineInCenterIfOutsideViewport(lines > 0 ? bottom : top)
+  s.sig = selectionSig(ed.getSelections())
+}
+
 // P3 深浅主题实时切换（视图菜单「深色模式」/ settingsLoaded）：Monaco vs / vs-dark
 watch(
   () => settings.editor.theme,
@@ -330,6 +434,9 @@ function onContextMenu(ev: MouseEvent): void {
 }
 
 onBeforeUnmount(() => {
+  splitRoot.value?.removeEventListener('wheel', onWheelCapture, { capture: true })
+  splitRoot.value?.removeEventListener('mousedown', onWheelSelectReset, true)
+  wheelCol = null
   if (previewScrollTimer !== undefined) window.clearTimeout(previewScrollTimer)
   if (lineCountSub !== null) lineCountSub.dispose()
   lineCountSub = null
@@ -347,7 +454,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="editor-host-split" @contextmenu="onContextMenu">
+  <div ref="splitRoot" class="editor-host-split" @contextmenu="onContextMenu">
     <div ref="container" class="editor-host"></div>
     <div v-if="ui.splitView" ref="secondaryContainer" class="editor-host editor-host-secondary"></div>
   </div>

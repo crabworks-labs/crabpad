@@ -85,6 +85,19 @@ declare interface MonacoSelection {
   isEmpty(): boolean
 }
 
+/** setSelections 入参形状（Selection.isISelection 校验 selectionStart/position 四字段；
+ * start/end 四字段为 Range 形状冗余携带——纯对象即可，无须 isEmpty 方法） */
+declare interface MonacoISelection {
+  selectionStartLineNumber: number
+  selectionStartColumn: number
+  positionLineNumber: number
+  positionColumn: number
+  startLineNumber: number
+  startColumn: number
+  endLineNumber: number
+  endColumn: number
+}
+
 declare interface MonacoEditorOptions {
   model?: MonacoTextModel | null
   fontFamily?: string
@@ -130,12 +143,18 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   getPosition(): MonacoCursorPosition | null
   setPosition(position: MonacoCursorPosition): void
   setSelection(range: MonacoRange): void
+  /** 多选区整体设置（修饰键+滚轮列选择；入参为 ISelection 形状，按行序升序传入） */
+  setSelections(selections: MonacoISelection[]): void
+  /** 当前全部选区（滚轮列选择会话签名比对：用户改动检测） */
+  getSelections(): MonacoSelection[]
   /** 当前选区（P4 行操作：多行选区作用于选中行；null 兜底视作全文） */
   getSelection(): MonacoSelection | null
   /** 光标处插入文本（P3 截图回填；source 仅作 undo 栈来源标记） */
   executeEdits(source: string | null, edits: MonacoEditOperation[]): boolean
   revealLine(lineNumber: number): void
   revealLineInCenter(lineNumber: number): void
+  /** 仅在行位于视口外时居中揭示（滚轮列选择扩展时跟随滚动，不扰动视口内布局） */
+  revealLineInCenterIfOutsideViewport(lineNumber: number): void
   createDecorationsCollection(decorations?: MonacoDeltaDecoration[]): MonacoDecorationsCollection
   /** 滚动同步（P3）：内容总高 / 视口高 / 滚动偏移读写 */
   getScrollHeight(): number

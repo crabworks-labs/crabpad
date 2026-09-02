@@ -4,7 +4,8 @@
  * 编辑即预览：draft 深度 watch → applyEditor 直写 store（EditorHost 响应式刷 Monaco）；
  * 取消 = 快照回滚；保存 = 全量 settingsPut（宿主整体替换 editor 子树）。
  * 录制：window 捕获阶段拦截（stopPropagation 防全局快捷键误触）；Esc 取消录制、
- * Backspace/Delete 清除为「无快捷键」、纯修饰键忽略继续等待、字母/数字须含 Ctrl/Alt。
+ * Backspace/Delete 清除为「无快捷键」、纯修饰键忽略继续等待、字母/数字须含 Ctrl/Alt；
+ * 滚轮组合（columnSelect 列选择）另经 wheel 捕获监听录制，同样须含 Ctrl/Alt。
  * 冲突：重复绑定双方行标红 + 警示文案，存在冲突时禁用保存。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -12,7 +13,7 @@ import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCach
 import type { HostMessage, KeyAction } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
-import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier } from '../keys'
+import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier, wheelEventToBinding } from '../keys'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
@@ -178,6 +179,7 @@ const KEY_ROWS = computed<readonly { action: KeyAction; label: string }[]>(() =>
   { action: 'rmEmpty', label: t('key.rmEmpty') },
   { action: 'transpose', label: t('key.transpose') },
   { action: 'columnMode', label: t('key.columnMode') },
+  { action: 'columnSelect', label: t('key.columnSelect') },
   { action: 'wordWrap', label: t('key.wordWrap') },
 ])
 
@@ -307,6 +309,23 @@ function onDialogKeyup(ev: KeyboardEvent): void {
   trackModKey(ev, false)
 }
 
+/** 录制期滚轮组合（columnSelect 专用）：修饰快照 + Wheel 组成绑定，无 Ctrl/Alt 拒收
+ * （裸滚轮 / Shift+滚轮会劫持正常滚动）。滚轮事件自带修饰快照，无需 modTrack。
+ * 非录制期原样放行（面板滚动不受扰）。 */
+function onDialogWheel(ev: WheelEvent): void {
+  if (recordingAction.value === null) return
+  ev.preventDefault()
+  ev.stopPropagation()
+  const binding = wheelEventToBinding(ev)
+  if (binding === null) {
+    recordHint.value = t('key.rejectMod')
+    return
+  }
+  draft.keys[recordingAction.value] = binding
+  recordingAction.value = null
+  resetRecordHint()
+}
+
 /* ---- 存储区（P3 Task 7）：缓存位置 / 占用统计 / 便携模式（宿主桥即时生效，重启应用） ---- */
 
 /** 设置值 udfPath（null = 默认）；picked 后乐观更新为新选路径 */
@@ -416,6 +435,7 @@ onMounted(() => {
   settings.flushPendingPersist() // 冲刷字号增减等挂起的防抖落盘，保证快照与磁盘一致
   window.addEventListener('keydown', onDialogKeydown, true)
   window.addEventListener('keyup', onDialogKeyup, true)
+  window.addEventListener('wheel', onDialogWheel, { capture: true, passive: false })
   sendCacheInfo() // 存储区（P3 Task 7）：打开即查缓存信息
   unsubCache = onHostMessage(handleCacheMessage)
 })
@@ -425,6 +445,7 @@ let unsubCache: (() => void) | null = null
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onDialogKeydown, true)
   window.removeEventListener('keyup', onDialogKeyup, true)
+  window.removeEventListener('wheel', onDialogWheel, { capture: true })
   resetModTrack() // 清宽限窗定时器，防卸载后回调触空引用
   unsubCache?.()
   unsubCache = null

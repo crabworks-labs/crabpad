@@ -1,8 +1,10 @@
 /**
  * 快捷键绑定串编解码 + 事件匹配（P2 Task 5）。
  * 格式："Ctrl+Alt+Shift+KEY"，修饰序固定 Ctrl→Alt→Shift；KEY ∈ 单字母/数字/F1-F12/
- * 方向键 Up|Down|Left|Right/Insert/逗号/斜杠（逗号留作自定义可用键位、斜杠用于行注释
- * Ctrl+/ 与块注释 Ctrl+Shift+/；其余标点不可录制）。
+ * 方向键 Up|Down|Left|Right/Insert/逗号/斜杠/Wheel（逗号留作自定义可用键位、斜杠用于
+ * 行注释 Ctrl+/ 与块注释 Ctrl+Shift+/；其余标点不可录制）。
+ * Wheel 为滚轮组合专用主键（columnSelect，默认 Alt+滚轮）：键盘事件不可产生，
+ * 匹配走 wheelEventToBinding/matchesWheelBinding，录制走设置面板滚轮监听。
  * 空串 = 无快捷键（永不匹配）。Ctrl 兼容 metaKey（Cmd 语义归一）。
  */
 
@@ -11,7 +13,7 @@ import type { KeyAction, KeyBindings } from './bridge/protocol'
 /** 全部可自定义动作（与设置面板表格、App.vue 分发表对应） */
 export const KEY_ACTIONS: readonly KeyAction[] = [
   'save', 'saveAs', 'open', 'newFile', 'find', 'searchFiles', 'formatDocument', 'settings', 'preview',
-  'columnMode', 'wordWrap',
+  'columnMode', 'wordWrap', 'columnSelect',
   'copyLine', 'deleteLine', 'moveLineUp', 'moveLineDown',
   'lineComment', 'blockComment',
   'upper', 'lower', 'titlecase',
@@ -21,7 +23,8 @@ export const KEY_ACTIONS: readonly KeyAction[] = [
 /** 快捷键默认表（设置面板「恢复默认」与 store 初值同源）；
  * 行操作/列模式/注释/大小写/行变换取 IDEA 默认键位（P4：复制行 Ctrl+D、删除行
  * Ctrl+Y、移动行 Alt+Shift+Up/Down、列选择 Alt+Shift+Insert、行/块注释 Ctrl+/(Ctrl+Shift)+/、
- * 大小写 Ctrl+Shift+U/L/T、行变换 Alt+Shift+S/D/R/E/T） */
+ * 大小写 Ctrl+Shift+U/L/T、行变换 Alt+Shift+S/D/R/E/T）；
+ * columnSelect 默认 Alt+滚轮（修饰键+滚轮纵向列选择，EditorHost 消费） */
 export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   save: 'Ctrl+S',
   saveAs: 'Ctrl+Shift+S',
@@ -34,6 +37,7 @@ export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   preview: 'Ctrl+Shift+V',
   columnMode: 'Alt+Shift+Insert',
   wordWrap: 'Alt+Z',
+  columnSelect: 'Alt+Wheel',
   copyLine: 'Ctrl+D',
   deleteLine: 'Ctrl+Y',
   moveLineUp: 'Alt+Shift+Up',
@@ -50,9 +54,9 @@ export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   transpose: 'Alt+Shift+T',
 }
 
-/** 可录制主键：单字母 / 数字 / F1-F12 / 方向键 / Insert / 逗号 / 斜杠（其余标点不可录制） */
-const RECORDABLE_KEY = /^[A-Z0-9]$|^F([1-9]|1[0-2])$|^,$|^\/$|^(Up|Down|Left|Right|Insert)$/
-/** 匹配主键白名单 = 可录制主键（含逗号与斜杠） */
+/** 可录制主键：单字母 / 数字 / F1-F12 / 方向键 / Insert / 逗号 / 斜杠 / Wheel（其余标点不可录制） */
+const RECORDABLE_KEY = /^[A-Z0-9]$|^F([1-9]|1[0-2])$|^,$|^\/$|^(Up|Down|Left|Right|Insert)$|^Wheel$/
+/** 匹配主键白名单 = 可录制主键（含逗号、斜杠与 Wheel） */
 const MATCHABLE_KEY = RECORDABLE_KEY
 
 /** 绑定串 → 规范形；非法返回 null（"Ctrl+alt+j" → "Ctrl+Alt+J"） */
@@ -107,6 +111,15 @@ export interface ModState {
   shift: boolean
 }
 
+/** 修饰位 + 主键 → 绑定串（修饰序固定 Ctrl→Alt→Shift；键盘/滚轮共用） */
+function composeBinding(ctrl: boolean, alt: boolean, shift: boolean, key: string): string {
+  let out = ''
+  if (ctrl) out += 'Ctrl+'
+  if (alt) out += 'Alt+'
+  if (shift) out += 'Shift+'
+  return out + key
+}
+
 /** 事件 → 绑定串（匹配用；含逗号）。mods 缺省时用事件自身快照 */
 export function eventToBinding(ev: KeyboardEvent, mods?: ModState): string | null {
   const key = keyFromEvent(ev)
@@ -114,11 +127,7 @@ export function eventToBinding(ev: KeyboardEvent, mods?: ModState): string | nul
   const ctrl = ev.ctrlKey || ev.metaKey || mods?.ctrl === true
   const alt = ev.altKey || mods?.alt === true
   const shift = ev.shiftKey || mods?.shift === true
-  let out = ''
-  if (ctrl) out += 'Ctrl+'
-  if (alt) out += 'Alt+'
-  if (shift) out += 'Shift+'
-  return out + key
+  return composeBinding(ctrl, alt, shift, key)
 }
 
 /** 事件 → 可录制绑定串；纯修饰键/标点/字母数字裸键（防吞打字）返回 null */
@@ -138,6 +147,21 @@ export function matchesBinding(binding: string, ev: KeyboardEvent): boolean {
   if (binding === '') return false
   const b = eventToBinding(ev)
   return b !== null && b === binding
+}
+
+/** 滚轮事件 → 绑定串（主键固定 Wheel，修饰取事件自身快照）；
+ * 无 Ctrl/Alt 返回 null——裸滚轮 / Shift+滚轮不得绑定（会劫持正常滚动与横向滚动）。
+ * 值域为规范形（normalizeBinding("…+Wheel") 同型），可与键位表直存串等值比较 */
+export function wheelEventToBinding(ev: WheelEvent): string | null {
+  const ctrl = ev.ctrlKey || ev.metaKey
+  if (!ctrl && !ev.altKey) return null
+  return composeBinding(ctrl, ev.altKey, ev.shiftKey, 'Wheel')
+}
+
+/** 绑定串是否命中滚轮事件（columnSelect 消费；空串 = 无绑定永不命中） */
+export function matchesWheelBinding(binding: string, ev: WheelEvent): boolean {
+  if (binding === '') return false
+  return wheelEventToBinding(ev) === binding
 }
 
 /** 录制被拒时的主键类别判断（文案 i18n 由调用方组词）：
