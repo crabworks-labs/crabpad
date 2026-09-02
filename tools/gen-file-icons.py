@@ -19,7 +19,7 @@ SVG_DIR = ROOT / "assets" / "icons"
 ASSETS = ROOT / "assets"
 SIZES = (16, 32, 48, 64, 128, 256)
 PNG_SIZES = (16, 32, 48, 64, 128, 256, 512)
-TYPES = ("txt", "log", "sql", "md", "json")
+TYPES = ("txt", "log", "sql", "md", "json", "jsonc", "xml", "svg")
 # 主图标源（viewBox 256）：ASSETS/crabpad-logo.svg
 LOGO = ASSETS / "crabpad-logo.svg"
 

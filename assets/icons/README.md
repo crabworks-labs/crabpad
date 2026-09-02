@@ -11,6 +11,9 @@ CrabPad 文件类型关联图标 SVG 源。v2（2026-08-31）起为自研 **Flue
 | sql.svg | #FBBF24 → #D97706（琥珀） | 三层圆柱 | .sql 关联图标 |
 | md.svg | #A78BFA → #7C3AED（紫） | M▼ | .md 关联图标 |
 | json.svg | #FDE047 → #CA8A04（黄） | 花括号 { } | .json 关联图标 |
+| jsonc.svg | #99F6E4 → #0F766E（青绿） | 花括号 { } + 注释斜线 | .jsonc 关联图标 |
+| xml.svg | #FDBA74 → #EA580C（橙） | 自闭合尖括号 < / > | .xml 关联图标 |
+| svg.svg | #BEF264 → #4D7C0F（黄绿） | 圆角框 SVG 字样 | .svg 关联图标 |
 
 再生成 ICO 产物（assets/crabpad-*.ico）与主图标全家桶：
 

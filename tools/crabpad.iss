@@ -35,6 +35,10 @@ Name: "assoc_log"; Description: "将 .log 默认用 CrabPad 打开"; GroupDescri
 Name: "assoc_sql"; Description: "将 .sql 默认用 CrabPad 打开"; GroupDescription: "文件关联:"
 Name: "assoc_md"; Description: "将 .md 默认用 CrabPad 打开"; GroupDescription: "文件关联:"
 Name: "assoc_json"; Description: "将 .json 默认用 CrabPad 打开"; GroupDescription: "文件关联:"
+Name: "assoc_jsonc"; Description: "将 .jsonc 默认用 CrabPad 打开"; GroupDescription: "文件关联:"
+Name: "assoc_xml"; Description: "将 .xml 默认用 CrabPad 打开"; GroupDescription: "文件关联:"
+; .svg 双击预期是看图（浏览器），默认不抢占——需要者自行勾选；「打开方式」列表不受影响
+Name: "assoc_svg"; Description: "将 .svg 默认用 CrabPad 打开"; GroupDescription: "文件关联:"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\crabpad.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -46,7 +50,7 @@ Name: "{autodesktop}\CrabPad"; Filename: "{app}\crabpad.exe"; Tasks: desktopicon
 
 ; 文件类型关联（ProgID 模型，HKA = admin 装 HKLM / per-user 装 HKCU 自动适配）
 ; 类型图标 = exe 内嵌图标资源索引（assets/crabpad.rc 资源 ID - 1）：
-;   txt=1 log=2 sql=3 md=4 json=5（ID 1 主图标索引 0 保留）
+;   txt=1 log=2 sql=3 md=4 json=5 jsonc=6 xml=7 svg=8（ID 1 主图标索引 0 保留）
 ; ProgID 描述/图标/命令 始终注册（与 task 无关）；.ext 默认值条目按 task 门控
 [Registry]
 ; ---- .txt ----
@@ -79,6 +83,24 @@ Root: HKA; Subkey: "Software\Classes\CrabPad.json\DefaultIcon"; ValueType: strin
 Root: HKA; Subkey: "Software\Classes\CrabPad.json\shell\open\command"; ValueType: string; ValueData: """{app}\crabpad.exe"" ""%1"""; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\.json\OpenWithProgids"; ValueType: none; ValueName: "CrabPad.json"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\.json"; ValueType: string; ValueData: "CrabPad.json"; Tasks: assoc_json; Flags: uninsdeletevalue
+; ---- .jsonc ----
+Root: HKA; Subkey: "Software\Classes\CrabPad.jsonc"; ValueType: string; ValueData: "CrabPad 带注释 JSON 文件"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CrabPad.jsonc\DefaultIcon"; ValueType: string; ValueData: """{app}\crabpad.exe"",6"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CrabPad.jsonc\shell\open\command"; ValueType: string; ValueData: """{app}\crabpad.exe"" ""%1"""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.jsonc\OpenWithProgids"; ValueType: none; ValueName: "CrabPad.jsonc"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.jsonc"; ValueType: string; ValueData: "CrabPad.jsonc"; Tasks: assoc_jsonc; Flags: uninsdeletevalue
+; ---- .xml ----
+Root: HKA; Subkey: "Software\Classes\CrabPad.xml"; ValueType: string; ValueData: "CrabPad XML 文档"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CrabPad.xml\DefaultIcon"; ValueType: string; ValueData: """{app}\crabpad.exe"",7"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CrabPad.xml\shell\open\command"; ValueType: string; ValueData: """{app}\crabpad.exe"" ""%1"""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.xml\OpenWithProgids"; ValueType: none; ValueName: "CrabPad.xml"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.xml"; ValueType: string; ValueData: "CrabPad.xml"; Tasks: assoc_xml; Flags: uninsdeletevalue
+; ---- .svg ----
+Root: HKA; Subkey: "Software\Classes\CrabPad.svg"; ValueType: string; ValueData: "CrabPad SVG 矢量图"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CrabPad.svg\DefaultIcon"; ValueType: string; ValueData: """{app}\crabpad.exe"",8"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CrabPad.svg\shell\open\command"; ValueType: string; ValueData: """{app}\crabpad.exe"" ""%1"""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.svg\OpenWithProgids"; ValueType: none; ValueName: "CrabPad.svg"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.svg"; ValueType: string; ValueData: "CrabPad.svg"; Tasks: assoc_svg; Flags: uninsdeletevalue
 
 ; App Capabilities（Win10/11「设置→默认应用→按应用设置默认值」清单）：
 ; 注册后用户可在系统设置中按扩展名直接勾选 CrabPad，走正式 ProgID（图标/命令全对）；
@@ -90,6 +112,9 @@ Root: HKA; Subkey: "Software\CrabPad\Capabilities\FileAssociations"; ValueType: 
 Root: HKA; Subkey: "Software\CrabPad\Capabilities\FileAssociations"; ValueType: string; ValueName: ".sql"; ValueData: "CrabPad.sql"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\CrabPad\Capabilities\FileAssociations"; ValueType: string; ValueName: ".md"; ValueData: "CrabPad.md"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\CrabPad\Capabilities\FileAssociations"; ValueType: string; ValueName: ".json"; ValueData: "CrabPad.json"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\CrabPad\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jsonc"; ValueData: "CrabPad.jsonc"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\CrabPad\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xml"; ValueData: "CrabPad.xml"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\CrabPad\Capabilities\FileAssociations"; ValueType: string; ValueName: ".svg"; ValueData: "CrabPad.svg"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "CrabPad"; ValueData: "Software\CrabPad\Capabilities"; Flags: uninsdeletevalue
 
 [Run]

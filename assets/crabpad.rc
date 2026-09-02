@@ -1,5 +1,5 @@
 // CrabPad 图标资源表：ID 1 主图标（DefaultIcon 索引 0）；
-// ID 2-6 文件类型图标（DefaultIcon 索引 = ID - 1），源 assets/icons/（vscode-icons, MIT）
+// ID 2-9 文件类型图标（DefaultIcon 索引 = ID - 1），源 assets/icons/
 // 生成/再生成：python tools/gen-file-icons.py
 1 ICON "crabpad.ico"
 2 ICON "crabpad-txt.ico"
@@ -7,3 +7,6 @@
 4 ICON "crabpad-sql.ico"
 5 ICON "crabpad-md.ico"
 6 ICON "crabpad-json.ico"
+7 ICON "crabpad-jsonc.ico"
+8 ICON "crabpad-xml.ico"
+9 ICON "crabpad-svg.ico"
