@@ -1,6 +1,11 @@
-// CrabPad 图标资源表：ID 1 主图标（DefaultIcon 索引 0）；
+// CrabPad 资源表：ID 1 主图标（DefaultIcon 索引 0）；
 // ID 2-9 文件类型图标（DefaultIcon 索引 = ID - 1），源 assets/icons/
 // 生成/再生成：python tools/gen-file-icons.py
+// 版本信息块（VERSIONINFO）：资源管理器属性页/任务管理器等展示的产品元数据；
+// 版本号三处同步：本文件、tools/crabpad.iss 的 AppVersion、tools/build-installer.ps1 产物名。
+// 本文件为 UTF-8 编码，code_page(65001) 使 rc.exe 正确解析中文（build.rs 调 rc.exe 未传 /c）。
+#pragma code_page(65001)
+
 1 ICON "crabpad.ico"
 2 ICON "crabpad-txt.ico"
 3 ICON "crabpad-log.ico"
@@ -10,3 +15,32 @@
 7 ICON "crabpad-jsonc.ico"
 8 ICON "crabpad-xml.ico"
 9 ICON "crabpad-svg.ico"
+
+// 版本资源与图标分属不同资源类型（RT_VERSION/RT_ICON），同用 ID 1 不冲突；
+// FILEOS=VOS_NT_WINDOWS32(0x00040004)、FILETYPE=VFT_APP(0x00000001) 为 verrsrc.h
+// 常量——build.rs 调 rc.exe 无系统 include 路径，故直接写字面值
+1 VERSIONINFO
+FILEVERSION     2,0,0,0
+PRODUCTVERSION  2,0,0,0
+FILEOS          0x00040004
+FILETYPE        0x00000001
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // 0804=简体中文，04b0=Unicode(1200)，与 VarFileInfo 的 Translation 对应
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName",      "CrabPad"
+            VALUE "FileDescription",  "CrabPad 轻量文本编辑器"
+            VALUE "FileVersion",      "2.0.0"
+            VALUE "InternalName",     "crabpad"
+            VALUE "OriginalFilename", "crabpad.exe"
+            VALUE "ProductName",      "CrabPad"
+            VALUE "ProductVersion",   "2.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

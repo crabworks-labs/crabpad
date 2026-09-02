@@ -5,6 +5,8 @@
 [Setup]
 AppId={{B7F0C6E2-4A5D-4E3B-9C8A-1F2D3E4A5B6C}
 AppName=CrabPad
+; 版本号三处同步：本文件 AppVersion/OutputBaseFilename、assets/crabpad.rc VERSIONINFO、
+; tools/build-installer.ps1 产物文件名
 AppVersion=2.0.0
 AppPublisher=CrabPad
 DefaultDirName={autopf}\CrabPad
@@ -19,6 +21,14 @@ WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=commandline
+; --- 代码签名（可选门控，无证书时零影响）---
+; 仅当 ISCC 收到 /DSignToolName=crabpad_sign 定义时启用：tools\build-installer.ps1 检测到
+; 环境变量 CRABPAD_SIGNTOOL_CMD 后自动传 /D 启用 + /S 命令行定义签名工具（占位符约定见
+; 官方 isetup 文档 SignTool 主题：$q=字面引号、$f=带引号待签文件）。未传 /D 时本块整体
+; 跳过，与历史无签名构建链路完全一致。ISCC 对签名产物自验，签名失败即中止编译。
+#ifdef SignToolName
+SignTool={#SignToolName}
+#endif
 ; 文件关联注册（见 [Registry]）：安装/卸载后通知 Shell 刷新图标缓存
 ChangesAssociations=yes
 
