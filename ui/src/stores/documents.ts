@@ -440,10 +440,20 @@ export const useDocuments = defineStore('documents', {
       const tab = this.tabs[i]
       if (!tab) return
       if (tab.dirty && !(await confirmBox(tf('doc.closeConfirm', basename(tab.path)), { kind: 'warn', danger: true, confirmLabel: t('common.close') }))) return
-      const idx = this.tabs.indexOf(tab) // 重查：弹窗期间标签可能被移动/关闭
+      this.disposeTab(tab)
+    },
+
+    /** 摘除单个标签（确认后执行）：按对象身份重查位置（弹窗期间可能被移动/关闭），
+     * 清理在途请求引用与嗅探定时器 → 摘标签 → dispose model → 修正激活索引 */
+    disposeTab(tab: DocTab): void {
+      const idx = this.tabs.indexOf(tab)
       if (idx < 0) return
       if (this.saveAsModel === tab.model) this.saveAsModel = null
       if (this.sliceModel === tab.model) this.sliceModel = null
+      if (this.formatModel === tab.model) {
+        this.formatModel = null
+        this.formatRequest = null
+      }
       if (tab.sniffTimer !== undefined) window.clearTimeout(tab.sniffTimer) // 嗅探防抖定时器随标签终止
       this.tabs.splice(idx, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
       tab.model.dispose()
@@ -454,6 +464,46 @@ export const useDocuments = defineStore('documents', {
       } else if (idx === this.activeIndex) {
         this.activeIndex = Math.min(idx, this.tabs.length - 1)
       }
+    },
+
+    /** 批量关闭（标签右键菜单：其他/左侧/右侧/全部）：集合含脏标签时整体确认一次
+     * （danger），确认后逐个静默摘除；全部干净则直接关。refs 为调用瞬间的标签快照，
+     * 确认弹窗期间已关闭的跳过、新开的无关（不含在快照内） */
+    async closeTabsByRef(refs: DocTab[]): Promise<void> {
+      const targets = refs.filter((r) => this.tabs.includes(r))
+      if (targets.length === 0) return
+      const dirtyCount = targets.filter((r) => r.dirty).length
+      if (dirtyCount > 0
+        && !(await confirmBox(tf('doc.closeBatchConfirm', String(targets.length), String(dirtyCount)), { kind: 'warn', danger: true, confirmLabel: t('common.close') }))) {
+        return
+      }
+      for (const tab of targets) this.disposeTab(tab)
+    },
+
+    /** 关闭指定标签之外的全部标签（标签右键「关闭其他」） */
+    async closeOtherTabs(tabId: number): Promise<void> {
+      const i = this.tabs.findIndex((t) => t.id === tabId)
+      if (i < 0) return
+      await this.closeTabsByRef(this.tabs.filter((_, j) => j !== i))
+    },
+
+    /** 关闭指定标签左侧的全部标签（标签右键「关闭左侧」） */
+    async closeLeftTabs(tabId: number): Promise<void> {
+      const i = this.tabs.findIndex((t) => t.id === tabId)
+      if (i <= 0) return
+      await this.closeTabsByRef(this.tabs.slice(0, i))
+    },
+
+    /** 关闭指定标签右侧的全部标签（标签右键「关闭右侧」） */
+    async closeRightTabs(tabId: number): Promise<void> {
+      const i = this.tabs.findIndex((t) => t.id === tabId)
+      if (i < 0 || i === this.tabs.length - 1) return
+      await this.closeTabsByRef(this.tabs.slice(i + 1))
+    },
+
+    /** 关闭全部标签（标签右键「全部关闭」） */
+    async closeAllTabs(): Promise<void> {
+      await this.closeTabsByRef([...this.tabs])
     },
 
     setActive(i: number): void {

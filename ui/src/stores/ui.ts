@@ -35,8 +35,13 @@ export const useUi = defineStore('ui', {
     searchFilesFocusTick: 0,
     /** P4 运行命令对话框可见性 */
     runDialogVisible: false,
-    /** P4 编辑器右键菜单：显示位置（viewport 坐标；null = 关闭，ContextMenu.vue 消费） */
-    contextMenu: null as { x: number; y: number } | null,
+    /** P4 右键菜单：显示位置 + 种类（viewport 坐标；null = 关闭，ContextMenu.vue 消费）。
+     * editor = 编辑器右键（EditorHost 驱动）；tab = 标签右键（TabBar 驱动，tabId 定位
+     * 目标标签——菜单存续期间标签开关会使索引失效，按 id 重查） */
+    contextMenu: null as
+      | { x: number; y: number; kind: 'editor' }
+      | { x: number; y: number; kind: 'tab'; tabId: number }
+      | null,
   }),
   actions: {
     setCursor(line: number, column: number): void {
@@ -48,7 +53,11 @@ export const useUi = defineStore('ui', {
     },
     /** P4 编辑器右键：EditorHost 容器 contextmenu 事件驱动（x/y 为视口坐标） */
     openContextMenu(x: number, y: number): void {
-      this.contextMenu = { x, y }
+      this.contextMenu = { x, y, kind: 'editor' }
+    },
+    /** 标签右键：TabBar 的 tab contextmenu 事件驱动（tabId 定位目标标签） */
+    openTabContextMenu(x: number, y: number, tabId: number): void {
+      this.contextMenu = { x, y, kind: 'tab', tabId }
     },
     /** P4 编辑器右键：点击菜单项/外部/Esc 后关闭 */
     closeContextMenu(): void {

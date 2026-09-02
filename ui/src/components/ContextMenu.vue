@@ -1,11 +1,12 @@
 <script setup lang="ts">
-/** 编辑器右键菜单（P4）：接管 Monaco 内置英文菜单（create options contextmenu:false），
- * 全部文案走 i18n 随界面语言。条目分两组：
- * - 剪贴板组：剪切/复制/粘贴/全选（Monaco 内置 actions，仅可编辑标签）
- * - 格式化组：格式化（formatUnified 统一入口）；JSON 标签附 压缩/转义/去转义
- *   （宿主 lang.rs 执行，escape/unescape 为 JSON 字符串字面量互转）
- * 交互：点击外部/Esc/滚动/窗口失焦关闭；菜单项执行后关闭。
- * 边界翻转：右侧/底部溢出时向左/向上展开（fixed 定位 + 事后校正）。 */
+/** 右键菜单（P4）：单一实例按 contextMenu.kind 分两种形态，
+ * 定位/翻转/关闭交互共用（fixed + 事后校正；点击外部/Esc/滚动/失焦关闭）。
+ * - editor：接管 Monaco 内置英文菜单（create options contextmenu:false），
+ *   条目分两组：剪贴板组（剪切/复制/粘贴/全选，Monaco 内置 actions，仅可编辑标签）
+ *   + 格式化组（formatUnified 统一入口；JSON 标签附 压缩/转义/去转义，宿主 lang.rs 执行）。
+ * - tab：标签右键（TabBar 驱动）：关闭/关闭左侧/关闭右侧/关闭其他/全部关闭；
+ *   按 tabId 于点击瞬间重查（菜单存续期间标签开关会使索引失效），
+ *   全部文案走 i18n 随界面语言。 */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { FormatAction, FormatKind } from '../bridge/protocol'
@@ -32,12 +33,34 @@ const isJsonTab = computed(() => docs.activeTab?.format === 'JSON')
 /** 可编辑普通标签（大文件只读/空标签无剪贴板操作） */
 const editable = computed(() => docs.activeTab !== null && docs.activeTab.large !== true)
 
+/** 标签右键目标（tabId 重查；null = 目标标签已关闭，菜单条目全部禁用） */
+const ctxTab = computed(() => {
+  const m = ui.contextMenu
+  if (m === null || m.kind !== 'tab') return null
+  return docs.tabs.find((tab) => tab.id === m.tabId) ?? null
+})
+
 function fmtShortcut(): string | undefined {
   const key = settings.keyFor('formatDocument')
   return key === '' ? undefined : key
 }
 
 const entries = computed<CtxEntry[]>(() => {
+  if (ui.contextMenu?.kind === 'tab') {
+    const tab = ctxTab.value
+    const i = tab === null ? -1 : docs.tabs.indexOf(tab)
+    const noLeft = i <= 0
+    const noRight = tab === null || i === docs.tabs.length - 1
+    return [
+      { kind: 'item', label: t('tab.close'), disabled: tab === null, action: () => tab !== null && void docs.closeTab(docs.tabs.indexOf(tab)) },
+      { kind: 'sep' },
+      { kind: 'item', label: t('tab.closeLeft'), disabled: noLeft, action: () => tab !== null && void docs.closeLeftTabs(tab.id) },
+      { kind: 'item', label: t('tab.closeRight'), disabled: noRight, action: () => tab !== null && void docs.closeRightTabs(tab.id) },
+      { kind: 'item', label: t('tab.closeOthers'), disabled: docs.tabs.length <= 1 || tab === null, action: () => tab !== null && void docs.closeOtherTabs(tab.id) },
+      { kind: 'sep' },
+      { kind: 'item', label: t('tab.closeAll'), disabled: docs.tabs.length === 0, action: () => void docs.closeAllTabs() },
+    ]
+  }
   const out: CtxEntry[] = [
     { kind: 'item', label: t('cm.cut'), disabled: !editable.value, action: () => docs.runEditorAction('editor.action.clipboardCutAction') },
     { kind: 'item', label: t('cm.copy'), disabled: !editable.value, action: () => docs.runEditorAction('editor.action.clipboardCopyAction') },

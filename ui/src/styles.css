@@ -284,6 +284,9 @@ button, input, select, textarea { font-family: inherit; }
   cursor: pointer; flex-shrink: 0;
 }
 .tabbar .tab-new:hover { background: var(--hover2); color: var(--text); }
+/* 标签行首工作区开关（📁；无根 = 弹打开对话框，点亮 = 侧栏展开） */
+.tabbar .tab-new.ws-toggle { font-size: 13px; }
+.tabbar .tab-new.ws-toggle.on { color: var(--accent); }
 
 /* 标签栏右侧操作区：统一预览按钮（P4；⧉ 分屏意象，点亮 = 预览开启） */
 .tabbar-actions {
