@@ -1,4 +1,4 @@
-﻿# 构建 CrabPad 安装包：cargo release -> ISCC -> target\installer\CrabPad-Setup-2.0.0.exe
+﻿# 构建 CrabPad 安装包：cargo release -> ISCC -> target\installer\CrabPad-Setup-1.0.0.exe
 # 前置依赖：Inno Setup 6（ISCC.exe，支持 per-user 或机器级安装两种位置）
 # 可选代码签名（门控）：设置环境变量 CRABPAD_SIGNTOOL_CMD 后启用，未设置则完全跳过、
 # 与无证书的历史构建一致。值为普通命令行，采用 Inno SignTool 占位符约定（官方 isetup 文档）：
@@ -53,6 +53,6 @@ $isccArgs += (Join-Path $PSScriptRoot "crabpad.iss")
 & $iscc @isccArgs | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
-$artifact = Join-Path $root "target\installer\CrabPad-Setup-2.0.0.exe"
+$artifact = Join-Path $root "target\installer\CrabPad-Setup-1.0.0.exe"
 if (-not (Test-Path $artifact)) { throw "未生成安装包: $artifact" }
 Get-Item $artifact | Select-Object FullName, @{n="MB";e={[math]::Round($_.Length/1MB,2)}}

@@ -20,8 +20,8 @@
 // FILEOS=VOS_NT_WINDOWS32(0x00040004)、FILETYPE=VFT_APP(0x00000001) 为 verrsrc.h
 // 常量——build.rs 调 rc.exe 无系统 include 路径，故直接写字面值
 1 VERSIONINFO
-FILEVERSION     2,0,0,0
-PRODUCTVERSION  2,0,0,0
+FILEVERSION     1,0,0,0
+PRODUCTVERSION  1,0,0,0
 FILEOS          0x00040004
 FILETYPE        0x00000001
 BEGIN
@@ -32,11 +32,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "CrabPad"
             VALUE "FileDescription",  "CrabPad 轻量文本编辑器"
-            VALUE "FileVersion",      "2.0.0"
+            VALUE "FileVersion",      "1.0.0"
             VALUE "InternalName",     "crabpad"
             VALUE "OriginalFilename", "crabpad.exe"
             VALUE "ProductName",      "CrabPad"
-            VALUE "ProductVersion",   "2.0.0"
+            VALUE "ProductVersion",   "1.0.0"
         END
     END
     BLOCK "VarFileInfo"

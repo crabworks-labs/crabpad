@@ -251,7 +251,7 @@ const menus = computed<MenuDef[]>(() => [
     id: 'help',
     label: t('menu.help'),
     entries: [
-      { kind: 'item', label: t('menu.about'), action: () => void alertBox('CrabPad 2.0 (P4)', { title: t('menu.about'), kind: 'info' }) },
+      { kind: 'item', label: t('menu.about'), action: () => void alertBox('CrabPad 1.0.0', { title: t('menu.about'), kind: 'info' }) },
     ],
   },
 ])

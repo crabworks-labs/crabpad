@@ -7,14 +7,14 @@ AppId={{B7F0C6E2-4A5D-4E3B-9C8A-1F2D3E4A5B6C}
 AppName=CrabPad
 ; 版本号三处同步：本文件 AppVersion/OutputBaseFilename、assets/crabpad.rc VERSIONINFO、
 ; tools/build-installer.ps1 产物文件名
-AppVersion=2.0.0
+AppVersion=1.0.0
 AppPublisher=CrabPad
 DefaultDirName={autopf}\CrabPad
 DefaultGroupName=CrabPad
 UninstallDisplayIcon={app}\crabpad.exe
 SetupIconFile=..\assets\crabpad.ico
 OutputDir=..\target\installer
-OutputBaseFilename=CrabPad-Setup-2.0.0
+OutputBaseFilename=CrabPad-Setup-1.0.0
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
