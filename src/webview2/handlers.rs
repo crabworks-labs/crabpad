@@ -267,7 +267,10 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
         if let Some(path) = uri_to_path(&uri_s) {
             if let Some((bytes, mime)) = assets::lookup(&path) {
                 let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
-                let headers = wstr(&format!("Content-Type: {mime}\r\n"));
+                // no-store：内嵌资源随 exe 更新，禁 HTTP 缓存防止升级后命中旧 index.html/JS
+                let headers = wstr(&format!(
+                    "Content-Type: {mime}\r\nCache-Control: no-store\r\n"
+                ));
                 let ok = wstr("OK");
                 ((*env_vtbl).create_web_resource_response)(
                     env, stream, 200, ok.as_ptr(), headers.as_ptr(), &mut resp,
