@@ -16,22 +16,51 @@ import { alertBox } from '../msgbox'
 import { loadMonaco } from '../monaco'
 import { previewKind } from '../preview'
 import { useDocuments } from '../stores/documents'
-import { useSettings } from '../stores/settings'
+import { cjkFamilyCss, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
 const emit = defineEmits<{ ready: [] }>()
 
-/** Monaco 字体栈：设置值 + monospace 兜底（未覆盖字形/缺字体时保等宽） */
+/** Monaco 字体栈：等宽字体 + CJK 双名回退 + monospace 兜底。
+ * ASCII 取所选等宽字体（步进一致——非等宽字体在 Monaco 等宽网格下字间距/空格
+ * 宽度会不均）；中文字形回退用户所选中文字体——中文系统家族名注册为本地化中文名，
+ * 英文名匹配不到，故 cjkFamilyCss 产出「英文名, '中文名'」双名携带（任一命中即生效）；
+ * 未覆盖字形再兜底 monospace。
+ * 前提契约：全局 * 规则不得携带 font-family（见 styles.css），否则阻断本栈经
+ * .view-lines → .view-line 的继承链，编辑器字体设置将静默失效。 */
 function fontCss(family: string): string {
-  return `${family}, monospace`
-}
-/** P4 有效换行：列模式强制 off（逻辑列=视觉列），否则随用户设置 */
-function effectiveWrap(): 'on' | 'off' {
-  return settings.editor.columnMode ? 'off' : settings.editor.wordWrap ? 'on' : 'off'
+  return `${family}, ${cjkFamilyCss(settings.editor.cjkFontFamily)}, monospace`
 }
 const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
+
+/** P4 单行 JSON 不折行：压缩/转义产物为超长单行，即便自动换行开启也保持横向一行
+ * （选中/复制即一整行，不被折成多个视觉行）。activeSingleLine 由当前 model 内容
+ * 事件驱动（内容增删行时重算），格式化回写（压缩⇄美化）自动切换折行形态。 */
+const activeSingleLine = ref(false)
+let lineCountSub: MonacoDisposable | null = null
+
+/** 依据当前激活标签重算单行标志，并 (re)挂内容监听（切标签/换 model 时调用） */
+function refreshSingleLine(): void {
+  const m = docs.activeTab?.model ?? null
+  activeSingleLine.value = m !== null && m.getLineCount() === 1
+  if (lineCountSub !== null) lineCountSub.dispose()
+  lineCountSub = m === null
+    ? null
+    : m.onDidChangeContent(() => {
+        activeSingleLine.value = m.getLineCount() === 1
+      })
+}
+
+/** P4 有效换行：列模式强制 off（逻辑列=视觉列）；单行 JSON 强制 off（见上）；
+ * 其余随用户设置。 */
+function effectiveWrap(): 'on' | 'off' {
+  if (settings.editor.columnMode) return 'off'
+  if (!settings.editor.wordWrap) return 'off'
+  if (activeSingleLine.value && docs.activeTab?.format === 'JSON') return 'off'
+  return 'on'
+}
 
 const container = ref<HTMLElement | null>(null)
 let editor: MonacoStandaloneCodeEditor | null = null
@@ -55,6 +84,8 @@ onMounted(async () => {
     lineHeight: Math.round(settings.fontSize * settings.lineHeight),
     automaticLayout: true,
     minimap: { enabled: false },
+    scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
+    contextmenu: false, // 禁内置英文右键菜单，右键经容器 contextmenu 事件走自定义菜单（i18n）
     wordWrap: effectiveWrap(),
     columnSelection: settings.editor.columnMode,
     bracketPairColorization: { enabled: settings.editor.rainbowBrackets },
@@ -67,6 +98,7 @@ onMounted(async () => {
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF, () => ui.openFindPanel())
   editor.updateOptions({ readOnly: docs.activeTab?.large === true }) // P3 Task 6 大文件只读
   editor.setModel(docs.activeTab?.model ?? null)
+  refreshSingleLine() // 初始标签的单行监听（后续切换由 model watch 驱动）
   editor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
   editor.onDidScrollChange(onEditorScroll) // P3：预览滚动同步 + 大文件滚动驱动换窗
   docs.setEditor(editor) // 格式化写回时保持光标位置（documents store 消费）
@@ -120,12 +152,14 @@ function onEditorScroll(e: { scrollTop: number }): void {
   }, 100)
 }
 
-// sync：closeTab 摘除标签后立即切走 model，再 dispose 旧 model
+// sync：closeTab 摘除标签后立即切走 model，再 dispose 旧 model；
+// 换 model 同步重挂单行监听（P4 单行 JSON 不折行的内容事件源）
 watch(
   () => docs.activeTab?.model ?? null,
   (m) => {
     editor?.setModel(m)
     secondaryEditor?.setModel(m)
+    refreshSingleLine()
   },
   { flush: 'sync' },
 )
@@ -140,10 +174,10 @@ watch(
   },
 )
 
-// 设置实时生效（P2 Task 5 设置面板 live 预览）：字体/字号/行间距变更即刻刷 Monaco
+// 设置实时生效（P2 Task 5 设置面板 live 预览）：字体（含中文回退）/字号/行间距变更即刻刷 Monaco
 watch(
-  () => [settings.fontFamily, settings.fontSize, settings.lineHeight] as const,
-  ([fontFamily, fontSize, lineHeight]) => {
+  () => [settings.fontFamily, settings.editor.cjkFontFamily, settings.fontSize, settings.lineHeight] as const,
+  ([fontFamily, , fontSize, lineHeight]) => {
     const opts = {
       fontFamily: fontCss(fontFamily),
       fontSize,
@@ -154,9 +188,10 @@ watch(
   },
 )
 
-// P4 列模式/自动换行：双实例同步（columnSelection 与 readOnly 正交；切换保留光标与选区——Monaco 既有行为）
+// P4 列模式/自动换行（含单行 JSON 抑制）：双实例同步（columnSelection 与 readOnly
+// 正交；切换保留光标与选区——Monaco 既有行为）
 watch(
-  () => [settings.editor.columnMode, settings.editor.wordWrap] as const,
+  () => [settings.editor.columnMode, settings.editor.wordWrap, activeSingleLine.value, docs.activeTab?.format] as const,
   ([columnMode]) => {
     const opts = { columnSelection: columnMode, wordWrap: effectiveWrap() }
     editor?.updateOptions(opts)
@@ -195,6 +230,8 @@ watch(
         lineHeight: Math.round(settings.fontSize * settings.lineHeight),
         automaticLayout: true,
         minimap: { enabled: false },
+        scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
+        contextmenu: false, // 同主编辑器：右键走自定义菜单
         wordWrap: effectiveWrap(),
         columnSelection: settings.editor.columnMode,
         bracketPairColorization: { enabled: settings.editor.rainbowBrackets },
@@ -283,8 +320,19 @@ function onHostMsg(msg: HostMessage): void {
   ])
 }
 
+/** 右键（contextmenu: false 后 Monaco 不再吞）：容器级接管 → ContextMenu.vue 自定义菜单
+ * （剪切/复制/粘贴/全选 + 格式化 + JSON 压缩/转义/去转义，随界面语言）。
+ * 大文件只读标签与空标签不开（无可操作内容）。 */
+function onContextMenu(ev: MouseEvent): void {
+  if (docs.activeTab === null || docs.activeTab.large === true) return
+  ev.preventDefault()
+  ui.openContextMenu(ev.clientX, ev.clientY)
+}
+
 onBeforeUnmount(() => {
   if (previewScrollTimer !== undefined) window.clearTimeout(previewScrollTimer)
+  if (lineCountSub !== null) lineCountSub.dispose()
+  lineCountSub = null
   container.value?.removeEventListener('paste', onPaste)
   offHostMessages?.()
   offHostMessages = null
@@ -299,7 +347,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="editor-host-split">
+  <div class="editor-host-split" @contextmenu="onContextMenu">
     <div ref="container" class="editor-host"></div>
     <div v-if="ui.splitView" ref="secondaryContainer" class="editor-host editor-host-secondary"></div>
   </div>

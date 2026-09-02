@@ -93,7 +93,8 @@ pub(crate) struct ICoreWebView2Vtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
-    _get_settings: usize,                // [3]
+    /// [3] get_Settings（出参 ICoreWebView2Settings*，AddRef 过引用，调用方 Release）
+    pub(crate) get_settings: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
     _get_source: usize,                  // [4]
     pub(crate) navigate: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT, // [5]
     pub(crate) navigate_to_string: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT, // [6]
@@ -198,6 +199,34 @@ pub(crate) struct ICoreWebView2Controller2Vtbl {
 pub(crate) const IID_ICoreWebView2Controller2: Guid =
     guid(0xc979903e, 0xd4ca, 0x4228, [0x92, 0xeb, 0x47, 0xee, 0x3f, 0xa9, 0x6e, 0xab]);
 
+/// ICoreWebView2Settings（21 槽；对照 WebView2.h L63982-64092 C 形式 vtable）。
+/// 用途：put_AreDefaultContextMenusEnabled(FALSE) 关闭 WebView2 内建右键菜单
+/// （英文系统菜单 Back/Forward/Reload…），编辑器右键由前端自定义菜单接管（i18n）。
+#[repr(C)]
+pub(crate) struct ICoreWebView2SettingsVtbl {
+    pub(crate) query_interface: QiFn,
+    pub(crate) add_ref: U32Fn,
+    pub(crate) release: U32Fn,
+    _get_is_script_enabled: usize,       // [3]
+    _put_is_script_enabled: usize,       // [4]
+    _get_is_web_message_enabled: usize,  // [5]
+    _put_is_web_message_enabled: usize,  // [6]
+    _get_are_default_script_dialogs_enabled: usize, // [7]
+    _put_are_default_script_dialogs_enabled: usize, // [8]
+    _get_is_status_bar_enabled: usize,   // [9]
+    _put_is_status_bar_enabled: usize,   // [10]
+    _get_are_dev_tools_enabled: usize,   // [11]
+    _put_are_dev_tools_enabled: usize,   // [12]
+    _get_are_default_context_menus_enabled: usize,  // [13]
+    pub(crate) put_are_default_context_menus_enabled: unsafe extern "system" fn(*mut c_void, i32) -> HRESULT, // [14]
+    _get_are_host_objects_allowed: usize, // [15]
+    _put_are_host_objects_allowed: usize, // [16]
+    _get_is_zoom_control_enabled: usize, // [17]
+    _put_is_zoom_control_enabled: usize, // [18]
+    _get_is_builtin_error_page_enabled: usize, // [19]
+    _put_is_builtin_error_page_enabled: usize, // [20]
+}
+
 /// ICoreWebView2WebMessageReceivedEventArgs（5 槽）
 #[repr(C)]
 pub(crate) struct ICoreWebView2WebMessageReceivedEventArgsVtbl {
@@ -252,6 +281,7 @@ mod tests {
             8 * 4
         );
         assert_eq!(std::mem::size_of::<IStreamVtbl>(), 8 * 5);
+        assert_eq!(std::mem::size_of::<ICoreWebView2SettingsVtbl>(), 8 * 21);
     }
 
     /// CapturePreview 完成 handler IID 与 WebView2.h L5144 字面值一致

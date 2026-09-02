@@ -13,7 +13,7 @@ import type { HostMessage, KeyAction } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier } from '../keys'
-import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, useSettings } from '../stores/settings'
+import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
 const emit = defineEmits<{ close: [] }>()
@@ -31,6 +31,9 @@ watch(
   (d) => {
     settings.applyEditor({
       fontFamily: d.fontFamily,
+      cjkFontFamily: d.cjkFontFamily,
+      uiFontFamily: d.uiFontFamily,
+      uiFontSize: d.uiFontSize,
       fontSize: d.fontSize,
       lineHeight: d.lineHeight,
       autosave: { ...d.autosave },
@@ -53,18 +56,54 @@ const FONT_OPTIONS = [
   { value: 'Consolas', label: 'Consolas' },
   { value: 'Cascadia Code', label: 'Cascadia Code' },
   { value: 'Courier New', label: 'Courier New' },
-  { value: 'SimSun', label: 'SimSun' },
-  { value: 'Microsoft YaHei', label: 'Microsoft YaHei' },
+]
+
+/** 中文字体候选（CJK 字形回退源；ASCII 恒走上方等宽字体，此选项只影响中文字形观感） */
+const CJK_FONT_OPTIONS = [
+  { value: 'Microsoft YaHei', label: '微软雅黑' },
+  { value: 'SimSun', label: '宋体 SimSun' },
+  { value: 'SimHei', label: '黑体 SimHei' },
+  { value: 'KaiTi', label: '楷体 KaiTi' },
+  { value: 'FangSong', label: '仿宋 FangSong' },
 ]
 
 /** 当前字体不在候选内（手改 settings.json 等）时补显一项，避免下拉空白 */
-const fontOptions = computed(() => {
-  if (FONT_OPTIONS.some((f) => f.value === draft.fontFamily)) return FONT_OPTIONS
-  return [{ value: draft.fontFamily, label: draft.fontFamily }, ...FONT_OPTIONS]
-})
+function withCurrent(options: { value: string; label: string }[], current: string): typeof options {
+  if (options.some((f) => f.value === current)) return options
+  return [{ value: current, label: current }, ...options]
+}
+
+const fontOptions = computed(() => withCurrent(FONT_OPTIONS, draft.fontFamily))
+const cjkFontOptions = computed(() => withCurrent(CJK_FONT_OPTIONS, draft.cjkFontFamily))
+
+/* ---- 界面字体（chrome 层：菜单/标签/状态栏/对话框，IDEA 式全局基准） ---- */
+
+/** 界面字体候选（中文家族为主；IDEA 同款逻辑：UI 字体一体作用于全部 chrome） */
+const UI_FONT_OPTIONS = [
+  { value: 'Microsoft YaHei', label: '微软雅黑' },
+  { value: 'SimSun', label: '宋体 SimSun' },
+  { value: 'SimHei', label: '黑体 SimHei' },
+  { value: 'KaiTi', label: '楷体 KaiTi' },
+  { value: 'FangSong', label: '仿宋 FangSong' },
+]
+
+const uiFontOptions = computed(() => withCurrent(UI_FONT_OPTIONS, draft.uiFontFamily))
+
+function bumpUiFontSize(delta: number): void {
+  draft.uiFontSize = Math.max(UI_FONT_SIZE_MIN, Math.min(UI_FONT_SIZE_MAX, draft.uiFontSize + delta))
+}
+
+/** 输入框失焦/回车时钳位（含清空等非法输入回退） */
+function clampUiFontSize(): void {
+  if (!Number.isFinite(draft.uiFontSize)) draft.uiFontSize = 13
+  draft.uiFontSize = Math.round(
+    Math.max(UI_FONT_SIZE_MIN, Math.min(UI_FONT_SIZE_MAX, draft.uiFontSize)),
+  )
+}
 
 const LINE_HEIGHT_OPTIONS = computed(() => [
   { value: 1.0, label: t('st.lh1') },
+  { value: 1.2, label: t('st.lh12') },
   { value: 1.5, label: t('st.lh15') },
   { value: 2.0, label: t('st.lh2') },
 ])
@@ -127,6 +166,16 @@ const KEY_ROWS = computed<readonly { action: KeyAction; label: string }[]>(() =>
   { action: 'moveLineDown', label: t('key.moveLineDown') },
   { action: 'copyLine', label: t('key.copyLine') },
   { action: 'deleteLine', label: t('key.deleteLine') },
+  { action: 'lineComment', label: t('key.lineComment') },
+  { action: 'blockComment', label: t('key.blockComment') },
+  { action: 'upper', label: t('key.upper') },
+  { action: 'lower', label: t('key.lower') },
+  { action: 'titlecase', label: t('key.titlecase') },
+  { action: 'sortAsc', label: t('key.sortAsc') },
+  { action: 'sortDesc', label: t('key.sortDesc') },
+  { action: 'dedup', label: t('key.dedup') },
+  { action: 'rmEmpty', label: t('key.rmEmpty') },
+  { action: 'transpose', label: t('key.transpose') },
   { action: 'columnMode', label: t('key.columnMode') },
   { action: 'wordWrap', label: t('key.wordWrap') },
 ])
@@ -398,6 +447,13 @@ onBeforeUnmount(() => {
             </select>
           </div>
           <div class="field-row">
+            <label>{{ t('st.cjkFont') }}</label>
+            <select v-model="draft.cjkFontFamily">
+              <option v-for="f in cjkFontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
+            </select>
+            <span class="hint">{{ t('st.cjkFontHint') }}</span>
+          </div>
+          <div class="field-row">
             <label>{{ t('st.fontSize') }}</label>
             <div class="stepper">
               <button type="button" :title="t('st.fontDec')" :disabled="draft.fontSize <= 10" @click="bumpFontSize(-1)">&#x2212;</button>
@@ -426,6 +482,38 @@ onBeforeUnmount(() => {
                 {{ lh.label }}
               </button>
             </div>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.uiFont') }}</label>
+            <select v-model="draft.uiFontFamily">
+              <option v-for="f in uiFontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
+            </select>
+            <span class="hint">{{ t('st.uiFontHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.uiFontSize') }}</label>
+            <div class="stepper">
+              <button
+                type="button"
+                :title="t('st.fontDec')"
+                :disabled="draft.uiFontSize <= 12"
+                @click="bumpUiFontSize(-1)"
+              >&#x2212;</button>
+              <input
+                v-model.number="draft.uiFontSize"
+                type="number"
+                min="12"
+                max="16"
+                @change="clampUiFontSize"
+              />
+              <button
+                type="button"
+                :title="t('st.fontInc')"
+                :disabled="draft.uiFontSize >= 16"
+                @click="bumpUiFontSize(1)"
+              >&#xFF0B;</button>
+            </div>
+            <span class="hint">{{ t('st.uiFontSizeHint') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.lang') }}</label>

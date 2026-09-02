@@ -1,8 +1,9 @@
 /**
  * 快捷键绑定串编解码 + 事件匹配（P2 Task 5）。
  * 格式："Ctrl+Alt+Shift+KEY"，修饰序固定 Ctrl→Alt→Shift；KEY ∈ 单字母/数字/F1-F12/
- * 方向键 Up|Down|Left|Right/Insert，另外匹配侧支持 ","（默认设置键位 Ctrl+, 用；
- * 录制侧不接受标点）。空串 = 无快捷键（永不匹配）。Ctrl 兼容 metaKey（Cmd 语义归一）。
+ * 方向键 Up|Down|Left|Right/Insert/逗号/斜杠（逗号留作自定义可用键位、斜杠用于行注释
+ * Ctrl+/ 与块注释 Ctrl+Shift+/；其余标点不可录制）。
+ * 空串 = 无快捷键（永不匹配）。Ctrl 兼容 metaKey（Cmd 语义归一）。
  */
 
 import type { KeyAction, KeyBindings } from './bridge/protocol'
@@ -12,11 +13,15 @@ export const KEY_ACTIONS: readonly KeyAction[] = [
   'save', 'saveAs', 'open', 'find', 'searchFiles', 'formatDocument', 'settings', 'preview',
   'columnMode', 'wordWrap',
   'copyLine', 'deleteLine', 'moveLineUp', 'moveLineDown',
+  'lineComment', 'blockComment',
+  'upper', 'lower', 'titlecase',
+  'sortAsc', 'sortDesc', 'dedup', 'rmEmpty', 'transpose',
 ]
 
 /** 快捷键默认表（设置面板「恢复默认」与 store 初值同源）；
- * 行操作/列模式取 IDEA 默认键位（P4：复制行 Ctrl+D、删除行 Ctrl+Y、
- * 移动行 Alt+Shift+Up/Down、列选择 Alt+Shift+Insert） */
+ * 行操作/列模式/注释/大小写/行变换取 IDEA 默认键位（P4：复制行 Ctrl+D、删除行
+ * Ctrl+Y、移动行 Alt+Shift+Up/Down、列选择 Alt+Shift+Insert、行/块注释 Ctrl+/(Ctrl+Shift)+/、
+ * 大小写 Ctrl+Shift+U/L/T、行变换 Alt+Shift+S/D/R/E/T） */
 export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   save: 'Ctrl+S',
   saveAs: 'Ctrl+Shift+S',
@@ -24,7 +29,7 @@ export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   find: 'Ctrl+F',
   searchFiles: 'Ctrl+Shift+F',
   formatDocument: 'Ctrl+Alt+L',
-  settings: 'Ctrl+,',
+  settings: 'Ctrl+Alt+S',
   preview: 'Ctrl+Shift+V',
   columnMode: 'Alt+Shift+Insert',
   wordWrap: 'Alt+Z',
@@ -32,12 +37,22 @@ export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   deleteLine: 'Ctrl+Y',
   moveLineUp: 'Alt+Shift+Up',
   moveLineDown: 'Alt+Shift+Down',
+  lineComment: 'Ctrl+/',
+  blockComment: 'Ctrl+Shift+/',
+  upper: 'Ctrl+Shift+U',
+  lower: 'Ctrl+Shift+L',
+  titlecase: 'Ctrl+Shift+T',
+  sortAsc: 'Alt+Shift+S',
+  sortDesc: 'Alt+Shift+D',
+  dedup: 'Alt+Shift+R',
+  rmEmpty: 'Alt+Shift+E',
+  transpose: 'Alt+Shift+T',
 }
 
-/** 可录制主键：单字母 / 数字 / F1-F12 / 方向键 / Insert（标点仅保留给默认值匹配，不可录制） */
-const RECORDABLE_KEY = /^[A-Z0-9]$|^F([1-9]|1[0-2])$|^(Up|Down|Left|Right|Insert)$/
-/** 匹配主键白名单 = 可录制主键 + 逗号 */
-const MATCHABLE_KEY = /^[A-Z0-9]$|^F([1-9]|1[0-2])$|^,$|^(Up|Down|Left|Right|Insert)$/
+/** 可录制主键：单字母 / 数字 / F1-F12 / 方向键 / Insert / 逗号 / 斜杠（其余标点不可录制） */
+const RECORDABLE_KEY = /^[A-Z0-9]$|^F([1-9]|1[0-2])$|^,$|^\/$|^(Up|Down|Left|Right|Insert)$/
+/** 匹配主键白名单 = 可录制主键（含逗号与斜杠） */
+const MATCHABLE_KEY = RECORDABLE_KEY
 
 /** 绑定串 → 规范形；非法返回 null（"Ctrl+alt+j" → "Ctrl+Alt+J"） */
 export function normalizeBinding(s: string): string | null {
@@ -67,12 +82,14 @@ export function normalizeBinding(s: string): string | null {
 }
 
 /** 事件主键（用 code 提取字母/数字，规避 Shift 变形与输入法干扰；
- * 方向键/Insert 的 ev.key 与 ev.code 同名，Arrow 前缀剥离归一为 Up/Down/…） */
+ * 方向键/Insert 的 ev.key 与 ev.code 同名，Arrow 前缀剥离归一为 Up/Down/…；
+ * 斜杠 code 优先（Shift+/ 在 US 布局 key 为 '?'，物理键 code 恒为 Slash）） */
 function keyFromEvent(ev: KeyboardEvent): string | null {
   if (/^F([1-9]|1[0-2])$/.test(ev.key)) return ev.key
   if (ev.code.startsWith('Key') && ev.code.length === 4) return ev.code.slice(3)
   if (ev.code.startsWith('Digit') && ev.code.length === 6) return ev.code.slice(5)
   if (ev.key === ',' || ev.code === 'Comma') return ','
+  if (ev.code === 'Slash' || ev.key === '/') return '/'
   if (/^Arrow(Up|Down|Left|Right)$/.test(ev.key)) return ev.key.slice(5)
   if (ev.key === 'Insert' || ev.code === 'Insert') return 'Insert'
   return null

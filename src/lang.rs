@@ -710,6 +710,25 @@ pub fn minify_json(text: &str) -> Result<String, String> {
     serde_json::to_string(&v).map_err(|e| format!("压缩失败: {e}"))
 }
 
+/// JSON 转义：合法 JSON 压缩为一行后整体转为 JSON 字符串字面量
+/// （外层引号 + 内部转义），便于嵌入其他 JSON/代码的字符串字段。
+/// 例：`{"a":"x"}` → `"{\"a\":\"x\"}"`。
+pub fn escape_json(text: &str) -> Result<String, String> {
+    let minified = minify_json(text)?;
+    serde_json::to_string(&serde_json::Value::String(minified)).map_err(|e| format!("转义失败: {e}"))
+}
+
+/// JSON 去转义（escape_json 的逆）：文本须整体为一个 JSON 字符串字面量
+/// （含外层引号），还原其内容。例：`"{\"a\":1}"` → `{"a":1}`。
+pub fn unescape_json(text: &str) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|e| format!("JSON 语法错误: {e}"))?;
+    match v {
+        serde_json::Value::String(s) => Ok(s),
+        _ => Err("内容不是 JSON 字符串字面量（需整体含外层引号）".into()),
+    }
+}
+
 // ---------- SQL 格式化（轻量美化） ----------
 
 /// 当前输出行的字节数（换行后为 0）；顶层逗号续行对齐列计算用。
@@ -1873,6 +1892,20 @@ mod tests {
         assert!(pretty.contains('\n'));
         assert_eq!(minify_json("{\n  \"a\" : 1\n}").unwrap(), r#"{"a":1}"#);
         assert!(format_json("not json").is_err());
+    }
+
+    #[test]
+    fn json_escape_unescape_roundtrip() {
+        // 转义：压缩 + 外层引号 + 内部转义
+        let escaped = escape_json(r#"{ "a": "x\"y" }"#).unwrap();
+        assert_eq!(escaped, r#""{\"a\":\"x\\\"y\"}""#);
+        // 去转义 = 转义的逆（roundtrip）
+        assert_eq!(unescape_json(&escaped).unwrap(), r#"{"a":"x\"y"}"#);
+        // 非法 JSON / 非字符串字面量 → 报错
+        assert!(escape_json("not json").is_err());
+        assert!(unescape_json(r#"{"a":1}"#).is_err());
+        // 首尾空白容忍
+        assert_eq!(unescape_json("  \"{\\\"a\\\":1}\"  ").unwrap(), r#"{"a":1}"#);
     }
 
     #[test]

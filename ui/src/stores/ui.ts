@@ -5,7 +5,8 @@
  *   节流写入 previewScrollRatio → PreviewPane 消费）
  * + P4：同文件双视图分屏（splitView → EditorHost 第二编辑器）/ 工作区侧栏
  * （workspaceRoot + workspaceVisible → WorkspacePane）/ 跨文件查找面板
- * （searchFilesVisible → SearchInFilesPanel）/ 运行命令对话框（runDialogVisible）。 */
+ * （searchFilesVisible → SearchInFilesPanel）/ 运行命令对话框（runDialogVisible）
+ * / 编辑器右键菜单（contextMenu → ContextMenu.vue，P4 接管 Monaco 内置菜单）。 */
 
 import { defineStore } from 'pinia'
 
@@ -34,6 +35,8 @@ export const useUi = defineStore('ui', {
     searchFilesFocusTick: 0,
     /** P4 运行命令对话框可见性 */
     runDialogVisible: false,
+    /** P4 编辑器右键菜单：显示位置（viewport 坐标；null = 关闭，ContextMenu.vue 消费） */
+    contextMenu: null as { x: number; y: number } | null,
   }),
   actions: {
     setCursor(line: number, column: number): void {
@@ -42,6 +45,14 @@ export const useUi = defineStore('ui', {
     },
     openSettings(): void {
       this.settingsOpen = true
+    },
+    /** P4 编辑器右键：EditorHost 容器 contextmenu 事件驱动（x/y 为视口坐标） */
+    openContextMenu(x: number, y: number): void {
+      this.contextMenu = { x, y }
+    },
+    /** P4 编辑器右键：点击菜单项/外部/Esc 后关闭 */
+    closeContextMenu(): void {
+      this.contextMenu = null
     },
     /** Ctrl+F：开 ↔ 关切换（焦点在面板内时由调用方改走 focusFindPanel） */
     toggleFindPanel(): void {

@@ -155,6 +155,21 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
         }
         let core_vtbl = com::vtbl::<ICoreWebView2Vtbl>(core);
 
+        // 关闭 WebView2 内建右键菜单（英文系统菜单 Back/Forward/Reload…）：
+        // 出参 settings 为 AddRef 引用，用毕 Release 归还；hr 落 diag 便于排查。
+        // 编辑器右键由前端自定义菜单接管（ContextMenu.vue，随界面语言）。
+        {
+            let mut settings: *mut c_void = std::ptr::null_mut();
+            let hr = ((*core_vtbl).get_settings)(core, &mut settings);
+            diag(&format!("create: get_Settings hr=0x{hr:08X}"));
+            if hr == S_OK && !settings.is_null() {
+                let s_vtbl = com::vtbl::<com::ICoreWebView2SettingsVtbl>(settings);
+                let hr_put = ((*s_vtbl).put_are_default_context_menus_enabled)(settings, 0);
+                diag(&format!("create: put_AreDefaultContextMenusEnabled hr=0x{hr_put:08X}"));
+                ((*s_vtbl).release)(settings);
+            }
+        }
+
         // 3) 事件注册 + 资源过滤（仅内嵌模式）+ 导航
         let mut token = com::EventRegistrationToken { value: 0 };
         ((*core_vtbl).add_web_message_received)(core, handlers::web_message_received_ptr(), &mut token);

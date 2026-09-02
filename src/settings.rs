@@ -161,11 +161,15 @@ pub(crate) fn settings_path() -> Option<PathBuf> {
     data_root().map(|root| root.join("settings.json"))
 }
 
-/// 加载：文件缺失/损坏/字段非法一律回默认值（设置损坏不阻断启动）
+/// 加载：文件缺失/损坏/字段非法一律回默认值（设置损坏不阻断启动）。
+/// 容忍 UTF-8 BOM：记事本等编辑器手改 settings.json 可能写入 BOM，
+/// serde_json 不接受前导 BOM——缺失此处理 = 解析失败回默认值，
+/// 退出保存时再把默认值写回，用户全部设置（含最近文件）静默丢失。
 pub(crate) fn load() -> Settings {
     let Some(path) = settings_path() else { return Settings::default() };
     let Ok(raw) = std::fs::read_to_string(&path) else { return Settings::default() };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return Settings::default() };
+    let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw.as_str());
+    let Ok(v) = serde_json::from_str::<Value>(raw) else { return Settings::default() };
     let mut s = Settings::default();
     if let Some(w) = v.get("window").filter(|w| w.is_object()) {
         let g = |k: &str| w.get(k).and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
@@ -270,6 +274,30 @@ mod tests {
         assert_eq!(s.recent[0], "f5.txt");
         assert_eq!(s.recent.len(), 10);
         assert!(!s.recent[1..].contains(&"f5.txt".to_string()));
+    }
+
+    /// BOM 容错：带 UTF-8 BOM 的 settings.json（记事本等编辑器产物）须正常加载，
+    /// 而非静默回默认值导致退出保存时覆盖用户设置
+    #[test]
+    fn load_tolerates_utf8_bom() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("crabpad_settings_bom_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &dir) };
+        // \u{FEFF} 前导 BOM + 有效 JSON（经 settings_path 定位真实数据根）
+        let path = settings_path().expect("APPDATA 已设置，路径可得");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "\u{FEFF}{\"editor\":{\"fontSize\":18},\"recent\":[\"x.md\"]}").unwrap();
+        let loaded = load();
+        assert_eq!(loaded.editor["fontSize"], 18, "BOM 文件应正常解析而非回默认值");
+        assert_eq!(loaded.recent, vec!["x.md".to_string()]);
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 序列化→反序列化往返（经真实临时文件）

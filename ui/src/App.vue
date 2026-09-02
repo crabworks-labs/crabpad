@@ -8,6 +8,7 @@
  * 写入 ui store（侧栏随 visible 展示）、打印走 @media print 专用打印视图。 */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import ContextMenu from './components/ContextMenu.vue'
 import EditorHost from './components/EditorHost.vue'
 import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
@@ -32,6 +33,7 @@ import {
   sendWindowMax,
   sendWindowMin,
 } from './bridge/client'
+import type { KeyAction } from './bridge/protocol'
 import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
 import { previewKind } from './preview'
@@ -39,7 +41,7 @@ import { t, tf } from './i18n'
 import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
 import { basename, useDocuments } from './stores/documents'
-import { useSettings } from './stores/settings'
+import { cjkFamilyCss, useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
 
 const docs = useDocuments()
@@ -107,6 +109,15 @@ watchEffect(() => {
   document.documentElement.dataset.theme = settings.editor.theme
 })
 
+/* P4 界面字体（chrome 层，IDEA 式全局基准）：--ui-font / --ui-font-size 写入 <html>
+ * 内联 style，styles.css 全部 chrome 字号以 var() 相对推导（次级文字 -1/-2px 档），
+ * 控件高度 min-height 兜底防字号变大挤压。中文字体双名（英文+中文名）兼容中英文系统。 */
+watchEffect(() => {
+  const root = document.documentElement.style
+  root.setProperty('--ui-font', cjkFamilyCss(settings.editor.uiFontFamily) + ", 'Segoe UI', sans-serif")
+  root.setProperty('--ui-font-size', `${settings.editor.uiFontSize}px`)
+})
+
 /** 无 path = 宿主弹系统打开对话框 */
 function openFile(): void {
   sendFileOpen()
@@ -129,34 +140,46 @@ function onFindKeyCapture(ev: KeyboardEvent): void {
   else ui.toggleFindPanel()
 }
 
-/** 编辑器域快捷键捕获期拦截（P4 行操作/列模式，IDEA 默认键位）：Ctrl+D / Ctrl+Y /
- * Alt+Shift+方向 / Alt+Shift+Insert 与 Monaco 内置绑定冲突（多光标、redo、复制行、
- * 列选），须先于 Monaco 持焦时的冒泡处理拦下；行操作四键需可编辑普通标签
- * （大文件只读标签放行原生行为），列模式与菜单一致不分标签状态 */
+/** 编辑器域快捷键捕获期分发表（IDEA 键位族）：Ctrl+D / Ctrl+Y / Alt+Shift+方向 /
+ * Alt+Shift+Insert / Ctrl+(/Shift+/) / Ctrl+Shift+U/L/T / Alt+Shift+S/D/R/E/T 等
+ * 与 Monaco 内置绑定冲突（多光标、redo、注释、列选），须先于 Monaco 持焦时的
+ * 冒泡处理拦下；editableOnly 项需可编辑普通标签（大文件只读标签放行原生行为），
+ * 列模式与菜单一致不分标签状态。焦点在 chrome 输入控件（查找面板等）时不触发
+ * （Monaco 自身的 .inputarea 除外）。 */
+const EDIT_KEY_TABLE: ReadonlyArray<{ action: KeyAction; editableOnly: boolean; run: () => void }> = [
+  { action: 'copyLine', editableOnly: true, run: () => docs.runEditorAction('editor.action.copyLinesDownAction') },
+  { action: 'deleteLine', editableOnly: true, run: () => docs.runEditorAction('editor.action.deleteLines') },
+  { action: 'moveLineUp', editableOnly: true, run: () => docs.runEditorAction('editor.action.moveLinesUpAction') },
+  { action: 'moveLineDown', editableOnly: true, run: () => docs.runEditorAction('editor.action.moveLinesDownAction') },
+  { action: 'lineComment', editableOnly: true, run: () => docs.runEditorAction('editor.action.commentLine') },
+  { action: 'blockComment', editableOnly: true, run: () => docs.runEditorAction('editor.action.blockComment') },
+  { action: 'upper', editableOnly: true, run: () => docs.runEditorAction('editor.action.transformToUppercase') },
+  { action: 'lower', editableOnly: true, run: () => docs.runEditorAction('editor.action.transformToLowercase') },
+  { action: 'titlecase', editableOnly: true, run: () => docs.runEditorAction('editor.action.transformToTitlecase') },
+  { action: 'sortAsc', editableOnly: true, run: () => docs.applyLineTransform('sortAsc') },
+  { action: 'sortDesc', editableOnly: true, run: () => docs.applyLineTransform('sortDesc') },
+  { action: 'dedup', editableOnly: true, run: () => docs.applyLineTransform('dedup') },
+  { action: 'rmEmpty', editableOnly: true, run: () => docs.applyLineTransform('rmEmpty') },
+  { action: 'transpose', editableOnly: true, run: () => docs.transposeLines() },
+  { action: 'columnMode', editableOnly: false, run: () => settings.toggleColumnMode() },
+]
+
 function onEditKeyCapture(ev: KeyboardEvent): void {
   if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible) return
+  // 焦点守卫：chrome 输入控件内不触发编辑器动作（Monaco 的 .inputarea 是 textarea 需放行）
+  if (ev.target instanceof Element && ev.target.closest('input, textarea:not(.inputarea), select') !== null) {
+    return
+  }
   const keys = settings.keys
   const editable = docs.activeTab !== null && docs.activeTab.large !== true
-  if (editable && matchesBinding(keys.copyLine, ev)) {
-    ev.preventDefault()
-    ev.stopPropagation()
-    docs.runEditorAction('editor.action.copyLinesDownAction')
-  } else if (editable && matchesBinding(keys.deleteLine, ev)) {
-    ev.preventDefault()
-    ev.stopPropagation()
-    docs.runEditorAction('editor.action.deleteLines')
-  } else if (editable && matchesBinding(keys.moveLineUp, ev)) {
-    ev.preventDefault()
-    ev.stopPropagation()
-    docs.runEditorAction('editor.action.moveLinesUpAction')
-  } else if (editable && matchesBinding(keys.moveLineDown, ev)) {
-    ev.preventDefault()
-    ev.stopPropagation()
-    docs.runEditorAction('editor.action.moveLinesDownAction')
-  } else if (matchesBinding(keys.columnMode, ev)) {
-    ev.preventDefault() // 编辑菜单「列模式」同款 action（键位表驱动）
-    ev.stopPropagation()
-    settings.toggleColumnMode()
+  for (const row of EDIT_KEY_TABLE) {
+    if (row.editableOnly && !editable) continue
+    if (matchesBinding(keys[row.action], ev)) {
+      ev.preventDefault()
+      ev.stopPropagation()
+      row.run()
+      return
+    }
   }
 }
 
@@ -362,6 +385,8 @@ onBeforeUnmount(() => {
 
     <SettingsDialog v-if="ui.settingsOpen" />
     <RunDialog v-if="ui.runDialogVisible" />
+    <!-- P4 编辑器右键菜单（fixed 定位随 ui.contextMenu；接管 Monaco 内置英文菜单） -->
+    <ContextMenu />
     <!-- 全局消息弹窗（原生 alert/confirm 的现代化替代，唯一实例） -->
     <MessageBox />
 

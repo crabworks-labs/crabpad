@@ -49,7 +49,8 @@ pub(crate) enum Inbound {
     RecentFiles,
     /// 会话快照落盘（tabs 数组原样持久化，宿主侧再规整/限幅）
     SessionSave { tabs: Value, active: i64 },
-    /// 格式化请求：format ∈ {json, sql, markdown, xml}；action ∈ {format, minify}（minify 仅 json）
+    /// 格式化请求：format ∈ {json, sql, markdown, xml}；action ∈ {format, minify, escape, unescape}
+    /// （minify/escape/unescape 仅 json——escape/unescape 为 JSON 字符串字面量互转，P4 右键菜单）
     FormatText { format: String, action: String, text: String },
     /// 读取本地图片（P3 预览）：拒绝 `..` 路径穿越（与资源拦截同策略）
     ReadImage { path: String },
@@ -273,11 +274,11 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .get("action")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "formatText 缺少 action".to_string())?;
-            if !matches!(action, "format" | "minify") {
+            if !matches!(action, "format" | "minify" | "escape" | "unescape") {
                 return Err(format!("不支持的 action: {action}"));
             }
-            if action == "minify" && format != "json" {
-                return Err("minify 仅支持 JSON".to_string());
+            if matches!(action, "minify" | "escape" | "unescape") && format != "json" {
+                return Err(format!("{action} 仅支持 JSON"));
             }
             let text = v
                 .get("text")
@@ -1055,6 +1056,17 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"formatText","format":"sql","action":"minify","text":"x"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"formatText","format":"markdown","action":"minify","text":"x"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"formatText","format":"xml","action":"minify","text":"x"}"#).is_err());
+        // escape/unescape（P4 右键菜单 JSON 组）：json 合法，非 json 拒绝
+        assert!(matches!(
+            parse_inbound(r#"{"t":"formatText","format":"json","action":"escape","text":"{}"}"#).unwrap(),
+            Inbound::FormatText { action: ref a, .. } if a == "escape"
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"formatText","format":"json","action":"unescape","text":"\"{}\""}"#).unwrap(),
+            Inbound::FormatText { action: ref a, .. } if a == "unescape"
+        ));
+        assert!(parse_inbound(r#"{"t":"formatText","format":"sql","action":"escape","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatText","format":"xml","action":"unescape","text":"x"}"#).is_err());
         // handle 映射透传
         assert!(matches!(
             handle(Inbound::FormatText { format: "sql".into(), action: "format".into(), text: "select 1".into() }),

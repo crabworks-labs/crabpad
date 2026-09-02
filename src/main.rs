@@ -1124,6 +1124,8 @@ fn flow_format(format: &str, action: &str, text: &str) -> String {
     let result = match (format, action) {
         ("json", "format") => lang::format_json(text),
         ("json", "minify") => lang::minify_json(text),
+        ("json", "escape") => lang::escape_json(text),
+        ("json", "unescape") => lang::unescape_json(text),
         ("sql", "format") => lang::format_sql(text),
         ("markdown", "format") => Ok(lang::format_md(text)),
         ("xml", "format") => lang::format_xml(text),

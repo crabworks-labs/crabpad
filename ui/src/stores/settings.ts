@@ -13,8 +13,27 @@ import { DEFAULT_KEYS, KEY_ACTIONS, normalizeBinding } from '../keys'
 /** 字号上下限（设置面板步进器同源） */
 export const FONT_SIZE_MIN = 10
 export const FONT_SIZE_MAX = 24
-/** 行间距三档（用户偏好：仅预设，不做自由输入） */
-export const LINE_HEIGHTS: readonly number[] = [1.0, 1.5, 2.0]
+/** 界面字号上下限（chrome 层布局敏感，范围收窄） */
+export const UI_FONT_SIZE_MIN = 12
+export const UI_FONT_SIZE_MAX = 16
+/** 行间距四档（1.2 对齐 IDE 常用观感；用户偏好：仅预设，不做自由输入） */
+export const LINE_HEIGHTS: readonly number[] = [1.0, 1.2, 1.5, 2.0]
+
+/** 中文字体 英文家族名 → 中文家族名 映射（家族名在中文系统注册为本地化中文名，
+ * 英文系统为英文名——栈内双名携带保证两种系统语言下 Chromium 都能命中） */
+const CJK_FAMILY_ALIAS: Record<string, string> = {
+  'Microsoft YaHei': '微软雅黑',
+  SimSun: '宋体',
+  SimHei: '黑体',
+  KaiTi: '楷体',
+  FangSong: '仿宋',
+}
+
+/** 设置值 → 字体栈可用的 CJK 族名（英文名, 中文名；未知值原样透传兜底） */
+export function cjkFamilyCss(value: string): string {
+  const cn = CJK_FAMILY_ALIAS[value]
+  return cn === undefined ? value : `${value}, '${cn}'`
+}
 /** 大文件阈值上下限（MB；P3 Task 6） */
 export const LARGE_FILE_MB_MIN = 1
 export const LARGE_FILE_MB_MAX = 2048
@@ -55,9 +74,17 @@ function mergeKeys(patch: unknown, base: KeyBindings): KeyBindings {
 export const useSettings = defineStore('settings', {
   state: () => ({
     editor: {
-      fontFamily: 'Cascadia Mono',
+      /** 默认 Consolas：字形纤细、单元格内留白多（字间距/空格观感舒展，
+       * 对齐 IDE 习惯）；Cascadia Mono 为终端设计、字面宽显拥挤，仍可选 */
+      fontFamily: 'Consolas',
+      /** 中文字体（CJK 字形回退源，可感知切换：黑体/宋体/楷体等；ASCII 恒走等宽字体） */
+      cjkFontFamily: 'Microsoft YaHei',
+      /** 界面字体（chrome 层：菜单/标签/状态栏/对话框，CSS 变量 --ui-font 驱动） */
+      uiFontFamily: 'Microsoft YaHei',
+      /** 界面字号（chrome 层，12-16 钳位；布局对字号敏感不开放更大范围） */
+      uiFontSize: 13,
       fontSize: 13,
-      lineHeight: 1.0,
+      lineHeight: 1.2,
       theme: 'light',
       autosave: { enabled: true, intervalSec: 8 },
       keys: { ...DEFAULT_KEYS },
@@ -99,6 +126,15 @@ export const useSettings = defineStore('settings', {
         keys: { ...this.editor.keys },
       }
       if (typeof patch.fontFamily === 'string' && patch.fontFamily !== '') next.fontFamily = patch.fontFamily
+      if (typeof patch.cjkFontFamily === 'string' && patch.cjkFontFamily !== '') {
+        next.cjkFontFamily = patch.cjkFontFamily
+      }
+      if (typeof patch.uiFontFamily === 'string' && patch.uiFontFamily !== '') {
+        next.uiFontFamily = patch.uiFontFamily
+      }
+      if (typeof patch.uiFontSize === 'number') {
+        next.uiFontSize = clampInt(patch.uiFontSize, UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX)
+      }
       if (typeof patch.fontSize === 'number') next.fontSize = clampInt(patch.fontSize, FONT_SIZE_MIN, FONT_SIZE_MAX)
       if (typeof patch.lineHeight === 'number' && LINE_HEIGHTS.includes(patch.lineHeight)) {
         next.lineHeight = patch.lineHeight

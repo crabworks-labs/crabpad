@@ -100,6 +100,10 @@ declare interface MonacoEditorOptions {
   columnSelection?: boolean
   /** 彩虹括号（成对括号按嵌套层级着色） */
   bracketPairColorization?: { enabled: boolean }
+  /** 滚动条（自绘部件；槽位尺寸与全局 10px 对齐，形状/配色覆写见 styles.css） */
+  scrollbar?: { verticalScrollbarSize?: number; horizontalScrollbarSize?: number }
+  /** 右键菜单（false = 禁用 Monaco 内置英文菜单，右键由 ContextMenu.vue 自定义接管） */
+  contextmenu?: boolean
 }
 
 /** 编辑器动作（getAction 取得；如查找 actions.find） */

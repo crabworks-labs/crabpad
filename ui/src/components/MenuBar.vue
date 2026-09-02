@@ -1,13 +1,14 @@
 <script setup lang="ts">
-/** 菜单栏（P2 Task 1）：文件/编辑/视图/格式化/运行/帮助六组下拉。
+/** 菜单栏（P2 Task 1）：文件/编辑/视图/运行/帮助五组下拉。
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/打开文件夹为工作区/打印/退出），
- * 格式化菜单实装（JSON 格式化/压缩、SQL 格式化、Markdown 整理——P2 Task 4），
  * 编辑菜单实装（查找/文件间查找/注释/大小写/行操作子菜单——P4，行操作四键与列模式
  * 走 IDEA 键位：Ctrl+D/Ctrl+Y/Alt+Shift+↑↓/Alt+Shift+Insert，捕获期分发见 App.vue），
  * 视图菜单实装（Markdown 预览/深色模式/分屏对照/工作区侧栏/设置/字号增减），
  * 运行菜单实装（运行命令…——P4），
  * 帮助菜单实装（关于 CrabPad）。
+ * 格式化菜单（P4 移除）：功能并入编辑器右键菜单（ContextMenu.vue，随界面语言；
+ * 快捷键 formatDocument 仍在 App.vue 全局分发）。
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -46,8 +47,8 @@ const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
 const root = ref<HTMLElement | null>(null)
-/** 当前展开的菜单 id（null=全部收起）——临时：截图验证用，默认展开编辑菜单 */
-const openId = ref<string | null>('edit')
+/** 当前展开的菜单 id（null=全部收起） */
+const openId = ref<string | null>(null)
 
 /** 快捷键提示统一取键位表（自定义后菜单提示同步；空串 = 无快捷键则隐藏） */
 function hint(action: KeyAction): string | undefined {
@@ -117,12 +118,14 @@ const menus = computed<MenuDef[]>(() => [
       {
         kind: 'item',
         label: t('menu.lineComment'),
+        shortcut: hint('lineComment'),
         disabled: noEditable.value,
         action: monacoAction('editor.action.commentLine'),
       },
       {
         kind: 'item',
         label: t('menu.blockComment'),
+        shortcut: hint('blockComment'),
         disabled: noEditable.value,
         action: monacoAction('editor.action.blockComment'),
       },
@@ -130,18 +133,21 @@ const menus = computed<MenuDef[]>(() => [
       {
         kind: 'item',
         label: t('menu.upper'),
+        shortcut: hint('upper'),
         disabled: noEditable.value,
         action: monacoAction('editor.action.transformToUppercase'),
       },
       {
         kind: 'item',
         label: t('menu.lower'),
+        shortcut: hint('lower'),
         disabled: noEditable.value,
         action: monacoAction('editor.action.transformToLowercase'),
       },
       {
         kind: 'item',
         label: t('menu.titlecase'),
+        shortcut: hint('titlecase'),
         disabled: noEditable.value,
         action: monacoAction('editor.action.transformToTitlecase'),
       },
@@ -151,11 +157,11 @@ const menus = computed<MenuDef[]>(() => [
         label: t('menu.lineOps'),
         disabled: noEditable.value,
         children: [
-          { kind: 'item', label: t('menu.sortAsc'), action: () => docs.applyLineTransform('sortAsc') },
-          { kind: 'item', label: t('menu.sortDesc'), action: () => docs.applyLineTransform('sortDesc') },
-          { kind: 'item', label: t('menu.dedup'), action: () => docs.applyLineTransform('dedup') },
-          { kind: 'item', label: t('menu.rmEmpty'), action: () => docs.applyLineTransform('rmEmpty') },
-          { kind: 'item', label: t('menu.transpose'), action: () => docs.transposeLines() },
+          { kind: 'item', label: t('menu.sortAsc'), shortcut: hint('sortAsc'), action: () => docs.applyLineTransform('sortAsc') },
+          { kind: 'item', label: t('menu.sortDesc'), shortcut: hint('sortDesc'), action: () => docs.applyLineTransform('sortDesc') },
+          { kind: 'item', label: t('menu.dedup'), shortcut: hint('dedup'), action: () => docs.applyLineTransform('dedup') },
+          { kind: 'item', label: t('menu.rmEmpty'), shortcut: hint('rmEmpty'), action: () => docs.applyLineTransform('rmEmpty') },
+          { kind: 'item', label: t('menu.transpose'), shortcut: hint('transpose'), action: () => docs.transposeLines() },
           { kind: 'sep' },
           { kind: 'item', label: t('menu.moveUp'), shortcut: hint('moveLineUp'), action: monacoAction('editor.action.moveLinesUpAction') },
           { kind: 'item', label: t('menu.moveDown'), shortcut: hint('moveLineDown'), action: monacoAction('editor.action.moveLinesDownAction') },
@@ -229,25 +235,6 @@ const menus = computed<MenuDef[]>(() => [
         label: t('menu.fontDown'),
         shortcut: 'Ctrl+-',
         action: () => settings.bumpFontSize(-1),
-      },
-    ],
-  },
-  {
-    id: 'format',
-    label: t('menu.format'),
-    entries: [
-      {
-        kind: 'item',
-        label: t('menu.formatDoc'),
-        shortcut: hint('formatDocument'),
-        disabled: !docs.activeTab,
-        action: () => docs.formatUnified(),
-      },
-      {
-        kind: 'item',
-        label: t('menu.jsonMinify'),
-        disabled: !docs.activeTab,
-        action: () => docs.formatActive('json', 'minify'),
       },
     ],
   },

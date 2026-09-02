@@ -8,24 +8,35 @@
 import type { Connector, Rule } from '../find/engine'
 
 /** 可自定义快捷键的动作（键位表 keyFor 消费；与 App.vue 全局分发表对应）。
- * P4 行操作/列模式四键走 IDEA 默认键位（Ctrl+D/Ctrl+Y/Alt+Shift+Up|Down），分发见 App.vue 捕获期 */
+ * 行操作/列模式/注释/大小写/行变换走 IDEA 键位（Ctrl+D/Ctrl+Y/Alt+Shift+↑↓/
+ * Alt+Shift+Insert/Ctrl+⇧U/L/T/Alt+Shift+S/D/R/E/T），捕获期分发见 App.vue */
 export type KeyAction =
   | 'save' | 'saveAs' | 'open' | 'find' | 'searchFiles'
   | 'formatDocument'
   | 'settings' | 'preview'
   | 'columnMode' | 'wordWrap'
   | 'copyLine' | 'deleteLine' | 'moveLineUp' | 'moveLineDown'
+  | 'lineComment' | 'blockComment'
+  | 'upper' | 'lower' | 'titlecase'
+  | 'sortAsc' | 'sortDesc' | 'dedup' | 'rmEmpty' | 'transpose'
 
 /** 快捷键绑定表（值如 "Ctrl+Alt+J"，规范形见 ui/src/keys.ts；空串 = 无快捷键） */
 export type KeyBindings = Record<KeyAction, string>
 
 /** editor 设置子树（键值由前端定义；settingsPut 时宿主整体替换，须全量发送）：
- * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.5/2.0 三档）、theme 深浅主题
+ * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.2/1.5/2.0 四档）、theme 深浅主题
  * （P3，'light' | 'dark'）、autosave 自动保存、keys 快捷键表（P2 Task 5）、
  * autoLoadRemoteImages 预览远程图片直载（P3）、largeFileMB 大文件阈值（P3 Task 6，MB）、
- * locale 界面语言（P4，'zh' | 'en'） */
+ * locale 界面语言（P4，'zh' | 'en'）、cjkFontFamily 中文字体（P4，栈中 CJK 字形回退源）、
+ * uiFontFamily / uiFontSize 界面字体（P4，chrome 层：菜单/标签/状态栏/对话框，CSS 变量驱动） */
 export interface EditorSettings {
   fontFamily?: string
+  /** 中文字体（编辑区 CJK 字形回退源；ASCII 恒走等宽 fontFamily 保步进一致） */
+  cjkFontFamily?: string
+  /** 界面字体家族（chrome 层；默认微软雅黑） */
+  uiFontFamily?: string
+  /** 界面字号（chrome 层，12-16 钳位；默认 13） */
+  uiFontSize?: number
   fontSize?: number
   lineHeight?: number
   theme?: 'light' | 'dark'
@@ -67,8 +78,8 @@ export interface SessionPayload {
 /** 格式化目标格式（formatText 上行 / formatted 下行同枚举；与 src/bridge.rs 白名单一致） */
 export type FormatKind = 'json' | 'sql' | 'markdown' | 'xml'
 
-/** 格式化动作（minify 仅对 json 合法） */
-export type FormatAction = 'format' | 'minify'
+/** 格式化动作（minify/escape/unescape 仅对 json 合法：escape 压缩并转 JSON 字符串字面量，unescape 为其逆） */
+export type FormatAction = 'format' | 'minify' | 'escape' | 'unescape'
 
 /* ---------- Client → Host ---------- */
 
