@@ -1,6 +1,7 @@
 <script setup lang="ts">
-/** 标签栏：文件名 + 脏点（●）+ 关闭 ×；点击切换激活；右键弹标签菜单
- * （关闭/左侧/右侧/其他/全部——ContextMenu.vue 的 tab 形态）。
+/** 标签栏：文件类型图标（FileIcon，按扩展名 Lucide+类型色）+ 脏点（●，
+ * 脏点替换图标位——脏态信号优先）+ 文件名 + 关闭 ×；点击切换激活；右键弹
+ * 标签菜单（关闭/左侧/右侧/其他/全部——ContextMenu.vue 的 tab 形态）。
  * 行首固定工作区开关（P4 后迭代，标签栏唯一开关，侧栏头部无 ✕）：
  * 纯开/关侧栏——无根时展开显示空态引导（侧栏内按钮弹打开对话框，
  * 不直接弹窗避免突兀）；Lucide panel-left-close/open 双态 SVG。
@@ -13,6 +14,7 @@ import { t } from '../i18n'
 import { previewKind } from '../preview'
 import { basename, useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
+import FileIcon from './FileIcon.vue'
 
 const docs = useDocuments()
 const ui = useUi()
@@ -77,6 +79,7 @@ function onTabContextMenu(ev: MouseEvent, tabId: number): void {
         @contextmenu.prevent="onTabContextMenu($event, tab.id)"
       >
         <span v-if="tab.dirty" class="dirty-dot">&#x25CF;</span>
+        <FileIcon v-else :name="basename(tab.path)" />
         <span class="tab-name">{{ basename(tab.path) }}</span>
         <span class="tab-close" :title="t('tab.close')" @click.stop="docs.closeTab(i)">&#x2715;</span>
       </div>

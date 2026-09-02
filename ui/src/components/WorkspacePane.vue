@@ -10,6 +10,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendFileOpen, sendWorkspaceList, sendWorkspaceOpen } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
+import FileIcon from './FileIcon.vue'
 import { basename } from '../stores/documents'
 import { useUi } from '../stores/ui'
 
@@ -145,7 +146,7 @@ onBeforeUnmount(() => {
           @click="n.dir ? toggleDir(n.path) : openFile(n.path)"
         >
           <span v-if="n.dir" class="ws-arrow">{{ expanded.has(n.path) ? '▾' : '▸' }}</span>
-          <span v-else class="ws-arrow ws-file-dot">&#x25CF;</span>
+          <FileIcon v-else :name="n.name" />
           <span class="ws-name">{{ n.name }}</span>
         </div>
         <div v-if="entries[ui.workspaceRoot]?.loading" class="ws-status">{{ t('common.loading') }}</div>

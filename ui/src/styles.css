@@ -756,7 +756,8 @@ button, input, select, textarea { font-family: inherit; }
   color: var(--text2); font-size: 10px;
   display: inline-flex; justify-content: center;
 }
-.ws-file-dot { color: var(--text2); font-size: 5px; opacity: 0.7; }
+/* 文件类型图标（FileIcon.vue）：flex 子项占位不收缩，颜色由组件 inline 注入 */
+.file-icon { flex-shrink: 0; }
 .ws-name { overflow: hidden; text-overflow: ellipsis; }
 .ws-status { padding: 8px 12px; color: var(--text2); font-size: var(--fs-s); }
 .ws-error { color: #d94849; }
