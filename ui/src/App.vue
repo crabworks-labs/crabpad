@@ -358,32 +358,36 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="app-body">
-      <WorkspacePane v-if="ui.workspaceVisible" />
       <div class="editor-area">
-        <TabBar v-if="docs.tabs.length > 0" />
-        <RecoveryBanner v-if="docs.recoveryCandidates.length > 0" />
-        <Transition name="find">
-          <FindPanel v-if="ui.findPanelVisible" />
-        </Transition>
-        <Transition name="find">
-          <SearchInFilesPanel v-if="ui.searchFilesVisible" />
-        </Transition>
-        <div class="editor-stack">
-          <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口） -->
-          <div v-if="docs.activeTab?.large" class="large-mode-bar">
-            <span>{{ t('main.large') }}</span>
-            <button type="button" class="btn" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</button>
-          </div>
-          <div class="editor-split">
-            <EditorHost @ready="onEditorReady" />
-            <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50） -->
-            <PreviewPane v-if="previewOn" />
-          </div>
-          <div v-if="docs.tabs.length === 0" class="main-area">
-            <span>{{ t('main.empty') }}</span>
-            <div class="main-area-buttons">
-              <button class="primary" @click="openFile">{{ t('main.open') }}</button>
-              <button @click="docs.newTab()">{{ t('main.new') }}</button>
+        <div class="editor-cols">
+          <WorkspacePane v-if="ui.workspaceVisible" />
+          <div class="editor-main">
+            <TabBar v-if="docs.tabs.length > 0" />
+            <RecoveryBanner v-if="docs.recoveryCandidates.length > 0" />
+            <Transition name="find">
+              <FindPanel v-if="ui.findPanelVisible" />
+            </Transition>
+            <Transition name="find">
+              <SearchInFilesPanel v-if="ui.searchFilesVisible" />
+            </Transition>
+            <div class="editor-stack">
+              <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口） -->
+              <div v-if="docs.activeTab?.large" class="large-mode-bar">
+                <span>{{ t('main.large') }}</span>
+                <button type="button" class="btn" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</button>
+              </div>
+              <div class="editor-split">
+                <EditorHost @ready="onEditorReady" />
+                <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50） -->
+                <PreviewPane v-if="previewOn" />
+              </div>
+              <div v-if="docs.tabs.length === 0" class="main-area">
+                <span>{{ t('main.empty') }}</span>
+                <div class="main-area-buttons">
+                  <button class="primary" @click="openFile">{{ t('main.open') }}</button>
+                  <button @click="docs.newTab()">{{ t('main.new') }}</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

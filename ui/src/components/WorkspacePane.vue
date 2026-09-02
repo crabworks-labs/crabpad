@@ -1,12 +1,13 @@
 <script setup lang="ts">
 /** 工作区侧栏（P4 文件夹工作区，N++ Folder as Workspace 对齐）：
- * 根 = ui.workspaceRoot（文件菜单「打开文件夹为工作区」经宿主目录对话框选择）；
+ * 根 = ui.workspaceRoot（文件菜单/空态引导按钮经宿主目录对话框选择）；
  * 目录懒加载展开（workspaceList → workspaceEntries），文件点击即打开（fileOpen）。
- * 渲染采用「扁平化可见行」：expanded 集合 DFS 拍平为带 depth 的行数组，
- * 任意层级目录均支持，免递归组件。 */
+ * 无根空态：引导文案 + 「打开文件夹为工作区」按钮（首次点开关不直接弹
+ * 对话框，先给上下文再引导动作）；渲染采用「扁平化可见行」：expanded
+ * 集合 DFS 拍平为带 depth 的行数组，任意层级目录均支持，免递归组件。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { onHostMessage, sendFileOpen, sendWorkspaceList } from '../bridge/client'
+import { onHostMessage, sendFileOpen, sendWorkspaceList, sendWorkspaceOpen } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
 import { basename } from '../stores/documents'
@@ -117,28 +118,42 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside v-if="ui.workspaceRoot !== null" class="workspace-pane">
-    <div class="workspace-head">
-      <span class="workspace-root" :title="ui.workspaceRoot">{{ basename(ui.workspaceRoot) }}</span>
-    </div>
-    <div class="workspace-body">
-      <div
-        v-for="n in visibleNodes"
-        :key="n.path"
-        :class="n.dir ? 'ws-node ws-dir' : 'ws-node ws-file'"
-        :style="{ paddingLeft: `${8 + n.depth * 16}px` }"
-        :title="n.path"
-        @click="n.dir ? toggleDir(n.path) : openFile(n.path)"
-      >
-        <span v-if="n.dir" class="ws-arrow">{{ expanded.has(n.path) ? '▾' : '▸' }}</span>
-        <span v-else class="ws-arrow ws-file-dot">&#x25CF;</span>
-        <span class="ws-name">{{ n.name }}</span>
+  <aside class="workspace-pane">
+    <!-- 空态引导：无根时提示 + 打开按钮（对话框从这触发，非开关按钮直接弹） -->
+    <template v-if="ui.workspaceRoot === null">
+      <div class="workspace-head">
+        <span class="workspace-root">{{ t('ws.title') }}</span>
       </div>
-      <div v-if="entries[ui.workspaceRoot]?.loading" class="ws-status">{{ t('common.loading') }}</div>
-      <div v-else-if="entries[ui.workspaceRoot]?.error !== ''" class="ws-status ws-error">
-        {{ entries[ui.workspaceRoot]?.error }}
+      <div class="ws-guide">
+        <p class="ws-guide-text">{{ t('ws.noWorkspace') }}</p>
+        <button type="button" class="btn primary" @click="sendWorkspaceOpen()">
+          {{ t('menu.openWorkspace') }}
+        </button>
       </div>
-      <div v-else-if="visibleNodes.length === 0" class="ws-status">{{ t('ws.empty') }}</div>
-    </div>
+    </template>
+    <template v-else>
+      <div class="workspace-head">
+        <span class="workspace-root" :title="ui.workspaceRoot">{{ basename(ui.workspaceRoot) }}</span>
+      </div>
+      <div class="workspace-body">
+        <div
+          v-for="n in visibleNodes"
+          :key="n.path"
+          :class="n.dir ? 'ws-node ws-dir' : 'ws-node ws-file'"
+          :style="{ paddingLeft: `${8 + n.depth * 16}px` }"
+          :title="n.path"
+          @click="n.dir ? toggleDir(n.path) : openFile(n.path)"
+        >
+          <span v-if="n.dir" class="ws-arrow">{{ expanded.has(n.path) ? '▾' : '▸' }}</span>
+          <span v-else class="ws-arrow ws-file-dot">&#x25CF;</span>
+          <span class="ws-name">{{ n.name }}</span>
+        </div>
+        <div v-if="entries[ui.workspaceRoot]?.loading" class="ws-status">{{ t('common.loading') }}</div>
+        <div v-else-if="entries[ui.workspaceRoot]?.error !== ''" class="ws-status ws-error">
+          {{ entries[ui.workspaceRoot]?.error }}
+        </div>
+        <div v-else-if="visibleNodes.length === 0" class="ws-status">{{ t('ws.empty') }}</div>
+      </div>
+    </template>
   </aside>
 </template>

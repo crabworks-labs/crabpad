@@ -693,8 +693,11 @@ button, input, select, textarea { font-family: inherit; }
 .preview-svg img { max-width: 100%; max-height: 100%; border: 1px solid var(--border); border-radius: 8px; margin: 0 auto; }
 .preview-svg .img-error { flex-shrink: 0; }
 
-/* ---- P4：主区（工作区侧栏 + 编辑区并排） ---- */
+/* ---- P4：主区（工作区侧栏 + 编辑区并排，侧栏与标签栏同高） ---- */
 .app-body { flex: 1; min-height: 0; display: flex; }
+/* 行容器：侧栏 + 编辑主列并排（侧栏顶边与标签栏对齐，IDEA 面板语义） */
+.editor-cols { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.editor-main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 
 /* ---- P4：工作区侧栏（Folder as Workspace） ---- */
 .workspace-pane {
@@ -730,6 +733,21 @@ button, input, select, textarea { font-family: inherit; }
   white-space: nowrap; overflow: hidden;
 }
 .ws-node:hover { background: var(--hover); }
+
+/* 无根空态引导：文案 + 打开按钮（主区空态同款视觉语言） */
+.ws-guide {
+  flex: 1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px;
+  padding: 0 18px;
+  text-align: center;
+}
+.ws-guide-text {
+  color: var(--text2);
+  font-size: var(--fs-m);
+  line-height: 1.8;
+  white-space: pre-line;
+}
 .ws-arrow {
   width: 14px; flex-shrink: 0;
   color: var(--text2); font-size: 10px;

@@ -204,11 +204,10 @@ const menus = computed<MenuDef[]>(() => [
         kind: 'item',
         label: t('menu.workspacePane'),
         checkable: true,
-        checked: ui.workspaceVisible && ui.workspaceRoot !== null,
-        disabled: ui.workspaceRoot === null,
+        checked: ui.workspaceVisible,
         action: () => {
           ui.workspaceVisible = !ui.workspaceVisible
-        }, // P4：侧栏开关（工作区在文件菜单打开）
+        }, // P4 后迭代：侧栏开关（无根时展开显示空态引导）
       },
       {
         kind: 'item',

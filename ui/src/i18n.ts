@@ -177,6 +177,8 @@ const ZH: Dict = {
   'sif.confirmNoPreview': '未执行查找（或无预览结果）。仍要在 {0} 中全部替换「{1}」？\n替换前原文会自动留底备份。确定继续？',
   'sif.fileCount': '{0} 处',
   // ---- 工作区侧栏 ----
+  'ws.title': '工作区',
+  'ws.noWorkspace': '尚未打开工作区\n选择一个文件夹作为工作区，浏览其中的文件',
   'ws.empty': '空目录',
   // ---- 运行命令 ----
   'run.title': '运行命令',
@@ -463,6 +465,8 @@ const EN: Dict = {
   'sif.confirm': 'About to replace {1} occurrence(s) of "{2}" with "{3}" in {0} file(s).\nThe original text is backed up automatically. Continue?',
   'sif.confirmNoPreview': 'No preview results yet. Still replace all "{1}" under {0}?\nThe original text is backed up automatically. Continue?',
   'sif.fileCount': '{0} hits',
+  'ws.title': 'Workspace',
+  'ws.noWorkspace': 'No workspace open yet\nPick a folder as your workspace to browse its files',
   'ws.empty': 'Empty folder',
   'run.title': 'Run Command',
   'run.command': 'Command',
