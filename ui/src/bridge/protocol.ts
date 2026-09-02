@@ -11,7 +11,7 @@ import type { Connector, Rule } from '../find/engine'
  * 行操作/列模式/注释/大小写/行变换走 IDEA 键位（Ctrl+D/Ctrl+Y/Alt+Shift+↑↓/
  * Alt+Shift+Insert/Ctrl+⇧U/L/T/Alt+Shift+S/D/R/E/T），捕获期分发见 App.vue */
 export type KeyAction =
-  | 'save' | 'saveAs' | 'open' | 'find' | 'searchFiles'
+  | 'save' | 'saveAs' | 'open' | 'newFile' | 'find' | 'searchFiles'
   | 'formatDocument'
   | 'settings' | 'preview'
   | 'columnMode' | 'wordWrap'
@@ -158,6 +158,8 @@ export interface WorkspaceOpenMessage { t: 'workspaceOpen' }
 export interface RecentWorkspacesMessage { t: 'recentWorkspaces' }
 /** 打开指定最近工作区（P4 后迭代；宿主校验目录后回 workspaceRoot，null = 目录不存在） */
 export interface WorkspaceOpenPathMessage { t: 'workspaceOpenPath'; path: string }
+/** 从最近工作区列表移除记录（P4 后迭代；仅删记录，宿主回 recentWorkspacesList） */
+export interface WorkspaceRemoveMessage { t: 'workspaceRemove'; path: string }
 /** 列目录一层（P4 工作区懒加载展开；宿主回 workspaceEntries） */
 export interface WorkspaceListMessage { t: 'workspaceList'; path: string }
 /** 通用目录选择（P4 查找面板浏览按钮；宿主回 folderPicked，null = 取消） */
@@ -197,7 +199,7 @@ export type ClientMessage =
   | ReadLinesMessage | WriteSliceMessage | SearchFileMessage
   | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
   | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
-  | RecentWorkspacesMessage | WorkspaceOpenPathMessage
+  | RecentWorkspacesMessage | WorkspaceOpenPathMessage | WorkspaceRemoveMessage
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage
 
 /* ---------- Host → Client ---------- */

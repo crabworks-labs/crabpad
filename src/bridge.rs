@@ -93,6 +93,8 @@ pub(crate) enum Inbound {
     RecentWorkspaces,
     /// 打开指定工作区（P4 后迭代；宿主校验目录存在）→ workspaceRoot 回包（null = 目录不存在）
     WorkspaceOpenPath { path: String },
+    /// 从最近工作区列表移除记录（P4 后迭代；仅删记录）→ recentWorkspacesList 回包
+    WorkspaceRemove { path: String },
     /// 通用目录选择（P4 跨文件查找面板浏览按钮）→ folderPicked 回包（null = 取消）
     PickFolder,
     /// 跨文件查找（P4）：filters = 分号通配模式拆分列表（空 = 全部）→ searchInFilesResult 回包
@@ -133,6 +135,7 @@ pub(crate) enum HostAction {
     RecentFiles,
     RecentWorkspaces,
     WorkspaceOpenPath(String),
+    WorkspaceRemove(String),
     SessionSave { tabs: Value, active: i64 },
     FormatText { format: String, action: String, text: String },
     ReadImage(String),
@@ -480,6 +483,16 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             }
             Ok(Inbound::WorkspaceOpenPath { path: path.to_string() })
         }
+        "workspaceRemove" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "workspaceRemove 缺少 path".to_string())?;
+            if path.trim().is_empty() {
+                return Err("workspaceRemove path 不能为空".to_string());
+            }
+            Ok(Inbound::WorkspaceRemove { path: path.to_string() })
+        }
         "workspaceList" => {
             let path = v
                 .get("path")
@@ -595,6 +608,7 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::RecentFiles => HostAction::RecentFiles,
         Inbound::RecentWorkspaces => HostAction::RecentWorkspaces,
         Inbound::WorkspaceOpenPath { path } => HostAction::WorkspaceOpenPath(path),
+        Inbound::WorkspaceRemove { path } => HostAction::WorkspaceRemove(path),
         Inbound::SessionSave { tabs, active } => HostAction::SessionSave { tabs, active },
         Inbound::FormatText { format, action, text } => {
             HostAction::FormatText { format, action, text }
@@ -1498,11 +1512,22 @@ mod tests {
         }
         assert!(parse_inbound(r#"{"t":"workspaceOpenPath","path":" "}"#).is_err());
         assert!(parse_inbound(r#"{"t":"workspaceOpenPath"}"#).is_err());
+        // workspaceRemove：完整 / 空 path 拒绝 / 缺 path 拒绝
+        match parse_inbound(r#"{"t":"workspaceRemove","path":"D:\\proj"}"#).unwrap() {
+            Inbound::WorkspaceRemove { path } => assert_eq!(path, "D:\\proj"),
+            _ => panic!("workspaceRemove 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"workspaceRemove","path":" "}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"workspaceRemove"}"#).is_err());
         // handle 映射透传
         assert!(matches!(handle(Inbound::RecentWorkspaces), HostAction::RecentWorkspaces));
         assert!(matches!(
             handle(Inbound::WorkspaceOpenPath { path: "D:\\p".into() }),
             HostAction::WorkspaceOpenPath(p) if p == "D:\\p"
+        ));
+        assert!(matches!(
+            handle(Inbound::WorkspaceRemove { path: "D:\\p".into() }),
+            HostAction::WorkspaceRemove(p) if p == "D:\\p"
         ));
     }
 

@@ -197,6 +197,9 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if (matchesBinding(keys.open, ev)) {
     ev.preventDefault()
     sendFileOpen()
+  } else if (matchesBinding(keys.newFile, ev)) {
+    ev.preventDefault() // 新建空白标签（未保存标签，Ctrl+S 转另存为）
+    docs.newTab()
   } else if (matchesBinding(keys.find, ev)) {
     // 冒泡期兜底（编辑器持焦时由捕获期 onFindKeyCapture 先行处理）
     ev.preventDefault()
@@ -378,7 +381,10 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="docs.tabs.length === 0" class="main-area">
             <span>{{ t('main.empty') }}</span>
-            <button class="primary" @click="openFile">{{ t('main.open') }}</button>
+            <div class="main-area-buttons">
+              <button class="primary" @click="openFile">{{ t('main.open') }}</button>
+              <button @click="docs.newTab()">{{ t('main.new') }}</button>
+            </div>
           </div>
         </div>
       </div>

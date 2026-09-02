@@ -32,6 +32,7 @@ const previewable = computed(() => previewKind(docs.activeTab) !== null)
         <span class="tab-name">{{ basename(tab.path) }}</span>
         <span class="tab-close" :title="t('tab.close')" @click.stop="docs.closeTab(i)">&#x2715;</span>
       </div>
+      <button type="button" class="tab-new" :title="t('tab.new')" @click="docs.newTab()">+</button>
     </div>
     <div class="tabbar-actions">
       <button

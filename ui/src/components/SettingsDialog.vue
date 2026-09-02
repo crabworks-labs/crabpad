@@ -158,6 +158,7 @@ const KEY_ROWS = computed<readonly { action: KeyAction; label: string }[]>(() =>
   { action: 'save', label: t('key.save') },
   { action: 'saveAs', label: t('key.saveAs') },
   { action: 'open', label: t('key.open') },
+  { action: 'newFile', label: t('key.newFile') },
   { action: 'find', label: t('key.find') },
   { action: 'searchFiles', label: t('key.searchFiles') },
   { action: 'preview', label: t('key.preview') },

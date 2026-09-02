@@ -143,6 +143,12 @@ export const useDocuments = defineStore('documents', {
     },
   },
   actions: {
+    /** 新建空白标签（Ctrl+N / 文件菜单 / 标签栏 +）：path=null 的未保存标签，
+     * Ctrl+S 自动转另存为；format 沿用宿主纯文本识别名（内容嗅探命中后单向升级） */
+    newTab(): void {
+      void this.appendTab(null, '', 'UTF-8', '纯文本', false)
+    },
+
     /** 建标签并入列（fileOpened 与会话恢复共用）：建模 + dirty 监听 + 激活 */
     async appendTab(
       path: string | null,
@@ -393,8 +399,8 @@ export const useDocuments = defineStore('documents', {
      * 磁盘文件被外部改动时展示上次会话内容——P2 取舍，见任务设计） */
     async restoreFromSession(session: SessionPayload): Promise<void> {
       for (const st of session.tabs) {
-        // 未保存标签强制 dirty（其内容只存在于快照中）
-        await this.appendTab(st.path, st.text, st.encoding, st.format, st.path === null ? true : st.dirty)
+        // 未保存标签强制 dirty（其内容只存在于快照中）；空文本的新建标签除外（无内容可丢）
+        await this.appendTab(st.path, st.text, st.encoding, st.format, st.path === null ? st.text !== '' || st.dirty : st.dirty)
       }
       const n = this.tabs.length
       this.activeIndex = n > 0 ? Math.max(0, Math.min(session.active, n - 1)) : -1

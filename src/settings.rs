@@ -251,6 +251,11 @@ pub(crate) fn push_recent_workspace(s: &mut Settings, path: &str) {
     s.recent_workspaces.truncate(10);
 }
 
+/// 最近工作区移除：大小写不敏感；仅删记录，不影响当前工作区
+pub(crate) fn remove_recent_workspace(s: &mut Settings, path: &str) {
+    s.recent_workspaces.retain(|p| !p.eq_ignore_ascii_case(path));
+}
+
 /// APPDATA 环境变量互斥锁：settings/session 测试均临时改写进程级 APPDATA（测试默认
 /// 多线程并行），跨模块共用此锁串行防互踩
 #[cfg(test)]
@@ -308,6 +313,24 @@ mod tests {
         assert_eq!(s.recent_workspaces[0], "d:\\ws5");
         assert_eq!(s.recent_workspaces.len(), 10);
         assert!(!s.recent_workspaces[1..].iter().any(|p| p.eq_ignore_ascii_case("D:\\ws5")));
+    }
+
+    #[test]
+    fn remove_recent_workspace_case_insensitive() {
+        let mut s = Settings::default();
+        push_recent_workspace(&mut s, "D:\\a");
+        push_recent_workspace(&mut s, "D:\\b");
+        push_recent_workspace(&mut s, "D:\\c");
+        // 大小写不敏感移除中间条目
+        remove_recent_workspace(&mut s, "d:\\B");
+        assert_eq!(s.recent_workspaces, vec!["D:\\c".to_string(), "D:\\a".to_string()]);
+        // 移除不存在的路径：无变化
+        remove_recent_workspace(&mut s, "D:\\nope");
+        assert_eq!(s.recent_workspaces.len(), 2);
+        // 清空
+        remove_recent_workspace(&mut s, "D:\\a");
+        remove_recent_workspace(&mut s, "D:\\c");
+        assert!(s.recent_workspaces.is_empty());
     }
 
     /// recentWorkspaces 子树容错：非数组忽略回默认；非字符串元素过滤；save/load 往返

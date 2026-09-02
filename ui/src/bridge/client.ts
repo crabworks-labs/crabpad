@@ -206,6 +206,11 @@ export function sendWorkspaceOpenPath(path: string): void {
   send({ t: 'workspaceOpenPath', path })
 }
 
+/** 从最近工作区列表移除记录（P4 后迭代；仅删记录，宿主回 recentWorkspacesList） */
+export function sendWorkspaceRemove(path: string): void {
+  send({ t: 'workspaceRemove', path })
+}
+
 /** 通用目录选择（P4；宿主回 folderPicked，null = 取消） */
 export function sendPickFolder(): void {
   send({ t: 'pickFolder' })

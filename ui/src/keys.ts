@@ -10,7 +10,7 @@ import type { KeyAction, KeyBindings } from './bridge/protocol'
 
 /** 全部可自定义动作（与设置面板表格、App.vue 分发表对应） */
 export const KEY_ACTIONS: readonly KeyAction[] = [
-  'save', 'saveAs', 'open', 'find', 'searchFiles', 'formatDocument', 'settings', 'preview',
+  'save', 'saveAs', 'open', 'newFile', 'find', 'searchFiles', 'formatDocument', 'settings', 'preview',
   'columnMode', 'wordWrap',
   'copyLine', 'deleteLine', 'moveLineUp', 'moveLineDown',
   'lineComment', 'blockComment',
@@ -26,6 +26,7 @@ export const DEFAULT_KEYS: Readonly<KeyBindings> = {
   save: 'Ctrl+S',
   saveAs: 'Ctrl+Shift+S',
   open: 'Ctrl+O',
+  newFile: 'Ctrl+N',
   find: 'Ctrl+F',
   searchFiles: 'Ctrl+Shift+F',
   formatDocument: 'Ctrl+Alt+L',

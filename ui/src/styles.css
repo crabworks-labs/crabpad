@@ -173,6 +173,19 @@ button, input, select, textarea { font-family: inherit; }
   box-shadow: var(--shadow-menu);
 }
 .has-sub:hover .submenu { display: block; }
+/* 最近工作区条目内 hover ✕：默认隐藏，行 hover 才显现；仅删记录不打扰当前工作区 */
+.ws-recent-item .mi-ws-remove {
+  display: none;
+  margin-left: 12px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--text2);
+  font-size: var(--fs-s);
+  flex-shrink: 0;
+  line-height: 1;
+}
+.ws-recent-item:hover .mi-ws-remove { display: inline-block; }
+.ws-recent-item .mi-ws-remove:hover { color: #e5484d; }
 
 /* ---- P4 编辑器右键菜单（ContextMenu.vue；复用 menu-item/mi-* 视觉，fixed 随指针） ---- */
 .ctx-menu {
@@ -201,6 +214,7 @@ button, input, select, textarea { font-family: inherit; }
 .main-area button.primary { background: var(--accent); color: var(--accent-fg); }
 .main-area button:hover { background: var(--hover2); }
 .main-area button.primary:hover { background: var(--accent); }
+.main-area-buttons { display: flex; gap: 10px; }
 .statusbar {
   min-height: 26px;
   display: flex;
@@ -259,6 +273,17 @@ button, input, select, textarea { font-family: inherit; }
   color: var(--text2); font-size: var(--fs-s); line-height: 1;
 }
 .tab .tab-close:hover { background: var(--hover2); color: var(--text); }
+
+/* 标签行尾「新建标签」按钮（+，随标签区滚动；Ctrl+N 同款动作） */
+.tabbar .tab-new {
+  display: flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px;
+  border: none; border-radius: 5px;
+  background: transparent; color: var(--text2);
+  font-size: 15px; line-height: 1;
+  cursor: pointer; flex-shrink: 0;
+}
+.tabbar .tab-new:hover { background: var(--hover2); color: var(--text); }
 
 /* 标签栏右侧操作区：统一预览按钮（P4；⧉ 分屏意象，点亮 = 预览开启） */
 .tabbar-actions {

@@ -12,7 +12,7 @@
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath } from '../bridge/client'
+import { sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
 import { t } from '../i18n'
 import { alertBox } from '../msgbox'
@@ -73,6 +73,7 @@ const menus = computed<MenuDef[]>(() => [
     id: 'file',
     label: t('menu.file'),
     entries: [
+      { kind: 'item', label: t('menu.new'), shortcut: hint('newFile'), action: () => docs.newTab() },
       { kind: 'item', label: t('menu.open'), shortcut: hint('open'), action: () => sendFileOpen() },
       {
         kind: 'item',
@@ -295,6 +296,11 @@ function openRecentWorkspace(path: string): void {
   openId.value = null
 }
 
+/** 从最近工作区列表移除记录（仅删记录，不打扰当前工作区；菜单保持展开） */
+function removeRecentWorkspace(path: string): void {
+  sendWorkspaceRemove(path)
+}
+
 function onDocMousedown(ev: MouseEvent): void {
   if (root.value && !root.value.contains(ev.target as Node)) openId.value = null
 }
@@ -362,13 +368,18 @@ onBeforeUnmount(() => {
               <button
                 v-for="w in docs.recentWorkspaces"
                 :key="w"
-                class="menu-item"
+                class="menu-item ws-recent-item"
                 type="button"
                 :title="w"
                 @click="openRecentWorkspace(w)"
               >
                 <span class="mi-check"></span>
                 <span class="mi-label">{{ basename(w) }}</span>
+                <span
+                  class="mi-ws-remove"
+                  :title="t('menu.recentWorkspaceRemove')"
+                  @click.stop="removeRecentWorkspace(w)"
+                >&#x2715;</span>
               </button>
               <div v-if="docs.recentWorkspaces.length === 0" class="menu-item disabled">
                 <span class="mi-check"></span>

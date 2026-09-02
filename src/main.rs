@@ -727,6 +727,21 @@ fn main() {
                     let reply = bridge::outbound_workspace_root(if ok { Some(path.as_str()) } else { None });
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::WorkspaceRemove(path) => {
+                    // 仅移除最近列表记录（当前工作区/侧栏不受影响）→ 回最新列表刷新菜单
+                    let reply = {
+                        let mut guard = SETTINGS.lock().unwrap();
+                        match guard.as_mut() {
+                            Some(s) => {
+                                settings::remove_recent_workspace(s, &path);
+                                settings::save(s);
+                                bridge::outbound_recent_workspaces(&s.recent_workspaces)
+                            }
+                            None => bridge::outbound_recent_workspaces(&[]),
+                        }
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::SessionSave { tabs, active } => {
                     // 前端定时 tick / 退出前触发；落盘失败静默（下一 tick 重试，退出路径不阻断）
                     session::save(&serde_json::json!({ "tabs": tabs, "active": active }));
