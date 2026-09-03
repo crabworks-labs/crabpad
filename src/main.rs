@@ -54,6 +54,23 @@ const SPLASH_TIMER_ID: usize = 1;
 /// 启动占位兜底超时定时器 ID：10s 内未收到前端 ready 强制显示 WebView
 /// （防前端 JS 异常导致永久启动画面）；ready 正常到达则提前解除
 const SPLASH_TIMEOUT_TIMER_ID: usize = 2;
+/// 大文件流式查找活动序号（P4 后台化）：searchFile 携带的前端递增 seq store 于此，
+/// searchCancel 置 0 失效一切；扫描线程各检查点比对，不等即停（迟到回包静默丢弃）
+static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// 后台线程 → UI 线程回包队列（大文件查找增量回包；WM_APP 唤醒 wndproc 派发。
+/// with_instance 语义约束 UI 线程独占，后台线程不得直调 WebView2 COM）
+static HOST_POST_QUEUE: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// 后台线程投递回包：入队 + PostMessageW 唤醒 UI 线程派发（单消息循环约定）
+fn post_to_ui(json: String) {
+    let mut q = HOST_POST_QUEUE.lock().unwrap();
+    q.push_back(json);
+    let hwnd = main_hwnd();
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, WM_APP, 0, 0) };
+    }
+}
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -172,6 +189,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // 兜底超时：前端 ready 未达（JS 异常等）也强制显示 WebView，避免永久启动画面
             if wp == SPLASH_TIMEOUT_TIMER_ID {
                 unsafe { reveal_webview() };
+            }
+            0
+        }
+        WM_APP => {
+            // 后台线程回包派发（大文件流式查找）：drain 队列逐条投递 WebView2
+            while let Some(json) = HOST_POST_QUEUE.lock().unwrap().pop_front() {
+                webview2::with_instance(|wv| wv.post_json(&json));
             }
             0
         }
@@ -502,6 +526,10 @@ fn main() {
         // 窗口背景刷均依赖 settings.editor.theme，须在首个 WM_PAINT 前就绪；
         // 窗口几何恢复（无记录→默认位置与 P0 固定初始尺寸）亦由此 cfg 驱动
         let mut cfg = settings::load();
+        // 诊断日志开关（editor.diagLog 持久化；须在 WebView2 创建前注入，create 期即有 diag 留痕）
+        webview2::set_diag_enabled(
+            cfg.editor.get("diagLog").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        );
         let dark = cfg.editor.get("theme").and_then(serde_json::Value::as_str) == Some("dark");
         SPLASH_DARK.store(dark, std::sync::atomic::Ordering::Release);
         let wc = WNDCLASSW {
@@ -619,6 +647,11 @@ fn main() {
 
         // 桥消息分发（UI 线程回调）
         webview2::set_message_sink(|raw| {
+            // 诊断（CRABPAD_DIAG）：readLines 入站留痕，裁决大文件换窗「请求未达宿主」嫌疑；
+            // parse_inbound 失败时此日志仍出（与下方分支日志对比即定位解析丢弃）
+            if raw.contains("\"readLines\"") {
+                webview2::diag(&format!("bridge: <- {raw}"));
+            }
             let Ok(msg) = bridge::parse_inbound(raw) else { return }; // 白名单外忽略
             match bridge::handle(msg) {
                 bridge::HostAction::Init => {
@@ -696,6 +729,10 @@ fn main() {
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::SettingsPut(editor) => {
+                    // 诊断日志开关即时生效（保存即翻转写盘门控，无需重启）
+                    webview2::set_diag_enabled(
+                        editor.get("diagLog").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                    );
                     if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
                         s.editor = editor;
                         settings::save(s);
@@ -775,18 +812,30 @@ fn main() {
                     backup::clear_all();
                 }
                 bridge::HostAction::ReadLines { path, encoding, start_line, count } => {
+                    // 诊断（CRABPAD_DIAG）：分支进入 + 读取结果 + 回包投递三段留痕
+                    webview2::diag(&format!("readLines: recv path={path} start={start_line} count={count}"));
                     let reply = match host::read_lines(
                         &path,
                         encoding.as_deref(),
                         start_line.max(1) as u64,
                         count.max(1) as u64,
                     ) {
-                        Ok(w) => bridge::outbound_lines_read(
-                            &path, w.start_line, w.count, w.total_lines, &w.text,
-                        ),
-                        Err(e) => bridge::outbound_file_io_error("readLines", &e),
+                        Ok(w) => {
+                            webview2::diag(&format!(
+                                "readLines: served start={} count={} total={}",
+                                w.start_line, w.count, w.total_lines
+                            ));
+                            bridge::outbound_lines_read(
+                                &path, w.start_line, w.count, w.total_lines, &w.text,
+                            )
+                        }
+                        Err(e) => {
+                            webview2::diag(&format!("readLines: ERR {e}"));
+                            bridge::outbound_file_io_error("readLines", &e)
+                        }
                     };
                     webview2::with_instance(|wv| wv.post_json(&reply));
+                    webview2::diag("readLines: reply posted");
                 }
                 bridge::HostAction::WriteSlice {
                     path,
@@ -809,14 +858,52 @@ fn main() {
                     };
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::SearchFile { path, encoding, conditions } => {
-                    let reply = match host::search_file(&path, encoding.as_deref(), &conditions) {
-                        Ok((hits, truncated)) => {
-                            bridge::outbound_search_result(&path, &hits, truncated)
+                bridge::HostAction::SearchFile { seq, path, encoding, conditions } => {
+                    // P4 后台化：登记活动序号（在途旧查询随即失效），扫描移后台线程；
+                    // 进度/增量批次/终包一律经 post_to_ui（WM_APP → UI 线程投递）
+                    SEARCH_SEQ.store(seq, std::sync::atomic::Ordering::Release);
+                    std::thread::spawn(move || {
+                        // 每事件先比失效：序号被新查询/searchCancel 取代即停（不回包）
+                        let mut on_event = |ev: host::SearchEvent| -> bool {
+                            if SEARCH_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+                                return false;
+                            }
+                            match ev {
+                                host::SearchEvent::Progress { scanned, hits } => {
+                                    post_to_ui(bridge::outbound_search_progress(
+                                        &path, seq, scanned, hits,
+                                    ));
+                                }
+                                host::SearchEvent::Batch(lines) => {
+                                    post_to_ui(bridge::outbound_search_result(
+                                        &path, seq, &lines, false, false,
+                                    ));
+                                }
+                            }
+                            true
+                        };
+                        let outcome =
+                            host::search_file(&path, encoding.as_deref(), &conditions, &mut on_event);
+                        // 终包/错误仅在仍为活动查询时回送（取消路径静默退出）
+                        if SEARCH_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+                            return;
                         }
-                        Err(e) => bridge::outbound_file_io_error("search", &e),
-                    };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                        match outcome {
+                            Ok(host::SearchOutcome::Done { rest, truncated }) => {
+                                post_to_ui(bridge::outbound_search_result(
+                                    &path, seq, &rest, truncated, true,
+                                ));
+                            }
+                            Ok(host::SearchOutcome::Cancelled) => {}
+                            Err(e) => {
+                                post_to_ui(bridge::outbound_file_io_error("search", &e));
+                            }
+                        }
+                    });
+                }
+                bridge::HostAction::SearchCancel => {
+                    // 失效一切在途查询（扫描线程下个检查点退出，无回包）
+                    SEARCH_SEQ.store(0, std::sync::atomic::Ordering::Release);
                 }
                 bridge::HostAction::CacheInfo => {
                     let reply = flow_cache_info();

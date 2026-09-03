@@ -17,6 +17,8 @@
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.22);
   --scrollbar-thumb: #c2c2c7;
   --scrollbar-thumb-hover: #a2a2a8;
+  /* 查找面板激活态蓝（IDEA 新 UI 交互蓝；仅查找图标钮/Aa 激活用，accent 保持黑白反转） */
+  --find-blue: #3574f0;
   color-scheme: light;
 }
 
@@ -35,6 +37,7 @@
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.6);
   --scrollbar-thumb: #45454a;
   --scrollbar-thumb-hover: #57575c;
+  --find-blue: #548af7;
   color-scheme: dark;
 }
 
@@ -478,56 +481,106 @@ button, input, select, textarea { font-family: inherit; }
 .conflict-warn { color: #ff3b30; font-size: var(--fs-s); flex-shrink: 0; }
 .keys-conflict-banner { color: #ff3b30; font-size: var(--fs-m); margin-top: 6px; }
 
-/* ---- P2 Task 6：多条件查找面板（非模态，标签栏与编辑区之间） ---- */
+/* ---- P2 Task 6：多条件查找面板 → P4 IDEA 风格浮层（编辑区右上） ---- */
 .find-panel {
-  display: flex; flex-direction: column; gap: 6px;
-  flex-shrink: 0;
-  overflow-x: auto;
-  padding: 8px 12px 7px;
+  position: absolute; top: 8px; right: 12px; z-index: 30;
+  width: min(620px, calc(100% - 24px));
+  max-height: calc(100% - 16px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 8px;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-menu);
 }
-.find-cond { display: flex; align-items: center; gap: 6px; }
-.find-cond .find-lead {
-  width: 58px; flex-shrink: 0; text-align: center;
-  font-size: var(--fs-m); color: var(--text2);
-}
-.find-cond select,
-.find-cond input[type='text'] {
-  min-height: 26px; padding: 0 8px;
+.find-cond { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.find-cond .find-conn {
+  width: 50px; height: 28px; padding: 0 3px; flex-shrink: 0;
   border: 1px solid var(--border); border-radius: 6px;
-  background: var(--surface); color: var(--text);
+  background: var(--chrome); color: var(--text);
+  font-size: var(--fs-s);
+}
+.find-cond .find-rule {
+  width: 82px; height: 28px; padding: 0 3px; flex-shrink: 0;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--chrome); color: var(--text);
+  font-size: var(--fs-s);
+}
+/* 查找字段（IDEA 输入框形）：外框 + 内部无边框输入 + 内嵌控件（计数/Aa） */
+.find-field {
+  flex: 1; min-width: 120px;
+  display: flex; align-items: center; gap: 4px;
+  height: 28px; padding: 0 3px 0 7px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface);
+}
+.find-field:focus-within { outline: 2px solid rgba(0, 122, 255, 0.35); outline-offset: 0; }
+.find-field .find-glass { width: 14px; height: 14px; color: var(--text2); flex-shrink: 0; }
+.find-field input[type='text'] {
+  flex: 1; min-width: 0; height: 100%;
+  border: 0; padding: 0 2px;
+  background: transparent; color: var(--text);
   font-size: var(--fs-m); user-select: text;
 }
-.find-cond select:focus,
-.find-cond input[type='text']:focus {
-  outline: 2px solid rgba(0, 122, 255, 0.35);
-  outline-offset: 0;
+.find-field input[type='text']:focus { outline: none; }
+/* 内嵌命中计数（IDEA：字段右端 i/n；零命中红字；扫描中呼吸） */
+.find-count {
+  color: var(--text2); font-size: var(--fs-s);
+  flex-shrink: 0; white-space: nowrap; min-width: 12px; text-align: right;
 }
-.find-cond .find-conn { width: 66px; flex-shrink: 0; }
-.find-cond .find-rule { width: 92px; flex-shrink: 0; }
-.find-cond .find-case { width: 112px; flex-shrink: 0; }
-.find-cond input[type='text'] { flex: 1; min-width: 160px; }
-.find-cond .cond-remove {
-  width: 22px; height: 22px; padding: 0;
-  border: 0; border-radius: 5px;
+.find-count.zero { color: #ff3b30; }
+.find-count.scanning { animation: find-scanning 1.2s ease-in-out infinite; }
+/* 「Aa」大小写切换（字段内嵌，IDEA 交互；激活蓝底白字） */
+.find-inbtn {
+  width: 22px; height: 22px; padding: 0; flex-shrink: 0;
+  border: 1px solid transparent; border-radius: 5px;
   background: transparent; color: var(--text2);
-  font-size: var(--fs-s); cursor: pointer; flex-shrink: 0;
+  font-size: calc(var(--fs-s) + 1px); line-height: 1;
+  cursor: pointer; user-select: none;
 }
-.find-cond .cond-remove:hover { background: var(--hover); color: var(--text); }
-.find-add { align-self: flex-start; }
+.find-inbtn:hover { background: var(--hover); color: var(--text); }
+.find-inbtn.on { background: var(--find-blue); border-color: var(--find-blue); color: #fff; }
+/* 字段外图标钮（↑ ↓ 高亮笔 关闭 / 附加行移除）：24 方形 hover 浮起 */
+.find-icon-btn {
+  width: 26px; height: 26px; padding: 0; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--text2);
+  cursor: pointer;
+}
+.find-icon-btn svg { width: 15px; height: 15px; }
+.find-icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.find-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.find-icon-btn.on { background: var(--find-blue); border-color: var(--find-blue); color: #fff; }
+.find-add {
+  align-self: flex-start; height: 22px; padding: 0 8px;
+  border: 1px dashed var(--border); border-radius: 6px;
+  background: transparent; color: var(--text2);
+  font-size: var(--fs-s); cursor: pointer;
+}
+.find-add:hover { color: var(--text); border-color: var(--text2); }
+/* 元信息行（状态 + 摘要 + 提示）：小字次级色 */
+.find-meta {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
+  padding-top: 2px; border-top: 1px solid var(--border);
+}
+.find-status { color: var(--text2); font-size: var(--fs-s); flex-shrink: 0; }
+/* 扫描中（大文件后台查找）：呼吸提示，与状态文本共存不换布局 */
+.find-status.scanning { animation: find-scanning 1.2s ease-in-out infinite; }
+@keyframes find-scanning { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
 .find-summary {
   color: var(--text2); font-size: var(--fs-s);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.find-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.find-status { color: var(--text2); font-size: var(--fs-m); flex-shrink: 0; }
 .find-hint { margin-left: auto; color: var(--text2); font-size: var(--fs-s); flex-shrink: 0; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .btn.on:hover:not(:disabled) { background: var(--accent-hover); }
 
-/* 命中行整行装饰（Monaco decorations className 挂到全局文档树） */
-.find-line-hit { background: rgba(255, 213, 79, 0.25); }
+/* 命中关键字词级高亮（Monaco decorations className；行内全部出现处的关键字底色，
+ * P4 默认开启——搜索即看见关键字在哪）。透明度需在当前行带/选区叠加下仍醒目 */
+.find-word-hit { background: rgba(255, 193, 33, 0.55); border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(255, 171, 64, 0.8); }
+/* 当前命中行（大文件跳转落点）：更淡的行定位带，不与词级高亮争视觉 */
+.find-line-current { background: transparent; box-shadow: inset 3px 0 0 rgba(255, 171, 64, 0.9); }
 
 /* ---- P3 查找历史：「历史」折叠行 + 摘要 chips（点击回填条件组） ---- */
 .find-history { display: flex; flex-direction: column; gap: 4px; }
@@ -564,9 +617,10 @@ button, input, select, textarea { font-family: inherit; }
 .recovery-banner .recovery-text { flex: 1; min-width: 0; }
 .recovery-banner .btn { flex-shrink: 0; }
 
-/* ---- P3 Task 6：大文件模式角标（编辑区右上角浮层：模式提示 + 编辑此区域入口） ---- */
+/* ---- P3 Task 6：大文件模式角标（编辑区左下浮层：模式提示 + 编辑此区域入口；
+ * P4 移至左下，避开 IDEA 式查找浮层的右上位置） ---- */
 .large-mode-bar {
-  position: absolute; top: 10px; right: 14px; z-index: 20;
+  position: absolute; bottom: 12px; left: 14px; z-index: 20;
   display: flex; align-items: center; gap: 8px;
   padding: 4px 6px 4px 12px;
   background: var(--surface);

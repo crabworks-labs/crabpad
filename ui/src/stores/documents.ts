@@ -300,10 +300,29 @@ export const useDocuments = defineStore('documents', {
      * v2：去掉「⋯ 前/后 N 行」占位行——由 EditorHost 监听滚动位置，
      * 接近窗口边界时自动请求相邻窗口（ensureVisibleWindow）；
      * 换窗后按目标行定位，视觉连续。真像素级虚拟化需 Monaco 自定义
-     * content provider，超出本期范围 */
+     * content provider，超出本期范围。
+     * v3 修复：revealLine 记录的是文件行号——clamp 本窗区间后必须换算成
+     * model 行号再传 reveal API。旧实现漏换算直接传文件行（如 100 万），
+     * 被 clamp 到 model 末行 → 视口恒落窗口底部守卫区 → pending 解锁后
+     * 立即再换窗 → 连环换窗狂奔（「一直在滚动/一半屏幕空白/跳不到命中行」） */
     handleLinesRead(msg: LinesReadMessage): void {
       const tab = this.tabs.find((t) => t.path === msg.path && t.large)
-      if (tab === undefined || tab.largeState === undefined) return
+      if (tab === undefined || tab.largeState === undefined) {
+        console.info(`[doc:linesRead] 丢弃：无匹配大文件标签 path=${msg.path}`)
+        return
+      }
+      // 诊断门控（与 FindPanel 的 Ctrl+Alt+D 同键约定；localStorage crabpad-diag）
+      let diag = false
+      try {
+        diag = window.localStorage.getItem('crabpad-diag') === '1'
+      } catch {
+        /* 存储禁用 */
+      }
+      if (diag) {
+        console.info(
+          `[doc:linesRead] win=[${msg.startLine}-${msg.startLine + msg.count - 1}] total=${msg.totalLines} reveal=${tab.largeState.revealLine ?? '-'}`,
+        )
+      }
       const win = msg.text.split('\n')
       tab.largeState.startLine = msg.startLine
       tab.largeState.windowLines = win.length
@@ -311,11 +330,21 @@ export const useDocuments = defineStore('documents', {
       tab.model.setValue(win.join('\n'))
       const editor = this.editor
       if (editor !== null && this.activeTab === tab) {
-        // 定位到请求时记下的目标行；revealLineInCenter 无动画直落，避免平滑滚动
-        // 过程持续触发 onDidScrollChange（换窗风暴诱因之一）
         const target = tab.largeState.revealLine ?? msg.startLine
         tab.largeState.revealLine = undefined
-        editor.revealLineInCenter(Math.min(Math.max(target, msg.startLine), msg.startLine + win.length - 1))
+        // 文件行号 clamp 本窗区间 → 换算 model 行号（revealLineInCenter 无动画直落，
+        // 避免平滑滚动过程持续触发 onDidScrollChange——换窗风暴诱因之一）
+        const fileTarget = Math.min(Math.max(target, msg.startLine), msg.startLine + win.length - 1)
+        const modelTarget = fileTarget - msg.startLine + 1
+        editor.revealLineInCenter(modelTarget)
+        // 折行长行场景：setValue 后 Monaco 下一帧才完成新内容布局测量，同步 reveal
+        // 的 scrollTop 基于旧布局 → raf 校正一次（等高文件同帧已准确，raf 幂等）
+        window.requestAnimationFrame(() => {
+          const ed = this.editor
+          if (ed !== null && this.activeTab === tab && tab.largeState !== undefined) {
+            ed.revealLineInCenter(modelTarget)
+          }
+        })
       }
       // pending 解锁延后两帧：让 reveal 引发的 scroll 事件先被（pending=true 状态下的）
       // ensureVisibleWindow 直接忽略，防止换窗-定位-再换窗的回声
@@ -362,6 +391,13 @@ export const useDocuments = defineStore('documents', {
       const tab = this.activeTab
       if (tab === null || tab.large !== true || tab.largeState === undefined || tab.path === null) return
       const ls = tab.largeState
+      let diag = false
+      try {
+        diag = window.localStorage.getItem('crabpad-diag') === '1'
+      } catch {
+        /* 存储禁用 */
+      }
+      if (diag) console.info(`[doc:loadWindow] center=${centerLine} pending=${ls.pending} total=${ls.totalLines}`)
       const half = Math.floor(ls.windowSize / 2)
       const maxStart = Math.max(1, ls.totalLines - ls.windowSize + 1)
       const start = Math.min(Math.max(1, centerLine - half), maxStart)

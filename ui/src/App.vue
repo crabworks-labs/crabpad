@@ -365,13 +365,14 @@ onBeforeUnmount(() => {
             <TabBar v-if="docs.tabs.length > 0" />
             <RecoveryBanner v-if="docs.recoveryCandidates.length > 0" />
             <Transition name="find">
-              <FindPanel v-if="ui.findPanelVisible" />
-            </Transition>
-            <Transition name="find">
               <SearchInFilesPanel v-if="ui.searchFilesVisible" />
             </Transition>
             <div class="editor-stack">
-              <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口） -->
+              <!-- P4 IDEA 风格浮层查找面板（editor-stack 已 relative，绝对定位于编辑区右上） -->
+              <Transition name="find">
+                <FindPanel v-if="ui.findPanelVisible" />
+              </Transition>
+              <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口；移至左下，避开查找浮层） -->
               <div v-if="docs.activeTab?.large" class="large-mode-bar">
                 <span>{{ t('main.large') }}</span>
                 <button type="button" class="btn" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</button>

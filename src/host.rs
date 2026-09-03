@@ -445,20 +445,48 @@ pub(crate) fn write_slice(
     Ok(total - (end_line - start_line + 1) + slice_lines)
 }
 
-/// 流式全文查找：逐行解码 + find::line_matches（与前端引擎同语义），
-/// 收集命中行号（1-based）；命中达上限置 truncated 并提前停扫
+/// 流式查找命中上限（超限置 truncated 提前停扫）——见 MAX_SEARCH_HITS
+/// 命中批次大小：满批先上送（行号升序，先到批次即可用），不必等全扫完
+const SEARCH_BATCH_HITS: usize = 500;
+/// 进度回报行间隔（65536 行 ≈ 一次回报；GB 级文件数百次，UI 粒度足够）
+const SEARCH_PROGRESS_EVERY_LINES: u64 = 65536;
+
+/// 流式查找事件（后台线程驱动；回调返回 false = 上层已取消，立即停扫）
+pub(crate) enum SearchEvent {
+    /// 进度：scanned = 已扫行数；hits = 累计命中数
+    Progress { scanned: u64, hits: usize },
+    /// 命中批次上送（行号 1-based 升序）：首命中单条急送（前端立即跳转定位），
+    /// 其后每满 SEARCH_BATCH_HITS 条一批
+    Batch(Vec<u64>),
+}
+
+/// 流式查找结局
+pub(crate) enum SearchOutcome {
+    /// 扫描完成：rest = 未满一批的剩余命中；truncated = 达上限提前停扫
+    Done { rest: Vec<u64>, truncated: bool },
+    /// 上层取消（回调返回 false）：不再上送任何内容
+    Cancelled,
+}
+
+/// 流式全文查找：逐行解码 + find::line_matches（与前端引擎同语义）。
+/// on_event 上送进度/命中批次并兼作取消检查点（返回 false 立即停扫）；
+/// 首命中单条急送（不等满批）——稀疏命中场景前端第一时间拿到行号跳转；
+/// 返回 rest 为未满一批的剩余命中（与已上送批次按序拼接即全量）。
 pub(crate) fn search_file(
     path: &str,
     encoding: Option<&str>,
     conditions: &[Condition],
-) -> Result<(Vec<u64>, bool), String> {
+    on_event: &mut dyn FnMut(SearchEvent) -> bool,
+) -> Result<SearchOutcome, String> {
     let enc = large_encoding(encoding)?;
     let file = std::fs::File::open(path).map_err(|e| format!("无法读取: {e}"))?;
     let mut r = BufReader::with_capacity(SNIFF_BYTES, file);
     let mut line_no: u64 = 0;
-    let mut hits: Vec<u64> = Vec::new();
+    let mut pending: Vec<u64> = Vec::new();
+    let mut total_hits: usize = 0;
     let mut truncated = false;
     let mut first = true;
+    let mut flushed = false; // 首命中已单条急送
     loop {
         let mut buf = Vec::with_capacity(256);
         let n = r.read_until(b'\n', &mut buf).map_err(|e| format!("无法读取: {e}"))?;
@@ -479,14 +507,31 @@ pub(crate) fn search_file(
             }
         }
         if find::line_matches(conditions, &enc.decode(&buf)) {
-            hits.push(line_no);
-            if hits.len() >= MAX_SEARCH_HITS {
+            pending.push(line_no);
+            total_hits += 1;
+            if !flushed {
+                // 首命中即送（单条）：前端无需等满批/扫完即可跳转定位首个命中
+                flushed = true;
+                if !on_event(SearchEvent::Batch(std::mem::take(&mut pending))) {
+                    return Ok(SearchOutcome::Cancelled);
+                }
+            } else if pending.len() >= SEARCH_BATCH_HITS {
+                if !on_event(SearchEvent::Batch(std::mem::take(&mut pending))) {
+                    return Ok(SearchOutcome::Cancelled);
+                }
+            }
+            if total_hits >= MAX_SEARCH_HITS {
                 truncated = true;
                 break;
             }
         }
+        if line_no % SEARCH_PROGRESS_EVERY_LINES == 0
+            && !on_event(SearchEvent::Progress { scanned: line_no, hits: total_hits })
+        {
+            return Ok(SearchOutcome::Cancelled);
+        }
     }
-    Ok((hits, truncated))
+    Ok(SearchOutcome::Done { rest: pending, truncated })
 }
 
 // ---------- 工作区目录列表（P4 文件夹工作区） ----------
@@ -984,48 +1029,138 @@ mod tests {
         std::fs::write(&p, "INFO ok\nERROR 连接失败\nWARN timeout\nERROR retry\n").unwrap();
         let ps = p.to_string_lossy().into_owned();
         let conds = |c: Vec<Condition>| c;
+        /// 全量收集（拼接急送/满批 + 终包 rest = 完整命中表）
+        let run = |path: &str, enc: Option<&str>, c: &[Condition]| {
+            let mut all: Vec<u64> = Vec::new();
+            let out = search_file(path, enc, c, &mut |ev| {
+                if let SearchEvent::Batch(b) = ev {
+                    all.extend(b);
+                }
+                true
+            })
+            .unwrap();
+            match out {
+                SearchOutcome::Done { rest, truncated } => {
+                    all.extend(rest);
+                    (all, truncated)
+                }
+                SearchOutcome::Cancelled => panic!("不应取消"),
+            }
+        };
 
         // 单条件 contains（不区分大小写）
-        let (hits, trunc) = search_file(&ps, Some("UTF-8"), &conds(vec![Condition {
+        let (hits, trunc) = run(&ps, Some("UTF-8"), &conds(vec![Condition {
             connector: None,
             rule: find::Rule::Contains,
             text: "error".into(),
             case_sensitive: false,
-        }]))
-        .unwrap();
+        }]));
         assert_eq!(hits, vec![2, 4]);
         assert!(!trunc);
 
         // 条件链：包含 ERROR 并且 不包含 retry
-        let (hits, _) = search_file(&ps, Some("UTF-8"), &conds(vec![
+        let (hits, _) = run(&ps, Some("UTF-8"), &conds(vec![
             Condition { connector: None, rule: find::Rule::Contains, text: "ERROR".into(), case_sensitive: true },
             Condition { connector: Some(find::Connector::Not), rule: find::Rule::Contains, text: "retry".into(), case_sensitive: false },
-        ]))
-        .unwrap();
+        ]));
         assert_eq!(hits, vec![2]);
 
         // GBK 中文命中
         let g = dir.join("g.log");
         std::fs::write(&g, Encoding::Gbk.encode(&"正常\n中文错误行\n正常\n")).unwrap();
-        let (hits, _) = search_file(&g.to_string_lossy(), Some("GBK"), &conds(vec![Condition {
+        let (hits, _) = run(&g.to_string_lossy(), Some("GBK"), &conds(vec![Condition {
             connector: None,
             rule: find::Rule::Contains,
             text: "错误".into(),
             case_sensitive: false,
-        }]))
-        .unwrap();
+        }]));
         assert_eq!(hits, vec![2]);
 
         // 无命中 / UTF-16 拒绝
-        let (hits, _) = search_file(&ps, Some("UTF-8"), &conds(vec![Condition {
+        let (hits, _) = run(&ps, Some("UTF-8"), &conds(vec![Condition {
             connector: None,
             rule: find::Rule::Contains,
             text: "不存在".into(),
             case_sensitive: false,
-        }]))
-        .unwrap();
+        }]));
         assert!(hits.is_empty());
-        assert!(search_file(&ps, Some("UTF-16LE"), &[]).is_err());
+        assert!(search_file(&ps, Some("UTF-16LE"), &[], &mut |_| true).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// search_file 批次/进度/取消：批次拼接与 rest 合成全量；进度行号正确；回调 false 即停
+    #[test]
+    fn search_file_batch_progress_cancel() {
+        let dir = large_test_dir("srchb");
+        let p = dir.join("big.log");
+        // 1200 行命中（> 2 批 × 500）+ 头部 100 行噪音
+        let mut body = String::new();
+        for i in 0..100 {
+            body.push_str(&format!("noise {i}\n"));
+        }
+        for i in 0..1200 {
+            body.push_str(&format!("HIT {i}\n"));
+        }
+        std::fs::write(&p, &body).unwrap();
+        let ps = p.to_string_lossy().into_owned();
+        let cond = vec![Condition {
+            connector: None,
+            rule: find::Rule::Contains,
+            text: "HIT".into(),
+            case_sensitive: false,
+        }];
+
+        // 批次：首命中单条急送 + 2 满批 + 终包 rest 199（1200 命中 = 1 + 500 + 500 + 199）
+        let mut batches: Vec<Vec<u64>> = Vec::new();
+        let out = search_file(&ps, Some("UTF-8"), &cond, &mut |ev| {
+            if let SearchEvent::Batch(b) = ev {
+                batches.push(b);
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0], vec![101]); // 首命中（第 101 行）单条急送
+        assert!(batches[1..].iter().all(|b| b.len() == SEARCH_BATCH_HITS));
+        let mut all: Vec<u64> = batches.concat();
+        match out {
+            SearchOutcome::Done { rest, truncated } => {
+                assert!(!truncated);
+                assert_eq!(rest.len(), 199);
+                all.extend(rest);
+            }
+            SearchOutcome::Cancelled => panic!("不应取消"),
+        }
+        assert_eq!(all, (101..=1300).collect::<Vec<u64>>());
+
+        // 进度：65536 行间隔回报；首批（首命中急送）即取消 → 未到任何进度点
+        let p2 = dir.join("huge.log");
+        let mut huge = String::new();
+        for i in 0..300_000u32 {
+            huge.push_str(&format!("x{i}\n"));
+        }
+        std::fs::write(&p2, &huge).unwrap();
+        let cond2 = vec![Condition {
+            connector: None,
+            rule: find::Rule::Contains,
+            text: "x".into(),
+            case_sensitive: false,
+        }];
+        let mut last_progress: Option<(u64, usize)> = None;
+        let out = search_file(&p2.to_string_lossy(), Some("UTF-8"), &cond2, &mut |ev| {
+            match ev {
+                SearchEvent::Progress { scanned, hits } => {
+                    last_progress = Some((scanned, hits));
+                    true
+                }
+                SearchEvent::Batch(_) => false, // 首命中急送即取消
+            }
+        })
+        .unwrap();
+        assert!(matches!(out, SearchOutcome::Cancelled));
+        // 取消发生在首命中（第 1 行）处：进度（65536 行）未到
+        assert_eq!(last_progress, None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

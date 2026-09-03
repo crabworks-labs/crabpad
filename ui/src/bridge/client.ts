@@ -152,13 +152,20 @@ export function sendWriteSlice(
   send({ t: 'writeSlice', path, encoding, startLine, endLine, totalLinesBefore, text })
 }
 
-/** 大文件流式全文查找（P3 Task 6；宿主回 searchResult） */
+/** 大文件流式全文查找（P3 Task 6，P4 后台化；seq 递增使宿主在途旧查询失效；
+ * 宿主后台线程回 searchProgress / searchResult（增量批次 + 终包）） */
 export function sendSearchFile(
+  seq: number,
   path: string,
   encoding: string,
   conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[],
 ): void {
-  send({ t: 'searchFile', path, encoding, conditions })
+  send({ t: 'searchFile', seq, path, encoding, conditions })
+}
+
+/** 取消在途大文件查找（P4 后台化；宿主使活动序号失效，扫描线程静默退出） */
+export function sendSearchCancel(): void {
+  send({ t: 'searchCancel' })
 }
 
 /** 缓存信息查询（P3 Task 7；宿主回 cacheInfoResult） */

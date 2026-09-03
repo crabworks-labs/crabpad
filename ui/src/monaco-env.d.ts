@@ -46,10 +46,12 @@ declare interface MonacoRange {
   endColumn: number
 }
 
-/** 装饰选项（P2 Task 6 查找全部高亮：整行底色） */
+/** 装饰选项：className = 整行级（配 isWholeLine）；inlineClassName = 行内文本 span
+ * （词级高亮用——className 无 isWholeLine 时行级路径不渲染，词级高亮会静默失效） */
 declare interface MonacoDecorationOptions {
   isWholeLine?: boolean
   className?: string
+  inlineClassName?: string
 }
 
 declare interface MonacoDeltaDecoration {
@@ -117,6 +119,8 @@ declare interface MonacoEditorOptions {
   scrollbar?: { verticalScrollbarSize?: number; horizontalScrollbarSize?: number }
   /** 右键菜单（false = 禁用 Monaco 内置英文菜单，右键由 ContextMenu.vue 自定义接管） */
   contextmenu?: boolean
+  /** 行号渲染：字符串模式或回调（大文件窗口 model 行号 → 真实文件行号映射用） */
+  lineNumbers?: 'on' | 'off' | 'relative' | 'interval' | ((lineNumber: number) => string)
 }
 
 /** 编辑器动作（getAction 取得；如查找 actions.find） */
@@ -132,7 +136,7 @@ declare interface MonacoLayoutInfo {
 declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   setModel(model: MonacoTextModel | null): void
   getModel(): MonacoTextModel | null
-  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'columnSelection' | 'bracketPairColorization' | 'minimap' | 'readOnly'>): void
+  updateOptions(options: Pick<MonacoEditorOptions, 'fontFamily' | 'fontSize' | 'lineHeight' | 'wordWrap' | 'columnSelection' | 'bracketPairColorization' | 'minimap' | 'readOnly' | 'lineNumbers'>): void
   addCommand(keybinding: number, handler: () => void, context?: unknown): string | null
   getAction(id: string): MonacoEditorAction | null
   onDidChangeCursorPosition(listener: (e: { position: MonacoCursorPosition }) => void): MonacoDisposable
@@ -153,6 +157,8 @@ declare interface MonacoStandaloneCodeEditor extends MonacoDisposable {
   executeEdits(source: string | null, edits: MonacoEditOperation[]): boolean
   revealLine(lineNumber: number): void
   revealLineInCenter(lineNumber: number): void
+  /** 区间居中揭示（折行/不换行长行的命中词本体进视口；水平滚动一并调整） */
+  revealRangeInCenter(range: MonacoRange): void
   /** 仅在行位于视口外时居中揭示（滚轮列选择扩展时跟随滚动，不扰动视口内布局） */
   revealLineInCenterIfOutsideViewport(lineNumber: number): void
   createDecorationsCollection(decorations?: MonacoDeltaDecoration[]): MonacoDecorationsCollection

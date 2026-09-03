@@ -5,8 +5,9 @@
 //! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）
 //! / imagePaste（截图粘贴落盘 → imagePasted / imagePasteFailed 回包）
 //! / backupSave·readBackup·clearBackups（定时备份与崩溃恢复 → recoveryCandidates / backupContent 回包）
-//! / readLines·writeSlice·searchFile（大文件只读窗口/切片编辑/流式查找 → fileLarge /
-//! linesRead / sliceSaved / searchResult 回包）
+//! / readLines·writeSlice·searchFile·searchCancel（大文件只读窗口/切片编辑/流式查找
+//! → fileLarge / linesRead / sliceSaved / searchProgress / searchResult 回包；P4 后台化：
+//! searchFile 带 seq 走后台线程增量回包，searchCancel 使在途查询失效）
 //! / cacheInfo·cacheSetUdf·cacheBrowse·cacheClean·portableSet（P3 Task 7 缓存位置与
 //! 便携模式 → cacheInfoResult / cacheSetDone / cachePicked / cacheCleanScheduled /
 //! portableSetDone 回包）
@@ -73,8 +74,13 @@ pub(crate) enum Inbound {
         total_lines_before: i64,
         text: String,
     },
-    /// 大文件流式全文查找（P3 Task 6）：条件语义与前端 engine.ts 镜像 → searchResult 回包
-    SearchFile { path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    /// 大文件流式全文查找（P3 Task 6，P4 后台化）：条件语义与前端 engine.ts 镜像；
+    /// seq = 前端查询序号（失效判定：宿主全局活动序号 ≠ seq 即停扫）。
+    /// 后台线程执行 → searchProgress（进度）/ searchResult（增量批次 + 终包）回包
+    SearchFile { seq: i64, path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    /// 取消在途大文件查找（P4 后台化；面板关闭/切标签等「不再有新查询」场景）；
+    /// 使宿主活动序号失效，扫描线程下个检查点退出；无回包
+    SearchCancel,
     /// 缓存信息查询（P3 Task 7）→ cacheInfoResult 回包
     CacheInfo,
     /// 设置缓存位置（P3 Task 7，绝对路径）→ cacheSetDone 回包（重启生效）
@@ -152,7 +158,8 @@ pub(crate) enum HostAction {
         total_lines_before: i64,
         text: String,
     },
-    SearchFile { path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    SearchFile { seq: i64, path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    SearchCancel,
     CacheInfo,
     CacheSetUdf(String),
     CacheBrowse,
@@ -412,6 +419,13 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "searchFile 缺少 path".to_string())?;
+            let seq = v
+                .get("seq")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "searchFile 缺少 seq".to_string())?;
+            if seq < 1 {
+                return Err("searchFile seq 须 ≥ 1".to_string());
+            }
             let arr = v
                 .get("conditions")
                 .and_then(Value::as_array)
@@ -446,11 +460,13 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 });
             }
             Ok(Inbound::SearchFile {
+                seq,
                 path: path.to_string(),
                 encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
                 conditions,
             })
         }
+        "searchCancel" => Ok(Inbound::SearchCancel),
         "cacheInfo" => Ok(Inbound::CacheInfo),
         "cacheSetUdf" => {
             let path = v
@@ -626,9 +642,10 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::WriteSlice { path, encoding, start_line, end_line, total_lines_before, text } => {
             HostAction::WriteSlice { path, encoding, start_line, end_line, total_lines_before, text }
         }
-        Inbound::SearchFile { path, encoding, conditions } => {
-            HostAction::SearchFile { path, encoding, conditions }
+        Inbound::SearchFile { seq, path, encoding, conditions } => {
+            HostAction::SearchFile { seq, path, encoding, conditions }
         }
+        Inbound::SearchCancel => HostAction::SearchCancel,
         Inbound::CacheInfo => HostAction::CacheInfo,
         Inbound::CacheSetUdf { path } => HostAction::CacheSetUdf(path),
         Inbound::CacheBrowse => HostAction::CacheBrowse,
@@ -773,11 +790,29 @@ pub(crate) fn outbound_lines_read(
     .to_string()
 }
 
-/// 流式查找回包（P3 Task 6）：lines = 命中行号（1-based 升序）；
-/// truncated = 命中达 10000 上限提前停扫
-pub(crate) fn outbound_search_result(path: &str, lines: &[u64], truncated: bool) -> String {
-    serde_json::json!({ "t": "searchResult", "path": path, "lines": lines, "truncated": truncated })
-        .to_string()
+/// 流式查找进度回包（P4 后台化）：scannedLines = 已扫行数；hits = 累计命中数
+pub(crate) fn outbound_search_progress(path: &str, seq: i64, scanned_lines: u64, hits: usize) -> String {
+    serde_json::json!({
+        "t": "searchProgress", "path": path, "seq": seq,
+        "scannedLines": scanned_lines, "hits": hits,
+    })
+    .to_string()
+}
+
+/// 流式查找回包（P3 Task 6，P4 后台化增量）：lines = 本批新增命中行号（1-based 升序）；
+/// done=false 为增量批次（先到先跳）；done=true 为终包（truncated = 达 10000 上限截断）
+pub(crate) fn outbound_search_result(
+    path: &str,
+    seq: i64,
+    lines: &[u64],
+    truncated: bool,
+    done: bool,
+) -> String {
+    serde_json::json!({
+        "t": "searchResult", "path": path, "seq": seq,
+        "lines": lines, "truncated": truncated, "done": done,
+    })
+    .to_string()
 }
 
 /// 切片写回成功（P3 Task 6）：totalLines = 写回后的新总行数（前端据此刷新映射）
@@ -1314,11 +1349,12 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"writeSlice","path":"a","startLine":5,"endLine":1,"totalLinesBefore":10,"text":"x"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"writeSlice","path":"a","startLine":1,"endLine":2,"text":"x"}"#).is_err());
 
-        // searchFile：条件链（connector null / 合法串；caseSensitive 缺省 false）
+        // searchFile：seq + 条件链（connector null / 合法串；caseSensitive 缺省 false）
         match parse_inbound(
-            r#"{"t":"searchFile","path":"C:/big.log","encoding":"UTF-8","conditions":[{"connector":null,"rule":"contains","text":"ERROR","caseSensitive":true},{"connector":"not","rule":"contains","text":"retry"}]}"#,
+            r#"{"t":"searchFile","seq":7,"path":"C:/big.log","encoding":"UTF-8","conditions":[{"connector":null,"rule":"contains","text":"ERROR","caseSensitive":true},{"connector":"not","rule":"contains","text":"retry"}]}"#,
         ).unwrap() {
-            Inbound::SearchFile { path, encoding, conditions } => {
+            Inbound::SearchFile { seq, path, encoding, conditions } => {
+                assert_eq!(seq, 7);
                 assert_eq!(path, "C:/big.log");
                 assert_eq!(encoding.as_deref(), Some("UTF-8"));
                 assert_eq!(conditions.len(), 2);
@@ -1329,11 +1365,15 @@ mod tests {
             }
             _ => panic!("searchFile 解析错误"),
         }
-        // 空条件 / 非法 rule / 非法 connector / 缺 text 拒绝
+        // 空条件 / 非法 rule / 非法 connector / 缺 text / 缺 seq / seq<1 拒绝
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[]}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"regex","text":"x"}]}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains","text":"x","connector":"xor"}]}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains"}]}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains","text":"x"}]}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"searchFile","seq":0,"path":"a","encoding":"UTF-8","conditions":[{"rule":"contains","text":"x"}]}"#).is_err());
+        // searchCancel：无载荷
+        assert!(matches!(parse_inbound(r#"{"t":"searchCancel"}"#).unwrap(), Inbound::SearchCancel));
         // handle 映射透传
         assert!(matches!(
             handle(Inbound::ReadLines { path: "C:/b".into(), encoding: None, start_line: 1, count: 10 }),
@@ -1359,11 +1399,20 @@ mod tests {
         assert_eq!(v["text"], "a\nb");
 
         let v: Value =
-            serde_json::from_str(&outbound_search_result("C:/big.log", &[2, 4, 9], false)).unwrap();
+            serde_json::from_str(&outbound_search_result("C:/big.log", 7, &[2, 4, 9], false, true)).unwrap();
         assert_eq!(v["t"], "searchResult");
+        assert_eq!(v["seq"], 7);
         assert_eq!(v["lines"].as_array().map(Vec::len), Some(3));
         assert_eq!(v["lines"][0], 2);
         assert_eq!(v["truncated"], false);
+        assert_eq!(v["done"], true);
+
+        let v: Value =
+            serde_json::from_str(&outbound_search_progress("C:/big.log", 7, 131072, 45)).unwrap();
+        assert_eq!(v["t"], "searchProgress");
+        assert_eq!(v["seq"], 7);
+        assert_eq!(v["scannedLines"], 131072);
+        assert_eq!(v["hits"], 45);
 
         let v: Value = serde_json::from_str(&outbound_slice_saved("C:/big.log", 49950)).unwrap();
         assert_eq!(v["t"], "sliceSaved");

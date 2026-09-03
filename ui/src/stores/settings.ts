@@ -94,6 +94,8 @@ export const useSettings = defineStore('settings', {
       columnMode: false,
       wordWrap: true,
       rainbowBrackets: true,
+      /** 诊断日志（宿主 diag.log 写盘门控，默认关；排查问题时由设置面板开启） */
+      diagLog: false,
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -166,6 +168,9 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.rainbowBrackets === 'boolean') {
         next.rainbowBrackets = patch.rainbowBrackets
+      }
+      if (typeof patch.diagLog === 'boolean') {
+        next.diagLog = patch.diagLog
       }
       setLocale(next.locale)
       this.editor = next

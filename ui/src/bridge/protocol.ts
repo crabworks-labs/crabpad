@@ -31,7 +31,8 @@ export type KeyBindings = Record<KeyAction, string>
  * （P3，'light' | 'dark'）、autosave 自动保存、keys 快捷键表（P2 Task 5）、
  * autoLoadRemoteImages 预览远程图片直载（P3）、largeFileMB 大文件阈值（P3 Task 6，MB）、
  * locale 界面语言（P4，'zh' | 'en'）、cjkFontFamily 中文字体（P4，栈中 CJK 字形回退源）、
- * uiFontFamily / uiFontSize 界面字体（P4，chrome 层：菜单/标签/状态栏/对话框，CSS 变量驱动） */
+ * uiFontFamily / uiFontSize 界面字体（P4，chrome 层：菜单/标签/状态栏/对话框，CSS 变量驱动）、
+ * diagLog 诊断日志（宿主 diag.log 写盘门控，保存即生效；env CRABPAD_DIAG=1 优先强制开） */
 export interface EditorSettings {
   fontFamily?: string
   /** 中文字体（编辑区 CJK 字形回退源；ASCII 恒走等宽 fontFamily 保步进一致） */
@@ -55,6 +56,8 @@ export interface EditorSettings {
   /** 彩虹括号（Monaco bracketPairColorization；仅对有括号文法的语言生效——
    * json/css/html/js/xml 等，sql/markdown/plaintext 无括号文法不显示） */
   rainbowBrackets?: boolean
+  /** 诊断日志（宿主 diag.log 写盘门控；默认关，env CRABPAD_DIAG=1 优先强制开） */
+  diagLog?: boolean
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
@@ -138,13 +141,18 @@ export interface WriteSliceMessage {
   totalLinesBefore: number
   text: string
 }
-/** 大文件流式全文查找（P3 Task 6）：条件语义与 find/engine.ts 一致；宿主回 searchResult */
+/** 大文件流式全文查找（P3 Task 6，P4 后台化）：条件语义与 find/engine.ts 一致；
+ * seq = 本次查询序号（递增，使宿主侧在途旧查询失效）；
+ * 宿主后台线程回 searchProgress（进度）/ searchResult（增量批次 + 终包） */
 export interface SearchFileMessage {
   t: 'searchFile'
+  seq: number
   path: string
   encoding: string
   conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[]
 }
+/** 取消在途大文件查找（P4 后台化；面板关闭/切标签等不再有新查询的场景）；宿主不回包 */
+export interface SearchCancelMessage { t: 'searchCancel' }
 /** 缓存信息查询（P3 Task 7；宿主回 cacheInfoResult） */
 export interface CacheInfoMessage { t: 'cacheInfo' }
 /** 设置缓存位置（P3 Task 7，绝对路径；宿主回 cacheSetDone，重启生效） */
@@ -199,7 +207,7 @@ export type ClientMessage =
   | ReadImageMessage
   | ImagePasteMessage
   | BackupSaveMessage | ReadBackupMessage | ClearBackupsMessage
-  | ReadLinesMessage | WriteSliceMessage | SearchFileMessage
+  | ReadLinesMessage | WriteSliceMessage | SearchFileMessage | SearchCancelMessage
   | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
   | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
   | RecentWorkspacesMessage | WorkspaceOpenPathMessage | WorkspaceRemoveMessage
@@ -275,12 +283,23 @@ export interface LinesReadMessage {
   totalLines: number
   text: string
 }
-/** 流式查找回包（P3 Task 6）：lines = 命中行号（1-based 升序）；truncated = 超 10000 截断 */
+/** 流式查找进度（P4 后台化）：scannedLines = 已扫行数；hits = 累计命中数 */
+export interface SearchProgressMessage {
+  t: 'searchProgress'
+  path: string
+  seq: number
+  scannedLines: number
+  hits: number
+}
+/** 流式查找回包（P3 Task 6，P4 后台化增量）：lines = 本批新增命中行号（1-based 升序）；
+ * done=false 为增量批次（先到先跳）；done=true 为终包（truncated = 超 10000 截断） */
 export interface SearchResultMessage {
   t: 'searchResult'
   path: string
+  seq: number
   lines: number[]
   truncated: boolean
+  done: boolean
 }
 /** 切片写回成功（P3 Task 6）：totalLines = 写回后新总行数（刷新切片映射与只读窗口） */
 export interface SliceSavedMessage {
@@ -349,7 +368,7 @@ export type HostMessage =
   | ImageDataMessage
   | ImagePastedMessage | ImagePasteFailedMessage
   | RecoveryCandidatesMessage | BackupContentMessage
-  | FileLargeMessage | LinesReadMessage | SearchResultMessage | SliceSavedMessage
+  | FileLargeMessage | LinesReadMessage | SearchProgressMessage | SearchResultMessage | SliceSavedMessage
   | CacheInfoResultMessage | CacheSetDoneMessage | CachePickedMessage
   | CacheCleanScheduledMessage | PortableSetDoneMessage
   | WorkspaceRootMessage | WorkspaceEntriesMessage | FolderPickedMessage
@@ -366,7 +385,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'imageData',
   'imagePasted', 'imagePasteFailed',
   'recoveryCandidates', 'backupContent',
-  'fileLarge', 'linesRead', 'searchResult', 'sliceSaved',
+  'fileLarge', 'linesRead', 'searchProgress', 'searchResult', 'sliceSaved',
   'cacheInfoResult', 'cacheSetDone', 'cachePicked', 'cacheCleanScheduled', 'portableSetDone',
   'workspaceRoot', 'workspaceEntries', 'folderPicked',
   'searchInFilesResult', 'replaceInFilesResult', 'runCommandResult',
@@ -483,10 +502,23 @@ export function parseHostMessage(v: unknown): HostMessage | null {
             text: o.text,
           }
         : null
+    case 'searchProgress':
+      return typeof o.path === 'string' && typeof o.seq === 'number'
+        && typeof o.scannedLines === 'number' && typeof o.hits === 'number'
+        ? { t: 'searchProgress', path: o.path, seq: o.seq, scannedLines: o.scannedLines, hits: o.hits }
+        : null
     case 'searchResult':
-      return typeof o.path === 'string' && Array.isArray(o.lines)
-        && o.lines.every((l) => typeof l === 'number') && typeof o.truncated === 'boolean'
-        ? { t: 'searchResult', path: o.path, lines: o.lines as number[], truncated: o.truncated }
+      return typeof o.path === 'string' && typeof o.seq === 'number' && Array.isArray(o.lines)
+        && o.lines.every((l) => typeof l === 'number')
+        && typeof o.truncated === 'boolean' && typeof o.done === 'boolean'
+        ? {
+            t: 'searchResult',
+            path: o.path,
+            seq: o.seq,
+            lines: o.lines as number[],
+            truncated: o.truncated,
+            done: o.done,
+          }
         : null
     case 'sliceSaved':
       return typeof o.path === 'string' && typeof o.totalLines === 'number'

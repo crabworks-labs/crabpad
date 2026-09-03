@@ -63,6 +63,19 @@ function effectiveWrap(): 'on' | 'off' {
   return 'on'
 }
 
+/** P4 大文件行号映射：窗口 model 行号（1..500）→ 真实文件行号（startLine + ln - 1）；
+ * 普通标签返回 model 行号原值（Monaco 默认渲染）。回调在每次行渲染时取当前
+ * largeState（响应式 store），换窗后行号自动跟随，无须重设选项。
+ * startLine = 0（窗口未落位/瞬态）时回退 ln，避免显示负数/0 行号 */
+function renderLineNumber(ln: number): string {
+  const tab = docs.activeTab
+  if (tab !== null && tab.large === true && tab.largeState !== undefined) {
+    const start = tab.largeState.startLine
+    if (start > 0) return String(start + ln - 1)
+  }
+  return String(ln)
+}
+
 const container = ref<HTMLElement | null>(null)
 /** 滚轮列选择监听挂载点（编辑区分屏容器；捕获期先于 Monaco 内部 wheel 监听） */
 const splitRoot = ref<HTMLElement | null>(null)
@@ -96,6 +109,7 @@ onMounted(async () => {
     wordWrap: effectiveWrap(),
     columnSelection: settings.editor.columnMode,
     bracketPairColorization: { enabled: settings.editor.rainbowBrackets },
+    lineNumbers: renderLineNumber, // P4：大文件窗口显示真实文件行号（映射见上）
   })
   // P3 深浅主题：持久化主题在建实例后立即应用（默认 vs 仅闪现于深色用户首帧）
   monaco.editor.setTheme(settings.editor.theme === 'dark' ? 'vs-dark' : 'vs')
@@ -129,17 +143,30 @@ function onEditorScroll(e: { scrollTop: number }): void {
   const editor = docs.editor
   if (editor === null) return
   // 大文件：滚动驱动换窗（80ms 节流，读取可视行范围）
-  if (tab !== null && tab.large === true) {
-    if (largeScrollTimer !== undefined) return
-    largeScrollTimer = window.setTimeout(() => {
-      largeScrollTimer = undefined
-      const cur = docs.editor
-      if (cur === null || docs.activeTab?.large !== true) return
-      const ranges = cur.getVisibleRanges()
-      const first = ranges[0]
-      if (first === undefined) return
-      docs.ensureVisibleWindow(first.startLineNumber, first.endLineNumber)
-    }, 80)
+  // 行号契约：getVisibleRanges 返回 model 行号（1..windowLines），ensureVisibleWindow
+  // 的守卫比较用文件行号——必须先换算（startLine + model行 - 1），否则
+  // model 可视行恒小于 startLine+GUARD（如 500 < 29875），“接近窗口顶”分支
+  // 恒真 → 每次解锁都向上换窗 → 视口倒序狂奔到第 1 行（跳转定位也被冲走）
+  if (tab !== null && tab.large === true && tab.largeState !== undefined) {
+    const ls = tab.largeState
+    if (ls.windowLines > 0) {
+      if (largeScrollTimer !== undefined) return
+      largeScrollTimer = window.setTimeout(() => {
+        largeScrollTimer = undefined
+        const cur = docs.editor
+        const curTab = docs.activeTab
+        if (cur === null || curTab?.large !== true || curTab.largeState === undefined) return
+        const ranges = cur.getVisibleRanges()
+        const first = ranges[0]
+        if (first === undefined) return
+        // model 可视行 → 文件行号（窗口起点平移）
+        const offset = curTab.largeState.startLine - 1
+        docs.ensureVisibleWindow(
+          offset + first.startLineNumber,
+          offset + first.endLineNumber,
+        )
+      }, 80)
+    }
     return
   }
   // 预览滚动同步（Markdown；SVG 单图无溢出，PreviewPane 守卫天然跳过）
@@ -243,6 +270,7 @@ watch(
         wordWrap: effectiveWrap(),
         columnSelection: settings.editor.columnMode,
         bracketPairColorization: { enabled: settings.editor.rainbowBrackets },
+        lineNumbers: renderLineNumber, // P4：大文件行号映射（同主编辑器）
         readOnly: docs.activeTab?.large === true,
       })
       secondaryEditor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyF, () => ui.openFindPanel())

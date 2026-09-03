@@ -55,9 +55,10 @@ function isWordChar(c: string | undefined): boolean {
   )
 }
 
-/** 整词命中位置（0-based，无命中 -1）：两侧均为行界或非词字符的首个出现处 */
-function wholeWordHit(hay: string, needle: string): number {
-  let i = hay.indexOf(needle)
+/** 整词命中位置（0-based，无命中 -1）：两侧均为行界或非词字符的首个出现处；
+ * from = 从该偏移起向后搜索（枚举行内全部整词命中用） */
+function wholeWordHit(hay: string, needle: string, from = 0): number {
+  let i = hay.indexOf(needle, from)
   while (i !== -1) {
     const before = i > 0 ? hay[i - 1] : undefined
     const after = i + needle.length < hay.length ? hay[i + needle.length] : undefined
@@ -127,6 +128,58 @@ export interface HitSpan {
   /** 0-based 起始列 */
   start: number
   length: number
+}
+
+/** 行内全部可见命中（词级高亮用）：逐条件枚举该行所有出现处（否定规则无可见命中），
+ * 输出按 start 升序（同 start 保留最长——重叠时取更完整词形） */
+export function lineHits(conditions: FindCondition[], line: string): HitSpan[] {
+  const spans: HitSpan[] = []
+  for (const c of conditions) {
+    if (c.text === '') continue
+    const hay = c.caseSensitive ? line : line.toLowerCase()
+    const needle = c.caseSensitive ? c.text : c.text.toLowerCase()
+    const pushAll = (start: number, step: number): void => {
+      let i = start
+      while (i !== -1 && i <= hay.length - needle.length) {
+        spans.push({ start: i, length: needle.length })
+        i = hay.indexOf(needle, i + step)
+      }
+    }
+    switch (c.rule) {
+      case 'contains':
+        pushAll(hay.indexOf(needle), 1)
+        break
+      case 'notContains':
+        break
+      case 'startsWith':
+        if (hay.startsWith(needle)) spans.push({ start: 0, length: needle.length })
+        break
+      case 'endsWith':
+        if (hay.endsWith(needle)) {
+          spans.push({ start: hay.length - needle.length, length: needle.length })
+        }
+        break
+      case 'wholeWord': {
+        let i = wholeWordHit(hay, needle)
+        while (i !== -1) {
+          spans.push({ start: i, length: needle.length })
+          i = wholeWordHit(hay, needle, i + needle.length)
+        }
+        break
+      }
+    }
+  }
+  spans.sort((a, b) => (a.start - b.start) || (b.length - a.length))
+  // 去重叠（长词吞短词）：同区间起点已按长度优先，相邻重叠丢弃后者
+  const out: HitSpan[] = []
+  let lastEnd = -1
+  for (const s of spans) {
+    if (s.start >= lastEnd) {
+      out.push(s)
+      lastEnd = s.start + s.length
+    }
+  }
+  return out
 }
 
 export function firstHit(conditions: FindCondition[], line: string): HitSpan | null {

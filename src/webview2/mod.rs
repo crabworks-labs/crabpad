@@ -196,10 +196,22 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
     }
 }
 
-/// P0 诊断日志：设 CRABPAD_DIAG=1 时追加到 data_root()\diag.log（排查环境创建用；
-/// P3 Task 7 起随数据根走——便携模式日志落在 exe\Data\）
+/// 诊断日志设置开关（设置面板「诊断日志」持久化于 editor.diagLog；启动时由 main 读取注入）。
+/// env CRABPAD_DIAG=1 保留为强制手段——任一开启 diag() 即写盘。
+static DIAG_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 设置面板「诊断日志」开关注入（启动读 settings + settingsPut 即时翻转，无需重启）
+pub(crate) fn set_diag_enabled(on: bool) {
+    DIAG_ENABLED.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// P0 诊断日志：设 CRABPAD_DIAG=1 或设置面板开启「诊断日志」时追加到
+/// data_root()\diag.log（排查环境创建用；P3 Task 7 起随数据根走——便携模式日志落在 exe\Data\）
 pub(crate) fn diag(msg: &str) {
-    if std::env::var_os("CRABPAD_DIAG").is_none() {
+    // 原子位先查（热路径零系统调用）；设置开启与 env 任一即写盘，env 保留强制手段
+    if !DIAG_ENABLED.load(std::sync::atomic::Ordering::Acquire)
+        && std::env::var_os("CRABPAD_DIAG").is_none()
+    {
         return;
     }
     let Some(mut p) = crate::settings::data_root() else { return };

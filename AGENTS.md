@@ -92,8 +92,12 @@ target\release\crabpad.exe              # 手动冒烟
 
 > 前端改动（P1 起）：`cd ui && npm run build` 后再 cargo build（dist 不入库，无需提交）；开发期 `npm run dev` 走 Vite HMR。
 > 环境提醒：360 杀毒可能锁编译产物 target\，遇构建失败先暂停防护。
-> WebView2 排障：设 `CRABPAD_DIAG=1` 运行，create 全流程 HRESULT/回调线程/QI IID 落盘
-> `%LOCALAPPDATA%\CrabPad\diag.log`。COM 回调出参对象若要在 Invoke 返回后持有，必须先 AddRef
+> WebView2 排障：诊断日志双通道门控——设置面板「存储 → 诊断日志」开关（editor.diagLog
+> 持久化，保存即生效、重启保持）或 env `CRABPAD_DIAG=1`（强制优先，启动期先于设置加载的
+> 留痕只能走它）；create 全流程 HRESULT/回调线程/QI IID 落盘 数据根目录\diag.log
+> （非便携 = `%APPDATA%\CrabPad\diag.log`，便携 = exe\Data\）。前端侧 Ctrl+Alt+D
+> （localStorage crabpad-diag=1）控制 [doc:*]/[find:*] 埋点。COM 回调出参对象若要在
+> Invoke 返回后持有，必须先 AddRef
 > （P0 血训：漏 AddRef → 对象被 loader 释放 → 悬垂指针 → 一切方法报 0x802A000C）。
 > 代码签名（可选门控）：设 `CRABPAD_SIGNTOOL_CMD`（普通命令行，Inno 占位符约定：`$q`=字面
 > 引号、`$f`=待签文件）后跑 `tools\build-installer.ps1`，双层签名（内层 crabpad.exe + ISCC 签

@@ -45,6 +45,7 @@ watch(
       columnMode: d.columnMode,
       wordWrap: d.wordWrap,
       rainbowBrackets: d.rainbowBrackets,
+      diagLog: d.diagLog,
     })
   },
   { deep: true },
@@ -682,6 +683,17 @@ onBeforeUnmount(() => {
               @click="togglePortable"
             ></button>
             <span class="hint">{{ cachePortable ? t('st.portableOn') : t('st.portableOff') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.diagLog') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.diagLog }"
+              :title="draft.diagLog ? t('st.on') : t('st.off')"
+              @click="draft.diagLog = !draft.diagLog"
+            ></button>
+            <span class="hint">{{ t('st.diagLogHint') }}</span>
           </div>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
         </section>
