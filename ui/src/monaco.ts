@@ -44,6 +44,8 @@ async function doLoad(): Promise<MonacoApi> {
   // window.monaco.languages（editor.api 版）被裁剪，无 registerLanguage——
   // 2026-09-01 空白事故：误用全局版抛 TypeError → loadMonaco 整体失败 → 编辑器不创建
   registerBasicLanguages(entry.languages, req)
+  stashKernelRegisterLanguage(entry.languages)
+  flushPluginLanguages()
   installWorkerFallback(base)
   return monaco
 }
@@ -103,6 +105,56 @@ function registerBasicLanguages(languages: MonacoEditorMainExports['languages'],
   }
 }
 
+/** 内核 languages.registerLanguage 暂存（插件语言注册用；不可用时保持 null = 跳过点亮） */
+function stashKernelRegisterLanguage(languages: MonacoEditorMainExports['languages']): void {
+  const register = languages?.registerLanguage
+  kernelRegisterLanguage = typeof register === 'function' ? register : null
+}
+
+/** editor.main 内核 registerLanguage（doLoad 成功后暂存；window.monaco.languages 为
+ * 裁剪版无此 API——2026-09-01 空白事故教训，见 registerBasicLanguages 注释） */
+let kernelRegisterLanguage: ((reg: PluginLanguageRegistration) => void) | null = null
+/** Monaco 未就绪时排队的插件语言注册（doLoad 完成后冲刷） */
+const pendingPluginLanguages: PluginLanguageRegistration[] = []
+
+/** 插件语言注册形（loader 返回 Monarch {conf, language} 形态） */
+export interface PluginLanguageRegistration {
+  id: string
+  extensions?: string[]
+  loader?: () => Promise<{ conf?: unknown; language?: unknown }>
+}
+
+/**
+ * 插件语言注册（P-A）：Monaco 已装载 → 立即注册；未装载 → 排队（loadMonaco 完成
+ * 后冲刷 flushPluginLanguages）。loader 惰性 fetch 插件 monarch JSON（{conf, language}
+ * 形态）；fetch/解析失败 reject——Monaco 侧降级为无高亮，不影响建模型。
+ */
+export function registerPluginLanguage(id: string, extensions: string[], monarchUrl: string): void {
+  const reg: PluginLanguageRegistration = {
+    id,
+    extensions,
+    loader: () =>
+      fetch(monarchUrl).then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return r.json() as Promise<{ conf?: unknown; language?: unknown }>
+      }),
+  }
+  if (kernelRegisterLanguage !== null && window.monaco !== undefined) {
+    kernelRegisterLanguage(reg)
+  } else {
+    pendingPluginLanguages.push(reg)
+  }
+}
+
+/** doLoad 尾部冲刷排队注册（内部函数，doLoad 内 registerBasicLanguages 之后调用） */
+function flushPluginLanguages(): void {
+  if (kernelRegisterLanguage === null) return
+  while (pendingPluginLanguages.length > 0) {
+    const reg = pendingPluginLanguages.shift()
+    if (reg !== undefined) kernelRegisterLanguage(reg)
+  }
+}
+
 function injectScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const s = document.createElement('script')
@@ -130,8 +182,8 @@ function installWorkerFallback(base: string): void {
   }
 }
 
-/** 扩展名 → monaco language id（与宿主格式识别 lang.rs 呼应；未知一律 plaintext） */
-const LANG_BY_EXT: Readonly<Record<string, string>> = {
+/** 扩展名 → monaco language id（内置表；插件贡献经 registry 在此之后查询） */
+export const BUILTIN_LANG_BY_EXT: Readonly<Record<string, string>> = {
   json: 'json',
   // JSONC（带注释 JSON，如 VS Code settings.json/tsconfig.json）复用 json 语言：
   // Monaco 的 json tokenizer 本身按 JSONC 规则实现（注释/尾随逗号可正常高亮）
@@ -166,11 +218,6 @@ const LANG_BY_EXT: Readonly<Record<string, string>> = {
   cs: 'csharp',
   php: 'php',
   lua: 'lua',
-}
-
-export function langIdFromPath(path: string): string {
-  const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
-  return LANG_BY_EXT[ext] ?? 'plaintext'
 }
 
 /** languageId → 状态栏格式显示名（宿主按扩展名只识别五种，其余发「纯文本」；

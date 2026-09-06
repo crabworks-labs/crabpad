@@ -33,7 +33,8 @@ import type {
   SessionTabPayload,
   SliceSavedMessage,
 } from '../bridge/protocol'
-import { FORMAT_NAME_BY_LANG, langIdFromPath, loadMonaco } from '../monaco'
+import { FORMAT_NAME_BY_LANG, loadMonaco } from '../monaco'
+import { langIdFromPath, pluginLangName } from '../plugins/registry'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
 import { sniffLanguage, type SniffKind } from '../sniff'
 import { t, tf } from '../i18n'
@@ -193,7 +194,9 @@ export const useDocuments = defineStore('documents', {
       // 宿主对 xml/yaml 等发「纯文本」：languageId 可识别时状态栏显示专名（仅显示层；
       // Markdown 预览门控格式名不受影响——.md 宿主名本就正确）
       const displayName = sniffed ?? (
-        format === '纯文本' && langId !== 'plaintext' ? (FORMAT_NAME_BY_LANG[langId] ?? format) : format
+        format === '纯文本' && langId !== 'plaintext'
+          ? (FORMAT_NAME_BY_LANG[langId] ?? pluginLangName(langId) ?? format)
+          : format
       )
       const tab: DocTab = {
         id,
