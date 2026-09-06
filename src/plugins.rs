@@ -131,7 +131,8 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
     };
     // languages
     let mut command_ids: Vec<&str> = Vec::new();
-    if let Some(cmds) = c.get("commands").and_then(Value::as_array) {
+    if let Some(cmds) = c.get("commands") {
+        let cmds = cmds.as_array().ok_or("commands 须为数组")?;
         if cmds.len() > MAX_COMMANDS {
             return Err("commands 超上限".into());
         }
@@ -156,7 +157,8 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
             command_ids.push(cid);
         }
     }
-    if let Some(langs) = c.get("languages").and_then(Value::as_array) {
+    if let Some(langs) = c.get("languages") {
+        let langs = langs.as_array().ok_or("languages 须为数组")?;
         if langs.len() > MAX_LANGUAGES {
             return Err("languages 超上限".into());
         }
@@ -194,7 +196,8 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
             }
         }
     }
-    if let Some(icons) = c.get("fileIcons").and_then(Value::as_array) {
+    if let Some(icons) = c.get("fileIcons") {
+        let icons = icons.as_array().ok_or("fileIcons 须为数组")?;
         if icons.len() > MAX_FILE_ICONS {
             return Err("fileIcons 超上限".into());
         }
@@ -216,7 +219,8 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
             }
         }
     }
-    if let Some(pvs) = c.get("previewers").and_then(Value::as_array) {
+    if let Some(pvs) = c.get("previewers") {
+        let pvs = pvs.as_array().ok_or("previewers 须为数组")?;
         if pvs.len() > MAX_PREVIEWERS {
             return Err("previewers 超上限".into());
         }
@@ -232,7 +236,8 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
             }
         }
     }
-    if let Some(themes) = c.get("themes").and_then(Value::as_array) {
+    if let Some(themes) = c.get("themes") {
+        let themes = themes.as_array().ok_or("themes 须为数组")?;
         if themes.len() > MAX_THEMES {
             return Err("themes 超上限".into());
         }
@@ -396,9 +401,10 @@ mod tests {
     #[test]
     fn unsafe_paths_rejected() {
         let root = tmp_root("paths");
-        for (tag, rel) in [("esc", "../x.monarch.json"), ("abs", "C:/x.json"), ("bs", "a\\b.json")] {
-            let m = VALID.replace("lang/toml.monarch.json", rel);
-            write_plugin(&root, &format!("p-{tag}"), &m);
+        for (tag, rel) in [("esc", "../x.monarch.json"), ("abs", "C:/x.json"), ("bs", "a\\\\b.json")] {
+            let id = format!("p-{tag}");
+            let m = VALID.replace("lang/toml.monarch.json", rel).replace("crabpad-lang-toml", &id);
+            write_plugin(&root, &id, &m);
         }
         for e in scan(&root) {
             assert!(e.error.is_some(), "{} 应被拒绝", e.id);
@@ -410,14 +416,14 @@ mod tests {
     fn type_errors_rejected() {
         let root = tmp_root("types");
         // languages 非数组（替换后 JSON 仍合法）/ extensions 缺失 / formatCommand 未声明 / name 超长
-        let m1 = VALID.replace("\"languages\": [", "\"languages\": \"x\", \"languagesX\": [");
+        let m1 = VALID.replace("\"languages\": [", "\"languages\": \"x\", \"languagesX\": [").replace("crabpad-lang-toml", "t-1");
         write_plugin(&root, "t-1", &m1);
-        let m2 = VALID.replace("\"extensions\": [\".toml\", \".tml\"],", "");
+        let m2 = VALID.replace("\"extensions\": [\".toml\", \".tml\"],", "").replace("crabpad-lang-toml", "t-2");
         write_plugin(&root, "t-2", &m2);
-        let m3 = VALID.replace("\"formatCommand\": \"toml.format\"", "\"formatCommand\": \"toml.missing\"");
+        let m3 = VALID.replace("\"formatCommand\": \"toml.format\"", "\"formatCommand\": \"toml.missing\"").replace("crabpad-lang-toml", "t-3");
         write_plugin(&root, "t-3", &m3);
         let long_name = "x".repeat(65);
-        let m4 = VALID.replace("\"TOML\"", &long_name);
+        let m4 = VALID.replace("\"TOML\"", &long_name).replace("crabpad-lang-toml", "t-4");
         write_plugin(&root, "t-4", &m4);
         for e in scan(&root) {
             assert!(e.error.is_some(), "{} 应被拒绝", e.id);
