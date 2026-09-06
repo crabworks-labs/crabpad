@@ -41,6 +41,9 @@ pub(crate) struct Settings {
     /// 前端 editor 设置子树（fontSize/lineHeight 等），键值由前端定义
     pub editor: Value,
     pub cache: CacheSettings,
+    /// 插件子树（P-A）：形状 {"enabled": {"<pluginId>": bool}}，键值前端/宿主共用；
+    /// 宿主持写权（pluginSetEnabled）；enabled 缺省 = true（装了即启用）
+    pub plugins: Value,
 }
 
 impl Default for Settings {
@@ -51,6 +54,7 @@ impl Default for Settings {
             recent_workspaces: Vec::new(),
             editor: json!({ "fontSize": 14, "lineHeight": 1.0 }),
             cache: CacheSettings::default(),
+            plugins: json!({ "enabled": {} }),
         }
     }
 }
@@ -142,6 +146,10 @@ fn migrate_data(from: &Path, to: &Path) -> Result<(), String> {
     if src_backup.is_dir() {
         copy_dir(&src_backup, &to.join("backup")).map_err(|e| format!("迁移备份目录失败: {e}"))?;
     }
+    let src_plugins = from.join("plugins");
+    if src_plugins.is_dir() {
+        copy_dir(&src_plugins, &to.join("plugins")).map_err(|e| format!("迁移插件目录失败: {e}"))?;
+    }
     Ok(())
 }
 
@@ -212,6 +220,9 @@ pub(crate) fn load() -> Settings {
         s.cache.portable = c.get("portable").and_then(Value::as_bool).unwrap_or(false);
         s.cache.clean_on_exit = c.get("cleanOnExit").and_then(Value::as_bool).unwrap_or(false);
     }
+    if let Some(p) = v.get("plugins").filter(|p| p.is_object()) {
+        s.plugins = p.clone();
+    }
     s
 }
 
@@ -233,6 +244,7 @@ pub(crate) fn save(s: &Settings) {
             "portable": s.cache.portable,
             "cleanOnExit": s.cache.clean_on_exit,
         },
+        "plugins": s.plugins,
     });
     let _ = std::fs::write(&path, v.to_string());
 }
@@ -254,6 +266,29 @@ pub(crate) fn push_recent_workspace(s: &mut Settings, path: &str) {
 /// 最近工作区移除：大小写不敏感；仅删记录，不影响当前工作区
 pub(crate) fn remove_recent_workspace(s: &mut Settings, path: &str) {
     s.recent_workspaces.retain(|p| !p.eq_ignore_ascii_case(path));
+}
+
+/// 插件启用状态读取（P-A）：enabled 表缺项/形状损坏一律 true（装了即启用）
+#[allow(dead_code)] // Task 4 pluginSetEnabled 经 bridge 接线后消费
+pub(crate) fn plugin_enabled(s: &Settings, id: &str) -> bool {
+    s.plugins
+        .get("enabled")
+        .and_then(|e| e.get(id))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// 插件启用状态写入（P-A）：enabled 非对象（脏数据）时重建为空表再写入
+#[allow(dead_code)] // Task 4 pluginSetEnabled 经 bridge 接线后消费
+pub(crate) fn set_plugin_enabled(s: &mut Settings, id: &str, enabled: bool) {
+    let mut obj = s
+        .plugins
+        .get("enabled")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    obj.insert(id.to_string(), Value::Bool(enabled));
+    s.plugins = json!({ "enabled": obj });
 }
 
 /// APPDATA 环境变量互斥锁：settings/session 测试均临时改写进程级 APPDATA（测试默认
@@ -333,6 +368,44 @@ mod tests {
         assert!(s.recent_workspaces.is_empty());
     }
 
+    /// plugins 子树：缺省 true（装了即启用）；set 后落盘往返 + 形状损坏自愈
+    #[test]
+    fn plugins_subtree_roundtrip() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("crabpad_settings_plugins_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &dir) };
+        let path = settings_path().expect("APPDATA 已设置，路径可得");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 无 plugins 键 → 缺省 true + 默认子树形状
+        std::fs::write(&path, r#"{"editor":{}}"#).unwrap();
+        let mut s = load();
+        assert!(plugin_enabled(&s, "any-plugin"));
+        // 禁用 → 落盘 → 读回 false；未记录插件仍 true
+        set_plugin_enabled(&mut s, "p-a", false);
+        assert!(!plugin_enabled(&s, "p-a"));
+        save(&s);
+        let loaded = load();
+        assert!(!plugin_enabled(&loaded, "p-a"));
+        assert!(plugin_enabled(&loaded, "p-b"));
+        // enabled 非对象（历史脏数据）→ 自愈：读取按缺省 true，再写回重建形状
+        std::fs::write(&path, r#"{"plugins":{"enabled":"bogus"}}"#).unwrap();
+        let mut s2 = load();
+        assert!(plugin_enabled(&s2, "p-a"));
+        set_plugin_enabled(&mut s2, "p-c", false);
+        save(&s2);
+        let loaded2 = load();
+        assert!(!plugin_enabled(&loaded2, "p-c"));
+        assert!(plugin_enabled(&loaded2, "p-a"));
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// recentWorkspaces 子树容错：非数组忽略回默认；非字符串元素过滤；save/load 往返
     #[test]
     fn recent_workspaces_subtree_roundtrip() {
@@ -409,6 +482,7 @@ mod tests {
             recent_workspaces: Vec::new(),
             editor: json!({ "fontSize": 16 }),
             cache: CacheSettings::default(),
+            plugins: json!({ "enabled": {} }),
         };
         push_recent(&mut s, "b.sql");
         save(&s);
@@ -512,6 +586,8 @@ mod tests {
         std::fs::write(app_root.join("settings.json"), r#"{"recent":["a"]}"#).unwrap();
         std::fs::write(app_root.join("session.json"), r#"{"tabs":[],"active":0}"#).unwrap();
         std::fs::write(app_root.join("backup").join("x.bak"), "bak").unwrap();
+        std::fs::create_dir_all(app_root.join("plugins").join("p-x")).unwrap();
+        std::fs::write(app_root.join("plugins").join("p-x").join("plugin.json"), "{}").unwrap();
 
         set_portable_at(&exe, Some(&app_root), true).unwrap();
         assert!(exe.join("Data").join(PORTABLE_MARKER).is_file());
@@ -521,6 +597,7 @@ mod tests {
         );
         assert!(exe.join("Data").join("session.json").is_file());
         assert!(exe.join("Data").join("backup").join("x.bak").is_file());
+        assert!(exe.join("Data").join("plugins").join("p-x").join("plugin.json").is_file());
         // 幂等：重复开启不再迁移
         set_portable_at(&exe, Some(&app_root), true).unwrap();
 
@@ -532,6 +609,7 @@ mod tests {
             r#"{"recent":["a"]}"#
         );
         assert!(app2_root.join("backup").join("x.bak").is_file());
+        assert!(app2_root.join("plugins").join("p-x").join("plugin.json").is_file());
         // 本就非便携时关闭幂等
         set_portable_at(&exe, Some(&app2_root), false).unwrap();
 
