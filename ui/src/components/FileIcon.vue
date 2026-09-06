@@ -6,7 +6,8 @@
  * 与标签栏（干净标签显示类型图标，脏标签仍显示珊瑚色脏点）。
  * 路径取自 lucide-static v1.39（ISC）；markdown 无官方图标，按标准 logo 手绘。 */
 
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { pluginIconByExt } from '../plugins/registry'
 
 /** glyph key → SVG 内部标记（24 viewBox，stroke 2 圆角，与 Lucide 一致） */
 const GLYPHS: Readonly<Record<string, string>> = {
@@ -84,16 +85,49 @@ const DEFAULT_GLYPH: [string, string] = ['file', '#6d8086']
 
 const props = withDefaults(defineProps<{ name: string; size?: number }>(), { size: 14 })
 
+/** 自备 SVG 加载失败的扩展名集合（Set 不可变重建触发响应式，回退默认图标） */
+const imgError = ref(new Set<string>())
+
 const glyph = computed(() => {
   // 无 '.' 时 lastIndexOf 返回 -1 → slice(0) = 整名，查表不中走默认
+  // 插件贡献在内置表之后查询（glyph='file:x.svg' 走自备 SVG img 分支）
   const ext = props.name.slice(props.name.lastIndexOf('.') + 1).toLowerCase()
-  const [key, color] = BY_EXT[ext] ?? DEFAULT_GLYPH
-  return { svg: GLYPHS[key], color }
+  const builtin = BY_EXT[ext]
+  if (builtin !== undefined) {
+    return { svg: GLYPHS[builtin[0]], color: builtin[1], svgUrl: '' }
+  }
+  const plugin = pluginIconByExt(ext)
+  if (plugin !== undefined && !imgError.value.has(ext)) {
+    if (plugin.glyph.startsWith('file:')) {
+      return { svg: '', color: plugin.color, svgUrl: plugin.glyph.slice(5) }
+    }
+    const svg = GLYPHS[plugin.glyph]
+    if (svg !== undefined) return { svg, color: plugin.color, svgUrl: '' }
+  }
+  return { svg: GLYPHS[DEFAULT_GLYPH[0]], color: DEFAULT_GLYPH[1], svgUrl: '' }
 })
+
+/** 自备 SVG img 加载失败：记扩展名（回退默认图标，响应式触发重算） */
+function onImgError(): void {
+  const ext = props.name.slice(props.name.lastIndexOf('.') + 1).toLowerCase()
+  imgError.value = new Set(imgError.value).add(ext)
+}
 </script>
 
 <template>
+  <!-- 插件自备 SVG 图标（file:x.svg → img 引用插件磁盘资源；失败回退内置默认） -->
+  <img
+    v-if="glyph.svgUrl !== ''"
+    :src="glyph.svgUrl"
+    :width="size"
+    :height="size"
+    :style="{ color: glyph.color }"
+    alt=""
+    class="file-icon"
+    @error="onImgError"
+  />
   <svg
+    v-else
     :width="size"
     :height="size"
     viewBox="0 0 24 24"
