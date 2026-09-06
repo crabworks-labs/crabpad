@@ -124,6 +124,12 @@ pub(crate) enum Inbound {
     RunCommand { command: String },
     /// 选择对比目标文件（P4 文件对比：弹文件对话框）→ diffLoaded / diffCancelled 回包
     DiffPick,
+    /// 插件列表查询（P-A 插件体系）→ pluginListResult 回包
+    PluginList,
+    /// 插件启用/禁用（P-A；写 settings.json plugins.enabled，重启生效）→ pluginSetEnabledResult 回包
+    PluginSetEnabled { id: String, enabled: bool },
+    /// 插件卸载（P-A；删除插件目录，重启生效）→ pluginUninstallResult 回包
+    PluginUninstall { id: String },
 }
 
 pub(crate) enum HostAction {
@@ -187,6 +193,9 @@ pub(crate) enum HostAction {
     },
     RunCommand(String),
     DiffPick,
+    PluginList,
+    PluginSetEnabled { id: String, enabled: bool },
+    PluginUninstall(String),
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -580,6 +589,31 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             Ok(Inbound::RunCommand { command: command.to_string() })
         }
         "diffPick" => Ok(Inbound::DiffPick),
+        "pluginList" => Ok(Inbound::PluginList),
+        "pluginSetEnabled" => {
+            let id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pluginSetEnabled 缺少 id".to_string())?;
+            if !crate::plugins::is_valid_plugin_id(id) {
+                return Err(format!("非法插件 id: {id}"));
+            }
+            let enabled = v
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "pluginSetEnabled 缺少 enabled 布尔值".to_string())?;
+            Ok(Inbound::PluginSetEnabled { id: id.to_string(), enabled })
+        }
+        "pluginUninstall" => {
+            let id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pluginUninstall 缺少 id".to_string())?;
+            if !crate::plugins::is_valid_plugin_id(id) {
+                return Err(format!("非法插件 id: {id}"));
+            }
+            Ok(Inbound::PluginUninstall { id: id.to_string() })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -666,6 +700,9 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         }
         Inbound::RunCommand { command } => HostAction::RunCommand(command),
         Inbound::DiffPick => HostAction::DiffPick,
+        Inbound::PluginList => HostAction::PluginList,
+        Inbound::PluginSetEnabled { id, enabled } => HostAction::PluginSetEnabled { id, enabled },
+        Inbound::PluginUninstall { id } => HostAction::PluginUninstall(id),
     }
 }
 
@@ -964,6 +1001,30 @@ pub(crate) fn outbound_run_command(ok: bool, error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({ "t": "runCommandResult", "ok": ok, "error": e }),
         None => serde_json::json!({ "t": "runCommandResult", "ok": ok }),
+    }
+    .to_string()
+}
+
+/// 插件列表回包（P-A）：items 为 plugins::list_payload 产出的摘要数组；
+/// pluginsDir = 安装目录（管理面板空态指引；None = 数据根不可定位）
+pub(crate) fn outbound_plugin_list(items: Vec<Value>, plugins_dir: Option<&str>) -> String {
+    serde_json::json!({ "t": "pluginListResult", "plugins": items, "pluginsDir": plugins_dir }).to_string()
+}
+
+/// 插件启用/禁用结果（P-A）：成功无 error 字段
+pub(crate) fn outbound_plugin_set_enabled(ok: bool, error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "pluginSetEnabledResult", "ok": ok, "error": e }),
+        None => serde_json::json!({ "t": "pluginSetEnabledResult", "ok": ok }),
+    }
+    .to_string()
+}
+
+/// 插件卸载结果（P-A）：成功无 error 字段
+pub(crate) fn outbound_plugin_uninstall(ok: bool, error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "pluginUninstallResult", "ok": ok, "error": e }),
+        None => serde_json::json!({ "t": "pluginUninstallResult", "ok": ok }),
     }
     .to_string()
 }
@@ -1749,5 +1810,60 @@ mod tests {
         let v: Value = serde_json::from_str(&outbound_diff_cancelled()).unwrap();
         assert_eq!(v["t"], "diffCancelled");
         assert_eq!(v.as_object().map(|m| m.len()), Some(1));
+    }
+
+    /* ---------- P-A：插件体系（pluginList / pluginSetEnabled / pluginUninstall） ---------- */
+
+    #[test]
+    fn parses_plugin_commands() {
+        // pluginList 无载荷
+        assert!(matches!(parse_inbound(r#"{"t":"pluginList"}"#).unwrap(), Inbound::PluginList));
+        // pluginSetEnabled 完整
+        match parse_inbound(
+            r#"{"t":"pluginSetEnabled","id":"crabpad-lang-toml","enabled":false}"#,
+        ).unwrap() {
+            Inbound::PluginSetEnabled { id, enabled } => {
+                assert_eq!(id, "crabpad-lang-toml");
+                assert!(!enabled);
+            }
+            _ => panic!("pluginSetEnabled 解析错误"),
+        }
+        // 非法 id / 缺字段 / enabled 非布尔拒绝
+        assert!(parse_inbound(r#"{"t":"pluginSetEnabled","id":"../hack","enabled":true}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"pluginSetEnabled","id":"p"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"pluginSetEnabled","id":"p","enabled":"yes"}"#).is_err());
+        // pluginUninstall
+        match parse_inbound(r#"{"t":"pluginUninstall","id":"p-x"}"#).unwrap() {
+            Inbound::PluginUninstall { id } => assert_eq!(id, "p-x"),
+            _ => panic!("pluginUninstall 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"pluginUninstall","id":"Bad"}"#).is_err());
+        // handle 映射
+        assert!(matches!(
+            handle(Inbound::PluginSetEnabled { id: "p".into(), enabled: true }),
+            HostAction::PluginSetEnabled { id: ref i, enabled: true } if i == "p"
+        ));
+        assert!(matches!(handle(Inbound::PluginUninstall { id: "p".into() }), HostAction::PluginUninstall(i) if i == "p"));
+    }
+
+    #[test]
+    fn outbound_plugin_shapes() {
+        let items = vec![serde_json::json!({ "id": "p", "name": "P", "version": "1.0.0", "description": "", "error": null, "enabled": true, "manifest": {} })];
+        let v: Value = serde_json::from_str(&outbound_plugin_list(items, Some(r"D:\plugins"))).unwrap();
+        assert_eq!(v["t"], "pluginListResult");
+        assert_eq!(v["plugins"][0]["id"], "p");
+        assert_eq!(v["pluginsDir"], r"D:\plugins");
+        let v: Value = serde_json::from_str(&outbound_plugin_list(Vec::new(), None)).unwrap();
+        assert!(v["plugins"].as_array().unwrap().is_empty());
+        assert!(v["pluginsDir"].is_null());
+        // setEnabled/uninstall 结果：成功无 error；失败附 error
+        let v: Value = serde_json::from_str(&outbound_plugin_set_enabled(true, None)).unwrap();
+        assert_eq!(v["t"], "pluginSetEnabledResult");
+        assert_eq!(v["ok"], true);
+        assert!(v.get("error").is_none());
+        let v: Value = serde_json::from_str(&outbound_plugin_uninstall(false, Some("目录被占用"))).unwrap();
+        assert_eq!(v["t"], "pluginUninstallResult");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "目录被占用");
     }
 }

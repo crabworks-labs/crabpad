@@ -1002,6 +1002,49 @@ fn main() {
                     };
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::PluginList => {
+                    // 扫描磁盘 + 合并 settings.json 启用状态；数据根缺失 = 空列表回包
+                    let (items, dir) = match settings::data_root() {
+                        Some(root) => {
+                            let enabled = |id: &str| {
+                                SETTINGS
+                                    .lock()
+                                    .unwrap()
+                                    .as_ref()
+                                    .map(|s| settings::plugin_enabled(s, id))
+                                    .unwrap_or(true)
+                            };
+                            plugins::list_payload(&root.join("plugins"), enabled)
+                        }
+                        None => (Vec::new(), None),
+                    };
+                    let reply = bridge::outbound_plugin_list(items, dir.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::PluginSetEnabled { id, enabled } => {
+                    // 只写状态不卸载贡献（重启生效语义）；落盘失败回包带 error
+                    let error = match SETTINGS.lock().unwrap().as_mut() {
+                        Some(s) => {
+                            settings::set_plugin_enabled(s, &id, enabled);
+                            settings::save(s);
+                            None
+                        }
+                        None => Some("设置未就绪".to_string()),
+                    };
+                    let reply = bridge::outbound_plugin_set_enabled(error.is_none(), error.as_deref());
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::PluginUninstall(id) => {
+                    let result = match settings::data_root() {
+                        Some(root) => plugins::remove(&root.join("plugins"), &id),
+                        None => Err("无法定位数据目录".to_string()),
+                    };
+                    let reply = match result {
+                        Ok(()) => bridge::outbound_plugin_uninstall(true, None),
+                        Err(e) => bridge::outbound_plugin_uninstall(false, Some(&e)),
+                    };
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::None => {}
             }
         });
