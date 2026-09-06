@@ -246,7 +246,7 @@ function printCurrent(): void {
   })
 }
 
-/** fileIOError 的 op → 动词（P3 Task 6 扩展 readLines/search/slice） */
+/** fileIOError 的 op → 动词（P3 Task 6 扩展 readLines/search/slice；P4 扩展 diff） */
 function ioOpLabel(op: string): string {
   const labels: Record<string, string> = {
     open: t('doc.ioOpen'),
@@ -254,6 +254,7 @@ function ioOpLabel(op: string): string {
     readLines: t('doc.ioRead'),
     search: t('doc.ioSearch'),
     slice: t('doc.ioSlice'),
+    diff: t('doc.ioDiff'),
   }
   return labels[op] ?? t('doc.ioSave')
 }
@@ -298,6 +299,12 @@ onHostMessage((msg) => {
       break
     case 'fileOpenCancelled':
       break // 用户取消对话框，静默
+    case 'diffLoaded':
+      // P4 文件对比：挂活动标签 diffTarget（大文件标签已被菜单置灰，此处再防御一层）
+      void docs.startDiff(msg.path, msg.text)
+      break
+    case 'diffCancelled':
+      break // 用户取消对比文件选择，静默
     case 'recoveryCandidates':
       docs.setRecoveryCandidates(msg.files.map((f) => f.path))
       break

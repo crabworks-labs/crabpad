@@ -25,6 +25,8 @@ export const useUi = defineStore('ui', {
     previewScrollRatio: 0,
     /** P4 同文件双视图分屏开关（EditorHost 副编辑器实例随此创建/销毁） */
     splitView: false,
+    /** P4 同文件双视图分栏比例（0.2-0.8；拖柄拖动写入，会话内不持久化） */
+    splitRatio: 0.5,
     /** P4 工作区根目录（null = 未打开工作区；workspaceRoot 回包写入） */
     workspaceRoot: null as string | null,
     /** P4 工作区侧栏可见性 */

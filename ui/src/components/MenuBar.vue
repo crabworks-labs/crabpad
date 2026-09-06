@@ -12,7 +12,7 @@
  */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
+import { sendDiffPick, sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
 import { t } from '../i18n'
 import { alertBox } from '../msgbox'
@@ -198,7 +198,22 @@ const menus = computed<MenuDef[]>(() => [
         label: t('menu.split'),
         checkable: true,
         checked: ui.splitView,
+        // 对比模式互斥（EditorHost 进入对比时自动关 splitView；此处防手动再开）
+        disabled: docs.activeTab?.diffTarget !== undefined,
         action: () => ui.toggleSplitView(), // P4：同文件双视图
+      },
+      {
+        kind: 'item',
+        // P4 文件对比：选另一文件与当前标签对比（DiffEditor：左目标只读/右当前可编辑）
+        label: t('menu.diffWith'),
+        disabled: noEditable.value || docs.activeTab?.diffTarget !== undefined,
+        action: () => sendDiffPick(),
+      },
+      {
+        kind: 'item',
+        label: t('menu.diffExit'),
+        disabled: docs.activeTab?.diffTarget === undefined,
+        action: () => docs.stopDiff(),
       },
       {
         kind: 'item',

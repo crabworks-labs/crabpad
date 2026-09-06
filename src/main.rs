@@ -721,6 +721,10 @@ fn main() {
                     let reply = flow_save_as(&text, encoding.as_deref());
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::DiffPick => {
+                    let reply = flow_diff_pick();
+                    webview2::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::SettingsGet => {
                     let reply = match SETTINGS.lock().unwrap().as_ref() {
                         Some(s) => bridge::outbound_settings_loaded(&s.editor),
@@ -1257,6 +1261,21 @@ fn flow_save_as(text: &str, encoding: Option<&str>) -> String {
             bridge::outbound_file_saved(&path)
         }
         Err(e) => bridge::outbound_file_io_error("saveAs", &e),
+    }
+}
+
+/// diffPick（P4 文件对比）：弹打开对话框选对比目标 → 常规读入（编码检测 + 格式识别，
+/// 同 flow_open 读取链路）→ diffLoaded；不记 recent、不触发大文件窗口模式
+/// （超阈值文件直接报错——对比语义要求全文在内存）
+fn flow_diff_pick() -> String {
+    let Some(p) = host::prompt_open() else {
+        return bridge::outbound_diff_cancelled();
+    };
+    let path = p.to_string_lossy().into_owned();
+    let max_bytes = large_file_threshold_mb() * 1024 * 1024;
+    match host::read_file_with_cap(&path, max_bytes) {
+        Ok(fc) => bridge::outbound_diff_loaded(&path, &fc.text, &fc.encoding, &fc.format),
+        Err(e) => bridge::outbound_file_io_error("diff", &e),
     }
 }
 

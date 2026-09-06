@@ -96,6 +96,8 @@ export const useSettings = defineStore('settings', {
       rainbowBrackets: true,
       /** 诊断日志（宿主 diag.log 写盘门控，默认关；排查问题时由设置面板开启） */
       diagLog: false,
+      /** 鼠标悬停十字阴影（横向整行 + 纵向鼠标所在列字符格；默认开） */
+      crosshair: true,
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -171,6 +173,9 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.diagLog === 'boolean') {
         next.diagLog = patch.diagLog
+      }
+      if (typeof patch.crosshair === 'boolean') {
+        next.crosshair = patch.crosshair
       }
       setLocale(next.locale)
       this.editor = next

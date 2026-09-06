@@ -9,7 +9,7 @@
  */
 
 import { defineStore } from 'pinia'
-import { markRaw } from 'vue'
+import { markRaw, nextTick } from 'vue'
 import {
   sendClearBackups,
   sendFileOpen,
@@ -83,6 +83,12 @@ export interface DocTab {
   largeState?: LargeState
   /** 切片映射（P3 Task 6；存在时 Ctrl+S 走 writeSlice 而非 fileSave） */
   sliceOf?: SliceInfo | null
+  /** 文件对比目标（P4 文件对比；存在 = 该标签处于对比模式，EditorHost 切 DiffEditor：
+   * 左侧 original = 此 model（只读），右侧 modified = 标签自身 model） */
+  diffTarget?: { path: string; model: MonacoTextModel }
+  /** 三栏合并状态（P4 迭代 2；存在 = 合并进行中，MergePane 三栏视图。
+   * model = 中间合并结果（可编辑）；左=本标签 model、右=diffTarget model 只读） */
+  merge?: { model: MonacoTextModel }
   /** 嗅探防抖定时器 id（未保存标签 plaintext 期内容变更 800ms 后嗅探） */
   sniffTimer?: number
 }
@@ -259,6 +265,69 @@ export const useDocuments = defineStore('documents', {
         return
       }
       sendReadLines(msg.path, msg.encoding, 1, LARGE_WINDOW_LINES)
+    },
+
+    /** diffLoaded → 活动标签进入对比模式（P4 文件对比）：为对比目标建独立 model
+     * （语言按路径扩展名嗅探，同 appendTab；URI 用 inmemory 防与真实打开同文件的
+     * 标签 model 撞 URI）；已有对比目标时先 dispose 替换。
+     * 同类型限制：目标语言 id 与当前 model 语言不一致 → 拒绝并提示（不进入对比） */
+    async startDiff(path: string, text: string): Promise<void> {
+      const tab = this.activeTab
+      if (tab === null || tab.large === true) return
+      const targetLang = langIdFromPath(path)
+      const currentLang = tab.model.getLanguageId()
+      if (targetLang !== currentLang) {
+        void alertBox(tf('diff.typeMismatch', currentLang, targetLang), { kind: 'warn' })
+        return
+      }
+      const monaco = await loadMonaco()
+      const uri = monaco.Uri.parse(`inmemory://diff-${nextTabId++}`)
+      const model = markRaw(monaco.editor.createModel(text, targetLang, uri))
+      if (tab.diffTarget !== undefined) tab.diffTarget.model.dispose()
+      tab.diffTarget = { path, model }
+    },
+
+    /** 退出对比模式：清状态（EditorHost/MergePane 随即卸载并摘除 model 引用），
+     * model 延迟到 nextTick 后 dispose——Monaco 严格模式要求 model dispose 晚于
+     * DiffEditor 摘除（否则报 "TextModel got disposed before DiffEditorWidget model got reset"） */
+    stopDiff(): void {
+      const tab = this.activeTab
+      if (tab?.diffTarget === undefined) return
+      const diffModel = tab.diffTarget.model
+      const mergeModel = tab.merge?.model ?? null
+      delete tab.diffTarget
+      delete tab.merge
+      void nextTick(() => {
+        mergeModel?.dispose()
+        diffModel.dispose()
+      })
+    },
+
+    /** 进入三栏合并（P4 迭代 2，IDEA 式）：中间结果 model 初始 = 当前文件内容
+     * （左=当前文件只读、右=对比目标只读；带入动作改中间） */
+    async enterMerge(): Promise<void> {
+      const tab = this.activeTab
+      if (tab === null || tab.diffTarget === undefined || tab.merge !== undefined) return
+      const monaco = await loadMonaco()
+      const uri = monaco.Uri.parse(`inmemory://merge-${nextTabId++}`)
+      const model = markRaw(monaco.editor.createModel(tab.model.getValue(), tab.model.getLanguageId(), uri))
+      tab.merge = { model }
+    },
+
+    /** 退出合并：apply=true 时把中间结果全文写回当前标签 model（pushEditOperations
+     * 保 undo 栈，且自然置脏走既有保存通路）；中间 model 延迟 dispose（同 stopDiff 时序） */
+    exitMerge(apply: boolean): void {
+      const tab = this.activeTab
+      if (tab?.merge === undefined) return
+      const mergeModel = tab.merge.model
+      const mergeText = mergeModel.getValue()
+      delete tab.merge
+      if (apply) {
+        const m = tab.model
+        const full = { startLineNumber: 1, startColumn: 1, endLineNumber: m.getLineCount(), endColumn: m.getLineMaxColumn(m.getLineCount()) }
+        m.pushEditOperations(null, [{ range: full, text: mergeText }], () => null)
+      }
+      void nextTick(() => mergeModel.dispose())
     },
 
     /** P4 跳转统一入口：在已激活就绪的标签内定位行（大文件走窗口加载） */
@@ -491,8 +560,18 @@ export const useDocuments = defineStore('documents', {
         this.formatRequest = null
       }
       if (tab.sniffTimer !== undefined) window.clearTimeout(tab.sniffTimer) // 嗅探防抖定时器随标签终止
+      // P4 文件对比/合并：diffTarget/merge model 被 DiffEditor 与隐藏引擎引用，
+      // 延迟到视图卸载（post flush）后再 dispose（Monaco 严格模式时序要求）
+      const diffModel = tab.diffTarget?.model ?? null
+      const mergeModel = tab.merge?.model ?? null
       this.tabs.splice(idx, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
       tab.model.dispose()
+      if (diffModel !== null || mergeModel !== null) {
+        void nextTick(() => {
+          mergeModel?.dispose()
+          diffModel?.dispose()
+        })
+      }
       if (this.tabs.length === 0) {
         this.activeIndex = -1
       } else if (idx < this.activeIndex) {

@@ -32,7 +32,8 @@ export type KeyBindings = Record<KeyAction, string>
  * autoLoadRemoteImages 预览远程图片直载（P3）、largeFileMB 大文件阈值（P3 Task 6，MB）、
  * locale 界面语言（P4，'zh' | 'en'）、cjkFontFamily 中文字体（P4，栈中 CJK 字形回退源）、
  * uiFontFamily / uiFontSize 界面字体（P4，chrome 层：菜单/标签/状态栏/对话框，CSS 变量驱动）、
- * diagLog 诊断日志（宿主 diag.log 写盘门控，保存即生效；env CRABPAD_DIAG=1 优先强制开） */
+ * diagLog 诊断日志（宿主 diag.log 写盘门控，保存即生效；env CRABPAD_DIAG=1 优先强制开）、
+ * crosshair 鼠标悬停十字阴影（P4 后迭代，默认开；阴影严格落在鼠标所在行/列） */
 export interface EditorSettings {
   fontFamily?: string
   /** 中文字体（编辑区 CJK 字形回退源；ASCII 恒走等宽 fontFamily 保步进一致） */
@@ -58,6 +59,8 @@ export interface EditorSettings {
   rainbowBrackets?: boolean
   /** 诊断日志（宿主 diag.log 写盘门控；默认关，env CRABPAD_DIAG=1 优先强制开） */
   diagLog?: boolean
+  /** 鼠标悬停十字阴影（P4 后迭代：横向整行 + 纵向鼠标所在列字符格底色） */
+  crosshair?: boolean
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
@@ -196,6 +199,8 @@ export interface ReplaceInFilesMessage {
 }
 /** 运行外部命令（P4 运行菜单；宏替换由前端完成；宿主回 runCommandResult） */
 export interface RunCommandMessage { t: 'runCommand'; command: string }
+/** 选择对比目标文件（P4 文件对比；宿主弹文件对话框，回 diffLoaded / diffCancelled） */
+export interface DiffPickMessage { t: 'diffPick' }
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
@@ -211,7 +216,7 @@ export type ClientMessage =
   | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
   | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
   | RecentWorkspacesMessage | WorkspaceOpenPathMessage | WorkspaceRemoveMessage
-  | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage
+  | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage | DiffPickMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -356,6 +361,10 @@ export interface ReplaceInFilesResultMessage {
 }
 /** 运行外部命令结果（P4）：成功 ok=true；失败附 error */
 export interface RunCommandResultMessage { t: 'runCommandResult'; ok: boolean; error?: string }
+/** 对比目标读取完成（P4 文件对比）：形状同 fileOpened，但不建标签——前端挂活动标签 diffTarget */
+export interface DiffLoadedMessage { t: 'diffLoaded'; path: string; text: string; encoding: string; format: string }
+/** 对比文件选择取消（P4 文件对比） */
+export interface DiffCancelledMessage { t: 'diffCancelled' }
 
 export type HostMessage =
   | InitMessage | EchoReplyMessage
@@ -373,6 +382,7 @@ export type HostMessage =
   | CacheCleanScheduledMessage | PortableSetDoneMessage
   | WorkspaceRootMessage | WorkspaceEntriesMessage | FolderPickedMessage
   | SearchInFilesResultMessage | ReplaceInFilesResultMessage | RunCommandResultMessage
+  | DiffLoadedMessage | DiffCancelledMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -389,6 +399,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'cacheInfoResult', 'cacheSetDone', 'cachePicked', 'cacheCleanScheduled', 'portableSetDone',
   'workspaceRoot', 'workspaceEntries', 'folderPicked',
   'searchInFilesResult', 'replaceInFilesResult', 'runCommandResult',
+  'diffLoaded', 'diffCancelled',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -597,6 +608,13 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
         ? { t: 'runCommandResult', ok: o.ok, error: o.error }
         : null
+    case 'diffLoaded':
+      return typeof o.path === 'string' && typeof o.text === 'string'
+        && typeof o.encoding === 'string' && typeof o.format === 'string'
+        ? { t: 'diffLoaded', path: o.path, text: o.text, encoding: o.encoding, format: o.format }
+        : null
+    case 'diffCancelled':
+      return { t: 'diffCancelled' }
   }
 }
 

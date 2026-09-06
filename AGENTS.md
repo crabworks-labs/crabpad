@@ -20,7 +20,7 @@ CrabPad 是一个 **Rust 薄宿主 + WebView2 渲染 + Monaco 编辑器** 的轻
 - **P1（已实施，Task 1-7）**：Monaco 编辑器 + 标签 + 文件 IO + 设置持久化；build.rs 内嵌 dist（升序表+二分查找，缺 dist 回退 assets/ui），单文件 release 链路端到端打通（dist 曾入库，2026-08-30 起移出版本库）
 - **P2（已实施）**：全 chrome HTML 化——菜单栏组件（后并入标题栏一行）+ 状态栏 + 设置面板（字体/字号/行间距三档/快捷键自定义，实时生效）、多条件查找面板（汉字规则组合）、自动保存与会话恢复、JSON/SQL/Markdown 格式化（经桥调 lang.rs，不在前端重复实现）、Inno Setup 安装包
 - **P3（已实施）**：Markdown 预览（marked+DOMPurify，分屏/滚动同步/图片本地 base64+远程懒加载）、查找接管（查找历史/深浅主题/截图粘贴成文件）、定时备份与崩溃恢复、大文件模式（只读窗口/切片编辑/流式查找/滚动驱动自动换窗）、缓存位置与便携模式、`--shot` CapturePreview 截图回归基建
-- **P3 后迭代**：SQL 格式化多字符运算符修正、Markdown 预览 UMD 被 Monaco AMD define 截胡修复、启动三段统一（壳先行原生启动画面消除白屏，前端 Splash 组件已移除）、修饰键+滚轮纵向列选择（键位表 `columnSelect`，默认 Alt+滚轮，EditorHost 捕获期接管）
+- **P3 后迭代**：SQL 格式化多字符运算符修正、Markdown 预览 UMD 被 Monaco AMD define 截胡修复、启动三段统一（壳先行原生启动画面消除白屏，前端 Splash 组件已移除）、修饰键+滚轮纵向列选择（键位表 `columnSelect`，默认 Alt+滚轮，EditorHost 捕获期接管）、Ctrl+Shift+Alt+左键拖拽列选择（EditorHost mousedown 捕获期接管 Monaco 原生拖选，逐行矩形多光标选区）
 - **P4（已实施/迭代中）**：
   - 工作区：打开文件夹为工作区 + 侧栏目录树（懒加载展开）+ 最近的工作区子菜单（置顶去重截断 10、单条删除、重启自动恢复上次工作区）
   - 编辑增强（IDEA 键位）：行/块注释、大小写、行操作（排序/去重/删空行/转置/复制/删除/移动行）、列模式（columnSelection，默认 Alt+Shift+Insert）、自动换行、中文字体/界面字体
@@ -28,6 +28,14 @@ CrabPad 是一个 **Rust 薄宿主 + WebView2 渲染 + Monaco 编辑器** 的轻
   - 同文件分屏对照（双视图）、跨文件查找/替换（工作区根目录 + 通配过滤 + 部分成功语义）、运行外部命令（RunDialog 宏替换）
   - SVG 预览（img + data URL，前端闭环零宿主改动）、文件类型图标（Lucide SVG 覆盖全扩展名）
   - JSONC 支持（复用 json 高亮 + 容错格式化）、文件关联图标补全、可选双层代码签名门控
+  - 文件对比（Monaco DiffEditor：视图菜单「与其他文件比较…」→ diffPick 桥令 → 标签级
+    diffTarget 状态，左目标只读/右当前可编辑、差异行级/字符级高亮、sash 原生可拖，
+    限同类型文件——语言 id 不一致前端拒绝）；
+    同文件分屏加 6px 拖柄（ui.splitRatio 0.2-0.8，会话内不持久化）；对比与分屏互斥；
+    IDEA 式三栏合并（MergePane.vue：左当前/中结果可编辑/右目标，分隔带差异箭头双向带入，
+    隐藏 DiffEditor 当 diff 引擎——getLineChanges/onDidUpdateDiff 驱动，应用回当前文件
+    pushEditOperations 保 undo；model dispose 须晚于 DiffEditor 摘除——store 侧 nextTick
+    延迟 dispose）
 
 ## 目录速览
 

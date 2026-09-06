@@ -46,6 +46,7 @@ watch(
       wordWrap: d.wordWrap,
       rainbowBrackets: d.rainbowBrackets,
       diagLog: d.diagLog,
+      crosshair: d.crosshair,
     })
   },
   { deep: true },
@@ -613,6 +614,17 @@ onBeforeUnmount(() => {
               @click="draft.rainbowBrackets = !draft.rainbowBrackets"
             ></button>
             <span class="hint">{{ t('st.rainbowHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.crosshair') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.crosshair }"
+              :title="draft.crosshair ? t('st.on') : t('st.off')"
+              @click="draft.crosshair = !draft.crosshair"
+            ></button>
+            <span class="hint">{{ t('st.crosshairHint') }}</span>
           </div>
         </section>
 

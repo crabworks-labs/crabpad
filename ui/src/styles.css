@@ -17,7 +17,7 @@
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.22);
   --scrollbar-thumb: #c2c2c7;
   --scrollbar-thumb-hover: #a2a2a8;
-  /* 查找面板激活态蓝（IDEA 新 UI 交互蓝；仅查找图标钮/Aa 激活用，accent 保持黑白反转） */
+  /* 全局交互蓝（IDEA 新 UI 交互蓝；查找图标钮/Aa 激活 + 十字阴影悬停定位，accent 保持黑白反转） */
   --find-blue: #3574f0;
   color-scheme: light;
 }
@@ -339,6 +339,52 @@ button, input, select, textarea { font-family: inherit; }
 .editor-host-split { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .editor-host-split .editor-host { flex: 1; }
 .editor-host-split .editor-host-secondary { border-left: 1px solid var(--border); }
+/* P4 分栏拖柄：主/副容器之间 6px 热区（flexGrow 比例由 EditorHost inline style 绑定）；
+ * 视觉对齐 VS Code/IDEA 分栏：1px 中线 + hover/拖动高亮 */
+.split-sash { flex: 0 0 6px; cursor: col-resize; background: transparent; position: relative; transition: background .12s ease; }
+.split-sash::after { content: ''; position: absolute; left: 2.5px; top: 0; bottom: 0; width: 1px; background: var(--border); }
+.split-sash:hover::after, .split-sash:active::after { background: var(--accent); width: 2px; left: 2px; }
+/* P4 文件对比：DiffEditor 铺满编辑区（继承 .editor-host 的 flex:1） */
+.editor-host-diff { width: 100%; }
+.diff-wrap { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+
+/* ---- P4 迭代 2：对比/合并工具条与三栏合并视图（IDEA 式） ---- */
+.diff-toolbar, .merge-toolbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-bottom: 1px solid var(--border);
+  font-size: 12px; color: var(--fg); user-select: none;
+}
+.diff-toolbar-label, .merge-side-label { opacity: .65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 30%; }
+.merge-spacer { flex: 1; }
+.merge-count { opacity: .65; margin: 0 4px; white-space: nowrap; }
+.merge-btn {
+  padding: 1px 8px; border: 1px solid var(--border); border-radius: 4px;
+  background: transparent; color: var(--fg); font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.merge-btn:hover { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.merge-btn-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.merge-btn-primary:hover { filter: brightness(1.15); }
+.merge-pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.merge-body { flex: 1; min-height: 0; display: flex; }
+.merge-ed { min-width: 0; height: 100%; }
+/* 合并分隔带：差异箭头层 + 拖宽热区（IDEA 式中央 gutter 语义） */
+.merge-gutter {
+  flex: 0 0 18px; position: relative; cursor: col-resize; overflow: hidden;
+  border-left: 1px solid var(--border);
+}
+.merge-gutter:hover, .merge-gutter.dragging { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.merge-arrow {
+  position: absolute; left: 1px; width: 16px; height: 18px; padding: 0;
+  border: none; border-radius: 3px; background: transparent; color: var(--accent);
+  font-size: 11px; line-height: 1; cursor: pointer; z-index: 2;
+}
+.merge-arrow:hover { background: var(--accent); color: var(--accent-fg); }
+/* 差异色块（IDEA 语义：改=蓝 / 增=绿 / 删=红；半透明适配深浅主题） */
+.merge-line-mod { background: rgba(9, 105, 218, .16); }
+.merge-line-add { background: rgba(46, 160, 67, .18); }
+.merge-line-del { background: rgba(248, 81, 73, .16); }
+.merge-line-gap { box-shadow: inset 0 1px 0 rgba(128, 128, 128, .5); }
+.merge-engine { position: absolute; width: 1px; height: 1px; overflow: hidden; visibility: hidden; }
 
 /* ---- P1：状态栏扩展 ---- */
 .statusbar .sb-path {
@@ -581,6 +627,13 @@ button, input, select, textarea { font-family: inherit; }
 .find-word-hit { background: rgba(255, 193, 33, 0.55); border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(255, 171, 64, 0.8); }
 /* 当前命中行（大文件跳转落点）：更淡的行定位带，不与词级高亮争视觉 */
 .find-line-current { background: transparent; box-shadow: inset 3px 0 0 rgba(255, 171, 64, 0.9); }
+
+/* 鼠标悬停十字阴影（Monaco decorations className）：消费交互蓝 --find-blue 透明度
+ * 分层（行带 7% / 列格 13%，交叉格自然叠加至 ~19% 成"准星"），深浅主题随变量
+ * 自动继承；透明度克制——在选区/查找命中（琥珀）叠加下可见但无色彩层级冲突。
+ * .crosshair-line = 悬停行整行（isWholeLine）；.crosshair-col = 悬停列字符格（inline） */
+.crosshair-line { background: color-mix(in srgb, var(--find-blue) 7%, transparent); }
+.crosshair-col { background: color-mix(in srgb, var(--find-blue) 13%, transparent); border-radius: 1px; }
 
 /* ---- P3 查找历史：「历史」折叠行 + 摘要 chips（点击回填条件组） ---- */
 .find-history { display: flex; flex-direction: column; gap: 4px; }

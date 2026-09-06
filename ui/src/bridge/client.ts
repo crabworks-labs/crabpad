@@ -250,3 +250,8 @@ export function sendReplaceInFiles(
 export function sendRunCommand(command: string): void {
   send({ t: 'runCommand', command })
 }
+
+/** 选择对比目标文件（P4 文件对比；宿主弹文件对话框，回 diffLoaded / diffCancelled） */
+export function sendDiffPick(): void {
+  send({ t: 'diffPick' })
+}

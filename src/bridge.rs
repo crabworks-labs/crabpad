@@ -122,6 +122,8 @@ pub(crate) enum Inbound {
     },
     /// 运行外部命令（P4 运行菜单；宏替换由前端完成，宿主只负责分离启动）→ runCommandResult 回包
     RunCommand { command: String },
+    /// 选择对比目标文件（P4 文件对比：弹文件对话框）→ diffLoaded / diffCancelled 回包
+    DiffPick,
 }
 
 pub(crate) enum HostAction {
@@ -184,6 +186,7 @@ pub(crate) enum HostAction {
         filters: Vec<String>,
     },
     RunCommand(String),
+    DiffPick,
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -576,6 +579,7 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             }
             Ok(Inbound::RunCommand { command: command.to_string() })
         }
+        "diffPick" => Ok(Inbound::DiffPick),
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -661,6 +665,7 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
             HostAction::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters }
         }
         Inbound::RunCommand { command } => HostAction::RunCommand(command),
+        Inbound::DiffPick => HostAction::DiffPick,
     }
 }
 
@@ -680,6 +685,16 @@ pub(crate) fn outbound_file_opened(path: &str, text: &str, encoding: &str, forma
 /// 文件打开取消（对话框被关掉）
 pub(crate) fn outbound_file_open_cancelled() -> String {
     r#"{"t":"fileOpenCancelled"}"#.to_string()
+}
+
+/// 对比目标读取完成（P4 文件对比）：形状同 fileOpened，但前端挂活动标签 diffTarget 不建标签
+pub(crate) fn outbound_diff_loaded(path: &str, text: &str, encoding: &str, format: &str) -> String {
+    serde_json::json!({ "t": "diffLoaded", "path": path, "text": text, "encoding": encoding, "format": format }).to_string()
+}
+
+/// 对比文件选择取消（P4 文件对比）
+pub(crate) fn outbound_diff_cancelled() -> String {
+    r#"{"t":"diffCancelled"}"#.to_string()
 }
 
 /// 文件保存成功
@@ -1710,5 +1725,29 @@ mod tests {
         let v: Value = serde_json::from_str(&outbound_run_command(false, Some("错误码 2"))).unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "错误码 2");
+    }
+
+    /* ---------- P4：文件对比（diffPick） ---------- */
+
+    #[test]
+    fn parses_p4_diff_pick() {
+        assert!(matches!(parse_inbound(r#"{"t":"diffPick"}"#).unwrap(), Inbound::DiffPick));
+        assert!(matches!(handle(Inbound::DiffPick), HostAction::DiffPick));
+    }
+
+    #[test]
+    fn outbound_p4_diff_shapes() {
+        // diffLoaded：形状同 fileOpened（前端挂 diffTarget，不建标签）
+        let v: Value =
+            serde_json::from_str(&outbound_diff_loaded("C:/b.md", "对比内容", "UTF-8", "Markdown")).unwrap();
+        assert_eq!(v["t"], "diffLoaded");
+        assert_eq!(v["path"], "C:/b.md");
+        assert_eq!(v["text"], "对比内容");
+        assert_eq!(v["encoding"], "UTF-8");
+        assert_eq!(v["format"], "Markdown");
+        // diffCancelled：仅 t 字段
+        let v: Value = serde_json::from_str(&outbound_diff_cancelled()).unwrap();
+        assert_eq!(v["t"], "diffCancelled");
+        assert_eq!(v.as_object().map(|m| m.len()), Some(1));
     }
 }
