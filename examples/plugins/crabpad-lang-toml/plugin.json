@@ -1,0 +1,21 @@
+{
+  "id": "crabpad-lang-toml",
+  "name": "TOML 语言支持",
+  "version": "1.0.0",
+  "author": "CrabPad 示例",
+  "description": "TOML 高亮、图标与格式化命令",
+  "engines": { "crabpad": "^1.0" },
+  "entry": "main.js",
+  "contributes": {
+    "languages": [{
+      "id": "toml",
+      "aliases": ["TOML"],
+      "extensions": [".toml", ".tml"],
+      "monarch": "lang/toml.monarch.json",
+      "formatCommand": "crabpad-lang-toml.format"
+    }],
+    "fileIcons": [{ "extension": "toml", "glyph": "settings2", "color": "#9c6b30" }],
+    "commands": [{ "id": "crabpad-lang-toml.format", "title": "格式化 TOML", "menu": "format", "key": "" }],
+    "previewers": [{ "language": "toml", "label": "TOML 预览" }]
+  }
+}

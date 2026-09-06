@@ -1,0 +1,95 @@
+{
+  "conf": {
+    "comments": { "lineComment": "#" },
+    "brackets": [["[", "]"], ["{", "}"]],
+    "autoClosingPairs": [["[", "]"], ["{", "}"], ["\"", "\""], ["'", "'"]],
+    "surroundingPairs": [["[", "]"], ["{", "}"], ["\"", "\""], ["'", "'"]]
+  },
+  "language": {
+    "tokenPostfix": ".toml",
+    "ignoreCase": false,
+    "tokenizer": {
+      "root": [
+        ["#.*$", "comment"],
+        ["\\[\\[", "type.identifier", "@tableArray"],
+        ["\\[", "type.identifier", "@table"],
+        ["(?=[ \\t]*[A-Za-z0-9_.\\-\"]+[ \\t]*=)", "variable.name", "@key"],
+        ["=", "delimiter"],
+        ["\\[", "array.bracket.start", "@array"],
+        ["\\{", "delimiter.bracket.start", "@inline"],
+        { "include": "@value" }
+      ],
+      "table": [
+        ["\\]", "type.identifier", "@pop"],
+        ["#.*$", "comment"],
+        ["[^\\]\\n]+", "type.identifier"]
+      ],
+      "tableArray": [
+        ["\\]\\]", "type.identifier", "@pop"],
+        ["#.*$", "comment"],
+        ["[^\\]\\n]+", "type.identifier"]
+      ],
+      "key": [
+        ["=", "delimiter", "@pop"],
+        ["\\.", "delimiter"],
+        { "include": "@value" },
+        ["[A-Za-z0-9_\\-\"]+", "variable.name"],
+        ["[ \\t]+", ""],
+        ["#.*$", "comment", "@pop"]
+      ],
+      "inline": [
+        ["\\}", "delimiter.bracket.end", "@pop"],
+        [",", "delimiter"],
+        { "include": "@value" }
+      ],
+      "array": [
+        ["\\]", "array.bracket.end", "@pop"],
+        [",", "delimiter"],
+        { "include": "@value" },
+        ["#.*$", "comment"]
+      ],
+      "value": [
+        ["#.*$", "comment"],
+        { "include": "@whitespace" },
+        ["\"\"\"", "string", "@mlString"],
+        ["'''", "string", "@mlLiteralString"],
+        ["\"", "string", "@dqString"],
+        ["'", "string", "@sqString"],
+        ["\\b(?:true|false)\\b", "keyword"],
+        ["\\b\\d{4}-\\d{2}-\\d{2}(?:[Tt ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:[Zz]|[+-]\\d{2}:\\d{2})?)?\\b", "number"],
+        ["[+-]?\\d+(?:_\\d+)*(?:\\.\\d+(?:_\\d+)*)?(?:[eE][+-]?\\d+)?", "number"],
+        ["[+-]?(?:inf|nan)", "number"],
+        ["(?=[A-Za-z0-9_\\-]+[ \\t]*\\()", "", "@function"],
+        ["[A-Za-z0-9_\\-]+(?=[ \\t]*(?:,|\\]|\\}|$|#[^\\n]*))", "string.unquoted"]
+      ],
+      "function": [
+        ["\\)", "type.identifier", "@pop"],
+        [",", "delimiter"],
+        ["[A-Za-z0-9_\\-]+", "type.identifier"]
+      ],
+      "mlString": [
+        ["\"\"\"", "string", "@pop"],
+        ["[^\"\\\\]+", "string"],
+        ["\\\\.", "string.escape"],
+        ["\"", "string"]
+      ],
+      "mlLiteralString": [
+        ["'''", "string", "@pop"],
+        ["[^']+", "string"]
+      ],
+      "dqString": [
+        ["\"", "string", "@pop"],
+        ["[^\"\\\\\\n]+", "string"],
+        ["\\\\(?:[btnfr\"\\\\]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})", "string.escape"],
+        ["\\\\.", "invalid"]
+      ],
+      "sqString": [
+        ["'", "string", "@pop"],
+        ["[^'\\n]+", "string"]
+      ],
+      "whitespace": [
+        ["[ \\t\\r\\n]+", ""]
+      ]
+    }
+  }
+}
