@@ -146,6 +146,17 @@ export function registerPluginLanguage(id: string, extensions: string[], monarch
   }
 }
 
+/** 运行时 Monarch 对象注册（ctx.languages.registerMonarch 落点：P-B 起消费）；
+ * 与 registerPluginLanguage 走同一内核注册队列/暂存（Monaco 未装载 → 排队，装载后冲刷） */
+export function registerMonarchObject(langId: string, monarch: { conf?: unknown; language?: unknown }): void {
+  const reg: PluginLanguageRegistration = { id: langId, loader: () => Promise.resolve(monarch) }
+  if (kernelRegisterLanguage !== null && window.monaco !== undefined) {
+    kernelRegisterLanguage(reg)
+  } else {
+    pendingPluginLanguages.push(reg)
+  }
+}
+
 /** doLoad 尾部冲刷排队注册（内部函数，doLoad 内 registerBasicLanguages 之后调用） */
 function flushPluginLanguages(): void {
   if (kernelRegisterLanguage === null) return

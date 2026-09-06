@@ -26,6 +26,8 @@ declare interface MonacoTextModel extends MonacoDisposable {
   getLanguageId(): string
   /** 全文长度（UTF-16 单元；选区格式化回包越界防御用） */
   getValueLength(): number
+  /** 区间文本（PluginContext.getSelection 用） */
+  getValueInRange(range: MonacoRange): string
   /** 位置 → 偏移（UTF-16 单元；选区格式化请求记录用） */
   getOffsetAt(position: MonacoCursorPosition): number
   /** 偏移 → 位置（选区格式化回包写回定位用） */
