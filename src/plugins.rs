@@ -1,9 +1,6 @@
 //! 插件清单扫描/校验/删除（P-A 插件体系）：data_root\plugins\<id>\plugin.json。
 //! 校验纯函数化；扫描目录名字典序稳定（跨插件冲突仲裁「先到先得」的裁决序）。
 //! 完全信任模型：仅校验形状与路径安全，不做权限裁决。
-// 本模块尚未被 bridge/main/webview2 接线消费（Task 3/4/5 完成），暂允许 dead_code；
-// 接线后移除本行以维持 cargo check 零警告。
-#![allow(dead_code)]
 use std::path::Path;
 
 use serde_json::Value;

@@ -269,7 +269,6 @@ pub(crate) fn remove_recent_workspace(s: &mut Settings, path: &str) {
 }
 
 /// 插件启用状态读取（P-A）：enabled 表缺项/形状损坏一律 true（装了即启用）
-#[allow(dead_code)] // Task 4 pluginSetEnabled 经 bridge 接线后消费
 pub(crate) fn plugin_enabled(s: &Settings, id: &str) -> bool {
     s.plugins
         .get("enabled")
@@ -279,7 +278,6 @@ pub(crate) fn plugin_enabled(s: &Settings, id: &str) -> bool {
 }
 
 /// 插件启用状态写入（P-A）：enabled 非对象（脏数据）时重建为空表再写入
-#[allow(dead_code)] // Task 4 pluginSetEnabled 经 bridge 接线后消费
 pub(crate) fn set_plugin_enabled(s: &mut Settings, id: &str, enabled: bool) {
     let mut obj = s
         .plugins

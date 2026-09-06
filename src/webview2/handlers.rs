@@ -275,6 +275,16 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
                 ((*env_vtbl).create_web_resource_response)(
                     env, stream, 200, ok.as_ptr(), headers.as_ptr(), &mut resp,
                 );
+            } else if let Some((bytes, mime)) = plugin_asset(&path) {
+                // 插件磁盘资源（Vec<u8>）：no-store 同内嵌——用户随时可能覆写磁盘文件
+                let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
+                let headers = wstr(&format!(
+                    "Content-Type: {mime}\r\nCache-Control: no-store\r\n"
+                ));
+                let ok = wstr("OK");
+                ((*env_vtbl).create_web_resource_response)(
+                    env, stream, 200, ok.as_ptr(), headers.as_ptr(), &mut resp,
+                );
             }
         }
         if resp.is_null() {
@@ -336,6 +346,65 @@ pub(crate) fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+// ---------- 插件磁盘资源（P-A：app.local/plugins/<id>/** → data_root\plugins\<id>\） ----------
+
+/// 插件资源单文件上限（8MB：monarch/main.js/图标/主题均远小于此）
+const MAX_PLUGIN_ASSET: u64 = 8 * 1024 * 1024;
+
+/// 插件磁盘资源解析（可测核心：显式注入数据根）。
+/// 安全：uri_to_path 已拒编码前的 ".."，此处对**解码后**路径再检（%2E%2E 穿越防御）+
+/// 拒反斜杠（Windows 备用分隔符）+ 插件目录名走 id 规则；仅文件（目录 → 404）。
+fn plugin_asset_at(plugins_root: Option<&std::path::Path>, path: &str) -> Option<(Vec<u8>, &'static str)> {
+    let rest = path.strip_prefix("plugins/")?;
+    if rest.is_empty() || rest.ends_with('/') {
+        return None;
+    }
+    if rest.contains("..") || rest.contains('\\') {
+        return None;
+    }
+    let mut parts = rest.split('/');
+    let id = parts.next()?;
+    if !crate::plugins::is_valid_plugin_id(id) {
+        return None;
+    }
+    let rel: Vec<&str> = parts.collect();
+    if rel.is_empty() || rel.iter().any(|c| c.is_empty()) {
+        return None;
+    }
+    let root = plugins_root?.join(id);
+    let fs_path = root.join(rel.join("/"));
+    let meta = std::fs::metadata(&fs_path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_PLUGIN_ASSET {
+        return None;
+    }
+    let bytes = std::fs::read(&fs_path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((bytes, plugin_asset_mime(path)))
+}
+
+/// 当前数据根下的插件资源查找（wrr_invoke 消费）
+fn plugin_asset(path: &str) -> Option<(Vec<u8>, &'static str)> {
+    let root = crate::settings::data_root().map(|r| r.join("plugins"));
+    plugin_asset_at(root.as_deref(), path)
+}
+
+/// 插件资源 MIME 小表（未知后缀二进制流）
+fn plugin_asset_mime(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "js" | "mjs" => "text/javascript",
+        "css" => "text/css",
+        "svg" => "image/svg+xml",
+        "json" => "application/json",
+        "png" => "image/png",
+        "html" | "htm" => "text/html",
+        "txt" | "md" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +424,43 @@ mod tests {
         assert_eq!(percent_decode("%E4%B8%AD"), "中");
         assert_eq!(percent_decode("100%"), "100%"); // 非法转义原样保留
         assert_eq!(uri_to_path("https://app.local/my%20file.html"), Some("my file.html".into()));
+    }
+
+    use crate::settings::APPDATA_ENV_LOCK;
+
+    /// 插件磁盘资源映射：正常命中 / 路径穿越 / 非法 id / 目录请求 / 不存在拒绝
+    #[test]
+    fn plugin_asset_at_rules() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let base = std::env::temp_dir().join(format!("crabpad_passet_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let appdata = base.join("appdata");
+        let root = appdata.join("CrabPad").join("plugins");
+        let dir = root.join("p-x").join("lang");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("toml.monarch.json"), br#"{"conf":{},"language":{}}"#).unwrap();
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &appdata) };
+        // 正常命中（wrr_invoke 传入的是 uri_to_path 解码后的相对路径）
+        let hit = plugin_asset("plugins/p-x/lang/toml.monarch.json");
+        assert!(hit.is_some());
+        assert_eq!(hit.unwrap().1, "application/json");
+        // 穿越：uri_to_path 的 ".." 检查在 percent_decode 之前，%2E%2E 解码后才现形——
+        // 此处经完整链路（uri → 解码路径 → plugin_asset）验证二次检查拦得住
+        let decoded = uri_to_path("https://app.local/plugins/p-x/%2E%2E/%2E%2E/settings.json").unwrap();
+        assert!(decoded.contains(".."), "前置：解码路径须还原出 .. 才测得到真实防御");
+        assert!(plugin_asset(&decoded).is_none());
+        // 反斜杠（Windows 备用分隔符 a\..\b 形态）直接拒
+        assert!(plugin_asset("plugins/p-x/a\\b.js").is_none());
+        // 非法插件目录名 / 前缀不匹配 / 目录请求 / 不存在
+        assert!(plugin_asset("plugins/Bad/x.js").is_none());
+        assert!(plugin_asset("vendor/x.js").is_none());
+        assert!(plugin_asset("plugins/p-x/lang").is_none());
+        assert!(plugin_asset("plugins/p-x/lang/nope.json").is_none());
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
