@@ -15,6 +15,7 @@ mod session;
 mod backup;
 mod cache;
 mod find;
+mod plugins;
 
 use std::ffi::c_void;
 
