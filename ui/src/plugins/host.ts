@@ -66,6 +66,11 @@ async function doInit(): Promise<void> {
 
 /** pluginList 请求 + 回包等待；2s 超时 = 空列表；消息层已白名单校验 */
 function requestPluginList(): Promise<PluginListResultMessage> {
+  // 无宿主（纯浏览器 dev）：不发送也收不到回包，立即以空列表落定，否则 initPlugins
+  // 会卡满 2s 超时才放行（ready 门控被拖延）
+  if (window.chrome?.webview === undefined) {
+    return Promise.resolve({ t: 'pluginListResult', plugins: [], pluginsDir: null })
+  }
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => {
       off()
