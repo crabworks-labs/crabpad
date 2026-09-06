@@ -6,14 +6,14 @@
  */
 
 import { BUILTIN_LANG_BY_EXT, registerPluginLanguage } from '../monaco'
-import type { PluginManifest, PluginFileIconContribution, PluginCommandContribution } from './types'
+import type { PluginManifest, PluginCommandContribution } from './types'
 
 /** 扩展名（含点、小写）→ 插件语言 id */
 const extLang = new Map<string, string>()
 /** 语言 id → 显示名（aliases[0] ?? id） */
 const langName = new Map<string, string>()
 /** 扩展名（含点、小写）→ 插件图标贡献 */
-const extIcon = new Map<string, Required<Pick<PluginFileIconContribution, 'glyph' | 'color'>>>()
+const extIcon = new Map<string, { glyph: string; color: string; svgUrl?: string }>()
 /** 语言 id → 格式化命令 id（P-B formatUnified 消费） */
 const formatters = new Map<string, string>()
 /** 命令 id → handler（main.js activate 注册） */
@@ -40,9 +40,9 @@ export function pluginLangName(langId: string): string | undefined {
 }
 
 /** 插件图标贡献（FileIcon.vue 查询用） */
-export function pluginIconByExt(ext: string): { glyph: string; color: string } | undefined {
+export function pluginIconByExt(ext: string): { glyph: string; color: string; svgUrl?: string } | undefined {
   const hit = extIcon.get(`.${ext.toLowerCase()}`)
-  return hit === undefined ? undefined : { glyph: hit.glyph, color: hit.color }
+  return hit === undefined ? undefined : { glyph: hit.glyph, color: hit.color, svgUrl: hit.svgUrl }
 }
 
 /** 语言 id → 插件格式化命令 id（P-B formatUnified 分发用） */
@@ -102,7 +102,10 @@ export function mergeStaticContributions(pluginId: string, manifest: PluginManif
   for (const ic of manifest.contributes?.fileIcons ?? []) {
     const e = normExt(ic.extension)
     if (e === null) continue
-    if (!extIcon.has(e)) extIcon.set(e, { glyph: ic.glyph, color: ic.color ?? '#6d8086' })
+    if (extIcon.has(e)) continue
+    const glyph = ic.glyph
+    const svgUrl = glyph.startsWith('file:') ? new URL(glyph.slice(5), rootUrl).href : undefined
+    extIcon.set(e, { glyph, color: ic.color ?? '#6d8086', svgUrl })
   }
   for (const c of manifest.contributes?.commands ?? []) {
     if (!commandDefs.has(c.id)) commandDefs.set(c.id, { pluginId, def: c })

@@ -98,8 +98,8 @@ const glyph = computed(() => {
   }
   const plugin = pluginIconByExt(ext)
   if (plugin !== undefined && !imgError.value.has(ext)) {
-    if (plugin.glyph.startsWith('file:')) {
-      return { svg: '', color: plugin.color, svgUrl: plugin.glyph.slice(5) }
+    if (plugin.svgUrl !== undefined) {
+      return { svg: '', color: plugin.color, svgUrl: plugin.svgUrl }
     }
     const svg = GLYPHS[plugin.glyph]
     if (svg !== undefined) return { svg, color: plugin.color, svgUrl: '' }
