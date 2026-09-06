@@ -493,6 +493,15 @@ button, input, select, textarea { font-family: inherit; }
 .cache-size { min-width: 72px; font-size: var(--ui-font-size); user-select: text; }
 .cache-restart-note { margin: 4px 0 0; color: var(--warn, #c2410c); font-size: var(--fs-s); }
 
+/* 插件管理（P-A 设置面板；复用既有 --fs-s 次级字号，无 --danger 变量故用字面错误红） */
+.plugin-row { align-items: flex-start; }
+.plugin-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plugin-title { display: flex; gap: 6px; align-items: baseline; }
+.plugin-name { font-weight: 600; }
+.plugin-version { font-size: var(--fs-s); opacity: 0.6; }
+.plugin-error { color: #e06c75; font-size: var(--fs-s); }
+.plugin-error-text { color: #e06c75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .toggle {
   width: 40px; height: 22px; border-radius: 11px;
   border: 0; background: var(--hover2); cursor: pointer;

@@ -37,6 +37,7 @@ import type { KeyAction } from './bridge/protocol'
 import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
 import { previewKind } from './preview'
+import { initPlugins } from './plugins/host'
 import { t, tf } from './i18n'
 import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
@@ -54,14 +55,15 @@ const ui = useUi()
  * 收到即结束外层加载、显示 WebView，用户视角：原生加载画面 → 完整主界面 ---- */
 const monacoReady = ref(false)
 const editorReady = ref(false)
+const pluginsReady = ref(false)
 let shellReadySent = false
 
 function onEditorReady(): void {
   editorReady.value = true
 }
 
-watch([monacoReady, editorReady], ([m, e]) => {
-  if (m && e && !shellReadySent) {
+watch([monacoReady, editorReady, pluginsReady], ([m, e, p]) => {
+  if (m && e && p && !shellReadySent) {
     shellReadySent = true
     sendReady()
   }
@@ -332,6 +334,11 @@ onMounted(() => {
   // ready 不在此发：见上方「启动就绪信号」——待 Monaco+编辑器就绪后统一发送
   sendSettingsGet()
   sendRecentFiles() // 预热最近文件列表（文件菜单展开时还会刷新）
+  // 插件装载落定先于 ready：宿主在 ready 后才下发 sessionRestore/启动文件，
+  // 保证标签建模即命中插件语言（静态贡献合并必须在此之前完成）
+  void initPlugins().finally(() => {
+    pluginsReady.value = true
+  })
   void loadMonaco()
     .then(() => {
       monacoReady.value = true
