@@ -21,16 +21,17 @@ const commandHandlers = new Map<string, (args?: unknown) => unknown>()
 /** 命令 id → 声明（pluginId + def；P-B 菜单消费） */
 const commandDefs = new Map<string, { pluginId: string; def: PluginCommandContribution }>()
 
-/** 扩展名归一化：去空白、小写、补点 */
-function normExt(ext: string): string {
+/** 扩展名归一化：去空白、小写、补点；空/仅点返回 null 哨兵 */
+function normExt(ext: string): string | null {
   const e = ext.trim().toLowerCase()
+  if (e === '' || e === '.') return null
   return e.startsWith('.') ? e : `.${e}`
 }
 
 /** 组合解析器（替代原 monaco.langIdFromPath）：内置优先，插件其次，未知 plaintext */
 export function langIdFromPath(path: string): string {
   const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
-  return BUILTIN_LANG_BY_EXT[ext] ?? extLang.get(ext) ?? 'plaintext'
+  return BUILTIN_LANG_BY_EXT[ext] ?? extLang.get('.' + ext) ?? 'plaintext'
 }
 
 /** 插件语言显示名（documents.ts 状态栏名 fallback 用） */
@@ -86,6 +87,7 @@ export function mergeStaticContributions(pluginId: string, manifest: PluginManif
     langName.set(lang.id, lang.aliases?.find((a) => a.length > 0) ?? lang.id)
     for (const ext of lang.extensions) {
       const e = normExt(ext)
+      if (e === null) continue
       if (BUILTIN_LANG_BY_EXT[e.slice(1)] !== undefined) {
         console.warn(`[plugins] ${pluginId} 扩展名 ${e} 撞内置表，忽略`)
         continue
@@ -93,12 +95,13 @@ export function mergeStaticContributions(pluginId: string, manifest: PluginManif
       if (!extLang.has(e)) extLang.set(e, lang.id)
     }
     if (lang.monarch !== undefined) {
-      registerPluginLanguage(lang.id, lang.extensions.map(normExt), new URL(lang.monarch, rootUrl).href)
+      registerPluginLanguage(lang.id, lang.extensions.map(normExt).filter((e): e is string => e !== null), new URL(lang.monarch, rootUrl).href)
     }
     if (lang.formatCommand !== undefined) formatters.set(lang.id, lang.formatCommand)
   }
   for (const ic of manifest.contributes?.fileIcons ?? []) {
     const e = normExt(ic.extension)
+    if (e === null) continue
     if (!extIcon.has(e)) extIcon.set(e, { glyph: ic.glyph, color: ic.color ?? '#6d8086' })
   }
   for (const c of manifest.contributes?.commands ?? []) {
