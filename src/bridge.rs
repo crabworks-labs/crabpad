@@ -50,9 +50,10 @@ pub(crate) enum Inbound {
     RecentFiles,
     /// 会话快照落盘（tabs 数组原样持久化，宿主侧再规整/限幅）
     SessionSave { tabs: Value, active: i64 },
-    /// 格式化请求：format ∈ {json, sql, markdown, xml}；action ∈ {format, minify, escape, unescape}
-    /// （minify/escape/unescape 仅 json——escape/unescape 为 JSON 字符串字面量互转，P4 右键菜单）
-    FormatText { format: String, action: String, text: String },
+    /// 格式化请求（reqId 关联回包）：format ∈ {json, sql, markdown, xml}；
+    /// action ∈ {format, minify, escape, unescape}（后三者仅 json——escape/unescape
+    /// 为 JSON 字符串字面量互转，P4 右键菜单）
+    FormatTextReq { req_id: i64, format: String, action: String, text: String },
     /// 读取本地图片（P3 预览）：拒绝 `..` 路径穿越（与资源拦截同策略）
     ReadImage { path: String },
     /// 截图粘贴落盘（P3）：base64 图片数据 + md 文件路径（None = 未保存标签，上层回错提示先保存）
@@ -151,7 +152,7 @@ pub(crate) enum HostAction {
     WorkspaceOpenPath(String),
     WorkspaceRemove(String),
     SessionSave { tabs: Value, active: i64 },
-    FormatText { format: String, action: String, text: String },
+    FormatTextReq { req_id: i64, format: String, action: String, text: String },
     ReadImage(String),
     ImagePaste { data_base64: String, md_path: Option<String> },
     BackupSave(Vec<BackupTab>),
@@ -290,18 +291,25 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 active: v.get("active").and_then(Value::as_i64).unwrap_or(0),
             })
         }
-        "formatText" => {
+        "formatTextReq" => {
+            let req_id = v
+                .get("reqId")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "formatTextReq 缺少 reqId".to_string())?;
+            if req_id <= 0 {
+                return Err("reqId 须为正整数".to_string());
+            }
             let format = v
                 .get("format")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "formatText 缺少 format".to_string())?;
+                .ok_or_else(|| "formatTextReq 缺少 format".to_string())?;
             if !matches!(format, "json" | "sql" | "markdown" | "xml") {
                 return Err(format!("不支持的 format: {format}"));
             }
             let action = v
                 .get("action")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "formatText 缺少 action".to_string())?;
+                .ok_or_else(|| "formatTextReq 缺少 action".to_string())?;
             if !matches!(action, "format" | "minify" | "escape" | "unescape") {
                 return Err(format!("不支持的 action: {action}"));
             }
@@ -311,8 +319,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             let text = v
                 .get("text")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "formatText 缺少 text".to_string())?;
-            Ok(Inbound::FormatText {
+                .ok_or_else(|| "formatTextReq 缺少 text".to_string())?;
+            Ok(Inbound::FormatTextReq {
+                req_id,
                 format: format.to_string(),
                 action: action.to_string(),
                 text: text.to_string(),
@@ -664,8 +673,8 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::WorkspaceOpenPath { path } => HostAction::WorkspaceOpenPath(path),
         Inbound::WorkspaceRemove { path } => HostAction::WorkspaceRemove(path),
         Inbound::SessionSave { tabs, active } => HostAction::SessionSave { tabs, active },
-        Inbound::FormatText { format, action, text } => {
-            HostAction::FormatText { format, action, text }
+        Inbound::FormatTextReq { req_id, format, action, text } => {
+            HostAction::FormatTextReq { req_id, format, action, text }
         }
         Inbound::ReadImage { path } => HostAction::ReadImage(path),
         Inbound::ImagePaste { data_base64, md_path } => {
@@ -769,11 +778,11 @@ pub(crate) fn outbound_session_restore(session: Option<&Value>) -> String {
     serde_json::json!({ "t": "sessionRestore", "session": session }).to_string()
 }
 
-/// 格式化结果回包（P2 Task 4）：成功无 error 字段；失败 text 为空串、error 为错误信息
-pub(crate) fn outbound_formatted(format: &str, action: &str, text: &str, error: Option<&str>) -> String {
+/// 格式化结果回包（reqId 关联）：成功无 error 字段；失败 text 为空串、error 为错误信息
+pub(crate) fn outbound_format_resp(req_id: i64, text: &str, error: Option<&str>) -> String {
     match error {
-        Some(e) => serde_json::json!({ "t": "formatted", "format": format, "action": action, "text": text, "error": e }),
-        None => serde_json::json!({ "t": "formatted", "format": format, "action": action, "text": text }),
+        Some(e) => serde_json::json!({ "t": "formatTextResp", "reqId": req_id, "text": text, "error": e }),
+        None => serde_json::json!({ "t": "formatTextResp", "reqId": req_id, "text": text }),
     }
     .to_string()
 }
@@ -1166,76 +1175,74 @@ mod tests {
     }
 
     #[test]
-    fn parses_p2_format_text() {
-        // 完整载荷
+    fn parses_format_text_req() {
+        // 合法：reqId 正整数 + 白名单组合
         match parse_inbound(
-            r#"{"t":"formatText","format":"json","action":"format","text":"{\"a\":1}"}"#,
+            r#"{"t":"formatTextReq","reqId":1,"format":"sql","action":"format","text":"select 1"}"#,
         ).unwrap() {
-            Inbound::FormatText { format, action, text } => {
-                assert_eq!(format, "json");
-                assert_eq!(action, "format");
-                assert_eq!(text, "{\"a\":1}");
+            Inbound::FormatTextReq { req_id, format: ref f, action: ref a, text: ref t } => {
+                assert_eq!(req_id, 1);
+                assert_eq!(f, "sql");
+                assert_eq!(a, "format");
+                assert_eq!(t, "select 1");
             }
-            _ => panic!("formatText 解析错误"),
+            _ => panic!("formatTextReq 解析错误"),
         }
-        // sql/markdown format 合法；json minify 合法
+        // sql/markdown/xml format 合法；json minify 合法
         assert!(matches!(
-            parse_inbound(r#"{"t":"formatText","format":"sql","action":"format","text":"select 1"}"#).unwrap(),
-            Inbound::FormatText { format: ref f, action: ref a, .. } if f == "sql" && a == "format"
+            parse_inbound(r##"{"t":"formatTextReq","reqId":2,"format":"markdown","action":"format","text":"# t"}"##).unwrap(),
+            Inbound::FormatTextReq { format: ref f, .. } if f == "markdown"
         ));
         assert!(matches!(
-            parse_inbound(r##"{"t":"formatText","format":"markdown","action":"format","text":"# t"}"##).unwrap(),
-            Inbound::FormatText { format: ref f, .. } if f == "markdown"
+            parse_inbound(r#"{"t":"formatTextReq","reqId":3,"format":"xml","action":"format","text":"<a/>"}"#).unwrap(),
+            Inbound::FormatTextReq { format: ref f, .. } if f == "xml"
         ));
         assert!(matches!(
-            parse_inbound(r#"{"t":"formatText","format":"xml","action":"format","text":"<a/>"}"#).unwrap(),
-            Inbound::FormatText { format: ref f, .. } if f == "xml"
+            parse_inbound(r#"{"t":"formatTextReq","reqId":4,"format":"json","action":"minify","text":"{}"}"#).unwrap(),
+            Inbound::FormatTextReq { action: ref a, .. } if a == "minify"
         ));
-        assert!(matches!(
-            parse_inbound(r#"{"t":"formatText","format":"json","action":"minify","text":"{}"}"#).unwrap(),
-            Inbound::FormatText { action: ref a, .. } if a == "minify"
-        ));
-        // 缺字段拒绝
-        assert!(parse_inbound(r#"{"t":"formatText"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatText","format":"json","action":"format"}"#).is_err());
+        // reqId 缺失 / 非正数拒绝
+        assert!(parse_inbound(r#"{"t":"formatTextReq","format":"json","action":"format","text":"{}"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":0,"format":"json","action":"format","text":"{}"}"#).is_err());
+        // 旧消息名不再受理
+        assert!(parse_inbound(r#"{"t":"formatText","format":"json","action":"format","text":"{}"}"#).is_err());
         // 未知 format / action 拒绝
-        assert!(parse_inbound(r#"{"t":"formatText","format":"yaml","action":"format","text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatText","format":"json","action":"pretty","text":"{}"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":5,"format":"yaml","action":"format","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":6,"format":"json","action":"pretty","text":"{}"}"#).is_err());
         // minify 仅 json：sql/markdown/xml 拒绝
-        assert!(parse_inbound(r#"{"t":"formatText","format":"sql","action":"minify","text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatText","format":"markdown","action":"minify","text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatText","format":"xml","action":"minify","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":7,"format":"sql","action":"minify","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":8,"format":"markdown","action":"minify","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":9,"format":"xml","action":"minify","text":"x"}"#).is_err());
         // escape/unescape（P4 右键菜单 JSON 组）：json 合法，非 json 拒绝
         assert!(matches!(
-            parse_inbound(r#"{"t":"formatText","format":"json","action":"escape","text":"{}"}"#).unwrap(),
-            Inbound::FormatText { action: ref a, .. } if a == "escape"
+            parse_inbound(r#"{"t":"formatTextReq","reqId":10,"format":"json","action":"escape","text":"{}"}"#).unwrap(),
+            Inbound::FormatTextReq { action: ref a, .. } if a == "escape"
         ));
         assert!(matches!(
-            parse_inbound(r#"{"t":"formatText","format":"json","action":"unescape","text":"\"{}\""}"#).unwrap(),
-            Inbound::FormatText { action: ref a, .. } if a == "unescape"
+            parse_inbound(r#"{"t":"formatTextReq","reqId":11,"format":"json","action":"unescape","text":"\"{}\""}"#).unwrap(),
+            Inbound::FormatTextReq { action: ref a, .. } if a == "unescape"
         ));
-        assert!(parse_inbound(r#"{"t":"formatText","format":"sql","action":"escape","text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatText","format":"xml","action":"unescape","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":12,"format":"sql","action":"escape","text":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":13,"format":"xml","action":"unescape","text":"x"}"#).is_err());
         // handle 映射透传
         assert!(matches!(
-            handle(Inbound::FormatText { format: "sql".into(), action: "format".into(), text: "select 1".into() }),
-            HostAction::FormatText { format: ref f, action: ref a, text: ref t }
-                if f == "sql" && a == "format" && t == "select 1"
+            handle(Inbound::FormatTextReq { req_id: 14, format: "sql".into(), action: "format".into(), text: "select 1".into() }),
+            HostAction::FormatTextReq { req_id, format: ref f, action: ref a, text: ref t }
+                if req_id == 14 && f == "sql" && a == "format" && t == "select 1"
         ));
     }
 
     #[test]
-    fn outbound_p2_formatted_shape() {
+    fn outbound_format_resp_shape() {
         // 成功：无 error 字段
-        let v: Value = serde_json::from_str(&outbound_formatted("json", "format", "{\n  \"a\": 1\n}", None)).unwrap();
-        assert_eq!(v["t"], "formatted");
-        assert_eq!(v["format"], "json");
-        assert_eq!(v["action"], "format");
+        let v: Value = serde_json::from_str(&outbound_format_resp(7, "{\n  \"a\": 1\n}", None)).unwrap();
+        assert_eq!(v["t"], "formatTextResp");
+        assert_eq!(v["reqId"], 7);
         assert_eq!(v["text"], "{\n  \"a\": 1\n}");
         assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
         // 失败：error 非空、text 为空串
         let v: Value =
-            serde_json::from_str(&outbound_formatted("json", "format", "", Some("JSON 语法错误: x"))).unwrap();
+            serde_json::from_str(&outbound_format_resp(8, "", Some("JSON 语法错误: x"))).unwrap();
         assert_eq!(v["error"], "JSON 语法错误: x");
         assert_eq!(v["text"], "");
     }

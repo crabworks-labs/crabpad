@@ -788,8 +788,8 @@ fn main() {
                     // 前端定时 tick / 退出前触发；落盘失败静默（下一 tick 重试，退出路径不阻断）
                     session::save(&serde_json::json!({ "tabs": tabs, "active": active }));
                 }
-                bridge::HostAction::FormatText { format, action, text } => {
-                    let reply = flow_format(&format, &action, &text);
+                bridge::HostAction::FormatTextReq { req_id, format, action, text } => {
+                    let reply = flow_format(req_id, &format, &action, &text);
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::ReadImage(path) => {
@@ -1323,8 +1323,9 @@ fn flow_diff_pick() -> String {
     }
 }
 
-/// formatText（P2 Task 4）：分派到 lang 层格式化（minify 仅 json）；成功/失败一律回 formatted
-fn flow_format(format: &str, action: &str, text: &str) -> String {
+/// formatTextReq（reqId 关联回包）：分派到 lang 层格式化（minify 仅 json）；
+/// 成功/失败一律回 formatTextResp
+fn flow_format(req_id: i64, format: &str, action: &str, text: &str) -> String {
     let result = match (format, action) {
         ("json", "format") => lang::format_json(text),
         ("json", "minify") => lang::minify_json(text),
@@ -1336,8 +1337,8 @@ fn flow_format(format: &str, action: &str, text: &str) -> String {
         _ => Err("不支持的操作".to_string()), // 桥层已白名单校验，防御兜底
     };
     match result {
-        Ok(formatted) => bridge::outbound_formatted(format, action, &formatted, None),
-        Err(e) => bridge::outbound_formatted(format, action, "", Some(&e)),
+        Ok(formatted) => bridge::outbound_format_resp(req_id, &formatted, None),
+        Err(e) => bridge::outbound_format_resp(req_id, "", Some(&e)),
     }
 }
 
