@@ -6,6 +6,7 @@
  */
 
 import { BUILTIN_LANG_BY_EXT, registerPluginLanguage } from '../monaco'
+import { matchesBinding } from '../keys'
 import type { PluginManifest, PluginCommandContribution } from './types'
 
 /** 扩展名（含点、小写）→ 插件语言 id */
@@ -55,6 +56,11 @@ export function pluginCommandDef(id: string): { pluginId: string; def: PluginCom
   return commandDefs.get(id)
 }
 
+/** 全部插件命令声明（P-B 右键/菜单消费；遍历已注册的 manifest 贡献） */
+export function pluginCommandDefs(): Array<{ id: string; pluginId: string; def: PluginCommandContribution }> {
+  return Array.from(commandDefs, ([id, entry]) => ({ id, pluginId: entry.pluginId, def: entry.def }))
+}
+
 /** 命令 handler 注册（host.ts ctx.commands.register 落点；同 id 后写覆盖——
  *  声明来自 manifest、回调来自 activate，天然一一对应） */
 export function registerCommandHandler(id: string, handler: (args?: unknown) => unknown): void {
@@ -71,6 +77,21 @@ export function executePluginCommand(id: string, args?: unknown): Promise<unknow
       window.setTimeout(() => reject(new Error('命令执行超时（5s）')), 5000)
     }),
   ])
+}
+
+/**
+ * 插件命令快捷键分发（P-B）：事件 → 命中绑定声明的命令 id。
+ * 键位冲突语义（spec §六）：commands[].key 撞内置键位表（settings.keys 现值）
+ * 的跳过（先到先得是内置）；空 key 不参与。返回 null = 无命中。
+ */
+export function pluginCommandForEvent(ev: KeyboardEvent, builtinBindings: Iterable<string>): string | null {
+  const taken = new Set(builtinBindings)
+  for (const { id, def } of pluginCommandDefs()) {
+    const key = def.key ?? ''
+    if (key === '' || taken.has(key)) continue
+    if (matchesBinding(key, ev)) return id
+  }
+  return null
 }
 
 /**

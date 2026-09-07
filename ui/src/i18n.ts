@@ -303,6 +303,7 @@ const ZH: Dict = {
   'plugin.loadFail': '加载失败',
   'plugin.setEnabledFail': '状态写入失败：{0}',
   'plugin.uninstallFail': '卸载失败：{0}',
+  'plugin.cmdFail': '插件命令「{0}」执行失败：{1}',
   // 设置键位表 label
   'key.save': '保存',
   'key.saveAs': '另存为',
@@ -618,6 +619,7 @@ const EN: Dict = {
   'plugin.loadFail': 'Failed to load',
   'plugin.setEnabledFail': 'Failed to save state: {0}',
   'plugin.uninstallFail': 'Uninstall failed: {0}',
+  'plugin.cmdFail': 'Plugin command "{0}" failed: {1}',
   'key.save': 'Save',
   'key.saveAs': 'Save As',
   'key.open': 'Open',

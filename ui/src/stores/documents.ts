@@ -34,7 +34,7 @@ import type {
   SliceSavedMessage,
 } from '../bridge/protocol'
 import { FORMAT_NAME_BY_LANG, loadMonaco } from '../monaco'
-import { langIdFromPath, pluginLangName } from '../plugins/registry'
+import { langIdFromPath, pluginLangName, pluginFormatterForLang, executePluginCommand } from '../plugins/registry'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
 import { sniffLanguage, type SniffKind } from '../sniff'
 import { t, tf } from '../i18n'
@@ -794,7 +794,69 @@ export const useDocuments = defineStore('documents', {
         this.formatViaHost(langId, 'format', sel)
         return
       }
+      // P-B 插件格式化器：语言声明的 formatCommand 命中 → 前端执行（选区感知同宿主路径）
+      const pluginFmt = pluginFormatterForLang(langId)
+      if (pluginFmt !== undefined) {
+        void this.formatViaPlugin(pluginFmt, sel)
+        return
+      }
       void alertBox(t('doc.formatUnsupported'), { kind: 'warn' })
+    },
+
+    /** 插件格式化器执行（P-B）：命令 handler 入参 { text, selection }，返回新文本
+     *  （string；非 string 视为未处理）；写回路径与 handleFormatted 同语义——
+     *  选区单步 pushEditOperations 替换（undo 一步回退），全文 setValue 保光标。
+     *  在途防重入与 formatViaHost 一致（formatModel 占位）；handler 异常/超时弹窗不崩溃 */
+    async formatViaPlugin(commandId: string, sel: MonacoSelection | null): Promise<void> {
+      const tab = this.activeTab
+      if (!tab || tab.large === true || this.formatModel !== null) return
+      const editor = this.editor
+      if (editor === null || editor.getModel() !== tab.model) return
+      const model = tab.model
+      let range: { from: number; to: number } | undefined
+      let text: string
+      if (sel !== null && !sel.isEmpty()) {
+        const s = model.getOffsetAt({ lineNumber: sel.startLineNumber, column: sel.startColumn })
+        const e = model.getOffsetAt({ lineNumber: sel.endLineNumber, column: sel.endColumn })
+        range = s <= e ? { from: s, to: e } : { from: e, to: s }
+        text = model.getValue().slice(range.from, range.to)
+      } else {
+        text = model.getValue()
+      }
+      this.formatModel = model // 在途占位（防连点重入；finally 释放）
+      try {
+        const ret = await executePluginCommand(commandId, { text, selection: range !== undefined })
+        if (typeof ret !== 'string') return // handler 未返回文本 = 不动文档
+        if (!this.tabs.some((x) => x.model === model)) return // 标签已关闭，丢弃
+        if (ret === text) return // 无变化
+        if (range !== undefined) {
+          if (range.from > model.getValueLength() || range.to > model.getValueLength()) return // 在途期间内容被删
+          const from = model.getPositionAt(range.from)
+          const to = model.getPositionAt(range.to)
+          model.pushEditOperations(
+            null,
+            [
+              {
+                range: { startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: to.lineNumber, endColumn: to.column },
+                text: ret,
+              },
+            ],
+            () => null,
+          )
+          return
+        }
+        const pos = editor.getPosition()
+        model.setValue(ret)
+        if (pos !== null) {
+          editor.setPosition(pos) // 超界位置由 Monaco 自动收敛；reveal 到实际落点
+          const clamped = editor.getPosition()
+          if (clamped !== null) editor.revealLine(clamped.lineNumber)
+        }
+      } catch (err) {
+        void alertBox(tf('plugin.cmdFail', commandId, err instanceof Error ? err.message : String(err)), { kind: 'error' })
+      } finally {
+        this.formatModel = null
+      }
     },
 
     /** 宿主格式化请求发送（选区感知）：sel 非空时按选区切片请求并记录有序偏移；

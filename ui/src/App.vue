@@ -38,6 +38,7 @@ import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
 import { previewKind } from './preview'
 import { initPlugins } from './plugins/host'
+import { executePluginCommand, pluginCommandForEvent } from './plugins/registry'
 import { t, tf } from './i18n'
 import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
@@ -231,6 +232,15 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'Minus') {
     ev.preventDefault() // 字号减小（固定键位 Ctrl+-）
     settings.bumpFontSize(-1)
+  } else {
+    // P-B 插件命令快捷键：内置键位表全不命中后查插件 commands[].key（冲突跳过）
+    const pluginCmd = pluginCommandForEvent(ev, Object.values(settings.keys))
+    if (pluginCmd !== null) {
+      ev.preventDefault()
+      void executePluginCommand(pluginCmd).catch((err: unknown) => {
+        void alertBox(tf('plugin.cmdFail', pluginCmd, err instanceof Error ? err.message : String(err)), { kind: 'error' })
+      })
+    }
   }
 }
 

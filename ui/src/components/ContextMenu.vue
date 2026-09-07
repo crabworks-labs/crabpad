@@ -10,7 +10,9 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { FormatAction, FormatKind } from '../bridge/protocol'
-import { t } from '../i18n'
+import { t, tf } from '../i18n'
+import { alertBox } from '../msgbox'
+import { executePluginCommand, pluginCommandDefs } from '../plugins/registry'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -75,12 +77,29 @@ const entries = computed<CtxEntry[]>(() => {
       out.push({ kind: 'item', label: t('cm.jsonEscape'), action: () => fmt('json', 'escape') })
       out.push({ kind: 'item', label: t('cm.jsonUnescape'), action: () => fmt('json', 'unescape') })
     }
+    // 插件命令组（P-B：menu === 'context' 的命令注入右键菜单）
+    const ctxCmds = pluginCommandDefs().filter((c) => c.def.menu === 'context')
+    if (ctxCmds.length > 0) {
+      out.push({ kind: 'sep' })
+      for (const c of ctxCmds) {
+        out.push({ kind: 'item', label: c.def.title, disabled: !editable.value, action: () => void runPluginCommand(c.id) })
+      }
+    }
   }
   return out
 })
 
 function fmt(format: FormatKind, action: FormatAction): void {
   docs.formatActive(format, action)
+}
+
+/** 插件命令运行（P-B）：执行失败/超时弹窗提示，不崩溃（spec 错误语义） */
+async function runPluginCommand(id: string): Promise<void> {
+  try {
+    await executePluginCommand(id)
+  } catch (err) {
+    void alertBox(tf('plugin.cmdFail', id, err instanceof Error ? err.message : String(err)), { kind: 'error' })
+  }
 }
 
 function choose(entry: CtxEntry): void {
