@@ -19,6 +19,7 @@ import { onHostMessage, sendReadImage } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
 import { loadPreviewLibs, previewKind, renderMarkdown, svgToDataUrl } from '../preview'
+import { pluginPreviewerFor } from '../plugins/registry'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -63,6 +64,21 @@ async function render(): Promise<void> {
     svgUrl.value = svgToDataUrl(tab.model.getValue())
     svgError.value = false
     html.value = ''
+    return
+  }
+  // 插件预览分支（P-C）：ctx.preview.register 的渲染函数（完全信任模型，不净化；
+  // string 按 HTML 走 v-html 管线，HTMLElement 序列化 outerHTML——v-html 单通道
+  // 统一渲染，避免 DOM 直挂与 Vue 响应式互相打架；渲染抛错显示错误盒不打断输入）
+  const pluginRender = pluginPreviewerFor({ path: tab.path, languageId: tab.model.getLanguageId() })
+  if (pluginRender !== null) {
+    svgUrl.value = ''
+    svgError.value = false
+    try {
+      const out = pluginRender(tab.model.getValue())
+      html.value = typeof out === 'string' ? out : out.outerHTML
+    } catch (err) {
+      html.value = `<p class="preview-fatal">${err instanceof Error ? err.message : String(err)}</p>`
+    }
     return
   }
   svgUrl.value = ''

@@ -14,7 +14,7 @@ import { registerMonarchObject } from '../monaco'
 import { injectUmdScript } from '../scriptInject'
 import { useDocuments } from '../stores/documents'
 import { usePlugins } from '../stores/plugins'
-import { registerCommandHandler, mergeStaticContributions, executePluginCommand } from './registry'
+import { registerCommandHandler, mergeStaticContributions, executePluginCommand, addPreviewRenderer, addStatusItem } from './registry'
 import { parsePluginManifest, type CrabPadPluginGlobal, type PluginContext } from './types'
 
 /** app.local 域下插件静态资源根（release 拦截映射磁盘；dev 404 = 已知限制） */
@@ -149,6 +149,16 @@ function makeContext(pluginId: string, rootUrl: string): PluginContext {
       },
       openFile: (path: string): void => {
         sendFileOpen(path)
+      },
+    },
+    preview: {
+      register: (matcher: string, render: (text: string) => HTMLElement | string): void => {
+        addPreviewRenderer(matcher, render)
+      },
+    },
+    ui: {
+      statusBarItem: (item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void => {
+        addStatusItem(pluginId, item)
       },
     },
     host: {

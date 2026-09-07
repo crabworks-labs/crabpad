@@ -1,8 +1,10 @@
 <script setup lang="ts">
-/** 状态栏：左（路径/格式/编码/保存态 + 大文件模式指示与窗口范围）右（行,列） */
+/** 状态栏：左（路径/格式/编码/保存态 + 大文件模式指示与窗口范围 + P-C 插件项）
+ * 右（行,列）。插件项来自 ctx.ui.statusBarItem 注册（registry reactive 数组）。 */
 
 import { computed } from 'vue'
 import { t, tf } from '../i18n'
+import { pluginStatusItems } from '../plugins/registry'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -33,6 +35,15 @@ const largeRange = computed<string>(() => {
       <span v-if="docs.activeTab.large !== true" :class="{ 'sb-dirty': docs.activeTab.dirty }">
         {{ docs.activeTab.dirty ? t('sb.dirty') : t('sb.saved') }}
       </span>
+      <!-- P-C 插件状态项：text 展示，tooltip 悬停，onClick 可点击 -->
+      <span
+        v-for="item in pluginStatusItems"
+        :key="item.id"
+        class="sb-plugin"
+        :class="{ clickable: item.onClick !== undefined }"
+        :title="item.tooltip ?? ''"
+        @click="item.onClick?.()"
+      >{{ item.text }}</span>
       <span class="sb-spacer"></span>
       <span>{{ tf('sb.pos', ui.line, ui.column) }}</span>
     </template>

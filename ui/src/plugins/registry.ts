@@ -3,8 +3,11 @@
  * 冲突语义（设计⑥）：语言 id/扩展名撞内置忽略；插件间按合并顺序（host.ts 已按
  * id 字典序装载）先到先得。langIdFromPath 由本模块提供组合解析器（内置 + 插件），
  * documents.ts 的 import 源切换到此处。
+ * P-C：预览器声明/渲染函数（PreviewPane 消费）+ 状态栏插件项（reactive，StatusBar
+ * 模板追踪）+ 主题声明（P-C-2 主题消费）。
  */
 
+import { reactive } from 'vue'
 import { BUILTIN_LANG_BY_EXT, registerPluginLanguage } from '../monaco'
 import { matchesBinding } from '../keys'
 import type { PluginManifest, PluginCommandContribution } from './types'
@@ -21,6 +24,16 @@ const formatters = new Map<string, string>()
 const commandHandlers = new Map<string, (args?: unknown) => unknown>()
 /** 命令 id → 声明（pluginId + def；P-B 菜单消费） */
 const commandDefs = new Map<string, { pluginId: string; def: PluginCommandContribution }>()
+/** 预览器匹配器（语言 id 或 .ext 形态）→ 渲染函数（P-C：ctx.preview.register 注册；
+ *  manifest previewers 声明只提供 label，渲染函数必须由 main.js activate 动态注册） */
+const previewRenderers = new Map<string, (text: string) => HTMLElement | string>()
+/** 插件预览器声明（P-C：label 展示 + previewKind 门控依据；reactive 供 previewKind
+ *  消费方响应式刷新） */
+const previewerDecls = reactive(new Map<string, { pluginId: string; label: string }>())
+/** 状态栏插件项（P-C：reactive 数组供 StatusBar 模板追踪；同 id 后写覆盖） */
+export const pluginStatusItems = reactive<
+  Array<{ id: string; pluginId: string; text: string; tooltip?: string; onClick?: () => void }>
+>([])
 
 /** 扩展名归一化：去空白、小写、补点；空/仅点返回 null 哨兵 */
 function normExt(ext: string): string | null {
@@ -94,6 +107,42 @@ export function pluginCommandForEvent(ev: KeyboardEvent, builtinBindings: Iterab
   return null
 }
 
+/* ---------- P-C：预览器 + 状态栏插件项 ---------- */
+
+/**
+ * 标签 → 插件预览渲染函数（P-C：previewKind 'plugin' 分支的渲染依据）。
+ * 匹配器语义：'.ext' 形态匹配已保存标签的扩展名；其余精确匹配语言 id。
+ * 未注册渲染函数（只声明了 previewers 没调 ctx.preview.register）返回 null。
+ */
+export function pluginPreviewerFor(tab: { path: string | null; languageId: string }): ((text: string) => HTMLElement | string) | null {
+  const ext = tab.path !== null ? tab.path.slice(tab.path.lastIndexOf('.') + 1).toLowerCase() : ''
+  for (const [matcher, render] of previewRenderers) {
+    if (matcher.startsWith('.')) {
+      if (ext !== '' && matcher.slice(1).toLowerCase() === ext) return render
+    } else if (matcher === tab.languageId) {
+      return render
+    }
+  }
+  return null
+}
+
+/** 预览器渲染函数注册（ctx.preview.register 落点；后写覆盖——渲染器天然一对一） */
+export function addPreviewRenderer(matcher: string, render: (text: string) => HTMLElement | string): void {
+  previewRenderers.set(matcher, render)
+}
+
+/** 状态栏插件项注册（ctx.ui.statusBarItem 落点；同 id 覆盖，跨插件 id 冲突忽略） */
+export function addStatusItem(pluginId: string, item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void {
+  if (pluginId === '') return
+  const i = pluginStatusItems.findIndex((x) => x.id === item.id)
+  if (i >= 0) {
+    // 同 id：仅同插件可覆盖（跨插件冲突先到先得）
+    if (pluginStatusItems[i]?.pluginId === pluginId) pluginStatusItems[i] = { ...item, pluginId }
+    return
+  }
+  pluginStatusItems.push({ ...item, pluginId })
+}
+
 /**
  * 静态贡献合并（host.ts 调用；不执行任何插件代码）。
  * 内置冲突忽略 + console.warn（管理面板 warning 由 host.ts 的装载结果负责）；
@@ -131,6 +180,13 @@ export function mergeStaticContributions(pluginId: string, manifest: PluginManif
   for (const c of manifest.contributes?.commands ?? []) {
     if (!commandDefs.has(c.id)) commandDefs.set(c.id, { pluginId, def: c })
   }
+  for (const pv of manifest.contributes?.previewers ?? []) {
+    if (previewerDecls.has(pv.language)) {
+      console.warn(`[plugins] ${pluginId} 预览器 ${pv.language} 已被先载插件注册，忽略`)
+      continue
+    }
+    previewerDecls.set(pv.language, { pluginId, label: pv.label ?? pv.language })
+  }
 }
 
 /** 注册表清空（单测/重复 init 防御） */
@@ -141,4 +197,7 @@ export function clearPluginRegistry(): void {
   formatters.clear()
   commandHandlers.clear()
   commandDefs.clear()
+  previewRenderers.clear()
+  previewerDecls.clear()
+  pluginStatusItems.length = 0
 }

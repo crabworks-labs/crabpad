@@ -8,6 +8,7 @@
  */
 
 import type { DocTab } from './stores/documents'
+import { pluginPreviewerFor } from './plugins/registry'
 import { injectUmdScript } from './scriptInject'
 
 const MARKED_SRC = 'vendor/marked/marked.umd.js'
@@ -44,14 +45,19 @@ export function renderMarkdown(md: string): string {
 /** 预览种类门控（单一事实源；App.vue 分屏条件与 EditorHost 滚动推送共用）：
  * 'markdown'——format 名匹配（宿主 .md 命名 + 未保存标签嗅探升级均覆盖）；
  * 'svg'——已保存标签的 path 扩展名 .svg（大小写不敏感；未保存无 path 不预览，
- * 嗅探无 svg 规则不会误升级）；null = 无预览 */
-export type PreviewKind = 'markdown' | 'svg'
+ * 嗅探无 svg 规则不会误升级）；
+ * 'plugin'——P-C：插件预览器（语言 id 或 .ext 匹配器，含渲染函数注册）命中；
+ * null = 无预览 */
+export type PreviewKind = 'markdown' | 'svg' | 'plugin'
 
 export function previewKind(tab: DocTab | null): PreviewKind | null {
   if (tab === null) return null
   if (tab.format === 'Markdown') return 'markdown'
   if (tab.path !== null && tab.path.slice(tab.path.lastIndexOf('.') + 1).toLowerCase() === 'svg') {
     return 'svg'
+  }
+  if (pluginPreviewerFor({ path: tab.path, languageId: tab.model.getLanguageId() }) !== null) {
+    return 'plugin'
   }
   return null
 }
