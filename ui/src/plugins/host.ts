@@ -10,11 +10,12 @@
 
 import { onHostMessage, send, sendFileOpen, sendPluginList } from '../bridge/client'
 import type { ClientMessage, HostMessage, PluginListResultMessage } from '../bridge/protocol'
-import { registerMonarchObject } from '../monaco'
+import { loadMonaco, registerMonarchObject } from '../monaco'
 import { injectUmdScript } from '../scriptInject'
 import { useDocuments } from '../stores/documents'
+import { useSettings } from '../stores/settings'
 import { usePlugins } from '../stores/plugins'
-import { registerCommandHandler, mergeStaticContributions, executePluginCommand, addPreviewRenderer, addStatusItem } from './registry'
+import { registerCommandHandler, mergeStaticContributions, executePluginCommand, addPreviewRenderer, addStatusItem, loadPluginTheme } from './registry'
 import { parsePluginManifest, type CrabPadPluginGlobal, type PluginContext } from './types'
 
 /** app.local 域下插件静态资源根（release 拦截映射磁盘；dev 404 = 已知限制） */
@@ -46,6 +47,10 @@ async function doInit(): Promise<void> {
     const rootUrl = `${PLUGINS_URL_BASE}${summary.id}/`
     // 静态贡献先行（无代码执行）
     mergeStaticContributions(summary.id, manifest, rootUrl)
+    // P-C-2 主题声明装载（chrome CSS 变量覆盖层；失败告警不阻断）
+    for (const th of manifest.contributes?.themes ?? []) {
+      void loadPluginTheme(summary.id, rootUrl, th)
+    }
     // 动态装载（entry 缺省 main.js；404 = 无代码入口，静态贡献照常生效）
     const entry = manifest.entry ?? 'main.js'
     try {
@@ -159,6 +164,22 @@ function makeContext(pluginId: string, rootUrl: string): PluginContext {
     ui: {
       statusBarItem: (item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void => {
         addStatusItem(pluginId, item)
+      },
+    },
+    theme: {
+      applyTokenColors: (
+        themeName: string,
+        rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>,
+      ): void => {
+        // Monaco token 级配色：公开 API defineTheme + setTheme（base 跟随当前深浅底座；
+        // 用户深浅切换后需插件自行重新应用——ctx 契约注释已注明）
+        void loadMonaco()
+          .then((m) => {
+            const base = useSettings().editor.theme === 'dark' ? 'vs-dark' : 'vs'
+            m.editor.defineTheme(themeName, { base, inherit: true, rules, colors: {} })
+            m.editor.setTheme(themeName)
+          })
+          .catch(() => undefined)
       },
     },
     host: {

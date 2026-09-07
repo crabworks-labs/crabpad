@@ -396,6 +396,15 @@ button, input, select, textarea { font-family: inherit; }
 .statusbar .sb-spacer { flex: 1; }
 .statusbar .sb-dirty { color: var(--accent); }
 
+/* ---- P-C：状态栏插件项 + 插件预览表格 ---- */
+.statusbar .sb-plugin { white-space: nowrap; }
+.statusbar .sb-plugin.clickable { cursor: pointer; }
+.statusbar .sb-plugin.clickable:hover { color: var(--accent); }
+.toml-preview-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.toml-preview-table th, .toml-preview-table td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
+.toml-preview-table th { background: var(--bg-soft, rgba(127, 127, 127, 0.08)); font-weight: 600; }
+.toml-preview-table code { font-family: var(--mono, Consolas, monospace); }
+
 /* ---- P2 Task 5：设置对话框（模态 + 表单 + 快捷键表格） ---- */
 .modal-overlay {
   position: fixed; inset: 0; z-index: 150;

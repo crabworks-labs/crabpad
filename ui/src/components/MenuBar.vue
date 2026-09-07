@@ -16,7 +16,7 @@ import { sendDiffPick, sendFileOpen, sendRecentFiles, sendRecentWorkspaces, send
 import type { KeyAction } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
-import { executePluginCommand, pluginCommandDefs } from '../plugins/registry'
+import { executePluginCommand, pluginCommandDefs, pluginThemes } from '../plugins/registry'
 import { usePlugins } from '../stores/plugins'
 import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
@@ -259,6 +259,36 @@ const menus = computed<MenuDef[]>(() => [
         checked: settings.editor.theme === 'dark',
         action: () => settings.toggleTheme(), // P3：深浅主题（全局 CSS + Monaco 双侧消费）
       },
+      // P-C-2 插件主题子菜单（chrome CSS 变量覆盖层；'' = 无）
+      ...(pluginsStore.ready && pluginThemes.length > 0
+        ? [{
+            kind: 'submenu' as const,
+            label: t('menu.pluginThemes'),
+            children: [
+              {
+                kind: 'item' as const,
+                label: t('menu.pluginThemeNone'),
+                checkable: true,
+                checked: settings.editor.pluginTheme === '',
+                action: () => {
+                  settings.editor.pluginTheme = ''
+                  settings.persistEditorSoon()
+                },
+              },
+              { kind: 'sep' as const },
+              ...pluginThemes.map((th) => ({
+                kind: 'item' as const,
+                label: th.label,
+                checkable: true,
+                checked: settings.editor.pluginTheme === th.id,
+                action: () => {
+                  settings.editor.pluginTheme = th.id
+                  settings.persistEditorSoon()
+                },
+              })),
+            ],
+          }]
+        : []),
       {
         kind: 'item',
         label: t('menu.wordWrap'),

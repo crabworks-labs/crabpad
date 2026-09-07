@@ -87,6 +87,13 @@ export interface PluginContext {
   preview: { register(matcher: string, render: (text: string) => HTMLElement | string): void }
   /** P-C：状态栏插件项（同 id 覆盖） */
   ui: { statusBarItem(item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void }
+  /** P-C-2：Monaco token 级配色（defineTheme + setTheme；深浅切换后需重新应用） */
+  theme: {
+    applyTokenColors(
+      themeName: string,
+      rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>,
+    ): void
+  }
   host: { send(msg: unknown): void }
   log: { log(...args: unknown[]): void }
 }

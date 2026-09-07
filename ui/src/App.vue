@@ -38,7 +38,7 @@ import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
 import { previewKind } from './preview'
 import { initPlugins } from './plugins/host'
-import { executePluginCommand, pluginCommandForEvent } from './plugins/registry'
+import { executePluginCommand, pluginCommandForEvent, pluginThemeVars } from './plugins/registry'
 import { t, tf } from './i18n'
 import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
@@ -110,6 +110,29 @@ watch(() => settings.autosave, restartAutosave, { deep: true })
  * 全部组件走 CSS 变量自动继承；Monaco 侧主题在 EditorHost 同步） */
 watchEffect(() => {
   document.documentElement.dataset.theme = settings.editor.theme
+})
+
+/* P-C-2 插件主题：pluginTheme → 注入/移除 <style id="plugin-theme-style">（chrome
+ * CSS 变量覆盖层，作用于 :root[data-theme]——叠加在当前深/浅底座之上；主题卸载
+ * 或清空选择时整段移除）。registry 的 pluginThemes 装载晚于启动，响应式追到 */
+watchEffect(() => {
+  const id = settings.editor.pluginTheme
+  let el = document.getElementById('plugin-theme-style') as HTMLStyleElement | null
+  if (id === '' || id === undefined) {
+    el?.remove()
+    return
+  }
+  const vars = pluginThemeVars(id)
+  if (vars === null) {
+    el?.remove()
+    return
+  }
+  if (el === null) {
+    el = document.createElement('style')
+    el.id = 'plugin-theme-style'
+    document.head.appendChild(el)
+  }
+  el.textContent = `:root[data-theme] { ${Object.entries(vars).map(([k, v]) => `${k}: ${v};`).join(' ')} }`
 })
 
 /* P4 界面字体（chrome 层，IDEA 式全局基准）：--ui-font / --ui-font-size 写入 <html>

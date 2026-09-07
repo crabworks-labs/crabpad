@@ -233,6 +233,16 @@ declare interface MonacoApi {
     setModelLanguage(model: MonacoTextModel, languageId: string): void
     /** 全局主题（P3 深浅主题：'vs' | 'vs-dark'） */
     setTheme(theme: string): void
+    /** 插件 token 级主题定义（P-C-2：ctx.theme.applyTokenColors 落点；inherit 沿底座） */
+    defineTheme(
+      themeName: string,
+      themeData: {
+        base: 'vs' | 'vs-dark' | 'hc-black'
+        inherit: boolean
+        rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>
+        colors: Record<string, string>
+      },
+    ): void
   }
   /** 注意：本 vendored 构建的 window.monaco.languages 为 editor.api 裁剪版，
    * 仅含 LSP provider 注册器（registerCompletionItemProvider 等），**无 registerLanguage**——

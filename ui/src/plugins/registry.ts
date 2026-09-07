@@ -107,7 +107,34 @@ export function pluginCommandForEvent(ev: KeyboardEvent, builtinBindings: Iterab
   return null
 }
 
-/* ---------- P-C：预览器 + 状态栏插件项 ---------- */
+/* ---------- P-C：预览器 + 状态栏插件项 + 主题 ---------- */
+
+/** 插件主题（P-C-2：chrome CSS 变量覆盖层；reactive 供 View 菜单子菜单刷新）。
+ *  vars = 主题 JSON 的 {vars}（Record<css-var, value>），选中时注入 style 覆盖 */
+export const pluginThemes = reactive<Array<{ id: string; pluginId: string; label: string; vars: Record<string, string> }>>([])
+
+/** 主题 JSON 装载（P-C-2：PluginHost 静态合并期 fetch；失败告警不阻断装载） */
+export async function loadPluginTheme(pluginId: string, themeRootUrl: string, decl: { id: string; label?: string; path: string }): Promise<void> {
+  if (pluginThemes.some((x) => x.id === decl.id)) {
+    console.warn(`[plugins] ${pluginId} 主题 ${decl.id} 已被先载插件注册，忽略`)
+    return
+  }
+  try {
+    const res = await fetch(new URL(decl.path, themeRootUrl).href)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const data = (await res.json()) as { vars?: Record<string, string> }
+    const vars = data.vars ?? {}
+    if (Object.keys(vars).length === 0) throw new Error('主题 JSON 缺少 vars（非空对象）')
+    pluginThemes.push({ id: decl.id, pluginId, label: decl.label ?? decl.id, vars })
+  } catch (err) {
+    console.warn(`[plugins] ${pluginId} 主题 ${decl.id} 装载失败`, err)
+  }
+}
+
+/** 主题 vars 查询（P-C-2：App.vue watchEffect 消费） */
+export function pluginThemeVars(id: string): Record<string, string> | null {
+  return pluginThemes.find((x) => x.id === id)?.vars ?? null
+}
 
 /**
  * 标签 → 插件预览渲染函数（P-C：previewKind 'plugin' 分支的渲染依据）。
