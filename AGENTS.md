@@ -36,6 +36,35 @@ CrabPad 是一个 **Rust 薄宿主 + WebView2 渲染 + Monaco 编辑器** 的轻
     隐藏 DiffEditor 当 diff 引擎——getLineChanges/onDidUpdateDiff 驱动，应用回当前文件
     pushEditOperations 保 undo；model dispose 须晚于 DiffEditor 摘除——store 侧 nextTick
     延迟 dispose）
+- **P5（已实施）**：插件体系——装插件即识别新文件类型（设计规格
+  `docs/superpowers/specs/2026-09-04-crabpad-plugin-system-design.md`）：
+  - P-A 骨架+语言包：`data_root\plugins\<id>\plugin.json` 清单（languages/fileIcons/
+    commands/previewers/themes 静态贡献）+ 可选 main.js（UMD，`CrabPadPlugin.activate(ctx)`）；
+    宿主 `src/plugins.rs` 扫描/校验/删除 + 桥三命令（pluginList/pluginSetEnabled/
+    pluginUninstall，静态白名单镜像）+ `app.local/plugins/**` 磁盘资源映射（wrr_invoke
+    内部分支，解码后二次路径校验拒 %2E%2E/反斜杠，零 COM 改动）；settings plugins 子树
+    （启用缺省 true）+ 便携迁移；前端 `ui/src/plugins/`（registry 贡献注册表 + host.ts
+    装载编排 + types 镜像）+ `stores/plugins.ts`；langIdFromPath 组合解析（内置优先）；
+    FileIcon 插件层（file: 前缀自备 SVG 绝对化）；设置面板插件管理区（列表/贡献摘要/
+    启用/禁用/卸载，重启生效）；App.vue ready 门控纳入插件装载（会话恢复/启动文件
+    建模即命中插件语言）
+  - P-B 命令消费：右键 context 命令组 + 菜单栏 edit/view 槽位注入（plugins ready
+    响应式）+ 快捷键分发（commands[].key，内置键位优先冲突跳过）+ formatCommand →
+    formatUnified → formatViaPlugin（选区感知写回保 undo/在途防重入/异常弹窗不崩溃）
+  - P-C 预览/状态栏/主题：previewKind 增 plugin 种类（PreviewPane 插件渲染分支，
+    v-html 单通道）；ctx.preview/ctx.ui 落地（StatusBar reactive 插件项）；主题贡献
+    （pluginTheme 持久化 + View 菜单「插件主题」子菜单 + App.vue CSS 变量覆盖层 +
+    ctx.theme.applyTokenColors defineTheme）
+  - ctx 受控 API：`commands`（前缀校验 `插件id.`）/`documents`（active/getText/
+    getSelection/replaceSelection/setText/openFile）/`languages`/`preview`/`ui`/
+    `theme`/`host`（完全信任模型）/`log`；单插件失败隔离（静态贡献保留）；
+    命令超时 5s 弹窗
+  - **Monaco 语言注册关键教训**：内核 `entry.languages.registerLanguage` 只登记
+    不消费 loader（vendored 裁剪；内置语言高亮实为 monaco.contribution.js 显式
+    registerTokensProviderFactory 装配）——插件语言必须走同步注册工厂 + fetch 进
+    create()（工厂须先于 model 创建注册，否则 Monaco 不回填已创建 model 的 tokenize）
+  - 示例插件 `examples/plugins/crabpad-lang-toml/`（TOML 语言包：高亮/图标/格式化
+    命令/键值表格预览/状态栏项）——拷入 `data_root\plugins\` 重启生效
 
 ## 目录速览
 
@@ -51,6 +80,9 @@ CrabPad 是一个 **Rust 薄宿主 + WebView2 渲染 + Monaco 编辑器** 的轻
 | `src/session.rs`（P2） | 会话快照 session.json 读写 |
 | `src/cache.rs`（P3） | 缓存位置 UDF/便携模式/启动清理编排 |
 | `src/find.rs`（P3） | 查找条件模型（多条件组合，大文件流式查找与前端 engine.ts 共享语义） |
+| `src/plugins.rs`（P5） | 插件清单扫描/校验/删除（id/engines/路径安全/贡献数量与长度上限，纯函数） |
+| `ui/src/plugins/`（P5） | 前端插件模块：registry.ts 贡献注册表 + host.ts 装载编排/ctx + types.ts 镜像 |
+| `examples/plugins/`（P5） | 示例插件（crabpad-lang-toml：拷入 data_root\plugins\ 重启生效） |
 | `src/assets.rs` | 内嵌资源表二分查找 |
 | `src/ffi.rs` | user32/dwmapi/shell32/kernel32 窗口级 FFI 集中声明 |
 | `ui/dist/`（P1+） | 前端构建产物（**本地产物不入库**，.gitignore 排除；build.rs 构建时内嵌进 exe，磁盘缺失时回退 `assets/ui/` P0 静态页并告警） |
