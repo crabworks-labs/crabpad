@@ -26,6 +26,8 @@ declare interface MonacoTextModel extends MonacoDisposable {
   getLanguageId(): string
   /** 全文长度（UTF-16 单元；选区格式化回包越界防御用） */
   getValueLength(): number
+  /** 区间文本（PluginContext.getSelection 用） */
+  getValueInRange(range: MonacoRange): string
   /** 位置 → 偏移（UTF-16 单元；选区格式化请求记录用） */
   getOffsetAt(position: MonacoCursorPosition): number
   /** 偏移 → 位置（选区格式化回包写回定位用） */
@@ -231,6 +233,16 @@ declare interface MonacoApi {
     setModelLanguage(model: MonacoTextModel, languageId: string): void
     /** 全局主题（P3 深浅主题：'vs' | 'vs-dark'） */
     setTheme(theme: string): void
+    /** 插件 token 级主题定义（P-C-2：ctx.theme.applyTokenColors 落点；inherit 沿底座） */
+    defineTheme(
+      themeName: string,
+      themeData: {
+        base: 'vs' | 'vs-dark' | 'hc-black'
+        inherit: boolean
+        rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>
+        colors: Record<string, string>
+      },
+    ): void
   }
   /** 注意：本 vendored 构建的 window.monaco.languages 为 editor.api 裁剪版，
    * 仅含 LSP provider 注册器（registerCompletionItemProvider 等），**无 registerLanguage**——

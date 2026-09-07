@@ -1,0 +1,110 @@
+/**
+ * 插件清单类型（P-A）：与宿主 plugins.rs 校验规则镜像（宿主已校验，前端二次防御）。
+ * manifest 原文为 unknown，经 parsePluginManifest 收拢为本模块类型。
+ */
+
+import type { PluginSummaryWire } from '../bridge/protocol'
+
+export type { PluginSummaryWire }
+
+/** plugin.json 清单 */
+export interface PluginManifest {
+  id: string
+  name: string
+  version: string
+  author?: string
+  description?: string
+  /** 语义化版本范围（宿主校验：x.y / >=x.y） */
+  engines: { crabpad: string }
+  /** main.js 相对路径（缺省 'main.js'） */
+  entry?: string
+  contributes?: PluginContributes
+}
+
+export interface PluginContributes {
+  languages?: PluginLanguageContribution[]
+  fileIcons?: PluginFileIconContribution[]
+  commands?: PluginCommandContribution[]
+  previewers?: PluginPreviewerContribution[]
+  themes?: PluginThemeContribution[]
+}
+
+export interface PluginLanguageContribution {
+  id: string
+  aliases?: string[]
+  extensions: string[]
+  /** Monarch JSON 相对路径（{conf, language} 形态；缺省 = 纯映射无高亮） */
+  monarch?: string
+  /** 指向 commands 里命令 id（formatUnified 分发用，P-B 接线） */
+  formatCommand?: string
+}
+
+export interface PluginFileIconContribution {
+  extension: string
+  /** 内置 glyph 名 或 'file:<name>.svg'（插件 icons/ 下自备） */
+  glyph: string
+  color?: string
+}
+
+export interface PluginCommandContribution {
+  id: string
+  title: string
+  menu?: 'format' | 'edit' | 'view' | 'context' | ''
+  key?: string
+}
+
+export interface PluginPreviewerContribution {
+  language: string
+  label?: string
+}
+
+export interface PluginThemeContribution {
+  id: string
+  label?: string
+  path: string
+}
+
+/** 插件 main.js 全局导出形态（UMD） */
+export interface CrabPadPluginGlobal {
+  activate: (ctx: PluginContext) => void
+  deactivate?: () => void
+}
+
+/** PluginContext（ctx）——插件受控 API 面（P-A 落骨架，命名空间随分期扩充） */
+export interface PluginContext {
+  plugin: { id: string; rootUrl: string }
+  commands: { register(id: string, handler: (args?: unknown) => unknown): void; execute(id: string, args?: unknown): Promise<unknown> }
+  languages: { registerMonarch(langId: string, monarch: { conf?: unknown; language?: unknown }): void }
+  documents: {
+    active(): { path: string | null; language: string } | null
+    getText(): string | null
+    getSelection(): string | null
+    replaceSelection(text: string): boolean
+    setText(text: string): boolean
+    openFile(path: string): void
+  }
+  /** P-C：预览器渲染函数注册（matcher = 语言 id 或 .ext 形态） */
+  preview: { register(matcher: string, render: (text: string) => HTMLElement | string): void }
+  /** P-C：状态栏插件项（同 id 覆盖） */
+  ui: { statusBarItem(item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void }
+  /** P-C-2：Monaco token 级配色（defineTheme + setTheme；深浅切换后需重新应用） */
+  theme: {
+    applyTokenColors(
+      themeName: string,
+      rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>,
+    ): void
+  }
+  host: { send(msg: unknown): void }
+  log: { log(...args: unknown[]): void }
+}
+
+/** manifest 原文 → 类型收拢（二次防御；形态不符返回 null） */
+export function parsePluginManifest(raw: unknown): PluginManifest | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.id !== 'string' || typeof o.name !== 'string' || typeof o.version !== 'string') return null
+  if (typeof o.engines !== 'object' || o.engines === null || typeof (o.engines as Record<string, unknown>).crabpad !== 'string') {
+    return null
+  }
+  return raw as PluginManifest
+}

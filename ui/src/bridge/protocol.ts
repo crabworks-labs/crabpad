@@ -61,6 +61,8 @@ export interface EditorSettings {
   diagLog?: boolean
   /** 鼠标悬停十字阴影（P4 后迭代：横向整行 + 纵向鼠标所在列字符格底色） */
   crosshair?: boolean
+  /** 插件主题 id（P-C：'' = 无插件主题；插件 themes 声明，View 菜单「插件主题」选择） */
+  pluginTheme?: string
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
@@ -202,6 +204,36 @@ export interface RunCommandMessage { t: 'runCommand'; command: string }
 /** 选择对比目标文件（P4 文件对比；宿主弹文件对话框，回 diffLoaded / diffCancelled） */
 export interface DiffPickMessage { t: 'diffPick' }
 
+/* ---------- P-A 插件体系 ---------- */
+
+/** 查询插件列表（P-A；宿主扫描 data_root\plugins\，回 pluginListResult） */
+export interface PluginListMessage { t: 'pluginList' }
+/** 启用/禁用插件（P-A；写 settings.json，重启生效；宿主回 pluginSetEnabledResult） */
+export interface PluginSetEnabledMessage { t: 'pluginSetEnabled'; id: string; enabled: boolean }
+/** 卸载插件（P-A；删除插件目录，重启生效；宿主回 pluginUninstallResult） */
+export interface PluginUninstallMessage { t: 'pluginUninstall'; id: string }
+
+/** pluginListResult 条目：manifest 为清单原文（宿主已校验，前端二次防御解析） */
+export interface PluginSummaryWire {
+  id: string
+  name: string
+  version: string
+  description: string
+  error: string | null
+  enabled: boolean
+  manifest: unknown
+}
+/** 插件列表回包（P-A）：pluginsDir = 安装目录（管理面板空态指引；null = 数据根不可定位） */
+export interface PluginListResultMessage {
+  t: 'pluginListResult'
+  plugins: PluginSummaryWire[]
+  pluginsDir: string | null
+}
+/** 插件启用/禁用结果（P-A）：成功无 error 字段 */
+export interface PluginSetEnabledResultMessage { t: 'pluginSetEnabledResult'; ok: boolean; error?: string }
+/** 插件卸载结果（P-A）：成功无 error 字段 */
+export interface PluginUninstallResultMessage { t: 'pluginUninstallResult'; ok: boolean; error?: string }
+
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
   | ShellOpenMessage | EchoMessage
@@ -217,6 +249,7 @@ export type ClientMessage =
   | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
   | RecentWorkspacesMessage | WorkspaceOpenPathMessage | WorkspaceRemoveMessage
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage | DiffPickMessage
+  | PluginListMessage | PluginSetEnabledMessage | PluginUninstallMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -383,6 +416,7 @@ export type HostMessage =
   | WorkspaceRootMessage | WorkspaceEntriesMessage | FolderPickedMessage
   | SearchInFilesResultMessage | ReplaceInFilesResultMessage | RunCommandResultMessage
   | DiffLoadedMessage | DiffCancelledMessage
+  | PluginListResultMessage | PluginSetEnabledResultMessage | PluginUninstallResultMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -400,6 +434,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'workspaceRoot', 'workspaceEntries', 'folderPicked',
   'searchInFilesResult', 'replaceInFilesResult', 'runCommandResult',
   'diffLoaded', 'diffCancelled',
+  'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -615,6 +650,31 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         : null
     case 'diffCancelled':
       return { t: 'diffCancelled' }
+    case 'pluginListResult': {
+      if (!Array.isArray(o.plugins) || (o.pluginsDir !== null && typeof o.pluginsDir !== 'string')) {
+        return null
+      }
+      const plugins: PluginSummaryWire[] = []
+      for (const p of o.plugins) {
+        if (
+          !isObject(p) || typeof p.id !== 'string' || typeof p.name !== 'string'
+          || typeof p.version !== 'string' || typeof p.description !== 'string'
+          || (p.error !== null && typeof p.error !== 'string') || typeof p.enabled !== 'boolean'
+        ) {
+          return null
+        }
+        plugins.push({
+          id: p.id, name: p.name, version: p.version, description: p.description,
+          error: p.error, enabled: p.enabled, manifest: p.manifest,
+        })
+      }
+      return { t: 'pluginListResult', plugins, pluginsDir: o.pluginsDir }
+    }
+    case 'pluginSetEnabledResult':
+    case 'pluginUninstallResult':
+      return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
+        ? { t: o.t, ok: o.ok, error: o.error } as PluginSetEnabledResultMessage | PluginUninstallResultMessage
+        : null
   }
 }
 

@@ -255,3 +255,20 @@ export function sendRunCommand(command: string): void {
 export function sendDiffPick(): void {
   send({ t: 'diffPick' })
 }
+
+/* ---------- P-A 插件体系 ---------- */
+
+/** 查询插件列表（宿主回 pluginListResult） */
+export function sendPluginList(): void {
+  send({ t: 'pluginList' })
+}
+
+/** 启用/禁用插件（重启生效；宿主回 pluginSetEnabledResult） */
+export function sendPluginSetEnabled(id: string, enabled: boolean): void {
+  send({ t: 'pluginSetEnabled', id, enabled })
+}
+
+/** 卸载插件（删除目录，重启生效；宿主回 pluginUninstallResult） */
+export function sendPluginUninstall(id: string): void {
+  send({ t: 'pluginUninstall', id })
+}

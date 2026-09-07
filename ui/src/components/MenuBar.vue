@@ -14,8 +14,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { sendDiffPick, sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
-import { t } from '../i18n'
+import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
+import { executePluginCommand, pluginCommandDefs, pluginThemes } from '../plugins/registry'
+import { usePlugins } from '../stores/plugins'
 import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -47,6 +49,7 @@ const emit = defineEmits<{ openSettings: []; print: [] }>()
 const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
+const pluginsStore = usePlugins()
 const root = ref<HTMLElement | null>(null)
 /** 当前展开的菜单 id（null=全部收起） */
 const openId = ref<string | null>(null)
@@ -66,6 +69,30 @@ const noEditable = computed(() => {
 /** Monaco 内置编辑动作包装（大小写/注释/行移动） */
 function monacoAction(id: string): () => void {
   return () => docs.runEditorAction(id)
+}
+
+/** 插件命令条目（P-B：menu === 'edit' | 'view' 的命令注入菜单栏；有命令时前置 sep） */
+function pluginMenuEntries(menu: 'edit' | 'view'): MenuEntry[] {
+  // 依赖 plugins store 的 ready：插件装载完成后 menus computed 重算（registry Map 非响应式）
+  if (!pluginsStore.ready) return []
+  const cmds = pluginCommandDefs().filter((c) => c.def.menu === menu)
+  if (cmds.length === 0) return []
+  const entries: MenuEntry[] = cmds.map((c) => ({
+    kind: 'item' as const,
+    label: c.def.title,
+    shortcut: c.def.key === '' || c.def.key === undefined ? undefined : c.def.key,
+    action: () => void runPluginCommand(c.id),
+  }))
+  return [{ kind: 'sep' as const }, ...entries]
+}
+
+/** 插件命令运行（P-B）：执行失败/超时弹窗提示，不崩溃（spec 错误语义） */
+async function runPluginCommand(id: string): Promise<void> {
+  try {
+    await executePluginCommand(id)
+  } catch (err) {
+    void alertBox(tf('plugin.cmdFail', id, err instanceof Error ? err.message : String(err)), { kind: 'error' })
+  }
 }
 
 const menus = computed<MenuDef[]>(() => [
@@ -181,6 +208,7 @@ const menus = computed<MenuDef[]>(() => [
         checked: settings.editor.columnMode,
         action: () => settings.toggleColumnMode(), // P4：列选择开关（全局，IDEA 键位 Alt+Shift+Insert 同款）
       },
+      ...pluginMenuEntries('edit'),
     ],
   },
   {
@@ -231,6 +259,36 @@ const menus = computed<MenuDef[]>(() => [
         checked: settings.editor.theme === 'dark',
         action: () => settings.toggleTheme(), // P3：深浅主题（全局 CSS + Monaco 双侧消费）
       },
+      // P-C-2 插件主题子菜单（chrome CSS 变量覆盖层；'' = 无）
+      ...(pluginsStore.ready && pluginThemes.length > 0
+        ? [{
+            kind: 'submenu' as const,
+            label: t('menu.pluginThemes'),
+            children: [
+              {
+                kind: 'item' as const,
+                label: t('menu.pluginThemeNone'),
+                checkable: true,
+                checked: settings.editor.pluginTheme === '',
+                action: () => {
+                  settings.editor.pluginTheme = ''
+                  settings.persistEditorSoon()
+                },
+              },
+              { kind: 'sep' as const },
+              ...pluginThemes.map((th) => ({
+                kind: 'item' as const,
+                label: th.label,
+                checkable: true,
+                checked: settings.editor.pluginTheme === th.id,
+                action: () => {
+                  settings.editor.pluginTheme = th.id
+                  settings.persistEditorSoon()
+                },
+              })),
+            ],
+          }]
+        : []),
       {
         kind: 'item',
         label: t('menu.wordWrap'),
@@ -253,6 +311,7 @@ const menus = computed<MenuDef[]>(() => [
         shortcut: 'Ctrl+-',
         action: () => settings.bumpFontSize(-1),
       },
+      ...pluginMenuEntries('view'),
     ],
   },
   {

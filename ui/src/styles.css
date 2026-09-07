@@ -396,6 +396,15 @@ button, input, select, textarea { font-family: inherit; }
 .statusbar .sb-spacer { flex: 1; }
 .statusbar .sb-dirty { color: var(--accent); }
 
+/* ---- P-C：状态栏插件项 + 插件预览表格 ---- */
+.statusbar .sb-plugin { white-space: nowrap; }
+.statusbar .sb-plugin.clickable { cursor: pointer; }
+.statusbar .sb-plugin.clickable:hover { color: var(--accent); }
+.toml-preview-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.toml-preview-table th, .toml-preview-table td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
+.toml-preview-table th { background: var(--bg-soft, rgba(127, 127, 127, 0.08)); font-weight: 600; }
+.toml-preview-table code { font-family: var(--mono, Consolas, monospace); }
+
 /* ---- P2 Task 5：设置对话框（模态 + 表单 + 快捷键表格） ---- */
 .modal-overlay {
   position: fixed; inset: 0; z-index: 150;
@@ -492,6 +501,15 @@ button, input, select, textarea { font-family: inherit; }
 }
 .cache-size { min-width: 72px; font-size: var(--ui-font-size); user-select: text; }
 .cache-restart-note { margin: 4px 0 0; color: var(--warn, #c2410c); font-size: var(--fs-s); }
+
+/* 插件管理（P-A 设置面板；复用既有 --fs-s 次级字号，无 --danger 变量故用字面错误红） */
+.plugin-row { align-items: flex-start; }
+.plugin-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plugin-title { display: flex; gap: 6px; align-items: baseline; }
+.plugin-name { font-weight: 600; }
+.plugin-version { font-size: var(--fs-s); opacity: 0.6; }
+.plugin-error { color: #e06c75; font-size: var(--fs-s); }
+.plugin-error-text { color: #e06c75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .toggle {
   width: 40px; height: 22px; border-radius: 11px;

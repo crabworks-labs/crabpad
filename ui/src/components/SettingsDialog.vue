@@ -9,18 +9,68 @@
  * 冲突：重复绑定双方行标红 + 警示文案，存在冲突时禁用保存。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPortableSet } from '../bridge/client'
+import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
 import type { HostMessage, KeyAction } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier, wheelEventToBinding } from '../keys'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
+import { usePlugins } from '../stores/plugins'
 import { useUi } from '../stores/ui'
 
 const emit = defineEmits<{ close: [] }>()
 
 const settings = useSettings()
 const ui = useUi()
+const plugins = usePlugins()
+/** 启用开关/卸载在途（防连点） */
+const pluginBusy = ref(false)
+/** 待卸载插件 id（uninstallPlugin 记录，成功回包后 removeLocal） */
+let pendingUninstallId = ''
+
+/** 贡献摘要：从 manifest 原文计数（error 插件显示加载失败替代） */
+function contribSummary(manifest: unknown): { langs: number; cmds: number; icons: number } | null {
+  if (typeof manifest !== 'object' || manifest === null) return null
+  const c = (manifest as { contributes?: Record<string, unknown[]> }).contributes
+  if (c === undefined) return null
+  const count = (k: string): number => (Array.isArray(c[k]) ? c[k].length : 0)
+  return { langs: count('languages'), cmds: count('commands'), icons: count('fileIcons') }
+}
+
+/** 贡献摘要文案（null = 无贡献，模板据 error 兜底展示） */
+function contribText(manifest: unknown): string {
+  const s = contribSummary(manifest)
+  if (s === null) return ''
+  return tf('plugin.contribs', s.langs, s.cmds, s.icons)
+}
+
+/** 启用/禁用：写 settings（重启生效）→ 本地镜像刷新 */
+function togglePlugin(id: string, enabled: boolean): void {
+  pluginBusy.value = true
+  plugins.applyEnabled(id, enabled)
+  sendPluginSetEnabled(id, enabled)
+}
+
+/** 卸载：确认 → 宿主删目录 → 本地列表移除 */
+async function uninstallPlugin(id: string, name: string): Promise<void> {
+  const ok = await confirmBox(tf('plugin.confirmUninstall', name), { kind: 'warn' })
+  if (!ok) return
+  pluginBusy.value = true
+  pendingUninstallId = id
+  sendPluginUninstall(id)
+}
+
+/** 结果回包：成功本地镜像；失败弹窗后复位 busy */
+function onPluginMsg(msg: HostMessage): void {
+  if (msg.t === 'pluginSetEnabledResult') {
+    pluginBusy.value = false
+    if (msg.error !== undefined) void alertBox(tf('plugin.setEnabledFail', msg.error), { kind: 'error' })
+  } else if (msg.t === 'pluginUninstallResult') {
+    pluginBusy.value = false
+    if (msg.error !== undefined) void alertBox(tf('plugin.uninstallFail', msg.error), { kind: 'error' })
+    else plugins.removeLocal(pendingUninstallId)
+  }
+}
 
 /** 打开瞬间的深快照（取消回滚依据；深拷贝防 live 写入污染） */
 const snapshot = JSON.parse(JSON.stringify(settings.editor)) as typeof settings.editor
@@ -440,9 +490,11 @@ onMounted(() => {
   window.addEventListener('wheel', onDialogWheel, { capture: true, passive: false })
   sendCacheInfo() // 存储区（P3 Task 7）：打开即查缓存信息
   unsubCache = onHostMessage(handleCacheMessage)
+  unsubPlugins = onHostMessage(onPluginMsg)
 })
 
 let unsubCache: (() => void) | null = null
+let unsubPlugins: (() => void) | null = null
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onDialogKeydown, true)
@@ -451,6 +503,8 @@ onBeforeUnmount(() => {
   resetModTrack() // 清宽限窗定时器，防卸载后回调触空引用
   unsubCache?.()
   unsubCache = null
+  unsubPlugins?.()
+  unsubPlugins = null
 })
 </script>
 
@@ -708,6 +762,40 @@ onBeforeUnmount(() => {
             <span class="hint">{{ t('st.diagLogHint') }}</span>
           </div>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
+        </section>
+
+        <section class="settings-section">
+          <h3>{{ t('st.plugins') }}</h3>
+          <div v-if="plugins.list.length === 0" class="field-row">
+            <span class="hint">{{ plugins.pluginsDir === null ? t('plugin.none') : tf('plugin.noneHint', plugins.pluginsDir) }}</span>
+          </div>
+          <div v-for="p in plugins.list" :key="p.id" class="field-row plugin-row">
+            <div class="plugin-info">
+              <div class="plugin-title">
+                <span class="plugin-name">{{ p.name }}</span>
+                <span class="plugin-version">{{ p.version }}</span>
+                <span v-if="p.error !== null" class="plugin-error">{{ t('plugin.loadFail') }}</span>
+              </div>
+              <div v-if="p.error === null && contribSummary(p.manifest) !== null" class="hint">
+                {{ contribText(p.manifest) }}
+              </div>
+              <div v-else-if="p.error !== null" class="hint plugin-error-text" :title="p.error">{{ p.error }}</div>
+            </div>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: p.enabled }"
+              :title="p.enabled ? t('st.on') : t('st.off')"
+              :disabled="pluginBusy || p.error !== null"
+              @click="togglePlugin(p.id, !p.enabled)"
+            ></button>
+            <button type="button" class="btn" :disabled="pluginBusy" @click="uninstallPlugin(p.id, p.name)">{{ t('plugin.uninstall') }}</button>
+          </div>
+          <div class="field-row">
+            <label>{{ t('plugin.dirLabel') }}</label>
+            <span class="hint">{{ plugins.pluginsDir ?? '-' }}</span>
+            <span class="hint">{{ t('plugin.restartHint') }}</span>
+          </div>
         </section>
 
         <section class="settings-section">

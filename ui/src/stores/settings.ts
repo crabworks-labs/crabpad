@@ -98,6 +98,8 @@ export const useSettings = defineStore('settings', {
       diagLog: false,
       /** 鼠标悬停十字阴影（横向整行 + 纵向鼠标所在列字符格；默认开） */
       crosshair: true,
+      /** 插件主题 id（P-C：'' = 无插件主题；View 菜单「插件主题」子菜单选择） */
+      pluginTheme: '',
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -176,6 +178,9 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.crosshair === 'boolean') {
         next.crosshair = patch.crosshair
+      }
+      if (typeof patch.pluginTheme === 'string') {
+        next.pluginTheme = patch.pluginTheme
       }
       setLocale(next.locale)
       this.editor = next

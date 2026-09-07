@@ -37,6 +37,8 @@ import type { KeyAction } from './bridge/protocol'
 import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
 import { previewKind } from './preview'
+import { initPlugins } from './plugins/host'
+import { executePluginCommand, pluginCommandForEvent, pluginThemeVars } from './plugins/registry'
 import { t, tf } from './i18n'
 import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
@@ -54,14 +56,15 @@ const ui = useUi()
  * 收到即结束外层加载、显示 WebView，用户视角：原生加载画面 → 完整主界面 ---- */
 const monacoReady = ref(false)
 const editorReady = ref(false)
+const pluginsReady = ref(false)
 let shellReadySent = false
 
 function onEditorReady(): void {
   editorReady.value = true
 }
 
-watch([monacoReady, editorReady], ([m, e]) => {
-  if (m && e && !shellReadySent) {
+watch([monacoReady, editorReady, pluginsReady], ([m, e, p]) => {
+  if (m && e && p && !shellReadySent) {
     shellReadySent = true
     sendReady()
   }
@@ -107,6 +110,29 @@ watch(() => settings.autosave, restartAutosave, { deep: true })
  * 全部组件走 CSS 变量自动继承；Monaco 侧主题在 EditorHost 同步） */
 watchEffect(() => {
   document.documentElement.dataset.theme = settings.editor.theme
+})
+
+/* P-C-2 插件主题：pluginTheme → 注入/移除 <style id="plugin-theme-style">（chrome
+ * CSS 变量覆盖层，作用于 :root[data-theme]——叠加在当前深/浅底座之上；主题卸载
+ * 或清空选择时整段移除）。registry 的 pluginThemes 装载晚于启动，响应式追到 */
+watchEffect(() => {
+  const id = settings.editor.pluginTheme
+  let el = document.getElementById('plugin-theme-style') as HTMLStyleElement | null
+  if (id === '' || id === undefined) {
+    el?.remove()
+    return
+  }
+  const vars = pluginThemeVars(id)
+  if (vars === null) {
+    el?.remove()
+    return
+  }
+  if (el === null) {
+    el = document.createElement('style')
+    el.id = 'plugin-theme-style'
+    document.head.appendChild(el)
+  }
+  el.textContent = `:root[data-theme] { ${Object.entries(vars).map(([k, v]) => `${k}: ${v};`).join(' ')} }`
 })
 
 /* P4 界面字体（chrome 层，IDEA 式全局基准）：--ui-font / --ui-font-size 写入 <html>
@@ -229,6 +255,15 @@ function onKeydown(ev: KeyboardEvent): void {
   } else if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === 'Minus') {
     ev.preventDefault() // 字号减小（固定键位 Ctrl+-）
     settings.bumpFontSize(-1)
+  } else {
+    // P-B 插件命令快捷键：内置键位表全不命中后查插件 commands[].key（冲突跳过）
+    const pluginCmd = pluginCommandForEvent(ev, Object.values(settings.keys))
+    if (pluginCmd !== null) {
+      ev.preventDefault()
+      void executePluginCommand(pluginCmd).catch((err: unknown) => {
+        void alertBox(tf('plugin.cmdFail', pluginCmd, err instanceof Error ? err.message : String(err)), { kind: 'error' })
+      })
+    }
   }
 }
 
@@ -332,6 +367,11 @@ onMounted(() => {
   // ready 不在此发：见上方「启动就绪信号」——待 Monaco+编辑器就绪后统一发送
   sendSettingsGet()
   sendRecentFiles() // 预热最近文件列表（文件菜单展开时还会刷新）
+  // 插件装载落定先于 ready：宿主在 ready 后才下发 sessionRestore/启动文件，
+  // 保证标签建模即命中插件语言（静态贡献合并必须在此之前完成）
+  void initPlugins().finally(() => {
+    pluginsReady.value = true
+  })
   void loadMonaco()
     .then(() => {
       monacoReady.value = true
