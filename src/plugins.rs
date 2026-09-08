@@ -98,6 +98,11 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
     if name.is_empty() || name.chars().count() > 64 {
         return Err("name 须为 1-64 字符".into());
     }
+    if let Some(nk) = str_field(manifest, "nameKey") {
+        if nk.is_empty() || nk.len() > 64 {
+            return Err("nameKey 须为 1-64 字符".into());
+        }
+    }
     let version = str_field(manifest, "version").ok_or("缺少 version")?;
     if version.is_empty() || version.len() > 32 {
         return Err("version 须为 1-32 字符".into());
@@ -572,6 +577,13 @@ mod tests {
         let bad3 = ok.replace("\"lang\": \"json\"", "\"lang\": \"js on\"").replace("p-fm", "p-fm4");
         write_plugin(&root, "p-fm4", &bad3);
         assert!(scan(&root).iter().find(|e| e.id == "p-fm4").unwrap().error.is_some());
+        // nameKey 合法 + 超长拒绝
+        let nk = ok.replace("\"name\": \"X\"", "\"name\": \"X\", \"nameKey\": \"plugin.sys.json.name\"").replace("p-fm", "p-fm5");
+        write_plugin(&root, "p-fm5", &nk);
+        assert!(scan(&root).iter().find(|e| e.id == "p-fm5").unwrap().error.is_none());
+        let nk2 = ok.replace("\"name\": \"X\"", "\"name\": \"X\", \"nameKey\": \"\"").replace("p-fm", "p-fm6");
+        write_plugin(&root, "p-fm6", &nk2);
+        assert!(scan(&root).iter().find(|e| e.id == "p-fm6").unwrap().error.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

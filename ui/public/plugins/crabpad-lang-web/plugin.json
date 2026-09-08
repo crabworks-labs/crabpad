@@ -4,21 +4,79 @@
   "version": "1.0.0",
   "author": "CrabPad",
   "description": "CSS/JS/TS/HTML 高亮映射、图标与 Monaco worker 格式化",
-  "engines": { "crabpad": "^1.0" },
+  "engines": {
+    "crabpad": "^1.0"
+  },
   "entry": null,
   "contributes": {
     "languages": [
-      { "id": "css", "aliases": ["CSS"], "extensions": [".css"], "formatMonaco": "always" },
-      { "id": "javascript", "aliases": ["JavaScript"], "extensions": [".js"] },
-      { "id": "typescript", "aliases": ["TypeScript"], "extensions": [".ts"] },
-      { "id": "html", "aliases": ["HTML"], "extensions": [".html", ".htm"], "formatMonaco": "always" }
+      {
+        "id": "css",
+        "aliases": [
+          "CSS"
+        ],
+        "extensions": [
+          ".css"
+        ],
+        "formatMonaco": "always"
+      },
+      {
+        "id": "javascript",
+        "aliases": [
+          "JavaScript"
+        ],
+        "extensions": [
+          ".js"
+        ]
+      },
+      {
+        "id": "typescript",
+        "aliases": [
+          "TypeScript"
+        ],
+        "extensions": [
+          ".ts"
+        ]
+      },
+      {
+        "id": "html",
+        "aliases": [
+          "HTML"
+        ],
+        "extensions": [
+          ".html",
+          ".htm"
+        ],
+        "formatMonaco": "always"
+      }
     ],
     "fileIcons": [
-      { "extension": "css", "glyph": "fileCode", "color": "#61afef" },
-      { "extension": "js", "glyph": "fileCode", "color": "#e5c07b" },
-      { "extension": "ts", "glyph": "fileCode", "color": "#61afef" },
-      { "extension": "html", "glyph": "code", "color": "#cc7832" },
-      { "extension": "htm", "glyph": "code", "color": "#cc7832" }
+      {
+        "extension": "css",
+        "glyph": "fileCode",
+        "color": "#61afef"
+      },
+      {
+        "extension": "js",
+        "glyph": "fileCode",
+        "color": "#e5c07b"
+      },
+      {
+        "extension": "ts",
+        "glyph": "fileCode",
+        "color": "#61afef"
+      },
+      {
+        "extension": "html",
+        "glyph": "code",
+        "color": "#cc7832"
+      },
+      {
+        "extension": "htm",
+        "glyph": "code",
+        "color": "#cc7832"
+      }
     ]
-  }
+  },
+  "nameKey": "plugin.name.web"
 }

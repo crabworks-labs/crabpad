@@ -11,6 +11,8 @@ export type { PluginSummaryWire }
 export interface PluginManifest {
   id: string
   name: string
+  /** 名称 i18n 键：显示时优先取翻译，键不存在回退 name（系统插件双语用） */
+  nameKey?: string
   version: string
   author?: string
   description?: string

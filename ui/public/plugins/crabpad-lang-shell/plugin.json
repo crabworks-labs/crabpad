@@ -4,21 +4,73 @@
   "version": "1.0.0",
   "author": "CrabPad",
   "description": "Batch/PowerShell/Shell 高亮映射与图标；txt/log 文本图标（plaintext 兜底属内核基本盘）",
-  "engines": { "crabpad": "^1.0" },
+  "engines": {
+    "crabpad": "^1.0"
+  },
   "entry": null,
   "contributes": {
     "languages": [
-      { "id": "bat", "aliases": ["Batch"], "extensions": [".bat", ".cmd"] },
-      { "id": "powershell", "aliases": ["PowerShell"], "extensions": [".ps1"] },
-      { "id": "shell", "aliases": ["Shell"], "extensions": [".sh"] }
+      {
+        "id": "bat",
+        "aliases": [
+          "Batch"
+        ],
+        "extensions": [
+          ".bat",
+          ".cmd"
+        ]
+      },
+      {
+        "id": "powershell",
+        "aliases": [
+          "PowerShell"
+        ],
+        "extensions": [
+          ".ps1"
+        ]
+      },
+      {
+        "id": "shell",
+        "aliases": [
+          "Shell"
+        ],
+        "extensions": [
+          ".sh"
+        ]
+      }
     ],
     "fileIcons": [
-      { "extension": "bat", "glyph": "terminal", "color": "#6d8086" },
-      { "extension": "cmd", "glyph": "terminal", "color": "#6d8086" },
-      { "extension": "ps1", "glyph": "terminal", "color": "#61afef" },
-      { "extension": "sh", "glyph": "terminal", "color": "#89d185" },
-      { "extension": "txt", "glyph": "fileText", "color": "#6d8086" },
-      { "extension": "log", "glyph": "fileText", "color": "#6d8086" }
+      {
+        "extension": "bat",
+        "glyph": "terminal",
+        "color": "#6d8086"
+      },
+      {
+        "extension": "cmd",
+        "glyph": "terminal",
+        "color": "#6d8086"
+      },
+      {
+        "extension": "ps1",
+        "glyph": "terminal",
+        "color": "#61afef"
+      },
+      {
+        "extension": "sh",
+        "glyph": "terminal",
+        "color": "#89d185"
+      },
+      {
+        "extension": "txt",
+        "glyph": "fileText",
+        "color": "#6d8086"
+      },
+      {
+        "extension": "log",
+        "glyph": "fileText",
+        "color": "#6d8086"
+      }
     ]
-  }
+  },
+  "nameKey": "plugin.name.shell"
 }

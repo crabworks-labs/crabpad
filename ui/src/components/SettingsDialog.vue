@@ -10,7 +10,7 @@
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
-import type { HostMessage, KeyAction } from '../bridge/protocol'
+import type { HostMessage, KeyAction, PluginSummaryWire } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier, wheelEventToBinding } from '../keys'
@@ -28,20 +28,32 @@ const pluginBusy = ref(false)
 /** 待卸载插件 id（uninstallPlugin 记录，成功回包后 removeLocal） */
 let pendingUninstallId = ''
 
-/** 贡献摘要：从 manifest 原文计数（error 插件显示加载失败替代） */
-function contribSummary(manifest: unknown): { langs: number; cmds: number; icons: number } | null {
-  if (typeof manifest !== 'object' || manifest === null) return null
-  const c = (manifest as { contributes?: Record<string, unknown[]> }).contributes
-  if (c === undefined) return null
-  const count = (k: string): number => (Array.isArray(c[k]) ? c[k].length : 0)
-  return { langs: count('languages'), cmds: count('commands'), icons: count('fileIcons') }
+/** 插件显示名：manifest.nameKey 命中 i18n 键取翻译，否则回退清单 name 原文 */
+function pluginName(p: PluginSummaryWire): string {
+  const key = pluginNameKey(p.manifest)
+  return key !== null && t(key) !== key ? t(key) : p.name
 }
 
-/** 贡献摘要文案（null = 无贡献，模板据 error 兜底展示） */
+/** manifest.nameKey 提取（清单原文为 unknown，轻量取字段） */
+function pluginNameKey(manifest: unknown): string | null {
+  if (typeof manifest !== 'object' || manifest === null) return null
+  const k = (manifest as { nameKey?: unknown }).nameKey
+  return typeof k === 'string' && k !== '' ? k : null
+}
+
+/** 贡献摘要：语言明细（别名 + 扩展名集合），如「JSON (.json .jsonc) · SQL (.sql)」；
+ * 无语言贡献（纯命令/主题插件）返回空串，模板按 error 兜底 */
 function contribText(manifest: unknown): string {
-  const s = contribSummary(manifest)
-  if (s === null) return ''
-  return tf('plugin.contribs', s.langs, s.cmds, s.icons)
+  if (typeof manifest !== 'object' || manifest === null) return ''
+  const c = (manifest as { contributes?: { languages?: Array<{ id: string; aliases?: string[]; extensions: string[] }> } }).contributes
+  if (c === undefined || !Array.isArray(c.languages)) return ''
+  const items = c.languages.map((l) => {
+    const alias = l.aliases?.find((a) => a.length > 0) ?? l.id
+    const exts = l.extensions.map((e) => (e.startsWith('.') ? e : `.${e}`)).join(' ')
+    return `${alias} (${exts})`
+  })
+  if (items.length === 0) return ''
+  return tf('plugin.contribs', items.join(' · '))
 }
 
 /** 启用/禁用：写 settings（重启生效）→ 本地镜像刷新 */
@@ -772,12 +784,12 @@ onBeforeUnmount(() => {
           <div v-for="p in plugins.list" :key="p.id" class="field-row plugin-row">
             <div class="plugin-info">
               <div class="plugin-title">
-                <span class="plugin-name">{{ p.name }}</span>
+                <span class="plugin-name">{{ pluginName(p) }}</span>
                 <span v-if="p.system" class="plugin-system-badge">{{ t('plugin.system') }}</span>
                 <span class="plugin-version">{{ p.version }}</span>
                 <span v-if="p.error !== null" class="plugin-error">{{ t('plugin.loadFail') }}</span>
               </div>
-              <div v-if="p.error === null && contribSummary(p.manifest) !== null" class="hint">
+              <div v-if="p.error === null && contribText(p.manifest) !== ''" class="hint">
                 {{ contribText(p.manifest) }}
               </div>
               <div v-else-if="p.error !== null" class="hint plugin-error-text" :title="p.error">{{ p.error }}</div>

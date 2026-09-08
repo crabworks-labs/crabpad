@@ -4,17 +4,49 @@
   "version": "1.0.0",
   "author": "CrabPad",
   "description": "YAML/INI 高亮映射与图标",
-  "engines": { "crabpad": "^1.0" },
+  "engines": {
+    "crabpad": "^1.0"
+  },
   "entry": null,
   "contributes": {
     "languages": [
-      { "id": "yaml", "aliases": ["YAML"], "extensions": [".yaml", ".yml"] },
-      { "id": "ini", "aliases": ["INI"], "extensions": [".ini"] }
+      {
+        "id": "yaml",
+        "aliases": [
+          "YAML"
+        ],
+        "extensions": [
+          ".yaml",
+          ".yml"
+        ]
+      },
+      {
+        "id": "ini",
+        "aliases": [
+          "INI"
+        ],
+        "extensions": [
+          ".ini"
+        ]
+      }
     ],
     "fileIcons": [
-      { "extension": "yaml", "glyph": "listTree", "color": "#61afef" },
-      { "extension": "yml", "glyph": "listTree", "color": "#61afef" },
-      { "extension": "ini", "glyph": "settings2", "color": "#6d8086" }
+      {
+        "extension": "yaml",
+        "glyph": "listTree",
+        "color": "#61afef"
+      },
+      {
+        "extension": "yml",
+        "glyph": "listTree",
+        "color": "#61afef"
+      },
+      {
+        "extension": "ini",
+        "glyph": "settings2",
+        "color": "#6d8086"
+      }
     ]
-  }
+  },
+  "nameKey": "plugin.name.config"
 }

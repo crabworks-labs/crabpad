@@ -4,16 +4,38 @@
   "version": "1.0.0",
   "author": "CrabPad",
   "description": "SQL 高亮映射、内容嗅探与格式化",
-  "engines": { "crabpad": "^1.0" },
+  "engines": {
+    "crabpad": "^1.0"
+  },
   "entry": "main.js",
   "contributes": {
-    "languages": [{
-      "id": "sql",
-      "aliases": ["SQL"],
-      "extensions": [".sql"],
-      "formatCommand": "crabpad-lang-sql.format"
-    }],
-    "fileIcons": [{ "extension": "sql", "glyph": "database", "color": "#e06c75" }],
-    "commands": [{ "id": "crabpad-lang-sql.format", "title": "格式化 SQL", "menu": "", "key": "" }]
-  }
+    "languages": [
+      {
+        "id": "sql",
+        "aliases": [
+          "SQL"
+        ],
+        "extensions": [
+          ".sql"
+        ],
+        "formatCommand": "crabpad-lang-sql.format"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "sql",
+        "glyph": "database",
+        "color": "#e06c75"
+      }
+    ],
+    "commands": [
+      {
+        "id": "crabpad-lang-sql.format",
+        "title": "格式化 SQL",
+        "menu": "",
+        "key": ""
+      }
+    ]
+  },
+  "nameKey": "plugin.name.sql"
 }
