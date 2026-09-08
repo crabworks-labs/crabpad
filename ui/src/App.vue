@@ -365,18 +365,25 @@ onMounted(() => {
   sendSettingsGet()
   sendRecentFiles() // 预热最近文件列表（文件菜单展开时还会刷新）
   // 插件装载落定先于 ready：宿主在 ready 后才下发 sessionRestore/启动文件，
-  // 保证标签建模即命中插件语言（静态贡献合并必须在此之前完成）
-  void initPlugins().finally(() => {
-    pluginsReady.value = true
-  })
+  // 保证标签建模即命中插件语言（静态贡献合并必须在此之前完成）。
+  // 串行化（monaco 先、插件后）：injectUmdScript 装载插件 main.js 需临时摘除
+  // window.define（防 Monaco AMD loader 截胡 UMD 包），若与 loadMonaco 的 AMD
+  // 模块链加载并行，editor.main 的 define(...) 注册会落在摘除窗口被吞——模块
+  // 永久 loading、editorReady 永不置位、ready 不发（系统插件将 main.js 注入
+  // 从 1 次增至 6 次后该竞争必现，2026-09-08 冒烟定位）。
   void loadMonaco()
     .then(() => {
       monacoReady.value = true
+      return initPlugins()
+    })
+    .then(() => {
+      pluginsReady.value = true
     })
     .catch((err: unknown) => {
       // 失败也放行加载层（EditorHost 侧同样兜底 emit ready），后续文件打开再报错
-      console.error('[monaco] 装载失败', err)
+      console.error('[monaco/插件] 装载失败', err)
       monacoReady.value = true
+      pluginsReady.value = true
     })
 })
 
