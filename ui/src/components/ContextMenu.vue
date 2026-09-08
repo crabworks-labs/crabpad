@@ -3,16 +3,15 @@
  * 定位/翻转/关闭交互共用（fixed + 事后校正；点击外部/Esc/滚动/失焦关闭）。
  * - editor：接管 Monaco 内置英文菜单（create options contextmenu:false），
  *   条目分两组：剪贴板组（剪切/复制/粘贴/全选，Monaco 内置 actions，仅可编辑标签）
- *   + 格式化组（formatUnified 统一入口；JSON 标签附 压缩/转义/去转义，宿主 lang.rs 执行）。
+ *   + 格式化项（formatUnified 统一入口）+ 插件命令组（menu:'context' 贡献，
+ *   commands[].lang 按当前标签有效语言过滤、titleKey 走 i18n）。
  * - tab：标签右键（TabBar 驱动）：关闭/关闭左侧/关闭右侧/关闭其他/全部关闭；
  *   按 tabId 于点击瞬间重查（菜单存续期间标签开关会使索引失效），
  *   全部文案走 i18n 随界面语言。 */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { FormatAction, FormatKind } from '../bridge/protocol'
-import { t, tf } from '../i18n'
-import { alertBox } from '../msgbox'
-import { executePluginCommand, pluginCommandDefs } from '../plugins/registry'
+import { t } from '../i18n'
+import { pluginCommandDefs, commandLabel, sniffViaRegistry } from '../plugins/registry'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -30,8 +29,6 @@ const settings = useSettings()
 
 const root = ref<HTMLElement | null>(null)
 
-/** 当前标签是否 JSON（打开时宿主识别 + 嗅探单向升级都会写 format 名） */
-const isJsonTab = computed(() => docs.activeTab?.format === 'JSON')
 /** 可编辑普通标签（大文件只读/空标签无剪贴板操作） */
 const editable = computed(() => docs.activeTab !== null && docs.activeTab.large !== true)
 
@@ -72,35 +69,24 @@ const entries = computed<CtxEntry[]>(() => {
   ]
   if (docs.activeTab !== null) {
     out.push({ kind: 'item', label: t('menu.formatDoc'), disabled: !editable.value, action: () => docs.formatUnified() })
-    if (isJsonTab.value) {
-      out.push({ kind: 'item', label: t('menu.jsonMinify'), action: () => fmt('json', 'minify') })
-      out.push({ kind: 'item', label: t('cm.jsonEscape'), action: () => fmt('json', 'escape') })
-      out.push({ kind: 'item', label: t('cm.jsonUnescape'), action: () => fmt('json', 'unescape') })
-    }
-    // 插件命令组（P-B：menu === 'context' 的命令注入右键菜单）
-    const ctxCmds = pluginCommandDefs().filter((c) => c.def.menu === 'context')
+    // 插件命令组（menu === 'context'；commands[].lang 按当前标签有效语言过滤：
+    // model 语言 id 非 plaintext 取之，plaintext 按内容嗅探——对齐宿主识别口径）
+    const active = docs.activeTab
+    const modelLang = active.model.getLanguageId()
+    const effectiveLang = modelLang !== 'plaintext' ? modelLang : sniffViaRegistry(active.model.getValue())
+    const ctxCmds = pluginCommandDefs().filter(
+      (c) => c.def.menu === 'context' && (c.def.lang === undefined || c.def.lang === effectiveLang),
+    )
     if (ctxCmds.length > 0) {
       out.push({ kind: 'sep' })
       for (const c of ctxCmds) {
-        out.push({ kind: 'item', label: c.def.title, disabled: !editable.value, action: () => void runPluginCommand(c.id) })
+        out.push({ kind: 'item', label: commandLabel(c.def), disabled: !editable.value, action: () => void docs.formatPluginCommand(c.id) })
       }
     }
   }
   return out
 })
 
-function fmt(format: FormatKind, action: FormatAction): void {
-  docs.formatActive(format, action)
-}
-
-/** 插件命令运行（P-B）：执行失败/超时弹窗提示，不崩溃（spec 错误语义） */
-async function runPluginCommand(id: string): Promise<void> {
-  try {
-    await executePluginCommand(id)
-  } catch (err) {
-    void alertBox(tf('plugin.cmdFail', id, err instanceof Error ? err.message : String(err)), { kind: 'error' })
-  }
-}
 
 function choose(entry: CtxEntry): void {
   if (entry.kind === 'sep' || entry.disabled) return

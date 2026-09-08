@@ -249,8 +249,8 @@ function onEditorScroll(e: { scrollTop: number }): void {
     }
     return
   }
-  // 预览滚动同步（Markdown；SVG 单图无溢出，PreviewPane 守卫天然跳过）
-  if (!ui.previewVisible || previewKind(tab) !== 'markdown') return
+  // 预览滚动同步（有插件预览器即推；SVG 单图无溢出侧守卫天然跳过）
+  if (!ui.previewVisible || previewKind(tab) === null) return
   const sh = editor.getScrollHeight()
   const vh = editor.getLayoutInfo().height
   if (sh - vh <= 0) return // 编辑器无溢出不同步

@@ -15,7 +15,6 @@ import {
   sendFileOpen,
   sendFileSave,
   sendFileSaveAs,
-  sendFormatTextReq,
   sendReadBackup,
   sendReadLines,
   sendSessionSave,
@@ -25,18 +24,14 @@ import {
 import type {
   FileLargeMessage,
   FileOpenedMessage,
-  FormatAction,
-  FormatKind,
-  FormatTextRespMessage,
   LinesReadMessage,
   SessionPayload,
   SessionTabPayload,
   SliceSavedMessage,
 } from '../bridge/protocol'
-import { FORMAT_NAME_BY_LANG, loadMonaco } from '../monaco'
-import { langIdFromPath, pluginLangName, pluginFormatterForLang, executePluginCommand } from '../plugins/registry'
+import { loadMonaco } from '../monaco'
+import { langIdFromPath, pluginLangName, pluginFormatterForLang, sniffViaRegistry, executePluginCommand } from '../plugins/registry'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
-import { sniffLanguage, type SniffKind } from '../sniff'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 
@@ -97,19 +92,9 @@ export interface DocTab {
 /** 标签 id 发号器（模块级单调递增；未保存标签虚拟 URI 亦用之保证唯一） */
 let nextTabId = 1
 
-/** 格式化请求发号器（T2 桥接桩；formatTextReq reqId 关联回包） */
-let nextFormatReqId = 1
+/** 在途插件格式化目标 model（防连点重入占位；finally 释放） */
+let formattingModel: MonacoTextModel | null = null
 
-/** 嗅探命中 languageId → 状态栏格式显示名（与宿主 fileOpened 格式名同风格；
- * 'Markdown' 值使预览门控 previewOn 对嗅探升级的标签自然生效） */
-const SNIFF_FORMAT_NAME: Record<SniffKind, string> = {
-  json: 'JSON',
-  sql: 'SQL',
-  markdown: 'Markdown',
-  xml: 'XML',
-}
-
-/** 路径 → 文件名（兼容 / 与 \；null = 未保存标签） */
 export function basename(path: string | null): string {
   if (path === null) return t('doc.unsaved')
   const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
@@ -131,11 +116,6 @@ export const useDocuments = defineStore('documents', {
     recentWorkspaces: [] as string[],
     /** Monaco 编辑器实例（EditorHost 挂载时注册；格式化写回时保持光标位置用） */
     editor: null as MonacoStandaloneCodeEditor | null,
-    /** 在途格式化请求：目标 model（回包据此写回，防激活切换/标签关闭错位） */
-    formatModel: null as MonacoTextModel | null,
-    /** 在途格式化请求：参数（回包 reqId 比对防御；range 有值 = 选区请求，
-     * 回包按偏移单步替换选区） */
-    formatRequest: null as { format: FormatKind; action: FormatAction; reqId: number; range?: { from: number; to: number } } | null,
     /** 在途切片写回请求：目标 model（sliceSaved 回包据此定位标签，防激活切换错位） */
     sliceModel: null as MonacoTextModel | null,
     /** 内容版本号：任一 model 内容变更即自增（P3 预览防抖重渲染的轻量信号） */
@@ -188,17 +168,17 @@ export const useDocuments = defineStore('documents', {
       // 未保存标签初始嗅探（会话恢复的未保存内容即此路径）：命中即升级语言（单向）
       let sniffed: string | null = null
       if (path === null && !plainLang) {
-        const hit = sniffLanguage(text)
+        const hit = sniffViaRegistry(text)
         if (hit !== null) {
           monaco.editor.setModelLanguage(model, hit)
-          sniffed = SNIFF_FORMAT_NAME[hit]
+          sniffed = pluginLangName(hit) ?? hit
         }
       }
       // 宿主对 xml/yaml 等发「纯文本」：languageId 可识别时状态栏显示专名（仅显示层；
-      // Markdown 预览门控格式名不受影响——.md 宿主名本就正确）
+      // 预览门控走插件预览器注册表，不受显示名影响）
       const displayName = sniffed ?? (
         format === '纯文本' && langId !== 'plaintext'
-          ? (FORMAT_NAME_BY_LANG[langId] ?? pluginLangName(langId) ?? format)
+          ? (pluginLangName(langId) ?? format)
           : format
       )
       const tab: DocTab = {
@@ -222,7 +202,7 @@ export const useDocuments = defineStore('documents', {
           t.sniffTimer = window.setTimeout(() => {
             t.sniffTimer = undefined
             if (model.getLanguageId() === 'plaintext') {
-              this.upgradeSniffLanguage(t, sniffLanguage(model.getValue()))
+              this.upgradeSniffLanguage(t, sniffViaRegistry(model.getValue()))
             }
           }, 800)
         }
@@ -561,10 +541,7 @@ export const useDocuments = defineStore('documents', {
       if (idx < 0) return
       if (this.saveAsModel === tab.model) this.saveAsModel = null
       if (this.sliceModel === tab.model) this.sliceModel = null
-      if (this.formatModel === tab.model) {
-        this.formatModel = null
-        this.formatRequest = null
-      }
+      if (formattingModel === tab.model) formattingModel = null
       if (tab.sniffTimer !== undefined) window.clearTimeout(tab.sniffTimer) // 嗅探防抖定时器随标签终止
       // P4 文件对比/合并：diffTarget/merge model 被 DiffEditor 与隐藏引擎引用，
       // 延迟到视图卸载（post flush）后再 dispose（Monaco 严格模式时序要求）
@@ -747,39 +724,27 @@ export const useDocuments = defineStore('documents', {
     },
 
     /** 嗅探结果落地：升级语言 + 状态栏显示名（单向；plaintext 守卫双重检查防竞态） */
-    upgradeSniffLanguage(tab: DocTab, hit: SniffKind | null): void {
+    upgradeSniffLanguage(tab: DocTab, hit: string | null): void {
       if (hit === null || tab.model.getLanguageId() !== 'plaintext') return
-      tab.format = SNIFF_FORMAT_NAME[hit]
+      tab.format = pluginLangName(hit) ?? hit
       void loadMonaco().then((m) => {
         if (tab.model.getLanguageId() === 'plaintext') m.editor.setModelLanguage(tab.model, hit)
       })
     },
 
-    /** 发起宿主格式化（全文路径）：记录目标 model 后发 formatTextReq；
-     * 在途请求未回包时忽略新请求（宿主必回包，避免回包与 model 错位）；
-     * 大文件只读标签不可格式化（P3 Task 6）。压缩 JSON 菜单入口 */
-    formatActive(format: FormatKind, action: FormatAction): void {
-      const tab = this.activeTab
-      if (!tab || tab.large === true || this.formatModel !== null) return
-      this.formatModel = tab.model
-      const reqId = nextFormatReqId++
-      this.formatRequest = { format, action, reqId }
-      sendFormatTextReq(reqId, format, action, tab.model.getValue())
-    },
-
     /** 统一格式化入口（IDEA 风格）：有非空选区格式化选区，无选区格式化全文；
-     * 按语言自动分发——css/html 与 json 选区走 Monaco 内置 action（worker），
-     * json/sql/markdown/xml 走宿主；plaintext 先嗅探（未保存标签顺带单向升级语言，
-     * .txt 等有扩展名标签仅本次借用嗅探结果不改语言），嗅探不中或无格式化器提示不支持 */
+     * 纯查表分发（内置格式已插件化）——plaintext 先嗅探（未保存标签顺带单向升级语言，
+     * .txt 等有扩展名标签仅本次借用嗅探结果不改语言），再按语言查 formatMonaco
+     * （Monaco worker action）→ formatCommand（插件命令）；无格式化器提示不支持 */
     formatUnified(): void {
       const tab = this.activeTab
-      if (!tab || tab.large === true || this.formatModel !== null) return
+      if (!tab || tab.large === true || formattingModel !== null) return
       const editor = this.editor
       if (editor === null || editor.getModel() !== tab.model) return
       const model = tab.model
       let langId = model.getLanguageId()
       if (langId === 'plaintext') {
-        const hit = sniffLanguage(model.getValue())
+        const hit = sniffViaRegistry(model.getValue())
         if (hit === null) {
           void alertBox(t('doc.formatUnsupported'), { kind: 'warn' })
           return
@@ -789,31 +754,27 @@ export const useDocuments = defineStore('documents', {
       }
       const sel = editor.getSelection()
       const hasSel = sel !== null && !sel.isEmpty()
-      if (langId === 'css' || langId === 'html' || (langId === 'json' && hasSel)) {
+      const fmt = pluginFormatterForLang(langId)
+      // formatMonaco：always 全文/选区都走 Monaco 内置 action；selection 仅选区走
+      if (fmt?.monacoMode === 'always' || (fmt?.monacoMode === 'selection' && hasSel)) {
         const action = editor.getAction(hasSel ? 'editor.action.formatSelection' : 'editor.action.formatDocument')
         if (action !== null) void action.run() // worker 装载失败 provider 缺失 = 静默不生效（降级路径）
         return
       }
-      if (langId === 'json' || langId === 'sql' || langId === 'markdown' || langId === 'xml') {
-        this.formatViaHost(langId, 'format', sel)
-        return
-      }
-      // P-B 插件格式化器：语言声明的 formatCommand 命中 → 前端执行（选区感知同宿主路径）
-      const pluginFmt = pluginFormatterForLang(langId)
-      if (pluginFmt?.commandId !== undefined) {
-        void this.formatViaPlugin(pluginFmt.commandId, sel)
+      if (fmt?.commandId !== undefined) {
+        void this.formatViaPlugin(fmt.commandId, sel)
         return
       }
       void alertBox(t('doc.formatUnsupported'), { kind: 'warn' })
     },
 
     /** 插件格式化器执行（P-B）：命令 handler 入参 { text, selection }，返回新文本
-     *  （string；非 string 视为未处理）；写回路径与 handleFormatted 同语义——
-     *  选区单步 pushEditOperations 替换（undo 一步回退），全文 setValue 保光标。
-     *  在途防重入与 formatViaHost 一致（formatModel 占位）；handler 异常/超时弹窗不崩溃 */
+     *  （string；非 string 视为未处理）；写回保 undo——选区单步 pushEditOperations
+     *  替换（undo 一步回退），全文 setValue 保光标。在途防重入（formattingModel 占位）；
+     *  handler 异常/超时弹窗不崩溃 */
     async formatViaPlugin(commandId: string, sel: MonacoSelection | null): Promise<void> {
       const tab = this.activeTab
-      if (!tab || tab.large === true || this.formatModel !== null) return
+      if (!tab || tab.large === true || formattingModel !== null) return
       const editor = this.editor
       if (editor === null || editor.getModel() !== tab.model) return
       const model = tab.model
@@ -827,7 +788,7 @@ export const useDocuments = defineStore('documents', {
       } else {
         text = model.getValue()
       }
-      this.formatModel = model // 在途占位（防连点重入；finally 释放）
+      formattingModel = model // 在途占位（防连点重入；finally 释放）
       try {
         const ret = await executePluginCommand(commandId, { text, selection: range !== undefined })
         if (typeof ret !== 'string') return // handler 未返回文本 = 不动文档
@@ -859,72 +820,16 @@ export const useDocuments = defineStore('documents', {
       } catch (err) {
         void alertBox(tf('plugin.cmdFail', commandId, err instanceof Error ? err.message : String(err)), { kind: 'error' })
       } finally {
-        this.formatModel = null
+        formattingModel = null
       }
     },
 
-    /** 宿主格式化请求发送（选区感知）：sel 非空时按选区切片请求并记录有序偏移；
-     * 其余语义同 formatActive（在途防重入/大文件禁用） */
-    formatViaHost(format: FormatKind, action: FormatAction, sel: MonacoSelection | null): void {
-      const tab = this.activeTab
-      if (!tab || tab.large === true || this.formatModel !== null) return
-      const model = tab.model
-      let range: { from: number; to: number } | undefined
-      let text: string
-      if (sel !== null && !sel.isEmpty()) {
-        const s = model.getOffsetAt({ lineNumber: sel.startLineNumber, column: sel.startColumn })
-        const e = model.getOffsetAt({ lineNumber: sel.endLineNumber, column: sel.endColumn })
-        range = s <= e ? { from: s, to: e } : { from: e, to: s }
-        text = model.getValue().slice(range.from, range.to)
-      } else {
-        text = model.getValue()
-      }
-      this.formatModel = model
-      const reqId = nextFormatReqId++
-      this.formatRequest = { format, action, reqId, ...(range !== undefined ? { range } : {}) }
-      sendFormatTextReq(reqId, format, action, text)
-    },
-
-    /** formatTextResp 回包：失败弹窗；成功整体替换文本（undo 栈可回退），并尽量保持光标位置；
-     * 选区请求（req.range）单步 pushEditOperations 替换选区（undo 一步回退） */
-    handleFormatted(msg: FormatTextRespMessage): void {
-      const model = this.formatModel
-      const req = this.formatRequest
-      this.formatModel = null
-      this.formatRequest = null
-      if (model === null || req === null) return // 无在途请求（迟到/重复回包）忽略
-      if (req.reqId !== msg.reqId) return
-      if (!this.tabs.some((t) => t.model === model)) return // 标签已关闭，丢弃
-      if (msg.error !== undefined) {
-        void alertBox(tf('doc.formatFail', msg.error), { kind: 'error' })
-        return
-      }
-      if (req.range !== undefined) {
-        // 选区回写：偏移越界（在途期间内容被删）丢弃；单步编辑 undo 一步回退
-        if (req.range.from > model.getValueLength() || req.range.to > model.getValueLength()) return
-        const from = model.getPositionAt(req.range.from)
-        const to = model.getPositionAt(req.range.to)
-        model.pushEditOperations(
-          null,
-          [
-            {
-              range: { startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: to.lineNumber, endColumn: to.column },
-              text: msg.text,
-            },
-          ],
-          () => null,
-        )
-        return
-      }
+    /** 右键插件命令执行（系统插件三件套等格式化协议命令）：走 formatViaPlugin
+     *  选区感知管线（{text, selection} 契约；命令自写回的返回非 string 同样兼容） */
+    formatPluginCommand(commandId: string): void {
       const editor = this.editor
-      const pos = editor !== null && editor.getModel() === model ? editor.getPosition() : null
-      model.setValue(msg.text)
-      if (editor !== null && pos !== null) {
-        // 超界位置由 Monaco 自动收敛；reveal 到实际落点
-        editor.setPosition(pos)
-        const clamped = editor.getPosition()
-        if (clamped !== null) editor.revealLine(clamped.lineNumber)
-      }
+      const sel = editor !== null && editor.getModel() !== null ? editor.getSelection() : null
+      void this.formatViaPlugin(commandId, sel)
     },
 
     /** sliceSaved 回包（P3 Task 6）：清切片标签 dirty 并按新总行数重算映射
