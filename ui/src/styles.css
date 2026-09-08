@@ -510,6 +510,15 @@ button, input, select, textarea { font-family: inherit; }
 .plugin-version { font-size: var(--fs-s); opacity: 0.6; }
 .plugin-error { color: #e06c75; font-size: var(--fs-s); }
 .plugin-error-text { color: #e06c75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-system-badge {
+  font-size: var(--fs-s);
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  align-self: center;
+}
 
 .toggle {
   width: 40px; height: 22px; border-radius: 11px;

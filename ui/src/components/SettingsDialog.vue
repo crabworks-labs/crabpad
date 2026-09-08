@@ -773,6 +773,7 @@ onBeforeUnmount(() => {
             <div class="plugin-info">
               <div class="plugin-title">
                 <span class="plugin-name">{{ p.name }}</span>
+                <span v-if="p.system" class="plugin-system-badge">{{ t('plugin.system') }}</span>
                 <span class="plugin-version">{{ p.version }}</span>
                 <span v-if="p.error !== null" class="plugin-error">{{ t('plugin.loadFail') }}</span>
               </div>
@@ -789,7 +790,7 @@ onBeforeUnmount(() => {
               :disabled="pluginBusy || p.error !== null"
               @click="togglePlugin(p.id, !p.enabled)"
             ></button>
-            <button type="button" class="btn" :disabled="pluginBusy" @click="uninstallPlugin(p.id, p.name)">{{ t('plugin.uninstall') }}</button>
+            <button v-if="!p.system" type="button" class="btn" :disabled="pluginBusy" @click="uninstallPlugin(p.id, p.name)">{{ t('plugin.uninstall') }}</button>
           </div>
           <div class="field-row">
             <label>{{ t('plugin.dirLabel') }}</label>
