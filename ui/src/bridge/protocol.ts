@@ -360,7 +360,7 @@ export interface CacheInfoResultMessage {
 export interface CacheSetDoneMessage { t: 'cacheSetDone'; restartNeeded: boolean; error?: string }
 /** 目录选择结果（P3 Task 7）：path = null 表示取消 */
 export interface CachePickedMessage { t: 'cachePicked'; path: string | null }
-/** 清理已计划（P3 Task 7）：下次启动时在 WebView2 创建前清空 UDF 内容 */
+/** 清理已计划（P3 Task 7）：下次启动时在 WebHost 创建前清空 UDF 内容 */
 export interface CacheCleanScheduledMessage { t: 'cacheCleanScheduled' }
 /** 便携模式切换结果（P3 Task 7）：成功无 error 且 restartNeeded=true；失败附 error */
 export interface PortableSetDoneMessage { t: 'portableSetDone'; restartNeeded: boolean; error?: string }

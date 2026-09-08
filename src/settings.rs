@@ -24,7 +24,7 @@ pub(crate) struct WindowGeom {
 /// 运行期权威判定以 portable.marker 为准（is_portable/data_root）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CacheSettings {
-    /// None = 默认 %LOCALAPPDATA%\CrabPad\WebView2；Some = 自定义绝对目录（EBWebView 直存其下）
+    /// None = 默认 %LOCALAPPDATA%\CrabPad\Cache；Some = 自定义绝对目录（内核自建 EB* 子目录直存其下）
     pub udf_path: Option<String>,
     pub portable: bool,
     /// 计划下次启动清理 UDF 内容（cacheClean 置位；启动早期执行后自动复位）
@@ -88,15 +88,16 @@ pub(crate) fn is_portable() -> bool {
         .unwrap_or(false)
 }
 
-/// 当前生效的 WebView2 用户数据目录（优先级：便携 > 自定义 > 默认）
+/// 当前生效的 WebHost 用户数据目录（优先级：便携 > 自定义 > 默认）
 pub(crate) fn active_udf(s: &Settings) -> Option<PathBuf> {
     if is_portable() {
-        return exe_dir().map(|e| e.join("Data").join("WebView2"));
+        return exe_dir().map(|e| e.join("Data").join("Cache"));
     }
     if let Some(p) = s.cache.udf_path.as_deref() {
         return Some(PathBuf::from(p));
     }
-    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("CrabPad").join("WebView2"))
+    std::env::var_os("LOCALAPPDATA")
+        .map(|base| PathBuf::from(base).join("CrabPad").join("Cache"))
 }
 
 /// 便携模式切换（真实路径）：迁移 settings.json / session.json / backup\，维护 marker
@@ -107,7 +108,7 @@ pub(crate) fn set_portable(enabled: bool) -> Result<(), String> {
 }
 
 /// set_portable 的可测核心（显式注入 exe 目录与 %APPDATA% 根）。
-/// 关停时不删除 Data\（内含运行期仍在使用的 WebView2 UDF，重启后自然弃用）
+/// 关停时不删除 Data\（内含运行期仍在使用的 WebHost UDF，重启后自然弃用）
 fn set_portable_at(exe_dir: &Path, appdata_root: Option<&Path>, enabled: bool) -> Result<(), String> {
     let data = exe_dir.join("Data");
     let marker = data.join(PORTABLE_MARKER);

@@ -21,7 +21,7 @@ fn normalize_tab(tab: &Value, index: usize) -> Value {
     let text = tab.get("text").and_then(Value::as_str).unwrap_or("");
     let oversize = text.len() > MAX_TAB_TEXT_BYTES;
     if oversize {
-        crate::webview2::diag(&format!("session: 标签{index} 文本超 2MB，快照丢弃文本"));
+        crate::webhost::diag(&format!("session: 标签{index} 文本超 2MB，快照丢弃文本"));
     }
     json!({
         "path": tab.get("path").filter(|p| p.is_string()).cloned().unwrap_or(Value::Null),

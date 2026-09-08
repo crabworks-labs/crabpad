@@ -1,5 +1,5 @@
-//! WebView2 COM 声明。
-//! IID 与 vtable 槽位唯一权威来源：assets/webview2/WebView2.h（SDK 头文件，2026-08-28 逐条核对）。
+//! WebHost COM 声明。
+//! IID 与 vtable 槽位唯一权威来源：assets/webhost/HostApi.h（SDK 头文件，2026-08-28 逐条核对）。
 //! 槽位顺序错误 = 调错函数 = 崩溃；任何改动必须回查头文件。
 
 #![allow(non_upper_case_globals)] // IID_* 常量名沿用 COM 习惯
@@ -36,16 +36,16 @@ pub(crate) const IID_IUnknown: Guid =
 /// 保留该支持以兼容 loader 的跨线程 QI 探测（无实际使用证据）。
 pub(crate) const IID_IAgileObject: Guid =
     guid(0x94ea2b94, 0xe9cc, 0x49e0, [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90]);
-pub(crate) const IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler: Guid =
+pub(crate) const IID_ICoreHostCreateCoreHostEnvironmentCompletedHandler: Guid =
     guid(0x4e8a3389, 0xc9d8, 0x4bd2, [0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d]);
-pub(crate) const IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler: Guid =
+pub(crate) const IID_ICoreHostCreateCoreHostControllerCompletedHandler: Guid =
     guid(0x6c4819f3, 0xc9b7, 0x4260, [0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c]);
-pub(crate) const IID_ICoreWebView2WebMessageReceivedEventHandler: Guid =
+pub(crate) const IID_ICoreHostWebMessageReceivedEventHandler: Guid =
     guid(0x57213f19, 0x00e6, 0x49fa, [0x8e, 0x07, 0x89, 0x8e, 0xa0, 0x1e, 0xcb, 0xd2]);
-pub(crate) const IID_ICoreWebView2WebResourceRequestedEventHandler: Guid =
+pub(crate) const IID_ICoreHostWebResourceRequestedEventHandler: Guid =
     guid(0xab00b74c, 0x15f1, 0x4646, [0x80, 0xe8, 0xe7, 0x63, 0x41, 0xd2, 0x5d, 0x71]);
-/// CapturePreview 完成回调（WebView2.h L5144；Invoke 单参 errorCode）
-pub(crate) const IID_ICoreWebView2CapturePreviewCompletedHandler: Guid =
+/// CapturePreview 完成回调（HostApi.h L5144；Invoke 单参 errorCode）
+pub(crate) const IID_ICoreHostCapturePreviewCompletedHandler: Guid =
     guid(0x697e05e9, 0x3d8f, 0x45fa, [0x96, 0xf4, 0x8f, 0xfe, 0x1e, 0xde, 0xda, 0xf5]);
 
 #[repr(C)]
@@ -57,7 +57,7 @@ pub(crate) struct EventRegistrationToken {
 ///
 /// # Safety
 /// `obj` 必须是存活（未被 Release 销毁）的 COM 接口指针，且 `T` 的槽位声明与该
-/// 接口真实 vtable 一致（唯一权威：assets/webview2/WebView2.h）。
+/// 接口真实 vtable 一致（唯一权威：assets/webhost/HostApi.h）。
 #[inline]
 pub(crate) unsafe fn vtbl<T>(obj: *mut c_void) -> *const T {
     *(obj as *const *const T)
@@ -87,13 +87,13 @@ pub(crate) fn wstr(s: &str) -> Vec<u16> {
 type QiFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT;
 type U32Fn = unsafe extern "system" fn(*mut c_void) -> u32;
 
-/// ICoreWebView2（用到槽 57 → 58 槽；槽位对照 WebView2.h）
+/// ICoreHost（用到槽 57 → 58 槽；槽位对照 HostApi.h）
 #[repr(C)]
-pub(crate) struct ICoreWebView2Vtbl {
+pub(crate) struct ICoreHostVtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
-    /// [3] get_Settings（出参 ICoreWebView2Settings*，AddRef 过引用，调用方 Release）
+    /// [3] get_Settings（出参 ICoreHostSettings*，AddRef 过引用，调用方 Release）
     pub(crate) get_settings: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
     _get_source: usize,                  // [4]
     pub(crate) navigate: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT, // [5]
@@ -121,7 +121,7 @@ pub(crate) struct ICoreWebView2Vtbl {
 
 /// IStream 最小声明（P3 Task 8 CapturePreview 文件流出参；对照 objidl.h：
 /// [0..2] IUnknown，[3] ISequentialStream::Read，[4] ISequentialStream::Write）。
-/// 本项目只调用 Release（字节由 WebView2 直写，不经 Rust 侧 Read/Write）
+/// 本项目只调用 Release（字节由 WebHost 直写，不经 Rust 侧 Read/Write）
 #[repr(C)]
 pub(crate) struct IStreamVtbl {
     pub(crate) query_interface: QiFn,
@@ -131,9 +131,9 @@ pub(crate) struct IStreamVtbl {
     _write: usize,                       // [4]
 }
 
-/// ICoreWebView2Environment（5 槽）
+/// ICoreHostEnvironment（5 槽）
 #[repr(C)]
-pub(crate) struct ICoreWebView2EnvironmentVtbl {
+pub(crate) struct ICoreHostEnvironmentVtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
@@ -152,9 +152,9 @@ pub(crate) struct ICoreWebView2EnvironmentVtbl {
     ) -> HRESULT, // [4]
 }
 
-/// ICoreWebView2Controller（26 槽）
+/// ICoreHostController（26 槽）
 #[repr(C)]
-pub(crate) struct ICoreWebView2ControllerVtbl {
+pub(crate) struct ICoreHostControllerVtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
@@ -169,21 +169,21 @@ pub(crate) struct ICoreWebView2ControllerVtbl {
     pub(crate) get_core: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT, // [25]
 }
 
-/// COREWEBVIEW2_COLOR（WebView2.h：{BYTE A; BYTE R; BYTE G; BYTE B}，按值传参）。
+/// COREHOST_COLOR（HostApi.h：{BYTE A; BYTE R; BYTE G; BYTE B}，按值传参）。
 /// 字节序契约：A 在最低字节（x64 LE 下 4 字节 struct 传入寄存器即内存原序），
 /// 即 u32 = A | R<<8 | G<<16 | B<<24。A 仅允许 0（透明）/255（不透明），
 /// 其余值 put_DefaultBackgroundColor 返回 E_INVALIDARG（2026-08-30 实测）。
-pub(crate) type Wv2Color = u32;
-pub(crate) const fn wv2_color(a: u8, r: u8, g: u8, b: u8) -> Wv2Color {
+pub(crate) type CoreHostColor = u32;
+pub(crate) const fn core_host_color(a: u8, r: u8, g: u8, b: u8) -> CoreHostColor {
     (a as u32) | ((r as u32) << 8) | ((g as u32) << 16) | ((b as u32) << 24)
 }
 
-/// ICoreWebView2Controller2（28 槽 = Controller 26 + DefaultBackgroundColor get/put）
-/// IID 源：WebView2.h L39889（c979903e-d4ca-4228-92eb-47ee3fa96eab）。
-/// 用途：put_DefaultBackgroundColor 把 WebView 默认底色设为 chrome 基色，
+/// ICoreHostController2（28 槽 = Controller 26 + DefaultBackgroundColor get/put）
+/// IID 源：HostApi.h L39889（c979903e-d4ca-4228-92eb-47ee3fa96eab）。
+/// 用途：put_DefaultBackgroundColor 把 WebHost 默认底色设为 chrome 基色，
 /// 消除「原生启动画面 → Chromium 白底」的闪断（启动视觉三段统一）。
 #[repr(C)]
-pub(crate) struct ICoreWebView2Controller2Vtbl {
+pub(crate) struct ICoreHostController2Vtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
@@ -193,17 +193,17 @@ pub(crate) struct ICoreWebView2Controller2Vtbl {
     _pad19: usize, _pad20: usize, _pad21: usize, _pad22: usize, _pad23: usize, _pad24: usize,
     _pad25: usize,                        // [3..25] Controller 基础槽
     _get_default_bg: usize,               // [26]
-    pub(crate) put_default_background_color: unsafe extern "system" fn(*mut c_void, Wv2Color) -> HRESULT, // [27]
+    pub(crate) put_default_background_color: unsafe extern "system" fn(*mut c_void, CoreHostColor) -> HRESULT, // [27]
 }
 
-pub(crate) const IID_ICoreWebView2Controller2: Guid =
+pub(crate) const IID_ICoreHostController2: Guid =
     guid(0xc979903e, 0xd4ca, 0x4228, [0x92, 0xeb, 0x47, 0xee, 0x3f, 0xa9, 0x6e, 0xab]);
 
-/// ICoreWebView2Settings（21 槽；对照 WebView2.h L63982-64092 C 形式 vtable）。
-/// 用途：put_AreDefaultContextMenusEnabled(FALSE) 关闭 WebView2 内建右键菜单
+/// ICoreHostSettings（21 槽；对照 HostApi.h L63982-64092 C 形式 vtable）。
+/// 用途：put_AreDefaultContextMenusEnabled(FALSE) 关闭 WebHost 内建右键菜单
 /// （英文系统菜单 Back/Forward/Reload…），编辑器右键由前端自定义菜单接管（i18n）。
 #[repr(C)]
-pub(crate) struct ICoreWebView2SettingsVtbl {
+pub(crate) struct ICoreHostSettingsVtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
@@ -227,9 +227,9 @@ pub(crate) struct ICoreWebView2SettingsVtbl {
     _put_is_builtin_error_page_enabled: usize, // [20]
 }
 
-/// ICoreWebView2WebMessageReceivedEventArgs（5 槽）
+/// ICoreHostWebMessageReceivedEventArgs（5 槽）
 #[repr(C)]
-pub(crate) struct ICoreWebView2WebMessageReceivedEventArgsVtbl {
+pub(crate) struct ICoreHostWebMessageReceivedEventArgsVtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
@@ -237,9 +237,9 @@ pub(crate) struct ICoreWebView2WebMessageReceivedEventArgsVtbl {
     pub(crate) get_web_message_as_json: unsafe extern "system" fn(*mut c_void, *mut PCWSTR) -> HRESULT, // [4]
 }
 
-/// ICoreWebView2WebResourceRequestedEventArgs（6 槽）
+/// ICoreHostWebResourceRequestedEventArgs（6 槽）
 #[repr(C)]
-pub(crate) struct ICoreWebView2WebResourceRequestedEventArgsVtbl {
+pub(crate) struct ICoreHostWebResourceRequestedEventArgsVtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
@@ -248,9 +248,9 @@ pub(crate) struct ICoreWebView2WebResourceRequestedEventArgsVtbl {
     pub(crate) put_response: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT, // [5]
 }
 
-/// ICoreWebView2WebResourceRequest（4 槽）
+/// ICoreHostWebResourceRequest（4 槽）
 #[repr(C)]
-pub(crate) struct ICoreWebView2WebResourceRequestVtbl {
+pub(crate) struct ICoreHostWebResourceRequestVtbl {
     pub(crate) query_interface: QiFn,
     pub(crate) add_ref: U32Fn,
     pub(crate) release: U32Fn,
@@ -261,35 +261,35 @@ pub(crate) struct ICoreWebView2WebResourceRequestVtbl {
 mod tests {
     use super::*;
 
-    /// 槽位数量契约：结构体字节数 = 8 × (最高槽位 + 1)。改动槽位必须同步改 WebView2.h 对照注释。
+    /// 槽位数量契约：结构体字节数 = 8 × (最高槽位 + 1)。改动槽位必须同步改 HostApi.h 对照注释。
     #[test]
     fn vtable_slot_counts_match_header() {
-        assert_eq!(std::mem::size_of::<ICoreWebView2Vtbl>(), 8 * 58);
-        assert_eq!(std::mem::size_of::<ICoreWebView2EnvironmentVtbl>(), 8 * 5);
-        assert_eq!(std::mem::size_of::<ICoreWebView2ControllerVtbl>(), 8 * 26);
-        assert_eq!(std::mem::size_of::<ICoreWebView2Controller2Vtbl>(), 8 * 28);
+        assert_eq!(std::mem::size_of::<ICoreHostVtbl>(), 8 * 58);
+        assert_eq!(std::mem::size_of::<ICoreHostEnvironmentVtbl>(), 8 * 5);
+        assert_eq!(std::mem::size_of::<ICoreHostControllerVtbl>(), 8 * 26);
+        assert_eq!(std::mem::size_of::<ICoreHostController2Vtbl>(), 8 * 28);
         assert_eq!(
-            std::mem::size_of::<ICoreWebView2WebMessageReceivedEventArgsVtbl>(),
+            std::mem::size_of::<ICoreHostWebMessageReceivedEventArgsVtbl>(),
             8 * 5
         );
         assert_eq!(
-            std::mem::size_of::<ICoreWebView2WebResourceRequestedEventArgsVtbl>(),
+            std::mem::size_of::<ICoreHostWebResourceRequestedEventArgsVtbl>(),
             8 * 6
         );
         assert_eq!(
-            std::mem::size_of::<ICoreWebView2WebResourceRequestVtbl>(),
+            std::mem::size_of::<ICoreHostWebResourceRequestVtbl>(),
             8 * 4
         );
         assert_eq!(std::mem::size_of::<IStreamVtbl>(), 8 * 5);
-        assert_eq!(std::mem::size_of::<ICoreWebView2SettingsVtbl>(), 8 * 21);
+        assert_eq!(std::mem::size_of::<ICoreHostSettingsVtbl>(), 8 * 21);
     }
 
-    /// CapturePreview 完成 handler IID 与 WebView2.h L5144 字面值一致
+    /// CapturePreview 完成 handler IID 与 HostApi.h L5144 字面值一致
     /// （按新编码契约独立换算：word1 = d2|d3<<16，word2/3 = d4 段字节倒序）
     #[test]
     fn capture_preview_iid_matches_header() {
         assert_eq!(
-            IID_ICoreWebView2CapturePreviewCompletedHandler,
+            IID_ICoreHostCapturePreviewCompletedHandler,
             [0x697e05e9, 0x45fa3d8f, 0xfe8ff496, 0xf5dade1e]
         );
     }
@@ -321,11 +321,11 @@ mod tests {
         assert_eq!(*w.last().unwrap(), 0);
     }
 
-    /// Wv2Color 字节序锚定：LE 展开后 A/R/G/B 依序占据字节 0/1/2/3
-    /// （与 COREWEBVIEW2_COLOR struct 内存一致；错序 = A 校验失败 E_INVALIDARG）
+    /// CoreHostColor 字节序锚定：LE 展开后 A/R/G/B 依序占据字节 0/1/2/3
+    /// （与 COREHOST_COLOR struct 内存一致；错序 = A 校验失败 E_INVALIDARG）
     #[test]
-    fn wv2_color_layout_matches_struct_memory() {
-        let c = wv2_color(0xFF, 0x1E, 0x1E, 0x20); // 深色 chrome
+    fn core_host_color_layout_matches_struct_memory() {
+        let c = core_host_color(0xFF, 0x1E, 0x1E, 0x20); // 深色 chrome
         assert_eq!(c.to_le_bytes(), [0xFF, 0x1E, 0x1E, 0x20]);
     }
 }

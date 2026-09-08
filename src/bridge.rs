@@ -912,7 +912,7 @@ pub(crate) fn outbound_cache_picked(path: Option<&str>) -> String {
     serde_json::json!({ "t": "cachePicked", "path": path }).to_string()
 }
 
-/// 清理已计划（P3 Task 7）：下次启动时在 WebView2 创建前清空 UDF 内容
+/// 清理已计划（P3 Task 7）：下次启动时在 WebHost 创建前清空 UDF 内容
 pub(crate) fn outbound_cache_clean_scheduled() -> String {
     r#"{"t":"cacheCleanScheduled"}"#.to_string()
 }

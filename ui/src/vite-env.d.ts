@@ -6,11 +6,11 @@ declare module '*.vue' {
   export default component
 }
 
-/** WebView2 宿主桥（仅运行于 CrabPad 宿主内；浏览器直接打开时不存在） */
-interface ChromeWebview {
+/** WebHost 宿主桥（仅运行于 CrabPad 宿主内；浏览器直接打开时不存在） */
+interface HostBridge {
   postMessage(message: unknown): void
   addEventListener(type: 'message', listener: (ev: MessageEvent) => void): void
 }
 interface Window {
-  chrome?: { webview?: ChromeWebview }
+  chrome?: { webview?: HostBridge }
 }

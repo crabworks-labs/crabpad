@@ -4,12 +4,12 @@
 
 ## [1.0.0] - 2026-09-02
 
-首个正式发布版本。CrabPad 为 **Rust 薄宿主 + WebView2 Evergreen + Monaco** 的轻量文本编辑器（Windows 优先、单文件 exe）。
+首个正式发布版本。CrabPad 为 **Rust 薄宿主 + WebHost Evergreen + Monaco** 的轻量文本编辑器（Windows 优先、单文件 exe）。
 
 ### 架构
 
 - Rust 窗口壳：无边框圆角窗口、边缘缩放、DPI 感知、单消息循环
-- WebView2 Evergreen（系统 Runtime，不随包分发 Chromium），手写 COM FFI 集成（零封装 crate）
+- WebHost Evergreen（系统 Runtime，不随包分发 Chromium），手写 COM FFI 集成（零封装 crate）
 - 前端：Vue 3 + Vite + TypeScript + Pinia（`ui/`）
 - 编辑内核：Monaco（vendored 静态资源）；Markdown 预览：marked.js + DOMPurify（vendored）
 - 桥协议：postMessage JSON 白名单分发（`src/bridge.rs` ↔ `ui/src/bridge/protocol.ts` 镜像）

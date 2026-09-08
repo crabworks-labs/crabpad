@@ -69,7 +69,7 @@ body {
 /* 表单控件默认不继承字体（UA 样式表）：显式随宿主，与全局 * 规则时代观感一致 */
 button, input, select, textarea { font-family: inherit; }
 
-/* ---- 全局滚动条（Chromium/WebView2）：透明轨道 + 细圆角滑块，悬浮加深，深浅主题跟随
+/* ---- 全局滚动条（Chromium/WebHost）：透明轨道 + 细圆角滑块，悬浮加深，深浅主题跟随
  * 10px 槽位内缩 2px 透明边（content-box 裁切）→ 视觉 6px 胶囊滑块；
  * 覆盖设置面板/预览/工作区侧栏/查找结果/标签栏横滚等全部 chrome 滚动区（Monaco 自绘不受影响） */
 ::-webkit-scrollbar { width: 10px; height: 10px; }

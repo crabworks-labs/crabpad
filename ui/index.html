@@ -14,8 +14,8 @@
     })();
   </script>
   <style>
-    /* 兜底启动画面（与宿主原生 splash 同构配色）。常规不可见：WebView 隐藏孵化，
-     * 宿主在「Monaco+编辑器就绪」的 ready 信号后才显示 WebView（主界面直出）。
+    /* 兜底启动画面（与宿主原生 splash 同构配色）。常规不可见：WebHost 隐藏孵化，
+     * 宿主在「Monaco+编辑器就绪」的 ready 信号后才显示 WebHost（主界面直出）。
      * 仅当宿主 10s 兜底 reveal 而前端 JS 尚未就绪时，此占位成为可见画面，
      * 避免白屏。配色按 html[data-theme] 切换，值与 styles.css 变量一致。 */
     .boot-splash { position: fixed; inset: 0; z-index: 100; display: flex;

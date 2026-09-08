@@ -1,4 +1,4 @@
-//! WebView2 集成：COM 手写 FFI（对照 assets/webview2/WebView2.h）、loader 装载、环境创建。
+//! WebHost 集成：COM 手写 FFI（对照 assets/webhost/HostApi.h）、loader 装载、环境创建。
 
 pub(crate) mod com;
 pub(crate) mod handlers;
@@ -13,44 +13,44 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
 };
 
-use com::{HRESULT, ICoreWebView2ControllerVtbl, ICoreWebView2EnvironmentVtbl, ICoreWebView2Vtbl, S_OK};
+use com::{HRESULT, ICoreHostControllerVtbl, ICoreHostEnvironmentVtbl, ICoreHostVtbl, S_OK};
 
 #[derive(Debug)]
-pub(crate) enum Wv2Error {
+pub(crate) enum WebHostError {
     NoRuntime,
     Loader(String),
     CreateFailed(HRESULT),
     Timeout,
 }
 
-impl std::fmt::Display for Wv2Error {
+impl std::fmt::Display for WebHostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Wv2Error::NoRuntime => write!(f, "未检测到 WebView2 Runtime"),
-            Wv2Error::Loader(s) => write!(f, "装载 WebView2Loader 失败: {s}"),
-            Wv2Error::CreateFailed(h) => write!(f, "WebView2 创建失败 (HRESULT=0x{h:08X})"),
-            Wv2Error::Timeout => write!(f, "WebView2 创建超时"),
+            WebHostError::NoRuntime => write!(f, "未检测到浏览器内核运行时（Evergreen Runtime）"),
+            WebHostError::Loader(s) => write!(f, "装载宿主装载器失败: {s}"),
+            WebHostError::CreateFailed(h) => write!(f, "浏览器内核创建失败 (HRESULT=0x{h:08X})"),
+            WebHostError::Timeout => write!(f, "浏览器内核创建超时"),
         }
     }
 }
 
-pub(crate) struct WebView2 {
+pub(crate) struct WebHost {
     controller: *mut c_void,
     core: *mut c_void,
 }
 
-// 静态 INSTANCE: Mutex<Option<WebView2>> 要求 Option<WebView2> 满足 Send；
+// 静态 INSTANCE: Mutex<Option<WebHost>> 要求 Option<WebHost> 满足 Send；
 // 结构体内裸指针在 edition 2024 下不走 Send/Sync，做最小局部适配。
 // 语义约束：单实例、UI 线程独占 创建/持有/访问，指针所指 COM 对象只传址不跨线程 move。
-unsafe impl Send for WebView2 {}
-unsafe impl Sync for WebView2 {}
+unsafe impl Send for WebHost {}
+unsafe impl Sync for WebHost {}
 
 /// 单实例（UI 线程独占）
-static INSTANCE: Mutex<Option<WebView2>> = Mutex::new(None);
+static INSTANCE: Mutex<Option<WebHost>> = Mutex::new(None);
 
 /// 持锁借用实例执行操作（RAII：Mutex guard 作用域结束自动归还，panic 安全）。
 /// 实例未创建或锁 poison 时静默跳过。
-pub(crate) fn with_instance<F: FnOnce(&WebView2)>(f: F) {
+pub(crate) fn with_instance<F: FnOnce(&WebHost)>(f: F) {
     if let Ok(guard) = INSTANCE.lock() {
         if let Some(wv) = guard.as_ref() {
             f(wv);
@@ -71,25 +71,25 @@ pub(crate) enum NavTarget {
 }
 
 /// 创建环境+控制器（阻塞泵消息直至就绪；调用点：main() 窗口显示后）。
-/// udf = WebView2 用户数据目录（P3 Task 7 起由 settings 决定：便携/自定义/默认）。
+/// udf = WebHost 用户数据目录（P3 Task 7 起由 settings 决定：便携/自定义/默认）。
 ///
 /// # 契约（不变式）
 /// - 调用线程必须已完成 STA COM 初始化（CoInitializeEx(APARTMENTTHREADED)）；
 /// - 全进程仅调用一次（单实例约定：重复调用会覆盖 INSTANCE 并泄漏旧引用）；
-/// - 阻塞期间泵消息派发回调，不得从窗口过程/WebView2 回调内重入调用。
-pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dark: bool) -> Result<(), Wv2Error> {
+/// - 阻塞期间泵消息派发回调，不得从窗口过程/WebHost 回调内重入调用。
+pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dark: bool) -> Result<(), WebHostError> {
     unsafe {
         diag("create: enter");
         let loader = loader::ensure().map_err(|e| {
             diag(&format!("create: loader err: {e}"));
-            Wv2Error::Loader(e)
+            WebHostError::Loader(e)
         })?;
         if !loader.runtime_available() {
             diag("create: runtime NOT available");
-            return Err(Wv2Error::NoRuntime);
+            return Err(WebHostError::NoRuntime);
         }
-        // 用户数据目录（调用方已解析：便携 Data\WebView2 / 自定义 / %LOCALAPPDATA%\CrabPad\WebView2）
-        std::fs::create_dir_all(&udf).map_err(|e| Wv2Error::Loader(format!("创建用户数据目录失败: {e}")))?;
+        // 用户数据目录（调用方已解析：便携 Data\Cache / 自定义 / %LOCALAPPDATA%\CrabPad\Cache）
+        std::fs::create_dir_all(&udf).map_err(|e| WebHostError::Loader(format!("创建用户数据目录失败: {e}")))?;
         let udf_w = com::wstr(&udf.to_string_lossy());
         diag(&format!("create: udf = {}", udf.display()));
 
@@ -102,44 +102,44 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
         );
         diag(&format!("create: create_env hr=0x{r:08X}"));
         if r != S_OK {
-            return Err(Wv2Error::CreateFailed(r));
+            return Err(WebHostError::CreateFailed(r));
         }
         pump_until_set(&handlers::ENV_SLOT)?;
         let env = take_result(&handlers::ENV_SLOT)?;
         *handlers::ENV_PTR.lock().unwrap() = Some(handlers::RawPtr::new(env));
 
         // 2) 控制器（异步回调 → CONTROLLER_SLOT）
-        let env_vtbl = com::vtbl::<ICoreWebView2EnvironmentVtbl>(env);
+        let env_vtbl = com::vtbl::<ICoreHostEnvironmentVtbl>(env);
         let r = ((*env_vtbl).create_controller)(env, hwnd, handlers::controller_completed_ptr());
         diag(&format!("create: create_controller hr=0x{r:08X}"));
         if r != S_OK {
-            return Err(Wv2Error::CreateFailed(r));
+            return Err(WebHostError::CreateFailed(r));
         }
         pump_until_set(&handlers::CONTROLLER_SLOT)?;
         let controller = take_result(&handlers::CONTROLLER_SLOT)?;
-        let ctrl_vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(controller);
+        let ctrl_vtbl = com::vtbl::<ICoreHostControllerVtbl>(controller);
 
         // 隐藏孵化：控制器默认可见，其子窗口首次擦背景为白色。先隐藏再导航，
         // 孵化期一切白色擦除/合成闪断都被不可见吸收；宿主原生启动画面持续绘制，
         // 前端桥 ready（Vue 已挂载、boot-splash 在屏）后由 main 侧 reveal 显示。
         ((*ctrl_vtbl).put_is_visible)(controller, 0);
 
-        // WebView 默认底色 = chrome 基色（深 #1E1E20 / 浅 #F5F5F7，随 settings.editor.theme）：
+        // WebHost 默认底色 = chrome 基色（深 #1E1E20 / 浅 #F5F5F7，随 settings.editor.theme）：
         // 消除「原生启动画面 → Chromium 白底 → 前端 Splash」中间的白屏闪断，启动视觉
-        // 三段统一。经 QI 取 ICoreWebView2Controller2（QI 成功即持有新引用，用毕 Release
+        // 三段统一。经 QI 取 ICoreHostController2（QI 成功即持有新引用，用毕 Release
         // 归还）；hr 落 diag 便于排查 QI 失败导致的白屏复发。
         {
             let mut ctrl2: *mut c_void = std::ptr::null_mut();
-            let iid2 = com::IID_ICoreWebView2Controller2;
+            let iid2 = com::IID_ICoreHostController2;
             let hr = ((*ctrl_vtbl).query_interface)(controller, &iid2, &mut ctrl2);
             diag(&format!("create: QI Controller2 hr=0x{hr:08X}"));
             if hr == S_OK && !ctrl2.is_null() {
-                let v2 = com::vtbl::<com::ICoreWebView2Controller2Vtbl>(ctrl2);
+                let v2 = com::vtbl::<com::ICoreHostController2Vtbl>(ctrl2);
                 // 与原生 paint_splash / WNDCLASS 背景刷同值（styles.css --chrome）
                 let bg = if dark {
-                    com::wv2_color(0xFF, 0x1E, 0x1E, 0x20)
+                    com::core_host_color(0xFF, 0x1E, 0x1E, 0x20)
                 } else {
-                    com::wv2_color(0xFF, 0xF5, 0xF5, 0xF7)
+                    com::core_host_color(0xFF, 0xF5, 0xF5, 0xF7)
                 };
                 let hr_put = ((*v2).put_default_background_color)(ctrl2, bg);
                 diag(&format!("create: put_DefaultBackgroundColor hr=0x{hr_put:08X}"));
@@ -151,11 +151,11 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
         ((*ctrl_vtbl).get_core)(controller, &mut core);
         if core.is_null() {
             diag("create: get_core returned null");
-            return Err(Wv2Error::CreateFailed(S_OK));
+            return Err(WebHostError::CreateFailed(S_OK));
         }
-        let core_vtbl = com::vtbl::<ICoreWebView2Vtbl>(core);
+        let core_vtbl = com::vtbl::<ICoreHostVtbl>(core);
 
-        // 关闭 WebView2 内建右键菜单（英文系统菜单 Back/Forward/Reload…）：
+        // 关闭 WebHost 内建右键菜单（英文系统菜单 Back/Forward/Reload…）：
         // 出参 settings 为 AddRef 引用，用毕 Release 归还；hr 落 diag 便于排查。
         // 编辑器右键由前端自定义菜单接管（ContextMenu.vue，随界面语言）。
         {
@@ -163,7 +163,7 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
             let hr = ((*core_vtbl).get_settings)(core, &mut settings);
             diag(&format!("create: get_Settings hr=0x{hr:08X}"));
             if hr == S_OK && !settings.is_null() {
-                let s_vtbl = com::vtbl::<com::ICoreWebView2SettingsVtbl>(settings);
+                let s_vtbl = com::vtbl::<com::ICoreHostSettingsVtbl>(settings);
                 let hr_put = ((*s_vtbl).put_are_default_context_menus_enabled)(settings, 0);
                 diag(&format!("create: put_AreDefaultContextMenusEnabled hr=0x{hr_put:08X}"));
                 ((*s_vtbl).release)(settings);
@@ -190,7 +190,7 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
         let url = com::wstr(nav_url);
         ((*core_vtbl).navigate)(core, url.as_ptr());
 
-        *INSTANCE.lock().unwrap() = Some(WebView2 { controller, core });
+        *INSTANCE.lock().unwrap() = Some(WebHost { controller, core });
         diag("create: DONE");
         Ok(())
     }
@@ -228,11 +228,11 @@ pub(crate) fn diag(msg: &str) {
     }
 }
 
-impl WebView2 {
+impl WebHost {
     /// JS → 宿主方向的宿主应答：postMessage(JSON)
     pub(crate) fn post_json(&self, json: &str) {
         unsafe {
-            let vtbl = com::vtbl::<ICoreWebView2Vtbl>(self.core);
+            let vtbl = com::vtbl::<ICoreHostVtbl>(self.core);
             let w = com::wstr(json);
             ((*vtbl).post_web_message_as_json)(self.core, w.as_ptr());
         }
@@ -241,7 +241,7 @@ impl WebView2 {
     #[allow(dead_code)] // P1 接线用（导航/历史前进后退）
     pub(crate) fn navigate(&self, url: &str) {
         unsafe {
-            let vtbl = com::vtbl::<ICoreWebView2Vtbl>(self.core);
+            let vtbl = com::vtbl::<ICoreHostVtbl>(self.core);
             let w = com::wstr(url);
             ((*vtbl).navigate)(self.core, w.as_ptr());
         }
@@ -250,7 +250,7 @@ impl WebView2 {
     /// 客户区坐标（相对父窗口）
     pub(crate) fn resize(&self, r: RECT) {
         unsafe {
-            let vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(self.controller);
+            let vtbl = com::vtbl::<ICoreHostControllerVtbl>(self.controller);
             ((*vtbl).put_bounds)(self.controller, r);
         }
     }
@@ -258,13 +258,13 @@ impl WebView2 {
     #[allow(dead_code)] // P1 接线用（窗口显示/隐藏）
     pub(crate) fn set_visible(&self, v: bool) {
         unsafe {
-            let vtbl = com::vtbl::<ICoreWebView2ControllerVtbl>(self.controller);
+            let vtbl = com::vtbl::<ICoreHostControllerVtbl>(self.controller);
             ((*vtbl).put_is_visible)(self.controller, v as i32);
         }
     }
 }
 
-/// 泵单条消息（无消息时短眠让出；WebView2 完成回调均经此派发）
+/// 泵单条消息（无消息时短眠让出；WebHost 完成回调均经此派发）
 unsafe fn pump_one() {
     let mut msg = MSG::default();
     if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -286,34 +286,34 @@ pub(crate) fn pump_ms(ms: u32) {
     }
 }
 
-/// 泵消息直到 slot 有值（WebView2 完成回调经由消息循环派发）
+/// 泵消息直到 slot 有值（WebHost 完成回调经由消息循环派发）
 fn pump_until_set(
     slot: &Mutex<Option<Result<handlers::RawPtr, HRESULT>>>,
-) -> Result<(), Wv2Error> {
+) -> Result<(), WebHostError> {
     let start = unsafe { crate::ffi::GetTickCount() };
     loop {
         if slot.lock().unwrap().is_some() {
             return Ok(());
         }
         if unsafe { crate::ffi::GetTickCount() }.wrapping_sub(start) > 15_000 {
-            return Err(Wv2Error::Timeout);
+            return Err(WebHostError::Timeout);
         }
         unsafe { pump_one() };
     }
 }
 
 /// 取走并解开最终结果：Ok(内部裸指针) / Err(HRESULT)
-fn take_result(slot: &Mutex<Option<Result<handlers::RawPtr, HRESULT>>>) -> Result<*mut c_void, Wv2Error> {
+fn take_result(slot: &Mutex<Option<Result<handlers::RawPtr, HRESULT>>>) -> Result<*mut c_void, WebHostError> {
     match slot.lock().unwrap().take() {
         Some(Ok(raw)) => Ok(raw.as_ptr()),
-        Some(Err(h)) => Err(Wv2Error::CreateFailed(h)),
-        None => Err(Wv2Error::Timeout),
+        Some(Err(h)) => Err(WebHostError::CreateFailed(h)),
+        None => Err(WebHostError::Timeout),
     }
 }
 
-/// P3 Task 8：当前 WebView 内容截图为 PNG（--shot 回归工具）。
+/// P3 Task 8：当前 WebHost 内容截图为 PNG（--shot 回归工具）。
 /// 文件流直写（SHCreateStreamOnFileEx，免手写 IStream Write）；完成回调经消息循环
-/// 派发，就地泵等待（5s 超时）。调用契约：UI 线程（与 INSTANCE 同线程）、WebView2 就绪后。
+/// 派发，就地泵等待（5s 超时）。调用契约：UI 线程（与 INSTANCE 同线程）、WebHost 就绪后。
 pub(crate) fn capture_preview_png(path: &str) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     unsafe {
@@ -322,7 +322,7 @@ pub(crate) fn capture_preview_png(path: &str) -> Result<(), String> {
         handlers::CAPTURE_ERROR.store(0, Ordering::SeqCst);
         let core = {
             let guard = INSTANCE.lock().unwrap();
-            guard.as_ref().map(|wv| wv.core).ok_or_else(|| "WebView2 未就绪".to_string())?
+            guard.as_ref().map(|wv| wv.core).ok_or_else(|| "WebHost 未就绪".to_string())?
         };
 
         // 文件流（STGM_WRITE|STGM_CREATE=0x1001 / FILE_ATTRIBUTE_NORMAL / 覆盖建新）
@@ -335,7 +335,7 @@ pub(crate) fn capture_preview_png(path: &str) -> Result<(), String> {
             return Err(format!("创建文件流失败 0x{hr:08X}"));
         }
 
-        let core_vtbl = com::vtbl::<ICoreWebView2Vtbl>(core);
+        let core_vtbl = com::vtbl::<ICoreHostVtbl>(core);
         let hr = ((*core_vtbl).capture_preview)(
             core, 0 /* PNG */, stream, handlers::capture_preview_completed_ptr(),
         );
@@ -351,7 +351,7 @@ pub(crate) fn capture_preview_png(path: &str) -> Result<(), String> {
                 pump_one();
             }
         }
-        // 释放文件流（回调完成后字节已由 WebView2 写齐）
+        // 释放文件流（回调完成后字节已由 WebHost 写齐）
         ((*com::vtbl::<com::IStreamVtbl>(stream)).release)(stream);
 
         if hr != S_OK {

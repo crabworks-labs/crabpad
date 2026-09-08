@@ -1,4 +1,4 @@
-/** 全局消息弹窗（P4.1）：替换 WebView2 原生 alert/confirm 的统一现代化对话框。
+/** 全局消息弹窗（P4.1）：替换 WebHost 原生 alert/confirm 的统一现代化对话框。
  * 模块级响应式状态 + App.vue 挂载的唯一 <MessageBox/> 消费；Promise API：
  * - alertBox()   单按钮通知（kind 区分 error/warn/info/success 图标与配色）
  * - confirmBox() 双按钮确认（danger = 破坏性主按钮红色，默认焦点移到取消防回车误触）

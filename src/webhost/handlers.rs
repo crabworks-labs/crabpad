@@ -1,5 +1,5 @@
-//! WebView2 回调处理器（Rust 实现 COM 接口）与 https://app.local/ 资源拦截。
-//! 生命周期约定：单 WebView2 实例、静态 handler（永不销毁，AddRef/Release 恒定计数）。
+//! WebHost 回调处理器（Rust 实现 COM 接口）与 https://app.local/ 资源拦截。
+//! 生命周期约定：单 WebHost 实例、静态 handler（永不销毁，AddRef/Release 恒定计数）。
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -115,7 +115,7 @@ unsafe extern "system" fn env_completed_invoke(_: *mut c_void, error_code: HRESU
         // COM 生命周期契约：回调出参对象若要在 Invoke 返回后继续持有，必须 AddRef。
         // loader 在 Invoke 返回后会释放自己的引用；不 AddRef 会让对象被销毁，
         // 留下悬垂指针（表面症状：一切方法调用报 UI_E_WRONG_THREAD 0x802A000C）。
-        let v = super::com::vtbl::<super::com::ICoreWebView2EnvironmentVtbl>(env);
+        let v = super::com::vtbl::<super::com::ICoreHostEnvironmentVtbl>(env);
         ((*v).add_ref)(env);
     }
     // FFI 边界不得 panic（release panic=abort 会直接终止进程）；lock poison 时静默放弃本次写入
@@ -127,7 +127,7 @@ unsafe extern "system" fn env_completed_invoke(_: *mut c_void, error_code: HRESU
 
 com_handler! {
     handler = EnvCompletedHandler, vtbl = EnvCompletedVtbl, qi = env_qi, invoke = env_completed_invoke,
-    iid = IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
+    iid = IID_ICoreHostCreateCoreHostEnvironmentCompletedHandler,
     inst = ENV_COMPLETED, inst_vtbl = ENV_COMPLETED_VTBL, ptr_fn = env_completed_ptr,
     invoke_sig = (error_code: HRESULT, env: *mut c_void)
 }
@@ -143,7 +143,7 @@ unsafe extern "system" fn controller_completed_invoke(_: *mut c_void, error_code
     super::diag(&format!("controller_completed_invoke: errorCode=0x{error_code:08X}"));
     if error_code == S_OK && !controller.is_null() {
         // 同 env：AddRef 持有，防止 loader 释放后悬垂
-        let v = super::com::vtbl::<super::com::ICoreWebView2ControllerVtbl>(controller);
+        let v = super::com::vtbl::<super::com::ICoreHostControllerVtbl>(controller);
         ((*v).add_ref)(controller);
     }
     // FFI 边界不得 panic；lock poison 时静默放弃
@@ -155,7 +155,7 @@ unsafe extern "system" fn controller_completed_invoke(_: *mut c_void, error_code
 
 com_handler! {
     handler = ControllerCompletedHandler, vtbl = ControllerCompletedVtbl, qi = ctrl_qi, invoke = controller_completed_invoke,
-    iid = IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    iid = IID_ICoreHostCreateCoreHostControllerCompletedHandler,
     inst = CONTROLLER_COMPLETED, inst_vtbl = CONTROLLER_COMPLETED_VTBL, ptr_fn = controller_completed_ptr,
     invoke_sig = (error_code: HRESULT, controller: *mut c_void)
 }
@@ -170,7 +170,7 @@ com_handler! {
 /// - sink 未注册或锁 poison 时静默丢弃本条消息。
 unsafe extern "system" fn wmr_invoke(_: *mut c_void, _: *mut c_void, args: *mut c_void) -> HRESULT {
     unsafe {
-        let args_vtbl = vtbl::<ICoreWebView2WebMessageReceivedEventArgsVtbl>(args);
+        let args_vtbl = vtbl::<ICoreHostWebMessageReceivedEventArgsVtbl>(args);
         let mut json: PCWSTR = std::ptr::null();
         ((*args_vtbl).get_web_message_as_json)(args, &mut json);
         if !json.is_null() {
@@ -189,7 +189,7 @@ unsafe extern "system" fn wmr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
 
 com_handler! {
     handler = WebMessageReceivedHandler, vtbl = WebMessageReceivedVtbl, qi = wmr_qi, invoke = wmr_invoke,
-    iid = IID_ICoreWebView2WebMessageReceivedEventHandler,
+    iid = IID_ICoreHostWebMessageReceivedEventHandler,
     inst = WMR_HANDLER, inst_vtbl = WMR_VTBL, ptr_fn = web_message_received_ptr,
     invoke_sig = (sender: *mut c_void, args: *mut c_void)
 }
@@ -232,7 +232,7 @@ unsafe extern "system" fn capture_preview_invoke(_: *mut c_void, error_code: HRE
 com_handler! {
     handler = CapturePreviewCompletedHandler, vtbl = CapturePreviewCompletedVtbl, qi = cpv_qi,
     invoke = capture_preview_invoke,
-    iid = IID_ICoreWebView2CapturePreviewCompletedHandler,
+    iid = IID_ICoreHostCapturePreviewCompletedHandler,
     inst = CAPTURE_COMPLETED, inst_vtbl = CAPTURE_COMPLETED_VTBL, ptr_fn = capture_preview_completed_ptr,
     invoke_sig = (error_code: HRESULT)
 }
@@ -245,13 +245,13 @@ com_handler! {
 /// - 必须始终 put_response（命中资源或显式 404），否则该请求永远挂起。
 unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut c_void) -> HRESULT {
     unsafe {
-        let args_vtbl = vtbl::<ICoreWebView2WebResourceRequestedEventArgsVtbl>(args);
+        let args_vtbl = vtbl::<ICoreHostWebResourceRequestedEventArgsVtbl>(args);
         let mut req: *mut c_void = std::ptr::null_mut();
         ((*args_vtbl).get_request)(args, &mut req);
         if req.is_null() {
             return S_OK;
         }
-        let req_vtbl = vtbl::<ICoreWebView2WebResourceRequestVtbl>(req);
+        let req_vtbl = vtbl::<ICoreHostWebResourceRequestVtbl>(req);
         let mut uri: PCWSTR = std::ptr::null();
         ((*req_vtbl).get_uri)(req, &mut uri);
         let uri_s = pcwstr_to_string(uri);
@@ -261,7 +261,7 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
         let Ok(env_guard) = ENV_PTR.lock() else { return S_OK };
         let Some(RawPtr(env)) = *env_guard else { return S_OK };
         drop(env_guard);
-        let env_vtbl = vtbl::<ICoreWebView2EnvironmentVtbl>(env);
+        let env_vtbl = vtbl::<ICoreHostEnvironmentVtbl>(env);
 
         let mut resp: *mut c_void = std::ptr::null_mut();
         if let Some(path) = uri_to_path(&uri_s) {
@@ -302,7 +302,7 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
 
 com_handler! {
     handler = WebResourceRequestedHandler, vtbl = WebResourceRequestedVtbl, qi = wrr_qi, invoke = wrr_invoke,
-    iid = IID_ICoreWebView2WebResourceRequestedEventHandler,
+    iid = IID_ICoreHostWebResourceRequestedEventHandler,
     inst = WRR_HANDLER, inst_vtbl = WRR_VTBL, ptr_fn = web_resource_requested_ptr,
     invoke_sig = (sender: *mut c_void, args: *mut c_void)
 }

@@ -1,4 +1,4 @@
-//! CrabPad Web 化宿主壳 —— Rust 只负责窗口外壳，UI 全部由 WebView2 渲染。
+//! CrabPad Web 化宿主壳 —— Rust 只负责窗口外壳，UI 全部由 WebHost 渲染。
 //! P0：静态测试页 + 桥协议验证（规格 docs/superpowers/specs/2026-08-28-crabpad-web-rewrite-design.md）。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -7,7 +7,7 @@
 mod ffi;
 mod lang;
 mod assets;
-mod webview2;
+mod webhost;
 mod bridge;
 mod host;
 mod settings;
@@ -37,12 +37,12 @@ const INIT_H: i32 = 720;
 static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// 运行期设置（UI 线程独占；启动加载，关闭/更新时落盘）
 static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex::new(None);
-/// 本次启动实际使用的 WebView2 UDF（cacheInfo.restartNeeded 与设置期望值比对用）
+/// 本次启动实际使用的 WebHost UDF（cacheInfo.restartNeeded 与设置期望值比对用）
 static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 /// 命令行待打开文件（shell 关联 "%1" 启动）：前端 ready（Init）后经 flow_open 下发
 static STARTUP_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-/// WebView2 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）
-static WEBVIEW_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// WebHost 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）
+static WEBHOST_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 启动占位深色主题：settings.editor.theme 启动早期判定（窗口类背景刷与
 /// paint_splash 配色共同消费，保证深色用户无浅色闪变）
 static SPLASH_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -50,16 +50,16 @@ static SPLASH_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// 缓存复用，跨屏 DPI 变更（尺寸不符）时重载；WM_DESTROY 统一销毁
 static SPLASH_LOGO: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static SPLASH_LOGO_SIZE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-/// 启动占位动画定时器 ID：16ms 触发重绘进度条；WebView2 就绪后 KillTimer
+/// 启动占位动画定时器 ID：16ms 触发重绘进度条；WebHost 就绪后 KillTimer
 const SPLASH_TIMER_ID: usize = 1;
-/// 启动占位兜底超时定时器 ID：10s 内未收到前端 ready 强制显示 WebView
+/// 启动占位兜底超时定时器 ID：10s 内未收到前端 ready 强制显示 WebHost
 /// （防前端 JS 异常导致永久启动画面）；ready 正常到达则提前解除
 const SPLASH_TIMEOUT_TIMER_ID: usize = 2;
 /// 大文件流式查找活动序号（P4 后台化）：searchFile 携带的前端递增 seq store 于此，
 /// searchCancel 置 0 失效一切；扫描线程各检查点比对，不等即停（迟到回包静默丢弃）
 static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// 后台线程 → UI 线程回包队列（大文件查找增量回包；WM_APP 唤醒 wndproc 派发。
-/// with_instance 语义约束 UI 线程独占，后台线程不得直调 WebView2 COM）
+/// with_instance 语义约束 UI 线程独占，后台线程不得直调 WebHost COM）
 static HOST_POST_QUEUE: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
@@ -94,7 +94,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_NCHITTEST => {
-            // WebView2 子窗口覆盖客户区；宿主仅响应边缘缩放（非最大化时四周 5px）
+            // WebHost 子窗口覆盖客户区；宿主仅响应边缘缩放（非最大化时四周 5px）
             let mut pt = POINT {
                 x: (lp & 0xFFFF) as i32,
                 y: ((lp >> 16) & 0xFFFF) as i32,
@@ -156,15 +156,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_SIZE => {
-            apply_webview_bounds(hwnd);
+            apply_webhost_bounds(hwnd);
             0
         }
         WM_PAINT => {
-            // 壳先行启动画面：WebView2 孵化期（约 1-2 秒）原生绘制与前端 boot-splash
+            // 壳先行启动画面：WebHost 孵化期（约 1-2 秒）原生绘制与前端 boot-splash
             // 同构的画面（logo + CrabPad + 不定态进度条），消除窗口出现到前端就绪
-            // 之间的白屏与跳变；就绪后 WebView2 子窗口覆盖客户区，本分支不再触发。
+            // 之间的白屏与跳变；就绪后 WebHost 子窗口覆盖客户区，本分支不再触发。
             // ValidateRect 快速确认避免重复 WM_PAINT 洪泛。
-            if !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
+            if !WEBHOST_READY.load(std::sync::atomic::Ordering::Acquire) {
                 paint_splash(hwnd);
             }
             ValidateRect(hwnd, std::ptr::null());
@@ -174,29 +174,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // 孵化期占位走双缓冲自绘（BitBlt 全覆盖客户区），跳过系统背景擦除，
             // 消除「擦成纯背景 → 逐图元重画」之间的可视闪烁；就绪后恢复默认擦除
             // （边缘 5px 边框带仍依赖背景刷）
-            if !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
+            if !WEBHOST_READY.load(std::sync::atomic::Ordering::Acquire) {
                 1
             } else {
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
         }
         WM_TIMER => {
-            // 孵化期进度条动画：整窗失效触发重绘（就绪后 KillTimer + WEBVIEW_READY 双保险）
+            // 孵化期进度条动画：整窗失效触发重绘（就绪后 KillTimer + WEBHOST_READY 双保险）
             if wp == SPLASH_TIMER_ID
-                && !WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire)
+                && !WEBHOST_READY.load(std::sync::atomic::Ordering::Acquire)
             {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
-            // 兜底超时：前端 ready 未达（JS 异常等）也强制显示 WebView，避免永久启动画面
+            // 兜底超时：前端 ready 未达（JS 异常等）也强制显示 WebHost，避免永久启动画面
             if wp == SPLASH_TIMEOUT_TIMER_ID {
-                unsafe { reveal_webview() };
+                unsafe { reveal_webhost() };
             }
             0
         }
         WM_APP => {
-            // 后台线程回包派发（大文件流式查找）：drain 队列逐条投递 WebView2
+            // 后台线程回包派发（大文件流式查找）：drain 队列逐条投递 WebHost
             while let Some(json) = HOST_POST_QUEUE.lock().unwrap().pop_front() {
-                webview2::with_instance(|wv| wv.post_json(&json));
+                webhost::with_instance(|wv| wv.post_json(&json));
             }
             0
         }
@@ -283,7 +283,7 @@ unsafe fn splash_logo(size: i32) -> HICON {
 /// （横排 gap 10）→ 14 → 120×3 胶囊进度条 → 14 → 「正在启动，请稍候…」，
 /// 字号 30/28/12、间距 14 均为前端逻辑像素 × DPI；配色随 settings.editor.theme
 /// 深浅切换（与 CSS 变量同值，COLORREF = 0x00BBGGRR）；进度条为 1.1s ease-in-out
-/// 不定态滑动（SPLASH_TIMER_ID 定时重绘驱动），WebView2 就绪后前端无缝接管。
+/// 不定态滑动（SPLASH_TIMER_ID 定时重绘驱动），WebHost 就绪后前端无缝接管。
 /// 双缓冲：全部图元先画进内存位图，一次 BitBlt 上屏——16ms 定时重绘不逐图元
 /// 直写屏幕，消除「FillRect 抹掉内容 → 逐图元画回」间隙造成的闪烁。
 unsafe fn paint_splash(hwnd: HWND) {
@@ -416,21 +416,21 @@ unsafe fn paint_splash(hwnd: HWND) {
     let _ = EndPaint(hwnd, &ps);
 }
 
-/// 前端就绪收尾（ready 或 10s 兜底触发）：显示 WebView（孵化期白闪已被隐藏态
+/// 前端就绪收尾（ready 或 10s 兜底触发）：显示 WebHost（孵化期白闪已被隐藏态
 /// 吸收，此刻前端 Splash 已在屏，视觉无缝）+ 停原生占位与两个定时器。
-/// WEBVIEW_READY 先查后置保证幂等（ready 与超时两路竞争只生效一次）。
-unsafe fn reveal_webview() {
-    if WEBVIEW_READY.load(std::sync::atomic::Ordering::Acquire) {
+/// WEBHOST_READY 先查后置保证幂等（ready 与超时两路竞争只生效一次）。
+unsafe fn reveal_webhost() {
+    if WEBHOST_READY.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
-    WEBVIEW_READY.store(true, std::sync::atomic::Ordering::Release);
+    WEBHOST_READY.store(true, std::sync::atomic::Ordering::Release);
     let hwnd = main_hwnd();
     if hwnd != std::ptr::null_mut() {
         KillTimer(hwnd, SPLASH_TIMER_ID);
         KillTimer(hwnd, SPLASH_TIMEOUT_TIMER_ID);
     }
-    webview2::with_instance(|wv| wv.set_visible(true));
-    webview2::diag("reveal: webview visible");
+    webhost::with_instance(|wv| wv.set_visible(true));
+    webhost::diag("reveal: webhost visible");
 }
 
 /// 读取主窗口句柄（0 = 窗口尚未创建；与写入侧 Release/Acquire 配对同步）
@@ -438,9 +438,9 @@ fn main_hwnd() -> HWND {
     MAIN_HWND.load(std::sync::atomic::Ordering::Acquire) as HWND
 }
 
-/// WebView2 边界：非最大化时四边内缩 5px 露出宿主缩放边框；最大化铺满
-unsafe fn apply_webview_bounds(hwnd: HWND) {
-    webview2::with_instance(|wv| {
+/// WebHost 边界：非最大化时四边内缩 5px 露出宿主缩放边框；最大化铺满
+unsafe fn apply_webhost_bounds(hwnd: HWND) {
+    webhost::with_instance(|wv| {
         let (w, h) = client_size(hwnd);
         let inset = if IsZoomed(hwnd) != 0 { 0 } else { 5 };
         wv.resize(RECT {
@@ -516,19 +516,19 @@ fn main() {
         let hinst = GetModuleHandleW(std::ptr::null());
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        // WebView2 官方要求：CreateCoreWebView2EnvironmentWithOptions 之前，调用线程须完成
-        // STA COM 初始化（ICoreWebView2Environment 单线程且依赖 COM 组件；缺失会导致环境
+        // WebHost 官方要求：创建环境 API（见 webhost::Loader::create_env）调用之前，调用线程须完成
+        // STA COM 初始化（ICoreHostEnvironment 单线程且依赖 COM 组件；缺失会导致环境
         // 创建失败，文档示例即 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)）。
-        // S_OK/S_FALSE 均可接受；异常模式由 WebView2 自身错误码暴露，不在此重复判断。
+        // S_OK/S_FALSE 均可接受；异常模式由 WebHost 自身错误码暴露，不在此重复判断。
         let cohr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
-        webview2::diag(&format!("main: CoInitializeEx hr=0x{cohr:08X}"));
+        webhost::diag(&format!("main: CoInitializeEx hr=0x{cohr:08X}"));
 
         // 设置加载提前至注册窗口类之前：启动占位画面（paint_splash 深浅配色）与
         // 窗口背景刷均依赖 settings.editor.theme，须在首个 WM_PAINT 前就绪；
         // 窗口几何恢复（无记录→默认位置与 P0 固定初始尺寸）亦由此 cfg 驱动
         let mut cfg = settings::load();
-        // 诊断日志开关（editor.diagLog 持久化；须在 WebView2 创建前注入，create 期即有 diag 留痕）
-        webview2::set_diag_enabled(
+        // 诊断日志开关（editor.diagLog 持久化；须在 WebHost 创建前注入，create 期即有 diag 留痕）
+        webhost::set_diag_enabled(
             cfg.editor.get("diagLog").and_then(serde_json::Value::as_bool).unwrap_or(false),
         );
         let dark = cfg.editor.get("theme").and_then(serde_json::Value::as_str) == Some("dark");
@@ -547,7 +547,7 @@ fn main() {
             lpszClassName: w!("CrabPad"),
         };
         RegisterClassW(&wc);
-        // 计划中的缓存清理（P3 Task 7）：必须在 WebView2 创建前执行（Runtime 持锁后无法删）；
+        // 计划中的缓存清理（P3 Task 7）：必须在 WebHost 创建前执行（Runtime 持锁后无法删）；
         // 清完即复位标记落盘——后续即使异常退出也不重复清理
         if cfg.cache.clean_on_exit {
             if let Some(udf) = settings::active_udf(&cfg) {
@@ -603,22 +603,22 @@ fn main() {
         // 壳先行启动画面动画：16ms 定时器驱动进度条重绘（创建期泵 pump_one 派发）
         SetTimer(hwnd, SPLASH_TIMER_ID, 16, None);
 
-        // WebView2 创建失败：runtime 缺失给引导，其余给错误码
+        // WebHost 创建失败：runtime 缺失给引导，其余给错误码
         // --dev-ui：导航 Vite dev server（cd ui && npm run dev 后 cargo run -- --dev-ui）
         let dev = std::env::args().any(|a| a == "--dev-ui");
         let target = if dev {
-            webview2::NavTarget::Dev("http://localhost:5173/")
+            webhost::NavTarget::Dev("http://localhost:5173/")
         } else {
-            webview2::NavTarget::Embedded
+            webhost::NavTarget::Embedded
         };
-        // --shot [path]：P3 Task 8 回归截图模式——创建窗口/WebView 后固定延迟 3s
+        // --shot [path]：P3 Task 8 回归截图模式——创建窗口/WebHost 后固定延迟 3s
         // 等首帧渲染（未接 NavigationCompleted 回调，工具场景可接受的简化），
         // 截 PNG 后自动退出；path 缺省 %TEMP%\crabpad-shot.png
         let shot_path = shot_target();
         // 命令行文件参数（shell 关联启动 "%1"）：Init 时作为首个打开的文件下发
         let open_path = startup_open(&std::env::args().collect::<Vec<_>>());
         *STARTUP_OPEN.lock().unwrap() = open_path;
-        // UDF 解析（P3 Task 7）：便携 Data\WebView2 > 自定义 cache.udfPath > %LOCALAPPDATA% 默认
+        // UDF 解析（P3 Task 7）：便携 Data\Cache > 自定义 cache.udfPath > %LOCALAPPDATA% 默认
         let Some(udf) = settings::active_udf(&cfg) else {
             let wmsg: Vec<u16> = "无法确定用户数据目录（LOCALAPPDATA 环境缺失）。"
                 .encode_utf16()
@@ -628,37 +628,37 @@ fn main() {
             return;
         };
         *STARTUP_UDF.lock().unwrap() = Some(udf.clone());
-        if let Err(e) = webview2::create(hwnd, target, udf, dark) {
+        if let Err(e) = webhost::create(hwnd, target, udf, dark) {
             let msg = match &e {
-                webview2::Wv2Error::NoRuntime => {
-                    "未检测到 WebView2 Runtime。\n\nCrabPad 需要 Microsoft Edge WebView2 Evergreen 运行时。\n下载安装后重试：\nhttps://developer.microsoft.com/microsoft-edge/webview2/".to_string()
+                webhost::WebHostError::NoRuntime => {
+                    "未检测到浏览器内核运行时（Evergreen Runtime）。\n\nCrabPad 需要系统安装 Evergreen 运行时后才能启动。\n请更新系统或安装相关运行时组件后重试。".to_string()
                 }
-                other => format!("WebView2 初始化失败：{other}"),
+                other => format!("浏览器内核初始化失败：{other}"),
             };
             let wmsg: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
             MessageBoxW(hwnd, wmsg.as_ptr(), w!("CrabPad"), MB_ICONERROR);
             return;
         }
-        apply_webview_bounds(hwnd);
-        // 壳先行收尾（v2 隐藏孵化）：WebView 隐藏中（create 内 put_IsVisible(false)），
-        // 原生启动画面持续动画；前端桥 ready → reveal_webview 才显示（见 Init 分支）。
+        apply_webhost_bounds(hwnd);
+        // 壳先行收尾（v2 隐藏孵化）：WebHost 隐藏中（create 内 put_IsVisible(false)），
+        // 原生启动画面持续动画；前端桥 ready → reveal_webhost 才显示（见 Init 分支）。
         // 10s 兜底定时器防前端异常导致永久启动画面。
         SetTimer(hwnd, SPLASH_TIMEOUT_TIMER_ID, 10_000, None);
-        *SETTINGS.lock().unwrap() = Some(cfg); // WebView2 就绪后设置才生效（失败路径不落盘）
+        *SETTINGS.lock().unwrap() = Some(cfg); // WebHost 就绪后设置才生效（失败路径不落盘）
 
         // 桥消息分发（UI 线程回调）
-        webview2::set_message_sink(|raw| {
+        webhost::set_message_sink(|raw| {
             // 诊断（CRABPAD_DIAG）：readLines 入站留痕，裁决大文件换窗「请求未达宿主」嫌疑；
             // parse_inbound 失败时此日志仍出（与下方分支日志对比即定位解析丢弃）
             if raw.contains("\"readLines\"") {
-                webview2::diag(&format!("bridge: <- {raw}"));
+                webhost::diag(&format!("bridge: <- {raw}"));
             }
             let Ok(msg) = bridge::parse_inbound(raw) else { return }; // 白名单外忽略
             match bridge::handle(msg) {
                 bridge::HostAction::Init => {
-                    // 前端 ready（Vue 已挂载、Splash 在屏）：隐藏孵化结束，无缝显示 WebView
-                    reveal_webview();
-                    webview2::with_instance(|wv| {
+                    // 前端 ready（Vue 已挂载、Splash 在屏）：隐藏孵化结束，无缝显示 WebHost
+                    reveal_webhost();
+                    webhost::with_instance(|wv| {
                         wv.post_json(&bridge::outbound_init());
                         // 会话恢复紧随 init 下发（null = 无会话，前端不必等待恢复）
                         let s = session::load();
@@ -708,34 +708,34 @@ fn main() {
                 }
                 bridge::HostAction::ShellOpen(url) => ffi::shell_open_url(&url),
                 bridge::HostAction::EchoReply(t) => {
-                    webview2::with_instance(|wv| wv.post_json(&bridge::outbound_echo_reply(&t)));
+                    webhost::with_instance(|wv| wv.post_json(&bridge::outbound_echo_reply(&t)));
                 }
                 bridge::HostAction::FileOpen(path) => {
                     let reply = flow_open(path.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::FileSave { path, text, encoding, force } => {
                     let reply = flow_save(&path, &text, encoding.as_deref(), force);
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::FileSaveAs { text, encoding } => {
                     let reply = flow_save_as(&text, encoding.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::DiffPick => {
                     let reply = flow_diff_pick();
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::SettingsGet => {
                     let reply = match SETTINGS.lock().unwrap().as_ref() {
                         Some(s) => bridge::outbound_settings_loaded(&s.editor),
                         None => bridge::outbound_settings_loaded(&serde_json::json!({})),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::SettingsPut(editor) => {
                     // 诊断日志开关即时生效（保存即翻转写盘门控，无需重启）
-                    webview2::set_diag_enabled(
+                    webhost::set_diag_enabled(
                         editor.get("diagLog").and_then(serde_json::Value::as_bool).unwrap_or(false),
                     );
                     if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
@@ -748,14 +748,14 @@ fn main() {
                         Some(s) => bridge::outbound_recent_files(&s.recent),
                         None => bridge::outbound_recent_files(&[]),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::RecentWorkspaces => {
                     let reply = match SETTINGS.lock().unwrap().as_ref() {
                         Some(s) => bridge::outbound_recent_workspaces(&s.recent_workspaces),
                         None => bridge::outbound_recent_workspaces(&[]),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::WorkspaceOpenPath(path) => {
                     // 目录存在 → 记录并回根；不存在 → 回 null（前端静默，列表条目保留）
@@ -767,7 +767,7 @@ fn main() {
                         }
                     }
                     let reply = bridge::outbound_workspace_root(if ok { Some(path.as_str()) } else { None });
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::WorkspaceRemove(path) => {
                     // 仅移除最近列表记录（当前工作区/侧栏不受影响）→ 回最新列表刷新菜单
@@ -782,7 +782,7 @@ fn main() {
                             None => bridge::outbound_recent_workspaces(&[]),
                         }
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::SessionSave { tabs, active } => {
                     // 前端定时 tick / 退出前触发；落盘失败静默（下一 tick 重试，退出路径不阻断）
@@ -790,15 +790,15 @@ fn main() {
                 }
                 bridge::HostAction::FormatTextReq { req_id, format, action, text } => {
                     let reply = flow_format(req_id, &format, &action, &text);
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::ReadImage(path) => {
                     let reply = flow_read_image(&path);
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::ImagePaste { data_base64, md_path } => {
                     let reply = flow_image_paste(&data_base64, md_path.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::BackupSave(tabs) => {
                     // 自动保存 tick 附带（P3 Task 5）；写失败静默（下一 tick 重试）
@@ -811,14 +811,14 @@ fn main() {
                         Ok(text) => bridge::outbound_backup_content(&path, &text, None),
                         Err(e) => bridge::outbound_backup_content(&path, "", Some(&e)),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::ClearBackups => {
                     backup::clear_all();
                 }
                 bridge::HostAction::ReadLines { path, encoding, start_line, count } => {
                     // 诊断（CRABPAD_DIAG）：分支进入 + 读取结果 + 回包投递三段留痕
-                    webview2::diag(&format!("readLines: recv path={path} start={start_line} count={count}"));
+                    webhost::diag(&format!("readLines: recv path={path} start={start_line} count={count}"));
                     let reply = match host::read_lines(
                         &path,
                         encoding.as_deref(),
@@ -826,7 +826,7 @@ fn main() {
                         count.max(1) as u64,
                     ) {
                         Ok(w) => {
-                            webview2::diag(&format!(
+                            webhost::diag(&format!(
                                 "readLines: served start={} count={} total={}",
                                 w.start_line, w.count, w.total_lines
                             ));
@@ -835,12 +835,12 @@ fn main() {
                             )
                         }
                         Err(e) => {
-                            webview2::diag(&format!("readLines: ERR {e}"));
+                            webhost::diag(&format!("readLines: ERR {e}"));
                             bridge::outbound_file_io_error("readLines", &e)
                         }
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
-                    webview2::diag("readLines: reply posted");
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    webhost::diag("readLines: reply posted");
                 }
                 bridge::HostAction::WriteSlice {
                     path,
@@ -861,7 +861,7 @@ fn main() {
                         Ok(new_total) => bridge::outbound_slice_saved(&path, new_total),
                         Err(e) => bridge::outbound_file_io_error("slice", &e),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::SearchFile { seq, path, encoding, conditions } => {
                     // P4 后台化：登记活动序号（在途旧查询随即失效），扫描移后台线程；
@@ -912,17 +912,17 @@ fn main() {
                 }
                 bridge::HostAction::CacheInfo => {
                     let reply = flow_cache_info();
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::CacheSetUdf(path) => {
                     let reply = flow_cache_set_udf(&path);
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::CacheBrowse => {
                     let picked =
                         host::prompt_pick_folder().map(|p| p.to_string_lossy().into_owned());
                     let reply = bridge::outbound_cache_picked(picked.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::CacheClean => {
                     // 运行期 Runtime 锁 UDF 无法即清：置计划标记，下次启动早期执行
@@ -931,7 +931,7 @@ fn main() {
                         settings::save(s);
                     }
                     let reply = bridge::outbound_cache_clean_scheduled();
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PortableSet(enabled) => {
                     let reply = match settings::set_portable(enabled) {
@@ -944,7 +944,7 @@ fn main() {
                         }
                         Err(e) => bridge::outbound_portable_set_done(Some(&e)),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::WorkspaceOpen => {
                     let picked =
@@ -957,20 +957,20 @@ fn main() {
                         }
                     }
                     let reply = bridge::outbound_workspace_root(picked.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::WorkspaceList(path) => {
                     let reply = match host::list_dir(&path) {
                         Ok(entries) => bridge::outbound_workspace_entries(&path, &entries, None),
                         Err(e) => bridge::outbound_workspace_entries(&path, &[], Some(&e)),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PickFolder => {
                     let picked =
                         host::prompt_pick_folder().map(|p| p.to_string_lossy().into_owned());
                     let reply = bridge::outbound_folder_picked(picked.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::SearchInFiles { root, pattern, case_sensitive, whole_word, filters } => {
                     let reply = match host::search_in_files(
@@ -981,7 +981,7 @@ fn main() {
                         ),
                         Err(e) => bridge::outbound_search_in_files(&[], false, 0, 0, Some(&e)),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters } => {
                     let reply = match host::replace_in_files(
@@ -993,14 +993,14 @@ fn main() {
                         ),
                         Err(e) => bridge::outbound_replace_in_files(0, 0, &[], Some(&e)),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::RunCommand(command) => {
                     let reply = match ffi::run_command_detached(&command) {
                         Ok(()) => bridge::outbound_run_command(true, None),
                         Err(e) => bridge::outbound_run_command(false, Some(&e)),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PluginList => {
                     // 系统插件（内嵌）+ 磁盘插件合并（系统在前）；数据根缺失 = 仅系统
@@ -1015,7 +1015,7 @@ fn main() {
                     };
                     let (items, dir) = plugins::list_payload(root.as_deref(), enabled);
                     let reply = bridge::outbound_plugin_list(items, dir.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PluginSetEnabled { id, enabled } => {
                     // 只写状态不卸载贡献（重启生效语义）；落盘失败回包带 error
@@ -1028,7 +1028,7 @@ fn main() {
                         None => Some("设置未就绪".to_string()),
                     };
                     let reply = bridge::outbound_plugin_set_enabled(error.is_none(), error.as_deref());
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PluginUninstall(id) => {
                     let result = match settings::data_root() {
@@ -1039,7 +1039,7 @@ fn main() {
                         Ok(()) => bridge::outbound_plugin_uninstall(true, None),
                         Err(e) => bridge::outbound_plugin_uninstall(false, Some(&e)),
                     };
-                    webview2::with_instance(|wv| wv.post_json(&reply));
+                    webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::None => {}
             }
@@ -1048,11 +1048,11 @@ fn main() {
         let mut msg = MSG::default();
         if let Some(path) = shot_path {
             // 回归截图：等首帧（固定延迟）→ CapturePreview → 关窗退出
-            webview2::diag(&format!("shot: waiting first render, target={path}"));
-            webview2::pump_ms(3000);
-            match webview2::capture_preview_png(&path) {
-                Ok(()) => webview2::diag(&format!("shot: captured -> {path}")),
-                Err(e) => webview2::diag(&format!("shot: FAILED: {e}")),
+            webhost::diag(&format!("shot: waiting first render, target={path}"));
+            webhost::pump_ms(3000);
+            match webhost::capture_preview_png(&path) {
+                Ok(()) => webhost::diag(&format!("shot: captured -> {path}")),
+                Err(e) => webhost::diag(&format!("shot: FAILED: {e}")),
             }
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
         }
@@ -1378,7 +1378,7 @@ fn flow_cache_info() -> String {
 /// cacheSetUdf（P3 Task 7）：绝对路径 + 可写探测 → 存 settings.cache.udfPath（重启生效）
 fn flow_cache_set_udf(path: &str) -> String {
     if settings::is_portable() {
-        return bridge::outbound_cache_set_done(Some("便携模式下缓存位置固定为程序目录 Data\\WebView2"));
+        return bridge::outbound_cache_set_done(Some("便携模式下缓存位置固定为程序目录 Data\\Cache"));
     }
     let p = std::path::Path::new(path);
     if !p.is_absolute() {

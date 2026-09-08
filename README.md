@@ -1,21 +1,21 @@
-# 🦀 CrabPad — 轻量文本编辑器（Rust 薄宿主 · WebView2 · Monaco）
+# 🦀 CrabPad — 轻量文本编辑器（Rust 薄宿主 · WebHost · Monaco）
 
-Notepad++ 简化版：**Rust 窗口壳 + WebView2 渲染 + Monaco 编辑器内核**，Windows 优先、单文件 exe。
+Notepad++ 简化版：**Rust 窗口壳 + WebHost 渲染 + Monaco 编辑器内核**，Windows 优先、单文件 exe。
 低内存、秒启动、老电脑可用。2026-08-28 起全面 Web 化（废弃纯 Rust 自绘 + Scintilla 方案），
 P0–P3 已交付验收，P4 迭代中。
 
 ## 架构
 
 ```
-Rust 薄宿主（~3.5K 行，手写 WebView2 COM FFI，零新 crate）
+Rust 薄宿主（~3.5K 行，手写 WebHost COM FFI，零新 crate）
  ├─ main.rs        无边框圆角窗口 / 边缘缩放 / DPI / 单消息循环
- ├─ webview2/      手写 COM FFI（创建 / 回调 / 资源拦截 / 库装载）
+ ├─ webhost/      手写 COM FFI（创建 / 回调 / 资源拦截 / 库装载）
  ├─ bridge.rs      postMessage JSON 白名单分发（与前端协议镜像）
  ├─ host.rs        文件 IO / 编码检测 / 备份 / 最近文件 / 工作区
  ├─ lang.rs        JSON·SQL·Markdown·XML 格式化与格式识别
  ├─ settings.rs    设置 / 会话 / 备份持久化，便携模式
  └─ build.rs       ui/dist 内嵌（升序字节表 + 二分查找）
-WebView2 Evergreen（系统 Runtime，不随包分发）
+WebHost Evergreen（系统 Runtime，不随包分发）
 Vue 3 + Vite + TypeScript + Pinia 前端（ui/）
 Monaco 编辑器 + marked/DOMPurify 预览（均 vendored）
 虚拟域 https://app.local/ 供给内嵌资源
@@ -113,9 +113,9 @@ target\release\crabpad.exe [file...]
 ## 目录
 
 ```
-src/            Rust 宿主（main/webview2/bridge/host/lang/settings/backup/cache/find/assets）
+src/            Rust 宿主（main/webhost/bridge/host/lang/settings/backup/cache/find/assets）
 ui/             Vue3 + Vite + TS + Pinia 前端（dist 不入库）
-assets/         窗口图标（crabpad.ico/rc + 类型图标 SVG 源）+ webview2（Loader.dll + SDK 头）
+assets/         窗口图标（crabpad.ico/rc + 类型图标 SVG 源）+ webhost（Loader.dll + SDK 头）
 tools/          安装包 / 环境脚本
 testdata/       测试样本
 docs/           设计规格 / 计划 / 进度看板
@@ -134,4 +134,4 @@ target\release\crabpad.exe --shot out.png  # 截图回归
 
 1. 必须 MSVC 工具链（GNU 产物在本环境被拒绝执行）
 2. 360 杀毒会锁编译产物 target\，构建期间需暂停防护
-3. WebView2 排障：设 `CRABPAD_DIAG=1`，日志落盘 `%LOCALAPPDATA%\CrabPad\diag.log`
+3. WebHost 排障：设 `CRABPAD_DIAG=1`，日志落盘 `%LOCALAPPDATA%\CrabPad\diag.log`

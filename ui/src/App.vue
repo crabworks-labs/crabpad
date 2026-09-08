@@ -51,9 +51,9 @@ const settings = useSettings()
 const ui = useUi()
 
 /* ---- 启动就绪信号（单一加载画面方案）：加载层统一由宿主原生 splash 承担
- * （WebView 隐藏孵化中，前端不渲染自己的加载层）；Monaco 单例装载完成 &&
+ * （WebHost 隐藏孵化中，前端不渲染自己的加载层）；Monaco 单例装载完成 &&
  * 首个编辑器实例就绪（EditorHost ready，失败亦放行）后才发 ready —— 宿主
- * 收到即结束外层加载、显示 WebView，用户视角：原生加载画面 → 完整主界面 ---- */
+ * 收到即结束外层加载、显示 WebHost，用户视角：原生加载画面 → 完整主界面 ---- */
 const monacoReady = ref(false)
 const editorReady = ref(false)
 const pluginsReady = ref(false)
