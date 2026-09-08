@@ -1,0 +1,23 @@
+{
+  "id": "crabpad-lang-markdown",
+  "name": "Markdown 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "Markdown 高亮映射、内容嗅探、格式化与分屏预览（marked + DOMPurify）",
+  "engines": { "crabpad": "^1.0" },
+  "entry": "main.js",
+  "contributes": {
+    "languages": [{
+      "id": "markdown",
+      "aliases": ["Markdown"],
+      "extensions": [".md", ".markdown"],
+      "formatCommand": "crabpad-lang-markdown.format"
+    }],
+    "fileIcons": [
+      { "extension": "md", "glyph": "markdown", "color": "#56b6c2" },
+      { "extension": "markdown", "glyph": "markdown", "color": "#56b6c2" }
+    ],
+    "previewers": [{ "language": "markdown", "label": "Markdown 预览" }],
+    "commands": [{ "id": "crabpad-lang-markdown.format", "title": "格式化 Markdown", "menu": "", "key": "" }]
+  }
+}

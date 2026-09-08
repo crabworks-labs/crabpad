@@ -1,0 +1,19 @@
+{
+  "id": "crabpad-lang-xml",
+  "name": "XML 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "XML 高亮映射、内容嗅探与格式化",
+  "engines": { "crabpad": "^1.0" },
+  "entry": "main.js",
+  "contributes": {
+    "languages": [{
+      "id": "xml",
+      "aliases": ["XML"],
+      "extensions": [".xml"],
+      "formatCommand": "crabpad-lang-xml.format"
+    }],
+    "fileIcons": [{ "extension": "xml", "glyph": "codeXml", "color": "#d19a66" }],
+    "commands": [{ "id": "crabpad-lang-xml.format", "title": "格式化 XML", "menu": "", "key": "" }]
+  }
+}

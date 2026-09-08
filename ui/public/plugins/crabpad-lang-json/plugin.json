@@ -1,0 +1,28 @@
+{
+  "id": "crabpad-lang-json",
+  "name": "JSON 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "JSON/JSONC 高亮映射、内容嗅探、格式化与压缩/转义/去转义",
+  "engines": { "crabpad": "^1.0" },
+  "entry": "main.js",
+  "contributes": {
+    "languages": [{
+      "id": "json",
+      "aliases": ["JSON"],
+      "extensions": [".json", ".jsonc"],
+      "formatCommand": "crabpad-lang-json.format",
+      "formatMonaco": "selection"
+    }],
+    "fileIcons": [
+      { "extension": "json", "glyph": "braces", "color": "#e5c07b" },
+      { "extension": "jsonc", "glyph": "braces", "color": "#e5c07b" }
+    ],
+    "commands": [
+      { "id": "crabpad-lang-json.format", "title": "格式化 JSON", "menu": "", "key": "" },
+      { "id": "crabpad-lang-json.minify", "title": "JSON 压缩", "menu": "context", "lang": "json", "titleKey": "menu.jsonMinify", "key": "" },
+      { "id": "crabpad-lang-json.escape", "title": "JSON 转义", "menu": "context", "lang": "json", "titleKey": "cm.jsonEscape", "key": "" },
+      { "id": "crabpad-lang-json.unescape", "title": "JSON 去转义", "menu": "context", "lang": "json", "titleKey": "cm.jsonUnescape", "key": "" }
+    ]
+  }
+}

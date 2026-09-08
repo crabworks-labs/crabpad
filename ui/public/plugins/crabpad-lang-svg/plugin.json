@@ -1,0 +1,14 @@
+{
+  "id": "crabpad-lang-svg",
+  "name": "SVG 预览",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "SVG 文件高亮映射（xml）与图片预览",
+  "engines": { "crabpad": "^1.0" },
+  "entry": "main.js",
+  "contributes": {
+    "languages": [{ "id": "xml", "aliases": ["XML"], "extensions": [".svg"] }],
+    "fileIcons": [{ "extension": "svg", "glyph": "penTool", "color": "#e8b339" }],
+    "previewers": [{ "language": ".svg", "label": "SVG 预览" }]
+  }
+}
