@@ -15,7 +15,7 @@ import {
   sendFileOpen,
   sendFileSave,
   sendFileSaveAs,
-  sendFormatText,
+  sendFormatTextReq,
   sendReadBackup,
   sendReadLines,
   sendSessionSave,
@@ -27,7 +27,7 @@ import type {
   FileOpenedMessage,
   FormatAction,
   FormatKind,
-  FormattedMessage,
+  FormatTextRespMessage,
   LinesReadMessage,
   SessionPayload,
   SessionTabPayload,
@@ -97,6 +97,9 @@ export interface DocTab {
 /** 标签 id 发号器（模块级单调递增；未保存标签虚拟 URI 亦用之保证唯一） */
 let nextTabId = 1
 
+/** 格式化请求发号器（T2 桥接桩；formatTextReq reqId 关联回包） */
+let nextFormatReqId = 1
+
 /** 嗅探命中 languageId → 状态栏格式显示名（与宿主 fileOpened 格式名同风格；
  * 'Markdown' 值使预览门控 previewOn 对嗅探升级的标签自然生效） */
 const SNIFF_FORMAT_NAME: Record<SniffKind, string> = {
@@ -130,9 +133,9 @@ export const useDocuments = defineStore('documents', {
     editor: null as MonacoStandaloneCodeEditor | null,
     /** 在途格式化请求：目标 model（回包据此写回，防激活切换/标签关闭错位） */
     formatModel: null as MonacoTextModel | null,
-    /** 在途格式化请求：参数（回包 format/action 比对防御；range 有值 = 选区请求，
+    /** 在途格式化请求：参数（回包 reqId 比对防御；range 有值 = 选区请求，
      * 回包按偏移单步替换选区） */
-    formatRequest: null as { format: FormatKind; action: FormatAction; range?: { from: number; to: number } } | null,
+    formatRequest: null as { format: FormatKind; action: FormatAction; reqId: number; range?: { from: number; to: number } } | null,
     /** 在途切片写回请求：目标 model（sliceSaved 回包据此定位标签，防激活切换错位） */
     sliceModel: null as MonacoTextModel | null,
     /** 内容版本号：任一 model 内容变更即自增（P3 预览防抖重渲染的轻量信号） */
@@ -752,15 +755,16 @@ export const useDocuments = defineStore('documents', {
       })
     },
 
-    /** 发起宿主格式化（全文路径）：记录目标 model 后发 formatText；
+    /** 发起宿主格式化（全文路径）：记录目标 model 后发 formatTextReq；
      * 在途请求未回包时忽略新请求（宿主必回包，避免回包与 model 错位）；
      * 大文件只读标签不可格式化（P3 Task 6）。压缩 JSON 菜单入口 */
     formatActive(format: FormatKind, action: FormatAction): void {
       const tab = this.activeTab
       if (!tab || tab.large === true || this.formatModel !== null) return
       this.formatModel = tab.model
-      this.formatRequest = { format, action }
-      sendFormatText(format, action, tab.model.getValue())
+      const reqId = nextFormatReqId++
+      this.formatRequest = { format, action, reqId }
+      sendFormatTextReq(reqId, format, action, tab.model.getValue())
     },
 
     /** 统一格式化入口（IDEA 风格）：有非空选区格式化选区，无选区格式化全文；
@@ -876,19 +880,20 @@ export const useDocuments = defineStore('documents', {
         text = model.getValue()
       }
       this.formatModel = model
-      this.formatRequest = { format, action, ...(range !== undefined ? { range } : {}) }
-      sendFormatText(format, action, text)
+      const reqId = nextFormatReqId++
+      this.formatRequest = { format, action, reqId, ...(range !== undefined ? { range } : {}) }
+      sendFormatTextReq(reqId, format, action, text)
     },
 
-    /** formatted 回包：失败弹窗；成功整体替换文本（undo 栈可回退），并尽量保持光标位置；
+    /** formatTextResp 回包：失败弹窗；成功整体替换文本（undo 栈可回退），并尽量保持光标位置；
      * 选区请求（req.range）单步 pushEditOperations 替换选区（undo 一步回退） */
-    handleFormatted(msg: FormattedMessage): void {
+    handleFormatted(msg: FormatTextRespMessage): void {
       const model = this.formatModel
       const req = this.formatRequest
       this.formatModel = null
       this.formatRequest = null
       if (model === null || req === null) return // 无在途请求（迟到/重复回包）忽略
-      if (req.format !== msg.format || req.action !== msg.action) return
+      if (req.reqId !== msg.reqId) return
       if (!this.tabs.some((t) => t.model === model)) return // 标签已关闭，丢弃
       if (msg.error !== undefined) {
         void alertBox(tf('doc.formatFail', msg.error), { kind: 'error' })

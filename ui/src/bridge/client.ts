@@ -105,9 +105,9 @@ export function sendSessionSave(tabs: SessionTabPayload[], active: number): void
   send({ t: 'sessionSave', tabs, active })
 }
 
-/** 格式化请求（宿主 lang.rs 执行，回包 formatted；minify 仅 json） */
-export function sendFormatText(format: FormatKind, action: FormatAction, text: string): void {
-  send({ t: 'formatText', format, action, text })
+/** 格式化请求（宿主 lang.rs 执行，回包 formatTextResp；reqId 由 formatRpc 发号） */
+export function sendFormatTextReq(reqId: number, format: FormatKind, action: FormatAction, text: string): void {
+  send({ t: 'formatTextReq', reqId, format, action, text })
 }
 
 /** 读取本地图片（P3 预览；宿主回包 imageData，dataUrl 为 data:<mime>;base64,…） */

@@ -114,8 +114,8 @@ export interface SettingsPutMessage { t: 'settingsPut'; editor: EditorSettings }
 export interface RecentFilesMessage { t: 'recentFiles' }
 /** 会话快照落盘（定时 tick + 退出前；宿主写 session.json，无需回包） */
 export interface SessionSaveMessage { t: 'sessionSave'; tabs: SessionTabPayload[]; active: number }
-/** 格式化当前文本（宿主 lang.rs 执行，回包 formatted） */
-export interface FormatTextMessage { t: 'formatText'; format: FormatKind; action: FormatAction; text: string }
+/** 格式化请求（宿主 lang.rs 执行，回包 formatTextResp；reqId 前端生成正整数，多路复用关联） */
+export interface FormatTextReqMessage { t: 'formatTextReq'; reqId: number; format: FormatKind; action: FormatAction; text: string }
 /** 读取本地图片（P3 预览；宿主校验扩展名白名单 + 8MB 上限，回包 imageData） */
 export interface ReadImageMessage { t: 'readImage'; path: string }
 /** 粘贴截图落盘（P3）：dataBase64 = 纯 base64（无 data: 前缀）；mdPath = 目标 md 文件路径
@@ -240,7 +240,7 @@ export type ClientMessage =
   | FileOpenMessage | FileSaveMessage | FileSaveAsMessage
   | SettingsGetMessage | SettingsPutMessage | RecentFilesMessage
   | SessionSaveMessage
-  | FormatTextMessage
+  | FormatTextReqMessage
   | ReadImageMessage
   | ImagePasteMessage
   | BackupSaveMessage | ReadBackupMessage | ClearBackupsMessage
@@ -271,11 +271,10 @@ export interface RecentFilesListMessage { t: 'recentFiles'; files: string[] }
 export interface RecentWorkspacesListMessage { t: 'recentWorkspacesList'; paths: string[] }
 /** 启动期会话下发（init 后紧随；null = 无可恢复会话） */
 export interface SessionRestoreMessage { t: 'sessionRestore'; session: SessionPayload | null }
-/** 格式化结果：成功无 error 字段；失败 error 为错误信息且 text 为空串 */
-export interface FormattedMessage {
-  t: 'formatted'
-  format: FormatKind
-  action: FormatAction
+/** 格式化结果回包（reqId 关联）：成功无 error 字段；失败 text 为空串、error 为错误信息 */
+export interface FormatTextRespMessage {
+  t: 'formatTextResp'
+  reqId: number
   text: string
   error?: string
 }
@@ -406,7 +405,7 @@ export type HostMessage =
   | SettingsLoadedMessage | RecentFilesListMessage
   | RecentWorkspacesListMessage
   | SessionRestoreMessage
-  | FormattedMessage
+  | FormatTextRespMessage
   | ImageDataMessage
   | ImagePastedMessage | ImagePasteFailedMessage
   | RecoveryCandidatesMessage | BackupContentMessage
@@ -425,7 +424,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileSaveMissing', 'fileIOError',
   'settingsLoaded', 'recentFiles', 'recentWorkspacesList',
   'sessionRestore',
-  'formatted',
+  'formatTextResp',
   'imageData',
   'imagePasted', 'imagePasteFailed',
   'recoveryCandidates', 'backupContent',
@@ -489,16 +488,10 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       const session = parseSessionPayload(o.session)
       return session === null ? null : { t: 'sessionRestore', session }
     }
-    case 'formatted':
-      return typeof o.format === 'string' && typeof o.action === 'string' && typeof o.text === 'string'
+    case 'formatTextResp':
+      return typeof o.reqId === 'number' && typeof o.text === 'string'
         && (o.error === undefined || typeof o.error === 'string')
-        ? {
-            t: 'formatted',
-            format: o.format as FormatKind,
-            action: o.action as FormatAction,
-            text: o.text,
-            error: o.error,
-          }
+        ? { t: 'formatTextResp', reqId: o.reqId, text: o.text, error: o.error }
         : null
     case 'imageData':
       return typeof o.path === 'string' && typeof o.dataUrl === 'string'

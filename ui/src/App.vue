@@ -323,7 +323,7 @@ onHostMessage((msg) => {
     case 'sessionRestore':
       if (msg.session !== null) void docs.restoreFromSession(msg.session)
       break
-    case 'formatted':
+    case 'formatTextResp':
       docs.handleFormatted(msg)
       break
     case 'recentFiles':
