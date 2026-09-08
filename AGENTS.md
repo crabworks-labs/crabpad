@@ -65,6 +65,20 @@ CrabPad 是一个 **Rust 薄宿主 + WebView2 渲染 + Monaco 编辑器** 的轻
     create()（工厂须先于 model 创建注册，否则 Monaco 不回填已创建 model 的 tokenize）
   - 示例插件 `examples/plugins/crabpad-lang-toml/`（TOML 语言包：高亮/图标/格式化
     命令/键值表格预览/状态栏项）——拷入 `data_root\plugins\` 重启生效
+- **P6（已实施）内置格式插件化（系统默认插件）**：本地默认格式支持全部改为 9 个系统
+  默认插件（`crabpad-lang-{json,markdown,sql,xml,svg,web,code,config,shell}`，源码
+  `ui/public/plugins/<id>/` 随 dist 内嵌 assets 表；可禁用不可卸载，宿主
+  plugins.rs scan_system 枚举 + remove 拒绝）；基本盘 = plaintext + Monaco vendored
+  内核（语言装配为能力库）+ PreviewPane 通用管线 + lang.rs 格式化器（经桥供插件调）。
+  桥 formatText/formatted 改 formatTextReq/Resp（reqId 多路复用，ctx.host.format
+  Promise 化）；前端 4 张硬编码表（BUILTIN_LANG_BY_EXT/FORMAT_NAME_BY_LANG/
+  FileIcon BY_EXT/sniff.ts）删除，formatUnified 纯查表分发、previewKind 收敛
+  'plugin' 单通道、嗅探规则进插件（ctx.languages.registerSniffer）、JSON 三件套
+  context 命令带 lang 过滤/titleKey。清单新字段 formatMonaco/lang/titleKey/entry:null。
+  **关键教训**：injectUmdScript 摘 window.define 的窗口与 loadMonaco 的 AMD 模块链
+  加载并行竞争（系统插件将 main.js 注入增至 6 次后必现 editor.main 永久 loading）——
+  App.vue 已改串行化（monaco 先、插件后），插件装载语义（先于 ready）不变；
+  markdown 插件 vendored marked/DOMPurify 自包含于插件 vendor/ 目录。
 
 ## 目录速览
 
