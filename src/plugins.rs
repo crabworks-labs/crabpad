@@ -19,6 +19,8 @@ pub(crate) struct PluginEntry {
     pub id: String,
     pub manifest: Value,
     pub error: Option<String>,
+    /// 内嵌系统插件（assets 表枚举；不可卸载）
+    pub system: bool,
 }
 
 /// 语言 id 合法形：^[A-Za-z0-9][A-Za-z0-9_-]*$（Monaco 语言 id 字符集）。
@@ -115,10 +117,14 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
     if !engines_ok(engines) {
         return Err(format!("engines 不兼容（当前 {}）: {engines}", env!("CARGO_PKG_VERSION")));
     }
-    if let Some(entry) = str_field(manifest, "entry") {
-        if !is_safe_rel(entry) {
-            return Err(format!("entry 路径非法: {entry}"));
+    match manifest.get("entry") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(entry)) => {
+            if !is_safe_rel(entry) {
+                return Err(format!("entry 路径非法: {entry}"));
+            }
         }
+        Some(_) => return Err("entry 须为相对路径字符串或 null".into()),
     }
     if !obj.contains_key("contributes") {
         return Ok(()); // 无贡献合法（纯空插件）
@@ -149,6 +155,16 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
             if let Some(k) = str_field(cmd, "key") {
                 if k.len() > 64 {
                     return Err("command key 超 64 字符".into());
+                }
+            }
+            if let Some(l) = str_field(cmd, "lang") {
+                if l.is_empty() || l.len() > 64 || !is_valid_lang_id(l) {
+                    return Err(format!("command lang 非法: {l}"));
+                }
+            }
+            if let Some(tk) = str_field(cmd, "titleKey") {
+                if tk.is_empty() || tk.len() > 64 {
+                    return Err("command titleKey 须为 1-64 字符".into());
                 }
             }
             command_ids.push(cid);
@@ -184,6 +200,11 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
             if let Some(m) = str_field(lang, "monarch") {
                 if !is_safe_rel(m) {
                     return Err(format!("monarch 路径非法: {m}"));
+                }
+            }
+            if let Some(fm) = str_field(lang, "formatMonaco") {
+                if !matches!(fm, "always" | "selection") {
+                    return Err(format!("formatMonaco 非法: {fm}"));
                 }
             }
             if let Some(fc) = str_field(lang, "formatCommand") {
@@ -269,7 +290,7 @@ pub(crate) fn scan(root: &Path) -> Vec<PluginEntry> {
         let raw = match std::fs::read_to_string(entry.path().join("plugin.json")) {
             Ok(r) => r,
             Err(_) => {
-                out.push(PluginEntry { id: name, manifest: Value::Null, error: Some("plugin.json 缺失或不可读".into()) });
+                out.push(PluginEntry { id: name, manifest: Value::Null, error: Some("plugin.json 缺失或不可读".into()), system: false });
                 continue;
             }
         };
@@ -280,16 +301,46 @@ pub(crate) fn scan(root: &Path) -> Vec<PluginEntry> {
             },
             Err(e) => (Value::Null, Some(format!("plugin.json 解析失败: {e}"))),
         };
-        out.push(PluginEntry { id: name, manifest, error });
+        out.push(PluginEntry { id: name, manifest, error, system: false });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
-/// 卸载：id 合法（防路径注入）后整目录删除。
+/// 系统插件扫描：内嵌 assets 表枚举 plugins/<id>/plugin.json（表升序，id 字典序天然成立）。
+/// 解析/校验语义同磁盘 scan；error 记入条目（不中断枚举）。
+pub(crate) fn scan_system() -> Vec<PluginEntry> {
+    let mut out: Vec<PluginEntry> = Vec::new();
+    for (path, bytes, _) in crate::assets::ASSETS {
+        let Some(rest) = path.strip_prefix("plugins/") else { continue };
+        let Some((dir, file)) = rest.split_once('/') else { continue };
+        if file != "plugin.json" || !is_valid_plugin_id(dir) {
+            continue;
+        }
+        let id = dir.to_string();
+        if out.iter().any(|e: &PluginEntry| e.id == id) {
+            continue; // 同 id 多文件取首见（理论不存在，防御）
+        }
+        let raw = String::from_utf8_lossy(bytes).into_owned();
+        let (manifest, error) = match serde_json::from_str::<Value>(&raw) {
+            Ok(v) => match validate_manifest(&id, &v) {
+                Ok(()) => (v, None),
+                Err(e) => (v, Some(e)),
+            },
+            Err(e) => (Value::Null, Some(format!("plugin.json 解析失败: {e}"))),
+        };
+        out.push(PluginEntry { id, manifest, error, system: true });
+    }
+    out
+}
+
+/// 卸载：id 合法（防路径注入）后整目录删除；系统内置插件拒绝。
 pub(crate) fn remove(root: &Path, id: &str) -> Result<(), String> {
     if !is_valid_plugin_id(id) {
         return Err(format!("非法插件 id: {id}"));
+    }
+    if scan_system().iter().any(|e| e.id == id) {
+        return Err("系统内置插件不可卸载".into());
     }
     let dir = root.join(id);
     if !dir.is_dir() {
@@ -298,23 +349,33 @@ pub(crate) fn remove(root: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&dir).map_err(|e| format!("删除失败（目录可能被占用）: {e}"))
 }
 
-/// pluginList 回包载荷：插件摘要数组 + 插件目录路径（管理面板空态指引）。
-pub(crate) fn list_payload(root: &Path, is_enabled: impl Fn(&str) -> bool) -> (Vec<Value>, Option<String>) {
-    let items: Vec<Value> = scan(root)
-        .iter()
-        .map(|e| {
-            serde_json::json!({
-                "id": e.id,
-                "name": str_field(&e.manifest, "name").unwrap_or(""),
-                "version": str_field(&e.manifest, "version").unwrap_or(""),
-                "description": str_field(&e.manifest, "description").unwrap_or(""),
-                "error": e.error,
-                "enabled": is_enabled(&e.id),
-                "manifest": e.manifest,
-            })
-        })
-        .collect();
-    (items, root.to_str().map(str::to_string))
+/// 条目 → pluginList 回包载荷（system 标记随载荷走）
+fn entry_payload(e: &PluginEntry, is_enabled: &impl Fn(&str) -> bool, system: bool) -> Value {
+    serde_json::json!({
+        "id": e.id,
+        "name": str_field(&e.manifest, "name").unwrap_or(""),
+        "version": str_field(&e.manifest, "version").unwrap_or(""),
+        "description": str_field(&e.manifest, "description").unwrap_or(""),
+        "error": e.error,
+        "enabled": is_enabled(&e.id),
+        "system": system,
+        "manifest": e.manifest,
+    })
+}
+
+/// pluginList 回包载荷：系统插件（内嵌，system=true，在前）+ 磁盘插件（system=false）。
+/// root=None（数据根缺失）仅返回系统插件，pluginsDir=None。
+pub(crate) fn list_payload(root: Option<&Path>, is_enabled: impl Fn(&str) -> bool) -> (Vec<Value>, Option<String>) {
+    let mut items: Vec<Value> = Vec::new();
+    for e in scan_system() {
+        items.push(entry_payload(&e, &is_enabled, true));
+    }
+    if let Some(root) = root {
+        for e in scan(root) {
+            items.push(entry_payload(&e, &is_enabled, false));
+        }
+    }
+    (items, root.and_then(|r| r.to_str().map(str::to_string)))
 }
 
 #[cfg(test)]
@@ -455,13 +516,77 @@ mod tests {
         let root = tmp_root("payload");
         write_plugin(&root, "p-on", VALID.replace("crabpad-lang-toml", "p-on").as_str());
         write_plugin(&root, "p-off", VALID.replace("crabpad-lang-toml", "p-off").as_str());
-        let (items, dir) = list_payload(&root, |id| id != "p-off");
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["id"], "p-off");
-        assert_eq!(items[0]["enabled"], false);
-        assert_eq!(items[1]["enabled"], true);
-        assert_eq!(items[1]["name"], "TOML");
+        let (items, dir) = list_payload(Some(&root), |id| id != "p-off");
+        assert_eq!(items.len(), scan_system().len() + 2);
+        assert!(items.iter().all(|i| i["system"] == (scan_system().iter().any(|e| e.id == i["id"]))));
+        let off = items.iter().find(|i| i["id"] == "p-off").unwrap();
+        assert_eq!(off["enabled"], false);
+        assert_eq!(off["system"], false);
+        let on = items.iter().find(|i| i["id"] == "p-on").unwrap();
+        assert_eq!(on["enabled"], true);
+        assert_eq!(on["name"], "TOML");
         assert_eq!(dir, root.to_str().map(str::to_string));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_system_finds_bundled_plugins() {
+        let out = scan_system();
+        // 构建产物必含系统插件（本仓库 ui/dist 为本地构建不入库，ASSETS 回退 assets/ui 时
+        // 可能为 0——断言放宽为「全部 system=true 且 id 前缀 crabpad-lang-」，不锁数量）
+        for e in &out {
+            assert!(e.system, "{} 应为系统插件", e.id);
+            assert!(e.id.starts_with("crabpad-lang-"), "系统插件 id 前缀: {}", e.id);
+        }
+        // 幂等 + 排序
+        let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(ids, sorted);
+    }
+
+    #[test]
+    fn manifest_new_fields_validated() {
+        let root = tmp_root("newfields");
+        // formatMonaco 枚举 + commands.lang/titleKey + entry:null 合法
+        let ok = r##"{
+            "id": "p-fm", "name": "X", "version": "1.0.0",
+            "engines": { "crabpad": "^1.0" },
+            "entry": null,
+            "contributes": {
+                "languages": [{ "id": "json", "extensions": [".json"], "formatMonaco": "selection" }],
+                "commands": [{ "id": "p-fm.min", "title": "Minify", "menu": "context", "lang": "json", "titleKey": "menu.jsonMinify" }]
+            }
+        }"##;
+        write_plugin(&root, "p-fm", ok);
+        assert!(scan(&root).iter().find(|e| e.id == "p-fm").unwrap().error.is_none());
+        // formatMonaco 非法枚举拒绝
+        let bad = ok.replace("\"selection\"", "\"sometimes\"").replace("p-fm", "p-fm2");
+        write_plugin(&root, "p-fm2", &bad);
+        assert!(scan(&root).iter().find(|e| e.id == "p-fm2").unwrap().error.is_some());
+        // entry 非字符串非 null（数字）拒绝
+        let bad2 = ok.replace("\"entry\": null", "\"entry\": 3").replace("p-fm", "p-fm3");
+        write_plugin(&root, "p-fm3", &bad2);
+        assert!(scan(&root).iter().find(|e| e.id == "p-fm3").unwrap().error.is_some());
+        // commands.lang 非法字符（含空格）拒绝
+        let bad3 = ok.replace("\"lang\": \"json\"", "\"lang\": \"js on\"").replace("p-fm", "p-fm4");
+        write_plugin(&root, "p-fm4", &bad3);
+        assert!(scan(&root).iter().find(|e| e.id == "p-fm4").unwrap().error.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_payload_system_first_and_remove_refuses() {
+        // root=None（数据根缺失）：系统条目仍存在、dir=None
+        let (items, dir) = list_payload(None, |_| true);
+        assert_eq!(dir, None);
+        assert!(items.iter().all(|i| i["system"] == true));
+        // remove 系统拒绝：任取一个系统 id（没有系统插件时跳过——回退 assets/ui 的场景）
+        if let Some(first) = scan_system().first() {
+            let root = tmp_root("rmsys");
+            let err = remove(&root, &first.id).unwrap_err();
+            assert!(err.contains("系统内置插件不可卸载"));
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }

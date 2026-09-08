@@ -1003,21 +1003,17 @@ fn main() {
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PluginList => {
-                    // 扫描磁盘 + 合并 settings.json 启用状态；数据根缺失 = 空列表回包
-                    let (items, dir) = match settings::data_root() {
-                        Some(root) => {
-                            let enabled = |id: &str| {
-                                SETTINGS
-                                    .lock()
-                                    .unwrap()
-                                    .as_ref()
-                                    .map(|s| settings::plugin_enabled(s, id))
-                                    .unwrap_or(true)
-                            };
-                            plugins::list_payload(&root.join("plugins"), enabled)
-                        }
-                        None => (Vec::new(), None),
+                    // 系统插件（内嵌）+ 磁盘插件合并（系统在前）；数据根缺失 = 仅系统
+                    let root = settings::data_root().map(|r| r.join("plugins"));
+                    let enabled = |id: &str| {
+                        SETTINGS
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|s| settings::plugin_enabled(s, id))
+                            .unwrap_or(true)
                     };
+                    let (items, dir) = plugins::list_payload(root.as_deref(), enabled);
                     let reply = bridge::outbound_plugin_list(items, dir.as_deref());
                     webview2::with_instance(|wv| wv.post_json(&reply));
                 }
