@@ -213,7 +213,8 @@ export interface PluginSetEnabledMessage { t: 'pluginSetEnabled'; id: string; en
 /** 卸载插件（P-A；删除插件目录，重启生效；宿主回 pluginUninstallResult） */
 export interface PluginUninstallMessage { t: 'pluginUninstall'; id: string }
 
-/** pluginListResult 条目：manifest 为清单原文（宿主已校验，前端二次防御解析） */
+/** pluginListResult 条目：manifest 为清单原文（宿主已校验，前端二次防御解析）；
+ * system = 内嵌系统插件（不可卸载，管理面板徽标） */
 export interface PluginSummaryWire {
   id: string
   name: string
@@ -221,6 +222,7 @@ export interface PluginSummaryWire {
   description: string
   error: string | null
   enabled: boolean
+  system: boolean
   manifest: unknown
 }
 /** 插件列表回包（P-A）：pluginsDir = 安装目录（管理面板空态指引；null = 数据根不可定位） */
@@ -653,12 +655,13 @@ export function parseHostMessage(v: unknown): HostMessage | null {
           !isObject(p) || typeof p.id !== 'string' || typeof p.name !== 'string'
           || typeof p.version !== 'string' || typeof p.description !== 'string'
           || (p.error !== null && typeof p.error !== 'string') || typeof p.enabled !== 'boolean'
+          || typeof p.system !== 'boolean'
         ) {
           return null
         }
         plugins.push({
           id: p.id, name: p.name, version: p.version, description: p.description,
-          error: p.error, enabled: p.enabled, manifest: p.manifest,
+          error: p.error, enabled: p.enabled, system: p.system, manifest: p.manifest,
         })
       }
       return { t: 'pluginListResult', plugins, pluginsDir: o.pluginsDir }

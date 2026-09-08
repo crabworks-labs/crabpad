@@ -9,7 +9,8 @@
  */
 
 import { onHostMessage, send, sendFileOpen, sendPluginList } from '../bridge/client'
-import type { ClientMessage, HostMessage, PluginListResultMessage } from '../bridge/protocol'
+import { hostFormat } from '../bridge/formatRpc'
+import type { ClientMessage, HostMessage, PluginListResultMessage, FormatAction, FormatKind } from '../bridge/protocol'
 import { loadMonaco, registerMonarchObject } from '../monaco'
 import { injectUmdScript } from '../scriptInject'
 import { useDocuments } from '../stores/documents'
@@ -18,8 +19,9 @@ import { usePlugins } from '../stores/plugins'
 import { registerCommandHandler, mergeStaticContributions, executePluginCommand, addPreviewRenderer, addStatusItem, loadPluginTheme, registerSniffer } from './registry'
 import { parsePluginManifest, type CrabPadPluginGlobal, type PluginContext } from './types'
 
-/** app.local 域下插件静态资源根（release 拦截映射磁盘；dev 404 = 已知限制） */
-const PLUGINS_URL_BASE = 'https://app.local/plugins/'
+/** 插件静态资源根（相对 document.baseURI：release = https://app.local/plugins/，
+ *  dev = Vite 5173 public/plugins——系统插件 dev 可用；外部插件 dev 404 已知限制） */
+const pluginsBase = new URL('plugins/', document.baseURI).href
 
 /** 全局导出名（main.js 挂 window.CrabPadPlugin） */
 declare global {
@@ -44,17 +46,19 @@ async function doInit(): Promise<void> {
     if (summary.error !== null || !summary.enabled) continue
     const manifest = parsePluginManifest(summary.manifest)
     if (manifest === null) continue
-    const rootUrl = `${PLUGINS_URL_BASE}${summary.id}/`
+    const rootUrl = `${pluginsBase}${summary.id}/`
     // 静态贡献先行（无代码执行）
     mergeStaticContributions(summary.id, manifest, rootUrl)
     // P-C-2 主题声明装载（chrome CSS 变量覆盖层；失败告警不阻断）
     for (const th of manifest.contributes?.themes ?? []) {
       void loadPluginTheme(summary.id, rootUrl, th)
     }
-    // 动态装载（entry 缺省 main.js；404 = 无代码入口，静态贡献照常生效）
-    const entry = manifest.entry ?? 'main.js'
+    // 动态装载（entry 缺省 'main.js'；null = 纯静态插件跳过代码装载；404 = 静态贡献照常生效）
+    const entry = manifest.entry
+    if (entry === null) continue
+    const entryPath = entry ?? 'main.js'
     try {
-      await injectUmdScript(new URL(entry, rootUrl).href)
+      await injectUmdScript(new URL(entryPath, rootUrl).href)
       const plugin = window.CrabPadPlugin
       if (plugin === undefined || typeof plugin.activate !== 'function') {
         throw new Error('main.js 未导出 window.CrabPadPlugin.activate')
@@ -188,6 +192,14 @@ function makeContext(pluginId: string, rootUrl: string): PluginContext {
     host: {
       send: (msg: unknown): void => {
         send(msg as ClientMessage)
+      },
+      /** 宿主格式化（lang.rs 执行；错误以 resolve.error 携带，不 reject） */
+      format: (format: string, action: string, text: string): Promise<{ text: string; error?: string }> => {
+        return hostFormat(format as FormatKind, action as FormatAction, text)
+      },
+      /** UMD 脚本装载（Monaco AMD define 摘除防御；相对 url 以插件根解析） */
+      loadScript: (url: string): Promise<void> => {
+        return injectUmdScript(new URL(url, rootUrl).href)
       },
     },
     log: {

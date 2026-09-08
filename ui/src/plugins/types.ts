@@ -104,7 +104,14 @@ export interface PluginContext {
       rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>,
     ): void
   }
-  host: { send(msg: unknown): void }
+  host: {
+    send(msg: unknown): void
+    /** 宿主 lang.rs 格式化请求（reqId 关联回包；json/sql/markdown/xml）；
+     * 错误以 resolve.error 携带（text 为空串），不 reject */
+    format(format: string, action: string, text: string): Promise<{ text: string; error?: string }>
+    /** UMD 脚本装载（Monaco AMD define 摘除防御；相对 url 以插件根解析） */
+    loadScript(url: string): Promise<void>
+  }
   log: { log(...args: unknown[]): void }
 }
 
