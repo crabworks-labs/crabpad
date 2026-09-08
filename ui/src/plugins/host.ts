@@ -15,7 +15,7 @@ import { injectUmdScript } from '../scriptInject'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { usePlugins } from '../stores/plugins'
-import { registerCommandHandler, mergeStaticContributions, executePluginCommand, addPreviewRenderer, addStatusItem, loadPluginTheme } from './registry'
+import { registerCommandHandler, mergeStaticContributions, executePluginCommand, addPreviewRenderer, addStatusItem, loadPluginTheme, registerSniffer } from './registry'
 import { parsePluginManifest, type CrabPadPluginGlobal, type PluginContext } from './types'
 
 /** app.local 域下插件静态资源根（release 拦截映射磁盘；dev 404 = 已知限制） */
@@ -112,6 +112,9 @@ function makeContext(pluginId: string, rootUrl: string): PluginContext {
       registerMonarch: (langId: string, monarch: { conf?: unknown; language?: unknown }): void => {
         // 运行时补注册：直接给内核填 Monarch 形态（经 registry 排队机制）
         registerMonarchObject(langId, monarch)
+      },
+      registerSniffer: (langId: string, test: (text: string) => boolean): void => {
+        registerSniffer(langId, test)
       },
     },
     documents: {

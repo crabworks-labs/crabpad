@@ -800,8 +800,8 @@ export const useDocuments = defineStore('documents', {
       }
       // P-B 插件格式化器：语言声明的 formatCommand 命中 → 前端执行（选区感知同宿主路径）
       const pluginFmt = pluginFormatterForLang(langId)
-      if (pluginFmt !== undefined) {
-        void this.formatViaPlugin(pluginFmt, sel)
+      if (pluginFmt?.commandId !== undefined) {
+        void this.formatViaPlugin(pluginFmt.commandId, sel)
         return
       }
       void alertBox(t('doc.formatUnsupported'), { kind: 'warn' })

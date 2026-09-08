@@ -1,14 +1,15 @@
 /**
- * 插件贡献注册表（P-A，内存态单例）：各消费点「内置表优先，注册表其次」。
- * 冲突语义（设计⑥）：语言 id/扩展名撞内置忽略；插件间按合并顺序（host.ts 已按
- * id 字典序装载）先到先得。langIdFromPath 由本模块提供组合解析器（内置 + 插件），
- * documents.ts 的 import 源切换到此处。
+ * 插件贡献注册表（P-A，内存态单例）：各消费点唯一事实源（内置格式表已插件化，
+ * 注册表 = 语言映射/图标/格式化/预览/嗅探的合并点）。冲突语义：语言 id 撞车
+ * langName/monarch 先到先得，extensions 逐个合并（跨插件共存场景，如 svg→xml 与
+ * xml 插件）；插件间按合并顺序（host.ts 已按 id 字典序装载）先到先得。
  * P-C：预览器声明/渲染函数（PreviewPane 消费）+ 状态栏插件项（reactive，StatusBar
  * 模板追踪）+ 主题声明（P-C-2 主题消费）。
  */
 
 import { reactive } from 'vue'
-import { BUILTIN_LANG_BY_EXT, registerPluginLanguage } from '../monaco'
+import { registerPluginLanguage } from '../monaco'
+import { t } from '../i18n'
 import { matchesBinding } from '../keys'
 import type { PluginManifest, PluginCommandContribution } from './types'
 
@@ -16,17 +17,22 @@ import type { PluginManifest, PluginCommandContribution } from './types'
 const extLang = new Map<string, string>()
 /** 语言 id → 显示名（aliases[0] ?? id） */
 const langName = new Map<string, string>()
+/** monarch 已注册语言 id（语言 id 撞车先到先得依据） */
+const monarchRegistered = new Set<string>()
 /** 扩展名（含点、小写）→ 插件图标贡献 */
 const extIcon = new Map<string, { glyph: string; color: string; svgUrl?: string }>()
-/** 语言 id → 格式化命令 id（P-B formatUnified 消费） */
-const formatters = new Map<string, string>()
+/** 语言 id → 格式化能力（commandId 插件命令 / monacoMode Monaco worker 模式） */
+const formatters = new Map<string, { commandId?: string; monacoMode?: 'always' | 'selection' }>()
+/** 内容嗅探注册表（保序 Map；装载序 = 遍历序，先命中先得） */
+const sniffers = new Map<string, (text: string) => boolean>()
 /** 命令 id → handler（main.js activate 注册） */
 const commandHandlers = new Map<string, (args?: unknown) => unknown>()
 /** 命令 id → 声明（pluginId + def；P-B 菜单消费） */
 const commandDefs = new Map<string, { pluginId: string; def: PluginCommandContribution }>()
 /** 预览器匹配器（语言 id 或 .ext 形态）→ 渲染函数（P-C：ctx.preview.register 注册；
- *  manifest previewers 声明只提供 label，渲染函数必须由 main.js activate 动态注册） */
-const previewRenderers = new Map<string, (text: string) => HTMLElement | string>()
+ *  manifest previewers 声明只提供 label，渲染函数必须由 main.js activate 动态注册；
+ *  渲染可异步——装载预览库后返回） */
+const previewRenderers = new Map<string, (text: string) => HTMLElement | string | Promise<HTMLElement | string>>()
 /** 插件预览器声明（P-C：label 展示 + previewKind 门控依据；reactive 供 previewKind
  *  消费方响应式刷新） */
 const previewerDecls = reactive(new Map<string, { pluginId: string; label: string }>())
@@ -42,10 +48,10 @@ function normExt(ext: string): string | null {
   return e.startsWith('.') ? e : `.${e}`
 }
 
-/** 组合解析器（替代原 monaco.langIdFromPath）：内置优先，插件其次，未知 plaintext */
+/** 组合解析器（注册表唯一事实源；未命中 plaintext 兜底） */
 export function langIdFromPath(path: string): string {
   const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
-  return BUILTIN_LANG_BY_EXT[ext] ?? extLang.get('.' + ext) ?? 'plaintext'
+  return extLang.get('.' + ext) ?? 'plaintext'
 }
 
 /** 插件语言显示名（documents.ts 状态栏名 fallback 用） */
@@ -59,9 +65,29 @@ export function pluginIconByExt(ext: string): { glyph: string; color: string; sv
   return hit === undefined ? undefined : { glyph: hit.glyph, color: hit.color, svgUrl: hit.svgUrl }
 }
 
-/** 语言 id → 插件格式化命令 id（P-B formatUnified 分发用） */
-export function pluginFormatterForLang(langId: string): string | undefined {
+/** 语言 id → 插件格式化能力（P-B formatUnified 分发用） */
+export function pluginFormatterForLang(langId: string): { commandId?: string; monacoMode?: 'always' | 'selection' } | undefined {
   return formatters.get(langId)
+}
+
+/** 嗅探规则注册（ctx.languages.registerSniffer 落点；同 langId 后写覆盖 test） */
+export function registerSniffer(langId: string, test: (text: string) => boolean): void {
+  sniffers.set(langId, test)
+}
+
+/** 内容嗅探：按装载序遍历注册表（Map 保持插入序），先命中先得；未命中 null */
+export function sniffViaRegistry(text: string): string | null {
+  if (text.trim() === '') return null
+  for (const [langId, test] of sniffers) {
+    if (test(text)) return langId
+  }
+  return null
+}
+
+/** 命令显示标题：titleKey 命中返回翻译，键不存在（t 回退 key）时回退 title */
+export function commandLabel(def: PluginCommandContribution): string {
+  if (def.titleKey !== undefined && t(def.titleKey) !== def.titleKey) return t(def.titleKey)
+  return def.title
 }
 
 /** 命令声明查询（P-B 菜单/右键消费；含所属插件 id 便于卸载清理与展示） */
@@ -141,7 +167,7 @@ export function pluginThemeVars(id: string): Record<string, string> | null {
  * 匹配器语义：'.ext' 形态匹配已保存标签的扩展名；其余精确匹配语言 id。
  * 未注册渲染函数（只声明了 previewers 没调 ctx.preview.register）返回 null。
  */
-export function pluginPreviewerFor(tab: { path: string | null; languageId: string }): ((text: string) => HTMLElement | string) | null {
+export function pluginPreviewerFor(tab: { path: string | null; languageId: string }): ((text: string) => HTMLElement | string | Promise<HTMLElement | string>) | null {
   const ext = tab.path !== null ? tab.path.slice(tab.path.lastIndexOf('.') + 1).toLowerCase() : ''
   for (const [matcher, render] of previewRenderers) {
     if (matcher.startsWith('.')) {
@@ -154,7 +180,7 @@ export function pluginPreviewerFor(tab: { path: string | null; languageId: strin
 }
 
 /** 预览器渲染函数注册（ctx.preview.register 落点；后写覆盖——渲染器天然一对一） */
-export function addPreviewRenderer(matcher: string, render: (text: string) => HTMLElement | string): void {
+export function addPreviewRenderer(matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>): void {
   previewRenderers.set(matcher, render)
 }
 
@@ -177,24 +203,23 @@ export function addStatusItem(pluginId: string, item: { id: string; text: string
  */
 export function mergeStaticContributions(pluginId: string, manifest: PluginManifest, rootUrl: string): void {
   for (const lang of manifest.contributes?.languages ?? []) {
-    if (langName.has(lang.id)) {
-      console.warn(`[plugins] ${pluginId} 语言 ${lang.id} 已被先载插件注册，忽略`)
-      continue
+    // 语言 id 撞车：langName/monarch 先到先得，extensions 逐个合并（svg→xml 与 xml 插件共存）
+    if (!langName.has(lang.id)) {
+      langName.set(lang.id, lang.aliases?.find((a) => a.length > 0) ?? lang.id)
     }
-    langName.set(lang.id, lang.aliases?.find((a) => a.length > 0) ?? lang.id)
     for (const ext of lang.extensions) {
       const e = normExt(ext)
       if (e === null) continue
-      if (BUILTIN_LANG_BY_EXT[e.slice(1)] !== undefined) {
-        console.warn(`[plugins] ${pluginId} 扩展名 ${e} 撞内置表，忽略`)
-        continue
-      }
       if (!extLang.has(e)) extLang.set(e, lang.id)
     }
-    if (lang.monarch !== undefined) {
+    if (lang.monarch !== undefined && !monarchRegistered.has(lang.id)) {
+      monarchRegistered.add(lang.id)
       registerPluginLanguage(lang.id, lang.extensions.map(normExt).filter((e): e is string => e !== null), new URL(lang.monarch, rootUrl).href)
     }
-    if (lang.formatCommand !== undefined) formatters.set(lang.id, lang.formatCommand)
+    const cur = formatters.get(lang.id) ?? {}
+    if (lang.formatCommand !== undefined) cur.commandId = lang.formatCommand
+    if (lang.formatMonaco !== undefined) cur.monacoMode = lang.formatMonaco
+    if (cur.commandId !== undefined || cur.monacoMode !== undefined) formatters.set(lang.id, cur)
   }
   for (const ic of manifest.contributes?.fileIcons ?? []) {
     const e = normExt(ic.extension)
@@ -220,8 +245,10 @@ export function mergeStaticContributions(pluginId: string, manifest: PluginManif
 export function clearPluginRegistry(): void {
   extLang.clear()
   langName.clear()
+  monarchRegistered.clear()
   extIcon.clear()
   formatters.clear()
+  sniffers.clear()
   commandHandlers.clear()
   commandDefs.clear()
   previewRenderers.clear()

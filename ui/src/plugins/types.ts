@@ -16,8 +16,8 @@ export interface PluginManifest {
   description?: string
   /** 语义化版本范围（宿主校验：x.y / >=x.y） */
   engines: { crabpad: string }
-  /** main.js 相对路径（缺省 'main.js'） */
-  entry?: string
+  /** main.js 相对路径（缺省 'main.js'；null = 纯静态插件跳过代码装载） */
+  entry?: string | null
   contributes?: PluginContributes
 }
 
@@ -37,6 +37,9 @@ export interface PluginLanguageContribution {
   monarch?: string
   /** 指向 commands 里命令 id（formatUnified 分发用，P-B 接线） */
   formatCommand?: string
+  /** Monaco worker 格式化模式：always = 全文/选区都走 Monaco 内置 action；
+   *  selection = 仅有选区时走 action，无选区走 formatCommand（内置格式插件化） */
+  formatMonaco?: 'always' | 'selection'
 }
 
 export interface PluginFileIconContribution {
@@ -51,6 +54,10 @@ export interface PluginCommandContribution {
   title: string
   menu?: 'format' | 'edit' | 'view' | 'context' | ''
   key?: string
+  /** context 菜单可见性：当前标签有效语言 id 匹配才显示（缺省 = 不过滤，全部可见） */
+  lang?: string
+  /** i18n 键：显示时优先取翻译，键不存在回退 title（系统插件双语用） */
+  titleKey?: string
 }
 
 export interface PluginPreviewerContribution {
@@ -74,7 +81,10 @@ export interface CrabPadPluginGlobal {
 export interface PluginContext {
   plugin: { id: string; rootUrl: string }
   commands: { register(id: string, handler: (args?: unknown) => unknown): void; execute(id: string, args?: unknown): Promise<unknown> }
-  languages: { registerMonarch(langId: string, monarch: { conf?: unknown; language?: unknown }): void }
+  languages: {
+    registerMonarch(langId: string, monarch: { conf?: unknown; language?: unknown }): void
+    registerSniffer(langId: string, test: (text: string) => boolean): void
+  }
   documents: {
     active(): { path: string | null; language: string } | null
     getText(): string | null
@@ -83,8 +93,8 @@ export interface PluginContext {
     setText(text: string): boolean
     openFile(path: string): void
   }
-  /** P-C：预览器渲染函数注册（matcher = 语言 id 或 .ext 形态） */
-  preview: { register(matcher: string, render: (text: string) => HTMLElement | string): void }
+  /** P-C：预览器渲染函数注册（matcher = 语言 id 或 .ext 形态；渲染可异步——装载库后返回） */
+  preview: { register(matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>): void }
   /** P-C：状态栏插件项（同 id 覆盖） */
   ui: { statusBarItem(item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void }
   /** P-C-2：Monaco token 级配色（defineTheme + setTheme；深浅切换后需重新应用） */

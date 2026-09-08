@@ -74,7 +74,7 @@ async function render(): Promise<void> {
     svgUrl.value = ''
     svgError.value = false
     try {
-      const out = pluginRender(tab.model.getValue())
+      const out = await pluginRender(tab.model.getValue())
       html.value = typeof out === 'string' ? out : out.outerHTML
     } catch (err) {
       html.value = `<p class="preview-fatal">${err instanceof Error ? err.message : String(err)}</p>`
