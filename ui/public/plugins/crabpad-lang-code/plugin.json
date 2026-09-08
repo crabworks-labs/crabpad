@@ -1,0 +1,34 @@
+{
+  "id": "crabpad-lang-code",
+  "name": "编程语言支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "C/C++/Java/Python/Rust/Go/C#/PHP/Lua 高亮映射与图标",
+  "engines": { "crabpad": "^1.0" },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      { "id": "cpp", "aliases": ["C/C++"], "extensions": [".c", ".cpp", ".h", ".hpp"] },
+      { "id": "java", "aliases": ["Java"], "extensions": [".java"] },
+      { "id": "python", "aliases": ["Python"], "extensions": [".py"] },
+      { "id": "rust", "aliases": ["Rust"], "extensions": [".rs"] },
+      { "id": "go", "aliases": ["Go"], "extensions": [".go"] },
+      { "id": "csharp", "aliases": ["C#"], "extensions": [".cs"] },
+      { "id": "php", "aliases": ["PHP"], "extensions": [".php"] },
+      { "id": "lua", "aliases": ["Lua"], "extensions": [".lua"] }
+    ],
+    "fileIcons": [
+      { "extension": "c", "glyph": "fileCode", "color": "#56b6c2" },
+      { "extension": "cpp", "glyph": "fileCode", "color": "#56b6c2" },
+      { "extension": "h", "glyph": "fileCode", "color": "#56b6c2" },
+      { "extension": "hpp", "glyph": "fileCode", "color": "#56b6c2" },
+      { "extension": "java", "glyph": "coffee", "color": "#cc7832" },
+      { "extension": "py", "glyph": "fileCode", "color": "#98c379" },
+      { "extension": "rs", "glyph": "settings", "color": "#dea584" },
+      { "extension": "go", "glyph": "code", "color": "#56b6c2" },
+      { "extension": "cs", "glyph": "fileCode", "color": "#a074c4" },
+      { "extension": "php", "glyph": "fileCode", "color": "#8892bf" },
+      { "extension": "lua", "glyph": "moon", "color": "#7f73d3" }
+    ]
+  }
+}
