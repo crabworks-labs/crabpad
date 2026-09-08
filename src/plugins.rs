@@ -349,8 +349,8 @@ pub(crate) fn remove(root: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&dir).map_err(|e| format!("删除失败（目录可能被占用）: {e}"))
 }
 
-/// 条目 → pluginList 回包载荷（system 标记随载荷走）
-fn entry_payload(e: &PluginEntry, is_enabled: &impl Fn(&str) -> bool, system: bool) -> Value {
+/// 条目 → pluginList 回包载荷（system 标记取自条目自身）
+fn entry_payload(e: &PluginEntry, is_enabled: &impl Fn(&str) -> bool) -> Value {
     serde_json::json!({
         "id": e.id,
         "name": str_field(&e.manifest, "name").unwrap_or(""),
@@ -358,7 +358,7 @@ fn entry_payload(e: &PluginEntry, is_enabled: &impl Fn(&str) -> bool, system: bo
         "description": str_field(&e.manifest, "description").unwrap_or(""),
         "error": e.error,
         "enabled": is_enabled(&e.id),
-        "system": system,
+        "system": e.system,
         "manifest": e.manifest,
     })
 }
@@ -368,11 +368,11 @@ fn entry_payload(e: &PluginEntry, is_enabled: &impl Fn(&str) -> bool, system: bo
 pub(crate) fn list_payload(root: Option<&Path>, is_enabled: impl Fn(&str) -> bool) -> (Vec<Value>, Option<String>) {
     let mut items: Vec<Value> = Vec::new();
     for e in scan_system() {
-        items.push(entry_payload(&e, &is_enabled, true));
+        items.push(entry_payload(&e, &is_enabled));
     }
     if let Some(root) = root {
         for e in scan(root) {
-            items.push(entry_payload(&e, &is_enabled, false));
+            items.push(entry_payload(&e, &is_enabled));
         }
     }
     (items, root.and_then(|r| r.to_str().map(str::to_string)))
