@@ -12,6 +12,7 @@ import ContextMenu from './components/ContextMenu.vue'
 import EditorHost from './components/EditorHost.vue'
 import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
+import AboutDialog from './components/AboutDialog.vue'
 import MessageBox from './components/MessageBox.vue'
 import PreviewPane from './components/PreviewPane.vue'
 import RunDialog from './components/RunDialog.vue'
@@ -25,6 +26,7 @@ import {
   sendBackupSave,
   sendFileOpen,
   sendFileSave,
+  sendMemInfo,
   sendRecentFiles,
   sendReady,
   sendSessionSave,
@@ -40,6 +42,7 @@ import { previewKind } from './preview'
 import { initPlugins } from './plugins/host'
 import { executePluginCommand, pluginCommandForEvent, pluginThemeVars } from './plugins/registry'
 import { t, tf } from './i18n'
+import { memState } from './aboutMem'
 import { alertBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
 import { basename, useDocuments } from './stores/documents'
@@ -374,6 +377,30 @@ onHostMessage((msg) => {
         ui.workspaceVisible = true
       }
       break
+    case 'memInfoResult':
+      // 关于对话框内存快照（aboutMem.ts 模块级状态，对话框只读消费）
+      memState.current = {
+        hostWS: msg.hostWS,
+        hostPriv: msg.hostPriv,
+        webWS: msg.webWS,
+        webPriv: msg.webPriv,
+        webProcCount: msg.webProcCount,
+        error: msg.error ?? null,
+      }
+      break
+    case 'memReleaseResult': {
+      // 修剪结果：toast（部分失败 warn / 整体失败 error）+ 立即刷新快照数字
+      memState.releaseBusy = false
+      if (msg.error !== undefined) {
+        void alertBox(tf('about.releaseFail', msg.error), { kind: 'error' })
+      } else if (msg.failedProc > 0) {
+        void alertBox(tf('about.releasePartial', msg.releasedProc, msg.failedProc), { kind: 'warn' })
+      } else {
+        void alertBox(tf('about.releaseDone', msg.releasedProc), { kind: 'success' })
+      }
+      sendMemInfo()
+      break
+    }
     default:
       break // init/echoReply：P0 兼容消息，暂不处理
   }
@@ -425,7 +452,7 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <header class="titlebar">
       <span class="title">CrabPad</span>
-      <MenuBar @open-settings="ui.openSettings()" @print="printCurrent()" />
+      <MenuBar @open-settings="ui.openSettings()" @open-about="ui.openAbout()" @print="printCurrent()" />
       <div class="drag-region" @mousedown="onDragStart"></div>
       <div class="window-controls">
         <button :title="t('win.min')" @click="sendWindowMin()">&#x2013;</button>
@@ -475,6 +502,7 @@ onBeforeUnmount(() => {
     <StatusBar />
 
     <SettingsDialog v-if="ui.settingsOpen" />
+    <AboutDialog v-if="ui.aboutOpen" />
     <RunDialog v-if="ui.runDialogVisible" />
     <!-- P4 编辑器右键菜单（fixed 定位随 ui.contextMenu；接管 Monaco 内置英文菜单） -->
     <ContextMenu />

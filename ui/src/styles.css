@@ -1071,3 +1071,27 @@ button, input, select, textarea { font-family: inherit; }
   .app-shell { height: auto; overflow: visible; }
   .print-root { display: block; }
 }
+
+/* ---- 关于对话框（内存监控表） ---- */
+.modal-about { width: 460px; }
+.about-desc { color: var(--text2); font-size: var(--fs-s); padding-top: 2px; }
+.about-mem-table {
+  width: 100%; border-collapse: collapse; margin-top: 8px;
+  font-size: var(--ui-font-size);
+}
+.about-mem-table th,
+.about-mem-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); }
+.about-mem-table th { color: var(--text2); font-weight: 600; font-size: var(--fs-s); }
+.about-mem-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.about-mem-table tr.total td { font-weight: 600; border-top: 1px solid var(--border); }
+.about-mem-table .mem-error { color: var(--text2); text-align: center; padding: 14px 0; }
+/* 关于对话框 footer 按钮：modal-footer 作用域内，不与既有全局 .btn 规则冲突 */
+.modal-footer .btn {
+  min-height: 28px; padding: 0 14px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--text);
+  font-size: var(--ui-font-size); cursor: pointer;
+}
+.modal-footer .btn:hover { background: var(--hover); }
+.modal-footer .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.modal-footer .btn:disabled { opacity: 0.5; cursor: default; }
