@@ -33,7 +33,7 @@ import {
   sendWindowMax,
   sendWindowMin,
 } from './bridge/client'
-import type { KeyAction } from './bridge/protocol'
+import type { FileOpenedMessage, KeyAction } from './bridge/protocol'
 import { matchesBinding } from './keys'
 import { loadMonaco } from './monaco'
 import { previewKind } from './preview'
@@ -50,10 +50,12 @@ const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
 
-/* ---- 启动就绪信号（单一加载画面方案）：加载层统一由宿主原生 splash 承担
- * （WebHost 隐藏孵化中，前端不渲染自己的加载层）；Monaco 单例装载完成 &&
- * 首个编辑器实例就绪（EditorHost ready，失败亦放行）后才发 ready —— 宿主
- * 收到即结束外层加载、显示 WebHost，用户视角：原生加载画面 → 完整主界面 ---- */
+/* ---- 启动就绪信号（两段式，2026-09-08 启动性能优化）：
+ * 第一段 shellReady：Vue 挂载完成即发 —— 宿主收到即 reveal 显示 WebHost，
+ *   用户先看到完整 chrome（标题栏/菜单/标签栏/状态栏），Monaco 与插件后台继续装载；
+ * 第二段 monacoReady/editorReady/pluginsReady：装载落定后冲刷排队中的
+ *   sessionRestore/启动文件 —— 保住 P-A 语义「标签建模时插件静态贡献已合并」。
+ * 插件 main.js 注入与 loadMonaco 的串行约束（P6 define 竞争教训）保持不变。 ---- */
 const monacoReady = ref(false)
 const editorReady = ref(false)
 const pluginsReady = ref(false)
@@ -64,11 +66,26 @@ function onEditorReady(): void {
 }
 
 watch([monacoReady, editorReady, pluginsReady], ([m, e, p]) => {
-  if (m && e && p && !shellReadySent) {
-    shellReadySent = true
-    sendReady()
+  if (m && e && p) {
+    flushPendingSession()
   }
 })
+
+/** 会话恢复/启动文件排队（shellReady 先于插件装载到达时缓冲，装载完成即冲刷）。
+ * 启动文件走宿主 Init 直发的 fileOpened 消息（含全文），排队须缓存消息本体 */
+let pendingSession: Parameters<typeof docs.restoreFromSession>[0] | null = null
+let pendingFileOpened: FileOpenedMessage | null = null
+
+function flushPendingSession(): void {
+  if (pendingSession !== null) {
+    void docs.restoreFromSession(pendingSession)
+    pendingSession = null
+  }
+  if (pendingFileOpened !== null) {
+    void docs.openFromHost(pendingFileOpened)
+    pendingFileOpened = null
+  }
+}
 
 function onDragStart(): void {
   sendWindowDrag()
@@ -297,7 +314,9 @@ function ioOpLabel(op: string): string {
 onHostMessage((msg) => {
   switch (msg.t) {
     case 'fileOpened':
-      void docs.openFromHost(msg)
+      // 同 sessionRestore：启动文件（宿主 Init 直发）装载未落定时排队
+      if (pluginsReady.value) void docs.openFromHost(msg)
+      else pendingFileOpened = msg
       break
     case 'fileLarge':
       void docs.openLargeFromHost(msg)
@@ -321,7 +340,11 @@ onHostMessage((msg) => {
       useSettings().applyEditor(msg.editor)
       break
     case 'sessionRestore':
-      if (msg.session !== null) void docs.restoreFromSession(msg.session)
+      // shellReady 先于插件装载（两段式 ready）：装载未落定时排队，
+      // 保证标签建模时插件静态贡献已合并（P-A 语义）
+      if (msg.session === null) break
+      if (pluginsReady.value) void docs.restoreFromSession(msg.session)
+      else pendingSession = msg.session
       break
     case 'recentFiles':
       docs.setRecentFiles(msg.files)
@@ -361,16 +384,19 @@ onMounted(() => {
   window.addEventListener('keydown', onEditKeyCapture, true) // 捕获期：先于 Monaco 内置行操作/列选键
   window.addEventListener('keydown', onKeydown)
   restartAutosave()
-  // ready 不在此发：见上方「启动就绪信号」——待 Monaco+编辑器就绪后统一发送
+  // 两段式 ready 第一段：Vue chrome 挂载完成即发 —— 宿主收到即 reveal 显示窗口，
+  // Monaco/插件后台继续装载（会话恢复/启动文件在装载落定前排队，见「启动就绪信号」）
+  if (!shellReadySent) {
+    shellReadySent = true
+    sendReady()
+  }
   sendSettingsGet()
   sendRecentFiles() // 预热最近文件列表（文件菜单展开时还会刷新）
-  // 插件装载落定先于 ready：宿主在 ready 后才下发 sessionRestore/启动文件，
-  // 保证标签建模即命中插件语言（静态贡献合并必须在此之前完成）。
   // 串行化（monaco 先、插件后）：injectUmdScript 装载插件 main.js 需临时摘除
   // window.define（防 Monaco AMD loader 截胡 UMD 包），若与 loadMonaco 的 AMD
   // 模块链加载并行，editor.main 的 define(...) 注册会落在摘除窗口被吞——模块
-  // 永久 loading、editorReady 永不置位、ready 不发（系统插件将 main.js 注入
-  // 从 1 次增至 6 次后该竞争必现，2026-09-08 冒烟定位）。
+  // 永久 loading、editorReady 永不置位（系统插件将 main.js 注入从 1 次增至
+  // 6 次后该竞争必现，2026-09-08 冒烟定位）。串行约束不因两段式 ready 改变。
   void loadMonaco()
     .then(() => {
       monacoReady.value = true
@@ -380,7 +406,7 @@ onMounted(() => {
       pluginsReady.value = true
     })
     .catch((err: unknown) => {
-      // 失败也放行加载层（EditorHost 侧同样兜底 emit ready），后续文件打开再报错
+      // 失败也放行（排队中的会话恢复/启动文件照常冲刷），后续文件打开再报错
       console.error('[monaco/插件] 装载失败', err)
       monacoReady.value = true
       pluginsReady.value = true

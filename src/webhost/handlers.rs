@@ -237,6 +237,30 @@ com_handler! {
     invoke_sig = (error_code: HRESULT)
 }
 
+/// 内嵌资源缓存策略（纯函数，可测）：带构建 hash 的产物文件名（Vite `assets/` 下
+/// 全量、monaco chunk `-xxxxxxxx.js` 8 位 hash）→ 长缓存 immutable（内容变则名变，
+/// 跨启动 UDF 磁盘缓存复用，消除每次启动对 Monaco 20+ 文件的全量重拉）；入口/
+/// 固定名文件（index.html/loader.js/editor.main.css 等）→ no-store（防升级后命中旧入口）。
+pub(crate) fn cache_control_for(path: &str) -> &'static str {
+    const IMMUTABLE: &str = "max-age=31536000, immutable";
+    // Vite 构建产物目录：文件名带内容 hash，随 dist 重建整体更名
+    if path.starts_with("assets/") {
+        return IMMUTABLE;
+    }
+    // monaco chunk：basename 形如 editor-KLE6jdfb.js / markdown-C_rD0bIw.js
+    // （8 位 [A-Za-z0-9_] hash）；固定名文件（loader.js/editor.main.js/nls.messages-loader.js）
+    // hash 段缺省或长度不符，自然落回 no-store
+    let base = path.rsplit('/').next().unwrap_or(path);
+    if let Some(stem) = base.strip_suffix(".js") {
+        if let Some((_, hash)) = stem.rsplit_once('-') {
+            if hash.len() == 8 && hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return IMMUTABLE;
+            }
+        }
+    }
+    "no-store"
+}
+
 /// WebResourceRequested::Invoke（FFI 回调，资源拦截供给 https://app.local/）。
 ///
 /// # Safety
@@ -265,12 +289,12 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
 
         let mut resp: *mut c_void = std::ptr::null_mut();
         if let Some(path) = uri_to_path(&uri_s) {
+            // 缓存策略按路径判定：带 hash 产物长缓存 immutable（跨启动 UDF 复用），
+            // 入口/固定名 no-store（防升级后命中旧入口）
+            let cache_ctl = cache_control_for(&path);
             if let Some((bytes, mime)) = assets::lookup(&path) {
                 let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
-                // no-store：内嵌资源随 exe 更新，禁 HTTP 缓存防止升级后命中旧 index.html/JS
-                let headers = wstr(&format!(
-                    "Content-Type: {mime}\r\nCache-Control: no-store\r\n"
-                ));
+                let headers = wstr(&format!("Content-Type: {mime}\r\nCache-Control: {cache_ctl}\r\n"));
                 let ok = wstr("OK");
                 ((*env_vtbl).create_web_resource_response)(
                     env, stream, 200, ok.as_ptr(), headers.as_ptr(), &mut resp,
@@ -278,9 +302,7 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
             } else if let Some((bytes, mime)) = plugin_asset(&path) {
                 // 插件磁盘资源（Vec<u8>）：no-store 同内嵌——用户随时可能覆写磁盘文件
                 let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
-                let headers = wstr(&format!(
-                    "Content-Type: {mime}\r\nCache-Control: no-store\r\n"
-                ));
+                let headers = wstr(&format!("Content-Type: {mime}\r\nCache-Control: no-store\r\n"));
                 let ok = wstr("OK");
                 ((*env_vtbl).create_web_resource_response)(
                     env, stream, 200, ok.as_ptr(), headers.as_ptr(), &mut resp,
@@ -424,6 +446,32 @@ mod tests {
         assert_eq!(percent_decode("%E4%B8%AD"), "中");
         assert_eq!(percent_decode("100%"), "100%"); // 非法转义原样保留
         assert_eq!(uri_to_path("https://app.local/my%20file.html"), Some("my file.html".into()));
+    }
+
+    /// 缓存策略判定：Vite 产物 / monaco chunk 带 hash → immutable；
+    /// 入口与固定名文件 / 插件磁盘资源 → no-store
+    #[test]
+    fn cache_control_for_works() {
+        const IMMUT: &str = "max-age=31536000, immutable";
+        // Vite 产物目录全量长缓存
+        assert_eq!(cache_control_for("assets/index-oT8QGoov.js"), IMMUT);
+        assert_eq!(cache_control_for("assets/index-Bx9Tss9e.css"), IMMUT);
+        assert_eq!(cache_control_for("assets/logo-DPKJLJAD.svg"), IMMUT);
+        // monaco 8 位 hash chunk / worker
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/editor-KLE6jdfb.js"), IMMUT);
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/markdown-C_rD0bIw.js"), IMMUT);
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/assets/editor.worker-lj3bdIIn.js"), IMMUT);
+        // 入口与固定名文件 → no-store
+        assert_eq!(cache_control_for("index.html"), "no-store");
+        assert_eq!(cache_control_for("logo.svg"), "no-store");
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/loader.js"), "no-store");
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/editor/editor.main.js"), "no-store");
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/editor/editor.main.css"), "no-store");
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/nls.messages-loader.js"), "no-store");
+        assert_eq!(cache_control_for("vendor/monaco/min/vs/basic-languages/monaco.contribution.js"), "no-store");
+        // 插件磁盘资源（磁盘可覆写）→ no-store
+        assert_eq!(cache_control_for("plugins/crabpad-lang-json/main.js"), "no-store");
+        assert_eq!(cache_control_for("plugins/crabpad-lang-markdown/vendor/marked/marked.umd.js"), "no-store");
     }
 
     use crate::settings::APPDATA_ENV_LOCK;
