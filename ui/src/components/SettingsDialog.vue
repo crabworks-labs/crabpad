@@ -173,6 +173,12 @@ const LINE_HEIGHT_OPTIONS = computed(() => [
   { value: 2.0, label: t('st.lh2') },
 ])
 
+const THEME_OPTIONS = computed(() => [
+  { value: 'light' as const, label: t('st.themeLight') },
+  { value: 'green' as const, label: t('st.themeGreen') },
+  { value: 'dark' as const, label: t('st.themeDark') },
+])
+
 function bumpFontSize(delta: number): void {
   draft.fontSize = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, draft.fontSize + delta))
 }
@@ -570,6 +576,21 @@ onBeforeUnmount(() => {
                 @click="draft.lineHeight = lh.value"
               >
                 {{ lh.label }}
+              </button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.theme') }}</label>
+            <div class="pill-group">
+              <button
+                v-for="th in THEME_OPTIONS"
+                :key="th.value"
+                type="button"
+                class="pill"
+                :class="{ active: draft.theme === th.value }"
+                @click="draft.theme = th.value"
+              >
+                {{ th.label }}
               </button>
             </div>
           </div>
