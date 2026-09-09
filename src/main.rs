@@ -16,6 +16,7 @@ mod backup;
 mod cache;
 mod find;
 mod plugins;
+mod meminfo;
 
 use std::ffi::c_void;
 
