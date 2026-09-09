@@ -207,6 +207,13 @@ export interface RunCommandMessage { t: 'runCommand'; command: string }
 /** 选择对比目标文件（P4 文件对比；宿主弹文件对话框，回 diffLoaded / diffCancelled） */
 export interface DiffPickMessage { t: 'diffPick' }
 
+/* ---------- 关于对话框内存监控 ---------- */
+
+/** 内存占用查询（关于对话框实时监控；宿主回 memInfoResult） */
+export interface MemInfoMessage { t: 'memInfo' }
+/** 修剪工作集释放内存（主进程 + WebView2 子进程；宿主回 memReleaseResult） */
+export interface MemReleaseMessage { t: 'memRelease' }
+
 /* ---------- P-A 插件体系 ---------- */
 
 /** 查询插件列表（P-A；宿主扫描 data_root\plugins\，回 pluginListResult） */
@@ -255,6 +262,7 @@ export type ClientMessage =
   | RecentWorkspacesMessage | WorkspaceOpenPathMessage | WorkspaceRemoveMessage
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage | DiffPickMessage
   | PluginListMessage | PluginSetEnabledMessage | PluginUninstallMessage
+  | MemInfoMessage | MemReleaseMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -403,6 +411,28 @@ export interface DiffLoadedMessage { t: 'diffLoaded'; path: string; text: string
 /** 对比文件选择取消（P4 文件对比） */
 export interface DiffCancelledMessage { t: 'diffCancelled' }
 
+/* ---------- 关于对话框内存监控 ---------- */
+
+/** 内存占用回包：字节单位（host = 主进程，web = WebView2 子进程合计）。
+ * error 存在 = 快照整体失败（前端数字区显示 --） */
+export interface MemInfoResultMessage {
+  t: 'memInfoResult'
+  hostWS: number
+  hostPriv: number
+  webWS: number
+  webPriv: number
+  webProcCount: number
+  error?: string
+}
+/** 工作集修剪结果：releasedProc/failedProc = 成功/失败进程数；整体异常 ok=false 带 error */
+export interface MemReleaseResultMessage {
+  t: 'memReleaseResult'
+  ok: boolean
+  releasedProc: number
+  failedProc: number
+  error?: string
+}
+
 export type HostMessage =
   | InitMessage | EchoReplyMessage
   | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileSaveMissingMessage
@@ -421,6 +451,7 @@ export type HostMessage =
   | SearchInFilesResultMessage | ReplaceInFilesResultMessage | RunCommandResultMessage
   | DiffLoadedMessage | DiffCancelledMessage
   | PluginListResultMessage | PluginSetEnabledResultMessage | PluginUninstallResultMessage
+  | MemInfoResultMessage | MemReleaseResultMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -439,6 +470,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'searchInFilesResult', 'replaceInFilesResult', 'runCommandResult',
   'diffLoaded', 'diffCancelled',
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
+  'memInfoResult', 'memReleaseResult',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -648,6 +680,33 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         : null
     case 'diffCancelled':
       return { t: 'diffCancelled' }
+    case 'memInfoResult':
+      return typeof o.hostWS === 'number' && typeof o.hostPriv === 'number'
+        && typeof o.webWS === 'number' && typeof o.webPriv === 'number'
+        && typeof o.webProcCount === 'number'
+        && (o.error === undefined || typeof o.error === 'string')
+        ? {
+            t: 'memInfoResult',
+            hostWS: o.hostWS,
+            hostPriv: o.hostPriv,
+            webWS: o.webWS,
+            webPriv: o.webPriv,
+            webProcCount: o.webProcCount,
+            error: o.error,
+          }
+        : null
+    case 'memReleaseResult':
+      return typeof o.ok === 'boolean' && typeof o.releasedProc === 'number'
+        && typeof o.failedProc === 'number'
+        && (o.error === undefined || typeof o.error === 'string')
+        ? {
+            t: 'memReleaseResult',
+            ok: o.ok,
+            releasedProc: o.releasedProc,
+            failedProc: o.failedProc,
+            error: o.error,
+          }
+        : null
     case 'pluginListResult': {
       if (!Array.isArray(o.plugins) || (o.pluginsDir !== null && typeof o.pluginsDir !== 'string')) {
         return null

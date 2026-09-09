@@ -131,6 +131,10 @@ pub(crate) enum Inbound {
     PluginSetEnabled { id: String, enabled: bool },
     /// 插件卸载（P-A；删除插件目录，重启生效）→ pluginUninstallResult 回包
     PluginUninstall { id: String },
+    /// 内存占用查询（关于对话框实时监控）→ memInfoResult 回包
+    MemInfo,
+    /// 修剪工作集释放内存（主进程 + WebView2 子进程）→ memReleaseResult 回包
+    MemRelease,
 }
 
 pub(crate) enum HostAction {
@@ -197,6 +201,8 @@ pub(crate) enum HostAction {
     PluginList,
     PluginSetEnabled { id: String, enabled: bool },
     PluginUninstall(String),
+    MemInfo,
+    MemRelease,
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -623,6 +629,8 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             }
             Ok(Inbound::PluginUninstall { id: id.to_string() })
         }
+        "memInfo" => Ok(Inbound::MemInfo),
+        "memRelease" => Ok(Inbound::MemRelease),
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -712,6 +720,8 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::PluginList => HostAction::PluginList,
         Inbound::PluginSetEnabled { id, enabled } => HostAction::PluginSetEnabled { id, enabled },
         Inbound::PluginUninstall { id } => HostAction::PluginUninstall(id),
+        Inbound::MemInfo => HostAction::MemInfo,
+        Inbound::MemRelease => HostAction::MemRelease,
     }
 }
 
@@ -922,6 +932,43 @@ pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({ "t": "portableSetDone", "restartNeeded": false, "error": e }),
         None => serde_json::json!({ "t": "portableSetDone", "restartNeeded": true }),
+    }
+    .to_string()
+}
+
+/// 内存占用回包（关于对话框）：字节单位（host = 主进程，web = WebView2 子进程合计）。
+/// error 存在 = 快照整体失败（前端数字区显示 --）；单进程读失败已按 0 跳过
+#[allow(dead_code)] // Task 3 main.rs 分发接线后移除
+pub(crate) fn outbound_mem_info(
+    host_ws: u64,
+    host_priv: u64,
+    web_ws: u64,
+    web_priv: u64,
+    web_proc_count: u32,
+    error: Option<&str>,
+) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "memInfoResult", "error": e }),
+        None => serde_json::json!({
+            "t": "memInfoResult", "hostWS": host_ws, "hostPriv": host_priv,
+            "webWS": web_ws, "webPriv": web_priv, "webProcCount": web_proc_count,
+        }),
+    }
+    .to_string()
+}
+
+/// 工作集修剪结果（关于对话框）：released/failed = 成功/失败进程数；
+/// 部分失败不算整体错误（ok = true，前端按 failedProc 提示）；整体异常= error
+#[allow(dead_code)] // Task 3 main.rs 分发接线后移除
+pub(crate) fn outbound_mem_release(released: u32, failed: u32, error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({
+            "t": "memReleaseResult", "ok": false, "releasedProc": released,
+            "failedProc": failed, "error": e,
+        }),
+        None => serde_json::json!({
+            "t": "memReleaseResult", "ok": true, "releasedProc": released, "failedProc": failed,
+        }),
     }
     .to_string()
 }
@@ -1872,5 +1919,34 @@ mod tests {
         assert_eq!(v["t"], "pluginUninstallResult");
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "目录被占用");
+    }
+
+    #[test]
+    fn outbound_meminfo_shapes() {
+        // memInfo / memRelease 无载荷；未知 t 拒绝
+        assert!(matches!(parse_inbound(r#"{"t":"memInfo"}"#).unwrap(), Inbound::MemInfo));
+        assert!(matches!(parse_inbound(r#"{"t":"memRelease"}"#).unwrap(), Inbound::MemRelease));
+        assert!(parse_inbound(r#"{"t":"memInfoX"}"#).is_err());
+        assert!(matches!(handle(Inbound::MemInfo), HostAction::MemInfo));
+        assert!(matches!(handle(Inbound::MemRelease), HostAction::MemRelease));
+        // memInfoResult：数值载荷与 error 分支
+        let v: Value = serde_json::from_str(&outbound_mem_info(1, 2, 3, 4, 5, None)).unwrap();
+        assert_eq!(v["t"], "memInfoResult");
+        assert_eq!(v["hostWS"], 1);
+        assert_eq!(v["hostPriv"], 2);
+        assert_eq!(v["webWS"], 3);
+        assert_eq!(v["webPriv"], 4);
+        assert_eq!(v["webProcCount"], 5);
+        let v: Value = serde_json::from_str(&outbound_mem_info(0, 0, 0, 0, 0, Some("boom"))).unwrap();
+        assert_eq!(v["error"], "boom");
+        // memReleaseResult：计数载荷
+        let v: Value = serde_json::from_str(&outbound_mem_release(3, 1, None)).unwrap();
+        assert_eq!(v["t"], "memReleaseResult");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["releasedProc"], 3);
+        assert_eq!(v["failedProc"], 1);
+        let v: Value = serde_json::from_str(&outbound_mem_release(0, 2, Some("快照失败"))).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "快照失败");
     }
 }
