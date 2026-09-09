@@ -107,9 +107,23 @@ macro_rules! com_handler {
 /// create_env 仅在启动期调用一次，调用前写入、调用后不再变更，无竞态窗口。
 static BROWSER_ARGS: Mutex<Option<String>> = Mutex::new(None);
 
+/// TargetCompatibleBrowserVersion 寄存器（create 前由 mod.rs 以运行时实际版本回填；
+/// loader 对空串版本报 E_INVALIDARG——2026-09-09 探针实测，故必须为真实版本号）
+static TARGET_VERSION: Mutex<Option<String>> = Mutex::new(None);
+
 /// 注册启动参数（create_env 调用前调用一次）
 pub(crate) fn set_browser_args(args: String) {
     *BROWSER_ARGS.lock().unwrap() = Some(args);
+}
+
+/// 注册兼容版本目标（create_env 调用前回填运行时实际版本）
+pub(crate) fn set_target_version(v: String) {
+    *TARGET_VERSION.lock().unwrap() = Some(v);
+}
+
+/// 是否有非空启动参数（空 → create_env 传 null options 回退默认路径）
+pub(crate) fn has_browser_args() -> bool {
+    BROWSER_ARGS.lock().unwrap().as_deref().is_some_and(|s| !s.trim().is_empty())
 }
 
 unsafe extern "system" fn opts_get_additional_browser_arguments(
@@ -120,6 +134,7 @@ unsafe extern "system" fn opts_get_additional_browser_arguments(
         return E_POINTER;
     }
     let s = BROWSER_ARGS.lock().unwrap().clone().unwrap_or_default();
+    super::diag(&format!("opts: get_AdditionalBrowserArguments len={} -> [{s}]", s.len()));
     *value = alloc_task_wstr(&s);
     S_OK
 }
@@ -146,17 +161,20 @@ unsafe extern "system" fn opts_get_language(_: *mut c_void, value: *mut PCWSTR) 
     S_OK
 }
 
-/// 空串 get（TargetCompatibleBrowserVersion：空 = 运行时默认版本，与 null options 等价）
+/// 版本 get（TargetCompatibleBrowserVersion：运行时实际版本，loader 空串报 E_INVALIDARG）
 unsafe extern "system" fn opts_get_version_str(_: *mut c_void, value: *mut PCWSTR) -> HRESULT {
+    super::diag("opts: get_TargetCompatibleBrowserVersion");
     if value.is_null() {
         return E_POINTER;
     }
-    *value = alloc_task_wstr("");
+    let s = TARGET_VERSION.lock().unwrap().clone().unwrap_or_default();
+    *value = alloc_task_wstr(&s);
     S_OK
 }
 
 /// FALSE get（AllowSingleSignOnUsingOSPrimaryAccount：BOOL 出参）
 unsafe extern "system" fn opts_get_sso(_: *mut c_void, value: *mut i32) -> HRESULT {
+    super::diag("opts: get_AllowSingleSignOn");
     if value.is_null() {
         return E_POINTER;
     }

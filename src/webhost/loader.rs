@@ -136,6 +136,25 @@ impl Loader {
             ok
         }
     }
+
+    /// Evergreen 运行时版本串（如 "132.0.2957.127"；探测失败 = None）。
+    /// 用途：回填自建 EnvironmentOptions 的 TargetCompatibleBrowserVersion——
+    /// loader 读该属性做版本校验，空串 = E_INVALIDARG（2026-09-09 实测探针定位）；
+    /// 返回运行时自身版本即"要求与现装版本兼容"，与 null options 默认语义等价
+    pub(crate) fn runtime_version(&self) -> Option<String> {
+        unsafe {
+            let mut ver: PCWSTR = std::ptr::null();
+            if (self.get_version)(std::ptr::null(), &mut ver) != 0 {
+                return None;
+            }
+            if ver.is_null() {
+                return None;
+            }
+            let s = super::com::pcwstr_to_string(ver);
+            CoTaskMemFree(ver as *mut c_void);
+            if s.is_empty() { None } else { Some(s) }
+        }
+    }
 }
 
 #[cfg(test)]

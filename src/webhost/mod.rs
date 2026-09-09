@@ -144,14 +144,38 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, the
 
         // 1) 环境（异步完成 → ENV_SLOT）。第 3 参传自建 ICoreHostEnvironmentOptions
         // （handlers::environment_options_ptr，静态对象），携带启动参数（JS 堆上限等，
-        // create 前经 set_browser_args 注册）；传空串属性 = 运行时默认值。
-        let r = (loader.create_env)(
+        // create 前经 set_browser_args 注册）；TargetCompatibleBrowserVersion 须为
+        // 运行时实际版本（loader 对空串版本报 E_INVALIDARG，runtime_version 回填）。
+        // 防御：参数为空 → null options（loader 对空串参数可能报 E_INVALIDARG）；
+        // 带 options 创建失败 → 降级重试 null 兜底启动（参数问题不挡用户启动）。
+        if let Some(v) = loader.runtime_version() {
+            handlers::set_target_version(v);
+        } else {
+            diag("create: runtime_version 探测失败，TargetCompatibleBrowserVersion 将回退空串");
+        }
+        let mut opts: *mut c_void = if handlers::has_browser_args() {
+            handlers::environment_options_ptr()
+        } else {
+            std::ptr::null_mut()
+        };
+        let mut r = (loader.create_env)(
             std::ptr::null(),          // browserExecutableFolder：null = 自动发现 Evergreen
             udf_w.as_ptr(),
-            handlers::environment_options_ptr(),
+            opts,
             handlers::env_completed_ptr(),
         );
-        diag(&format!("create: create_env hr=0x{r:08X}"));
+        diag(&format!("create: create_env hr=0x{r:08X} (opts={})", if opts.is_null() { "default" } else { "custom" }));
+        if r != S_OK && !opts.is_null() {
+            diag("create: options 注入失败，降级重试默认环境");
+            opts = std::ptr::null_mut();
+            r = (loader.create_env)(
+                std::ptr::null(),
+                udf_w.as_ptr(),
+                opts,
+                handlers::env_completed_ptr(),
+            );
+            diag(&format!("create: create_env retry hr=0x{r:08X}"));
+        }
         if r != S_OK {
             return Err(WebHostError::CreateFailed(r));
         }
