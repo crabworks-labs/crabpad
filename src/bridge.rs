@@ -133,7 +133,7 @@ pub(crate) enum Inbound {
     PluginUninstall { id: String },
     /// 内存占用查询（关于对话框实时监控）→ memInfoResult 回包
     MemInfo,
-    /// 修剪工作集释放内存（主进程 + WebView2 子进程）→ memReleaseResult 回包
+    /// 修剪工作集释放内存（主进程 + webhost 子进程）→ memReleaseResult 回包
     MemRelease,
 }
 
@@ -936,7 +936,7 @@ pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
     .to_string()
 }
 
-/// 内存占用回包（关于对话框）：字节单位（host = 主进程，web = WebView2 子进程合计）。
+/// 内存占用回包（关于对话框）：字节单位（host = 主进程，web = webhost 子进程合计）。
 /// error 存在 = 快照整体失败（前端数字区显示 --）；单进程读失败已按 0 跳过
 #[allow(dead_code)] // Task 3 main.rs 分发接线后移除
 pub(crate) fn outbound_mem_info(

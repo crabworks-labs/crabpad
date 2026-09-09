@@ -211,7 +211,7 @@ export interface DiffPickMessage { t: 'diffPick' }
 
 /** 内存占用查询（关于对话框实时监控；宿主回 memInfoResult） */
 export interface MemInfoMessage { t: 'memInfo' }
-/** 修剪工作集释放内存（主进程 + WebView2 子进程；宿主回 memReleaseResult） */
+/** 修剪工作集释放内存（主进程 + webhost 子进程；宿主回 memReleaseResult） */
 export interface MemReleaseMessage { t: 'memRelease' }
 
 /* ---------- P-A 插件体系 ---------- */
@@ -413,7 +413,7 @@ export interface DiffCancelledMessage { t: 'diffCancelled' }
 
 /* ---------- 关于对话框内存监控 ---------- */
 
-/** 内存占用回包：字节单位（host = 主进程，web = WebView2 子进程合计）。
+/** 内存占用回包：字节单位（host = 主进程，web = webhost 子进程合计）。
  * error 存在 = 快照整体失败（前端数字区显示 --） */
 export interface MemInfoResultMessage {
   t: 'memInfoResult'

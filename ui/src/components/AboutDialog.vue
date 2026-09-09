@@ -1,6 +1,6 @@
 <script setup lang="ts">
-/** 关于对话框（内存监控）：版本信息 + 实时内存占用表（主进程/WebView2 子进程 ×
- * 工作集/私有提交双口径）+「释放内存」（宿主 EmptyWorkingSet 修剪，回包后立即刷新）+
+/** 关于对话框（内存监控）：版本信息 + 实时内存占用表（主进程 + webhost 子进程 ×
+ * 内存占用/已申请内存双口径）+「释放内存」（宿主 EmptyWorkingSet 修剪，回包后立即刷新）+
  * 「清理缓存…」（确认后 clearBackups 即时清备份 + cacheClean 计划下次启动清 UDF）。
  * 打开期间 2s 轮询 memInfo，关闭即停；快照状态存 aboutMem.ts 模块级 reactive
  * （App.vue 桥分发写入，本组件只读 + 轮询触发）；cacheCleanScheduled 回包由本组件
