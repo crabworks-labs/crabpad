@@ -2,8 +2,19 @@
 //! + PSAPI 双口径读数（工作集/私有提交）+ EmptyWorkingSet 修剪工作集。
 //! 纯函数 descendant_pids 单测覆盖结构判定；collect/release 走真实 API（本进程冒烟断言）。
 
-/// 快照条目（collect 阶段才构造消费；Task 1 仅测试构造，dead_code 待 Task 3 移除）
-#[allow(dead_code)]
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::ProcessStatus::{
+    EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION,
+    PROCESS_SET_QUOTA, PROCESS_VM_READ,
+};
+
+/// 快照条目（collect 阶段从 PROCESSENTRY32W 提取；exe 统一小写比较）
 pub(crate) struct ProcEntry {
     pub pid: u32,
     pub ppid: u32,
@@ -11,13 +22,74 @@ pub(crate) struct ProcEntry {
 }
 
 /// WebView2 子进程可执行名（快照比较统一小写）
-#[allow(dead_code)]
 pub(crate) const WEBVIEW_EXE: &str = "msedgewebview2.exe";
 
-/// 两层 BFS：root 自身排除；仅收集 exe == WEBVIEW_EXE 的后代。
+/// 单进程内存读数（字节）
+pub(crate) struct ProcMem {
+    pub ws: u64,
+    pub priv_commit: u64,
+}
+
+/// 内存快照：主进程 + WebView2 子进程合计（memInfo 回包载荷）
+pub(crate) struct MemSnapshot {
+    pub host: ProcMem,
+    pub web: ProcMem,
+    /// 读数成功的子进程数（打开/读取失败的已跳过）
+    pub web_proc_count: u32,
+}
+
+/// 枚举 WebView2 子进程 PID（原子快照 + 两层 BFS；快照失败 => 空表）
+fn webview_pids() -> Vec<u32> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut entries: Vec<ProcEntry> = Vec::new();
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let name: String = entry
+                    .szExeFile
+                    .iter()
+                    .take_while(|&&c| c != 0)
+                    .map(|&c| char::from_u32(u32::from(c)).unwrap_or('\u{FFFD}'))
+                    .collect();
+                entries.push(ProcEntry {
+                    pid: entry.th32ProcessID,
+                    ppid: entry.th32ParentProcessID,
+                    exe: name.to_lowercase(),
+                });
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        descendant_pids(&entries, GetCurrentProcessId())
+    }
+}
+
+/// 单进程读数（句柄已打开）；失败 => None（调用方按 0 跳过）。
+/// cb 传 EX 结构大小以取得 PrivateUsage（私有提交字节）
+unsafe fn read_mem(handle: *mut core::ffi::c_void) -> Option<ProcMem> {
+    let mut pmc: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+    pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let ok = GetProcessMemoryInfo(
+        handle,
+        &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+        pmc.cb,
+    );
+    if ok == 0 {
+        return None;
+    }
+    Some(ProcMem { ws: pmc.WorkingSetSize as u64, priv_commit: pmc.PrivateUsage as u64 })
+}
+
+/// 两步 BFS 纯函数：root 自身排除；仅收集 exe == WEBVIEW_EXE 的后代。
 /// crabpad → WebView2 browser → renderer/gpu/utility 链天然两层内；
 /// 非 WebView 直系子进程整棵剪枝；visited 集合防御异常快照中的环。
-#[allow(dead_code)]
 pub(crate) fn descendant_pids(entries: &[ProcEntry], root: u32) -> Vec<u32> {
     // ppid → [pid] 子进程索引（快照一次遍历建立；快照内 PPID 自洽，无 PID 复用竞态）
     let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
@@ -26,7 +98,7 @@ pub(crate) fn descendant_pids(entries: &[ProcEntry], root: u32) -> Vec<u32> {
     }
     let mut out = Vec::new();
     let mut visited: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    // 第一层：root 的直接子进程；第二层：WebView2 browser 的子进程（沿链扩展）
+    // 第一层：root 的直接子进程；第二层：browser 的子进程（沿链扩展）
     let mut frontier: Vec<u32> = children.get(&root).cloned().unwrap_or_default();
     while let Some(pid) = frontier.pop() {
         if !visited.insert(pid) {
@@ -41,6 +113,59 @@ pub(crate) fn descendant_pids(entries: &[ProcEntry], root: u32) -> Vec<u32> {
         }
     }
     out
+}
+
+/// 收集内存快照：主进程（伪句柄零开销）+ 全部 WebView2 子进程求和。
+/// 单进程打开/读失败按 0 跳过；快照整体失败 => None（前端显示 --）
+pub(crate) fn collect() -> Option<MemSnapshot> {
+    let host = unsafe { read_mem(GetCurrentProcess()) }.unwrap_or(ProcMem { ws: 0, priv_commit: 0 });
+    let mut web = ProcMem { ws: 0, priv_commit: 0 };
+    let mut web_proc_count = 0u32;
+    for pid in webview_pids() {
+        unsafe {
+            // 读数需 QUERY_INFORMATION | VM_READ；空句柄 / INVALID_HANDLE_VALUE 均视为失败
+            let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            if let Some(m) = read_mem(handle) {
+                web.ws += m.ws;
+                web.priv_commit += m.priv_commit;
+                web_proc_count += 1;
+            }
+            CloseHandle(handle);
+        }
+    }
+    Some(MemSnapshot { host, web, web_proc_count })
+}
+
+/// 释放内存（修剪工作集）：本进程 + 全部 WebView 子进程逐个 EmptyWorkingSet。
+/// 物理占用换出 standby 列表，再次访问按需换回，可逆零风险。返回 (成功数, 失败数)
+pub(crate) fn release_working_sets() -> (u32, u32) {
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let mut pids = vec![self_pid];
+    pids.extend(webview_pids());
+    let mut ok = 0u32;
+    let mut fail = 0u32;
+    for pid in pids {
+        unsafe {
+            // 本进程走伪句柄；子进程需 QUERY_INFORMATION | SET_QUOTA（EmptyWorkingSet 要求）
+            let success = if pid == self_pid {
+                EmptyWorkingSet(GetCurrentProcess()) != 0
+            } else {
+                let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
+                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                    false
+                } else {
+                    let s = EmptyWorkingSet(handle) != 0;
+                    CloseHandle(handle);
+                    s
+                }
+            };
+            if success { ok += 1 } else { fail += 1 }
+        }
+    }
+    (ok, fail)
 }
 
 #[cfg(test)]
@@ -94,5 +219,21 @@ mod tests {
     fn no_children() {
         let snap = vec![e(1, 0, "crabpad.exe")];
         assert!(descendant_pids(&snap, 1).is_empty());
+    }
+
+    /// 真实 API 冒烟：本进程必有工作集与私有提交
+    #[test]
+    fn collect_smoke() {
+        let snap = collect().expect("快照不应失败");
+        assert!(snap.host.ws > 0);
+        assert!(snap.host.priv_commit > 0);
+    }
+
+    /// 释放冒烟：至少处理自身 1 个进程且成功
+    #[test]
+    fn release_smoke() {
+        let (ok, fail) = release_working_sets();
+        assert!(ok + fail >= 1);
+        assert!(ok >= 1);
     }
 }

@@ -16,7 +16,7 @@ mod backup;
 mod cache;
 mod find;
 mod plugins;
-// TEMP-DISABLED-DURING-EYE-CARE-VERIFY: mod meminfo; (meminfo.rs E0133 阻塞本仓库编译验证，验证护眼任务后恢复)
+mod meminfo;
 
 use std::ffi::c_void;
 
@@ -1051,9 +1051,14 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::None => {}
-                // 占位臂（Task 2 桥协议接线；真实实现 Task 3 替换：collect/release 回包）
-                bridge::HostAction::MemInfo => {}
-                bridge::HostAction::MemRelease => {}
+                bridge::HostAction::MemInfo => {
+                    let reply = flow_mem_info();
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MemRelease => {
+                    let reply = flow_mem_release();
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
             }
         });
 
@@ -1404,6 +1409,22 @@ fn flow_cache_set_udf(path: &str) -> String {
         settings::save(s);
     }
     bridge::outbound_cache_set_done(None)
+}
+
+/// memInfo（关于对话框）：内存快照 → memInfoResult 回包（快照失败带 error，前端显示 --）
+fn flow_mem_info() -> String {
+    match meminfo::collect() {
+        Some(s) => bridge::outbound_mem_info(
+            s.host.ws, s.host.priv_commit, s.web.ws, s.web.priv_commit, s.web_proc_count, None,
+        ),
+        None => bridge::outbound_mem_info(0, 0, 0, 0, 0, Some("无法枚举系统进程快照")),
+    }
+}
+
+/// memRelease（关于对话框）：修剪工作集 → memReleaseResult 回包（部分失败不算整体错误）
+fn flow_mem_release() -> String {
+    let (ok, fail) = meminfo::release_working_sets();
+    bridge::outbound_mem_release(ok, fail, None)
 }
 
 /// 关闭时保存窗口几何（还原态矩形 + 最大化标志）与设置
