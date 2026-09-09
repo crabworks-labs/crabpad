@@ -352,7 +352,7 @@ button, input, select, textarea { font-family: inherit; }
 .tabbar-actions .preview-toggle:disabled { opacity: 0.35; cursor: default; }
 
 /* ---- P1：编辑器宿主（editor-stack 提供定位上下文给空态遮罩） ---- */
-.editor-area { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.editor-area { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; position: relative; }
 .editor-stack { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .editor-split { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .editor-host { flex: 1; min-height: 0; min-width: 0; }
@@ -735,6 +735,10 @@ button, input, select, textarea { font-family: inherit; }
 /* 状态栏：大文件模式指示 */
 .statusbar .sb-large { color: #c47f17; }
 .statusbar .sb-column { color: #c47f17; }
+
+/* 状态栏：M1 会议最小化内置项（会话进行中，点击回到工作台） */
+.statusbar .sb-meeting { color: #d5474a; }
+.statusbar .sb-idle-row { display: flex; gap: 16px; align-items: center; }
 
 /* ---- P3 预览：Markdown 分屏面板（视觉基线 docs/prototype/md-preview.html） ---- */
 /* 分栏 P3 v1 固定 50/50（editor-split 内左右各 flex:1，不做拖拽分隔条） */

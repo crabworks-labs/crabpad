@@ -13,6 +13,7 @@ import EditorHost from './components/EditorHost.vue'
 import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
 import AboutDialog from './components/AboutDialog.vue'
+import MeetingMode from './components/MeetingMode.vue'
 import MessageBox from './components/MessageBox.vue'
 import PreviewPane from './components/PreviewPane.vue'
 import RunDialog from './components/RunDialog.vue'
@@ -48,10 +49,12 @@ import RecoveryBanner from './components/RecoveryBanner.vue'
 import { basename, useDocuments } from './stores/documents'
 import { cjkFamilyCss, useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
+import { STATUS_POLL_MS, useMeeting } from './meeting/store'
 
 const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
+const meeting = useMeeting()
 
 /* ---- 启动就绪信号（两段式，2026-09-08 启动性能优化）：
  * 第一段 shellReady：Vue 挂载完成即发 —— 宿主收到即 reveal 显示 WebHost，
@@ -104,6 +107,27 @@ function requestClose(): void {
  *     写盘前崩溃，下次启动可检出 bak 新于文件并提示恢复）再 fileSave 写回；
  * 未保存标签（无路径）仅靠快照覆盖 ---- */
 let autosaveTimer: number | undefined
+
+/* ---- 会议计时秒针 + 状态兜底轮询（M1）：常驻本组件（非 MeetingMode 内部），
+ * 工作台最小化到状态栏期间照常运转（设计：宿主管线自治，最小化防丢）。
+ * 秒针仅在 recording 相位自增（暂停冻结），宿主回包到达即重锚（store 侧）；
+ * statusResult 每 5s 对账一次收敛事件丢失/时钟漂移。 ---- */
+let meetingTickTimer: number | undefined
+let meetingPollCount = 0
+
+function meetingTick(): void {
+  if (meeting.phase === 'recording') meeting.localTick += 1
+  meetingPollCount += 1
+  if (meeting.isActive && meetingPollCount % (STATUS_POLL_MS / 1000) === 0) {
+    meeting.pollStatus()
+  }
+}
+
+function restartMeetingTick(): void {
+  if (meetingTickTimer === undefined) {
+    meetingTickTimer = window.setInterval(meetingTick, 1000)
+  }
+}
 
 function autosaveTick(): void {
   const payload = docs.toSessionPayload()
@@ -401,6 +425,19 @@ onHostMessage((msg) => {
       sendMemInfo()
       break
     }
+    /* ---------- 会议纪要（M1）：四出站统一转 meeting store ---------- */
+    case 'meetingStartResult':
+      meeting.handleStartResult(msg)
+      break
+    case 'meetingActionResult':
+      meeting.applyState(msg.action, msg.state, msg.seconds, msg.error)
+      break
+    case 'meetingStatusResult':
+      meeting.handleStatusResult(msg)
+      break
+    case 'meetingEvent':
+      meeting.handleEvent(msg)
+      break
     default:
       break // init/echoReply：P0 兼容消息，暂不处理
   }
@@ -411,6 +448,7 @@ onMounted(() => {
   window.addEventListener('keydown', onEditKeyCapture, true) // 捕获期：先于 Monaco 内置行操作/列选键
   window.addEventListener('keydown', onKeydown)
   restartAutosave()
+  restartMeetingTick()
   // 两段式 ready 第一段：Vue chrome 挂载完成即发 —— 宿主收到即 reveal 显示窗口，
   // Monaco/插件后台继续装载（会话恢复/启动文件在装载落定前排队，见「启动就绪信号」）
   if (!shellReadySent) {
@@ -445,6 +483,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEditKeyCapture, true)
   window.removeEventListener('keydown', onKeydown)
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
+  if (meetingTickTimer !== undefined) window.clearInterval(meetingTickTimer)
 })
 </script>
 
@@ -452,7 +491,7 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <header class="titlebar">
       <span class="title">CrabPad</span>
-      <MenuBar @open-settings="ui.openSettings()" @open-about="ui.openAbout()" @print="printCurrent()" />
+      <MenuBar @open-settings="ui.openSettings()" @open-about="ui.openAbout()" @open-meeting="ui.openMeetingMode()" @print="printCurrent()" />
       <div class="drag-region" @mousedown="onDragStart"></div>
       <div class="window-controls">
         <button :title="t('win.min')" @click="sendWindowMin()">&#x2013;</button>
@@ -496,6 +535,8 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <!-- M1 会议模式全屏工作台（覆盖编辑区，退出回原标签；关闭经 exitMode 确认流） -->
+        <MeetingMode v-if="ui.meetingModeVisible" @close="ui.closeMeetingMode()" />
       </div>
     </div>
 

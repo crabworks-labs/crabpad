@@ -284,3 +284,54 @@ export function sendMemInfo(): void {
 export function sendMemRelease(): void {
   send({ t: 'memRelease' })
 }
+
+/* ---------- 会议纪要（M1） ---------- */
+
+/** 进入会议模式建会（进入即建会话目录；三字段全可省） */
+export function sendMeetingStart(title?: string, participants?: string[], project?: string): void {
+  const msg: { t: 'meetingStart'; title?: string; participants?: string[]; project?: string } = { t: 'meetingStart' }
+  if (title !== undefined && title !== '') msg.title = title
+  if (participants !== undefined && participants.length > 0) msg.participants = participants
+  if (project !== undefined && project !== '') msg.project = project
+  send(msg)
+}
+
+/** 暂停（计时冻结；宿主回 meetingActionResult） */
+export function sendMeetingPause(): void {
+  send({ t: 'meetingPause' })
+}
+
+/** 继续 */
+export function sendMeetingResume(): void {
+  send({ t: 'meetingResume' })
+}
+
+/** 结束会议（≠ 退出模式） */
+export function sendMeetingStop(): void {
+  send({ t: 'meetingStop' })
+}
+
+/** 取消会议（目录保留） */
+export function sendMeetingCancel(): void {
+  send({ t: 'meetingCancel' })
+}
+
+/** 状态查询（事件丢失兜底轮询） */
+export function sendMeetingStatus(): void {
+  send({ t: 'meetingStatus' })
+}
+
+/** 手工记录节流落盘（前端 2s 节流后调用） */
+export function sendMeetingNotes(text: string): void {
+  send({ t: 'meetingNotes', text })
+}
+
+/** 录音开（M1 预留，M2 接采集线程） */
+export function sendMeetingRecordOn(): void {
+  send({ t: 'meetingRecordOn' })
+}
+
+/** 录音关（M1 预留） */
+export function sendMeetingRecordOff(): void {
+  send({ t: 'meetingRecordOff' })
+}

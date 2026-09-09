@@ -17,6 +17,7 @@ mod cache;
 mod find;
 mod plugins;
 mod meminfo;
+mod meeting;
 
 use std::ffi::c_void;
 
@@ -59,6 +60,14 @@ const SPLASH_TIMEOUT_TIMER_ID: usize = 2;
 /// 大文件流式查找活动序号（P4 后台化）：searchFile 携带的前端递增 seq store 于此，
 /// searchCancel 置 0 失效一切；扫描线程各检查点比对，不等即停（迟到回包静默丢弃）
 static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// 会议会话（M1 单活动会话；UI 线程独占，meeting.rs 状态机驱动）
+static MEETING: std::sync::Mutex<Option<meeting::MeetingSession>> =
+    std::sync::Mutex::new(None);
+/// 当前会话目录（meetingNotes 落盘与状态查询定位；None = 无会话）
+static MEETING_DIR: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
+/// 会议事件序号（meetingEvent seq，会话内单调递增防乱序；meetingStart 归零）
+static MEETING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 后台线程 → UI 线程回包队列（大文件查找增量回包；WM_APP 唤醒 wndproc 派发。
 /// with_instance 语义约束 UI 线程独占，后台线程不得直调 WebHost COM）
 static HOST_POST_QUEUE: std::sync::Mutex<std::collections::VecDeque<String>> =
@@ -1068,6 +1077,52 @@ fn main() {
                     let reply = flow_mem_release();
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
+                /* ---------- 会议纪要（M1） ---------- */
+                bridge::HostAction::MeetingStart { title, participants, project } => {
+                    let reply = flow_meeting_start(title, participants, project);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingPause => {
+                    let reply = flow_meeting_ev(meeting::MeetingEv::Pause, "pause");
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingResume => {
+                    let reply = flow_meeting_ev(meeting::MeetingEv::Resume, "resume");
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingStop => {
+                    let reply = flow_meeting_ev(meeting::MeetingEv::Stop, "stop");
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingCancel => {
+                    let reply = flow_meeting_ev(meeting::MeetingEv::Cancel, "cancel");
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingStatus => {
+                    let reply = flow_meeting_status();
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingNotes { text } => {
+                    let reply = flow_meeting_notes(&text);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingRecordOn => {
+                    // M1 预留：开关受理即 ok（M2 起接 WASAPI 采集线程启停）
+                    let reply = meeting_reply_action(
+                        "recordOn",
+                        MEETING.lock().unwrap().is_some(),
+                        if MEETING.lock().unwrap().is_some() { None } else { Some("无进行中的会议") },
+                    );
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingRecordOff => {
+                    let reply = meeting_reply_action(
+                        "recordOff",
+                        MEETING.lock().unwrap().is_some(),
+                        if MEETING.lock().unwrap().is_some() { None } else { Some("无进行中的会议") },
+                    );
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
             }
         });
 
@@ -1452,6 +1507,173 @@ fn flow_mem_info() -> String {
 fn flow_mem_release() -> String {
     let (ok, fail) = meminfo::release_working_sets();
     bridge::outbound_mem_release(ok, fail, None)
+}
+
+// ---------- 会议纪要（M1，meeting.rs 状态机 + 会话落盘编排） ----------
+
+/// 会议存储根：editor.meetingStorageDir（设置→存储 自定义，非空生效）>
+/// data_root\meetings（缺省）。零宿主 settings 结构改动（editor 子树原样透传）
+fn meeting_storage_root() -> Option<std::path::PathBuf> {
+    let custom = SETTINGS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|s| s.editor.get("meetingStorageDir").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from);
+    custom.or_else(|| settings::data_root().map(|r| r.join("meetings")))
+}
+
+/// 推送会议事件（seq 会话内单调递增；经 post_to_ui 走 WM_APP 派发，
+/// 与 M2 后台转写线程的推送通道同源）
+fn meeting_push_event(kind: &str, payload: serde_json::Value) {
+    let seq = MEETING_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    post_to_ui(bridge::outbound_meeting_event(seq, kind, payload));
+}
+
+/// 会话动作统一回包：state/seconds 取当前会话快照（前端据此对账本地计时）
+fn meeting_reply_action(action: &str, ok: bool, error: Option<&str>) -> String {
+    let guard = MEETING.lock().unwrap();
+    match guard.as_ref() {
+        Some(s) => bridge::outbound_meeting_action_result(
+            action,
+            s.phase.as_str(),
+            s.elapsed_secs(meeting::now_unix()),
+            if ok { error } else { error.or(Some("操作失败")) },
+        ),
+        None => bridge::outbound_meeting_action_result(action, "idle", 0, error),
+    }
+}
+
+/// meetingStart：建会话目录（<存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\）
+/// + meeting.json 落盘 + stateChanged 事件；活动会话存在时拒绝重复建会
+fn flow_meeting_start(
+    title: Option<String>,
+    participants: Vec<String>,
+    project: Option<String>,
+) -> String {
+    let active = MEETING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.phase.is_active())
+        .unwrap_or(false);
+    if active {
+        return bridge::outbound_meeting_start_result(
+            None, None, None, Some("已有进行中的会议，请先结束或取消"),
+        );
+    }
+    let Some(root) = meeting_storage_root() else {
+        return bridge::outbound_meeting_start_result(
+            None, None, None, Some("无法定位会议存储目录（LOCALAPPDATA 环境缺失）"),
+        );
+    };
+    let (y, m, d, hh, mm, ss) = meeting::local_now_parts();
+    let id = meeting::stamp_str(y, m, d, hh, mm, ss);
+    let date = meeting::date_str(y, m, d);
+    let project_clean = meeting::sanitize_component(project.as_deref().unwrap_or(""));
+    let dir = meeting::session_dir(&root, project.as_deref().unwrap_or(""), &date, &id);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return bridge::outbound_meeting_start_result(
+            None, None, None, Some(&format!("创建会话目录失败: {e}")),
+        );
+    }
+    let s = meeting::MeetingSession::new(
+        id.clone(),
+        project_clean,
+        title.unwrap_or_default(),
+        participants,
+        meeting::now_unix(),
+    );
+    if let Err(e) = meeting::save_session_atomic(&dir, &s) {
+        return bridge::outbound_meeting_start_result(None, None, None, Some(&e));
+    }
+    MEETING_SEQ.store(0, std::sync::atomic::Ordering::Release);
+    *MEETING.lock().unwrap() = Some(s.clone());
+    *MEETING_DIR.lock().unwrap() = Some(dir.clone());
+    let started = s.started_unix;
+    meeting_push_event(
+        "stateChanged",
+        serde_json::json!({ "state": s.phase.as_str(), "meetingId": id }),
+    );
+    bridge::outbound_meeting_start_result(
+        Some(&id),
+        Some(dir.to_string_lossy().as_ref()),
+        Some(started),
+        None,
+    )
+}
+
+/// pause/resume/stop/cancel 共用：状态机转移 → meeting.json 落盘 → stateChanged 事件。
+/// M1 无转写队列，Stop 后立即 Finish 转 done（M2 起由转写收尾驱动）
+fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
+    let now = meeting::now_unix();
+    let outcome = match MEETING.lock().unwrap().as_mut() {
+        Some(s) => meeting::advance(s, ev, now),
+        None => return meeting_reply_action(action, false, Some("无进行中的会议")),
+    };
+    match outcome {
+        meeting::MeetingOut::StateChanged(phase) => {
+            let dir = MEETING_DIR.lock().unwrap().clone();
+            let session = MEETING.lock().unwrap().clone();
+            if let (Some(dir), Some(s)) = (dir.as_deref(), session.as_ref()) {
+                if let Err(e) = meeting::save_session_atomic(dir, s) {
+                    return meeting_reply_action(action, false, Some(&e));
+                }
+            }
+            meeting_push_event("stateChanged", serde_json::json!({ "state": phase.as_str() }));
+            // M1：无转写收尾，stopping 直落 done；M2 此分支改由转写队列触发
+            if phase == meeting::Phase::Stopping && ev == meeting::MeetingEv::Stop {
+                let now2 = meeting::now_unix();
+                let done = match MEETING.lock().unwrap().as_mut() {
+                    Some(s) => match meeting::advance(s, meeting::MeetingEv::Finish, now2) {
+                        meeting::MeetingOut::StateChanged(p) => Some(p),
+                        meeting::MeetingOut::Error(e) => {
+                            return meeting_reply_action(action, false, Some(&e))
+                        }
+                    },
+                    None => None,
+                };
+                let dir = MEETING_DIR.lock().unwrap().clone();
+                let session = MEETING.lock().unwrap().clone();
+                if let (Some(dir), Some(s), Some(p)) = (dir, session, done) {
+                    let _ = meeting::save_session_atomic(&dir, &s);
+                    meeting_push_event("stateChanged", serde_json::json!({ "state": p.as_str() }));
+                }
+            }
+            meeting_reply_action(action, true, None)
+        }
+        meeting::MeetingOut::Error(e) => meeting_reply_action(action, false, Some(&e)),
+    }
+}
+
+/// meetingStatus：事件丢失兜底轮询的对账源（state/seconds/切片进度/最近转写）
+fn flow_meeting_status() -> String {
+    let guard = MEETING.lock().unwrap();
+    match guard.as_ref() {
+        Some(s) => bridge::outbound_meeting_status_result(
+            s.phase.as_str(),
+            s.elapsed_secs(meeting::now_unix()),
+            s.chunks_done,
+            s.chunks_total,
+            s.last_transcript.as_deref(),
+        ),
+        None => bridge::outbound_meeting_status_result("idle", 0, 0, 0, None),
+    }
+}
+
+/// meetingNotes：手工记录镜像落盘（notes.md 原子写；前端 2s 节流）。
+/// 结束后仍受理（工作台保留期可继续编辑），仅要求会话目录存在
+fn flow_meeting_notes(text: &str) -> String {
+    let dir = MEETING_DIR.lock().unwrap().clone();
+    match dir {
+        Some(dir) => match meeting::save_notes(&dir, text) {
+            Ok(()) => meeting_reply_action("notes", true, None),
+            Err(e) => meeting_reply_action("notes", false, Some(&e)),
+        },
+        None => meeting_reply_action("notes", false, Some("无进行中的会议")),
+    }
 }
 
 /// 关闭时保存窗口几何（还原态矩形 + 最大化标志）与设置

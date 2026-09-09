@@ -102,6 +102,8 @@ export const useSettings = defineStore('settings', {
       crosshair: true,
       /** 插件主题 id（P-C：'' = 无插件主题；View 菜单「插件主题」子菜单选择） */
       pluginTheme: '',
+      /** 会议存储目录（M1：空 = 数据根\meetings；宿主每次建会读取，改后即生效） */
+      meetingStorageDir: '',
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -188,6 +190,9 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.pluginTheme === 'string') {
         next.pluginTheme = patch.pluginTheme
+      }
+      if (typeof patch.meetingStorageDir === 'string') {
+        next.meetingStorageDir = patch.meetingStorageDir
       }
       setLocale(next.locale)
       this.editor = next

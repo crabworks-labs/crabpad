@@ -9,6 +9,7 @@
  * / 编辑器右键菜单（contextMenu → ContextMenu.vue，P4 接管 Monaco 内置菜单）。 */
 
 import { defineStore } from 'pinia'
+import { useMeeting } from '../meeting/store'
 
 export const useUi = defineStore('ui', {
   state: () => ({
@@ -39,6 +40,9 @@ export const useUi = defineStore('ui', {
     runDialogVisible: false,
     /** 关于对话框可见性（帮助菜单「关于 CrabPad」） */
     aboutOpen: false,
+    /** 会议模式全屏工作台可见性（工具菜单「会议纪要…」；最小化防丢：隐藏期间
+     * 宿主管线自治继续，状态栏内置项可回到工作台） */
+    meetingModeVisible: false,
     /** P4 右键菜单：显示位置 + 种类（viewport 坐标；null = 关闭，ContextMenu.vue 消费）。
      * editor = 编辑器右键（EditorHost 驱动）；tab = 标签右键（TabBar 驱动，tabId 定位
      * 目标标签——菜单存续期间标签开关会使索引失效，按 id 重查） */
@@ -104,6 +108,15 @@ export const useUi = defineStore('ui', {
     /** 帮助菜单「关于 CrabPad」 */
     openAbout(): void {
       this.aboutOpen = true
+    },
+    /** 工具菜单「会议纪要…」：进入全屏工作台（最小化状态复位） */
+    openMeetingMode(): void {
+      this.meetingModeVisible = true
+      useMeeting().minimized = false
+    },
+    /** 工作台隐藏（退出模式/最小化共用；会议状态由 meeting store 自持） */
+    closeMeetingMode(): void {
+      this.meetingModeVisible = false
     },
   },
 })

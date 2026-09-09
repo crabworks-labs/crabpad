@@ -1,11 +1,12 @@
 <script setup lang="ts">
-/** 菜单栏（P2 Task 1）：文件/编辑/视图/运行/帮助五组下拉。
+/** 菜单栏（P2 Task 1）：文件/编辑/视图/运行/工具/帮助六组下拉。
  * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/打开文件夹为工作区/打印/退出），
  * 编辑菜单实装（查找/文件间查找/注释/大小写/行操作子菜单——P4，行操作四键与列模式
  * 走 IDEA 键位：Ctrl+D/Ctrl+Y/Alt+Shift+↑↓/Alt+Shift+Insert，捕获期分发见 App.vue），
  * 视图菜单实装（Markdown 预览/深色模式/分屏对照/工作区侧栏/设置/字号增减），
- * 运行菜单实装（运行命令…——P4），
+ * 运行菜单实装（运行命令……P4），
+ * 工具菜单实装（会议纪要……M1 会议模式全屏工作台入口），
  * 帮助菜单实装（关于 CrabPad）。
  * 格式化菜单（P4 移除）：功能并入编辑器右键菜单（ContextMenu.vue，随界面语言；
  * 快捷键 formatDocument 仍在 App.vue 全局分发）。
@@ -44,7 +45,7 @@ interface MenuDef {
   entries: MenuEntry[]
 }
 
-const emit = defineEmits<{ openSettings: []; openAbout: []; print: [] }>()
+const emit = defineEmits<{ openSettings: []; openAbout: []; print: []; openMeeting: [] }>()
 
 const docs = useDocuments()
 const settings = useSettings()
@@ -340,6 +341,14 @@ const menus = computed<MenuDef[]>(() => [
     label: t('menu.run'),
     entries: [
       { kind: 'item', label: t('menu.runCommand'), action: () => ui.openRunDialog() },
+    ],
+  },
+  {
+    id: 'tools',
+    label: t('menu.tools'),
+    entries: [
+      // 会议模式全屏工作台（M1）：进入即建会，ASR 未配置不阻塞（纯手工记录可用）
+      { kind: 'item', label: t('menu.meeting'), action: () => emit('openMeeting') },
     ],
   },
   {

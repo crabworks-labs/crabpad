@@ -68,6 +68,9 @@ export interface EditorSettings {
   crosshair?: boolean
   /** 插件主题 id（P-C：'' = 无插件主题；插件 themes 声明，View 菜单「插件主题」选择） */
   pluginTheme?: string
+  /** 会议存储目录（M1 会议纪要：会议记录落盘根目录；空 = 数据根\meetings。
+   * 宿主每次 meetingStart 读取，改后即建会生效，无需重启） */
+  meetingStorageDir?: string
 }
 
 /** 自动保存配置（P2 Task 3）：间隔秒内 = 会话快照落盘 + 脏文件写回 */
@@ -216,11 +219,34 @@ export interface MemInfoMessage { t: 'memInfo' }
 /** 修剪工作集释放内存（主进程 + webhost 子进程；宿主回 memReleaseResult） */
 export interface MemReleaseMessage { t: 'memRelease' }
 
+/* ---------- 会议纪要（M1：9 入站；与 src/bridge.rs 严格镜像） ---------- */
+
+/** 会话阶段（与宿主 meeting.rs Phase 字符串镜像） */
+export type MeetingPhase = 'idle' | 'recording' | 'paused' | 'stopping' | 'done' | 'cancelled'
+
+/** 进入会议模式建会（进入即建会话目录；三字段全可省——空项目落「默认会议」目录） */
+export interface MeetingStartMessage { t: 'meetingStart'; title?: string; participants?: string[]; project?: string }
+/** 暂停（计时冻结） */
+export interface MeetingPauseMessage { t: 'meetingPause' }
+/** 继续 */
+export interface MeetingResumeMessage { t: 'meetingResume' }
+/** 结束会议（≠ 退出模式；工作台保留可继续编辑/生成纪要） */
+export interface MeetingStopMessage { t: 'meetingStop' }
+/** 取消会议（会话目录保留） */
+export interface MeetingCancelMessage { t: 'meetingCancel' }
+/** 状态查询（事件丢失兜底轮询） */
+export interface MeetingStatusMessage { t: 'meetingStatus' }
+/** 手工记录节流落盘（前端 2s 节流；宿主原子写 notes.md） */
+export interface MeetingNotesMessage { t: 'meetingNotes'; text: string }
+/** 录音开（M1 预留，M2 接采集线程） */
+export interface MeetingRecordOnMessage { t: 'meetingRecordOn' }
+/** 录音关（M1 预留） */
+export interface MeetingRecordOffMessage { t: 'meetingRecordOff' }
+
 /* ---------- P-A 插件体系 ---------- */
 
 /** 查询插件列表（P-A；宿主扫描 data_root\plugins\，回 pluginListResult） */
-export interface PluginListMessage { t: 'pluginList' }
-/** 启用/禁用插件（P-A；写 settings.json，重启生效；宿主回 pluginSetEnabledResult） */
+export interface PluginListMessage { t: 'pluginList' }/** 启用/禁用插件（P-A；写 settings.json，重启生效；宿主回 pluginSetEnabledResult） */
 export interface PluginSetEnabledMessage { t: 'pluginSetEnabled'; id: string; enabled: boolean }
 /** 卸载插件（P-A；删除插件目录，重启生效；宿主回 pluginUninstallResult） */
 export interface PluginUninstallMessage { t: 'pluginUninstall'; id: string }
@@ -248,6 +274,45 @@ export interface PluginSetEnabledResultMessage { t: 'pluginSetEnabledResult'; ok
 /** 插件卸载结果（P-A）：成功无 error 字段 */
 export interface PluginUninstallResultMessage { t: 'pluginUninstallResult'; ok: boolean; error?: string }
 
+/* ---------- 会议纪要（M1：4 出站） ---------- */
+
+/** 建会结果：成功携带 meetingId/会话目录/计时起点（UNIX 秒）；失败 ok=false + error */
+export interface MeetingStartResultMessage {
+  t: 'meetingStartResult'
+  ok: boolean
+  meetingId?: string | null
+  dir?: string | null
+  startedUnix?: number | null
+  error?: string
+}
+/** 会话动作结果（pause/resume/stop/cancel/notes/recordOn/recordOff 共用）：
+ * state/seconds 随包携带（本地计时对账源） */
+export interface MeetingActionResultMessage {
+  t: 'meetingActionResult'
+  action: string
+  ok: boolean
+  state: MeetingPhase
+  seconds: number
+  error?: string
+}
+/** 状态查询回包：state/seconds/切片进度/最近转写（null = 尚无转写） */
+export interface MeetingStatusResultMessage {
+  t: 'meetingStatusResult'
+  state: MeetingPhase
+  seconds: number
+  chunksDone: number
+  chunksTotal: number
+  lastTranscript: string | null
+}
+/** 宿主事件推送（单向）：seq 会话内单调递增防乱序；
+ * kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+） */
+export interface MeetingEventMessage {
+  t: 'meetingEvent'
+  seq: number
+  kind: string
+  payload: unknown
+}
+
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
   | ShellOpenMessage | EchoMessage
@@ -265,6 +330,9 @@ export type ClientMessage =
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage | DiffPickMessage
   | PluginListMessage | PluginSetEnabledMessage | PluginUninstallMessage
   | MemInfoMessage | MemReleaseMessage
+  | MeetingStartMessage | MeetingPauseMessage | MeetingResumeMessage | MeetingStopMessage
+  | MeetingCancelMessage | MeetingStatusMessage | MeetingNotesMessage
+  | MeetingRecordOnMessage | MeetingRecordOffMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -454,6 +522,8 @@ export type HostMessage =
   | DiffLoadedMessage | DiffCancelledMessage
   | PluginListResultMessage | PluginSetEnabledResultMessage | PluginUninstallResultMessage
   | MemInfoResultMessage | MemReleaseResultMessage
+  | MeetingStartResultMessage | MeetingActionResultMessage
+  | MeetingStatusResultMessage | MeetingEventMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -473,6 +543,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'diffLoaded', 'diffCancelled',
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
   'memInfoResult', 'memReleaseResult',
+  'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -734,6 +805,38 @@ export function parseHostMessage(v: unknown): HostMessage | null {
     case 'pluginUninstallResult':
       return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
         ? { t: o.t, ok: o.ok, error: o.error } as PluginSetEnabledResultMessage | PluginUninstallResultMessage
+        : null
+    case 'meetingStartResult':
+      return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
+        && (o.meetingId === undefined || o.meetingId === null || typeof o.meetingId === 'string')
+        && (o.dir === undefined || o.dir === null || typeof o.dir === 'string')
+        && (o.startedUnix === undefined || o.startedUnix === null || typeof o.startedUnix === 'number')
+        ? {
+            t: 'meetingStartResult', ok: o.ok, meetingId: o.meetingId ?? null,
+            dir: o.dir ?? null, startedUnix: o.startedUnix ?? null, error: o.error,
+          }
+        : null
+    case 'meetingActionResult':
+      return typeof o.action === 'string' && typeof o.ok === 'boolean'
+        && typeof o.state === 'string' && typeof o.seconds === 'number'
+        && (o.error === undefined || typeof o.error === 'string')
+        ? {
+            t: 'meetingActionResult', action: o.action, ok: o.ok,
+            state: o.state as MeetingPhase, seconds: o.seconds, error: o.error,
+          }
+        : null
+    case 'meetingStatusResult':
+      return typeof o.state === 'string' && typeof o.seconds === 'number'
+        && typeof o.chunksDone === 'number' && typeof o.chunksTotal === 'number'
+        && (o.lastTranscript === null || typeof o.lastTranscript === 'string')
+        ? {
+            t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
+            chunksDone: o.chunksDone, chunksTotal: o.chunksTotal, lastTranscript: o.lastTranscript,
+          }
+        : null
+    case 'meetingEvent':
+      return typeof o.seq === 'number' && typeof o.kind === 'string'
+        ? { t: 'meetingEvent', seq: o.seq, kind: o.kind, payload: o.payload }
         : null
   }
 }

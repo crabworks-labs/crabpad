@@ -110,6 +110,7 @@ watch(
       rainbowBrackets: d.rainbowBrackets,
       diagLog: d.diagLog,
       crosshair: d.crosshair,
+      meetingStorageDir: d.meetingStorageDir,
     })
   },
   { deep: true },
@@ -833,6 +834,17 @@ onBeforeUnmount(() => {
               @click="draft.diagLog = !draft.diagLog"
             ></button>
             <span class="hint">{{ t('st.diagLogHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.meetingDir') }}</label>
+            <input
+              v-model="draft.meetingStorageDir"
+              class="cache-path"
+              type="text"
+              :placeholder="t('st.meetingDirPlaceholder')"
+              spellcheck="false"
+            />
+            <span class="hint">{{ t('st.meetingDirHint') }}</span>
           </div>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
         </section>

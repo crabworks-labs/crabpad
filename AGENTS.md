@@ -79,6 +79,30 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   加载并行竞争（系统插件将 main.js 注入增至 6 次后必现 editor.main 永久 loading）——
   App.vue 已改串行化（monaco 先、插件后），插件装载语义（先于 ready）不变；
   markdown 插件 vendored marked/DOMPurify 自包含于插件 vendor/ 目录。
+- **P7-M1（已实施）会议纪要宿主管线骨架 + 会议模式工作台**（设计规格
+  `docs/superpowers/specs/2026-09-09-meeting-minutes-design.md` v1.2）：
+  - 宿主 `src/meeting.rs`：状态机（idle→recording⇄paused→stopping→done/cancelled，
+    M1 无转写收尾故 Stop 后立即 Finish）+ 存储树
+    `<存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\`（目录名消毒纯函数）
+    + meeting.json/notes.md 原子写（tmp+rename）；meetingStorageDir 走 editor 自由
+    子树（设置→存储，每次建会读取即生效，零 settings 结构改动）
+  - 桥协议最终形态（M1 = 9 入站 + 4 出站，bridge.rs ↔ protocol.ts 严格镜像）：
+    入站 meetingStart{title,participants,project}/Pause/Resume/Stop/Cancel/Status/
+    meetingNotes{text}/meetingRecordOn/Off（M1 预留，M2 接 WASAPI 采集线程）；
+    出站 meetingStartResult/meetingActionResult（action+state+seconds 对账）/
+    meetingStatusResult/meetingEvent{seq,kind,payload}（seq 单调递增防乱序，
+    post_to_ui/WM_APP 通道与 M2 后台转写线程同源）；meetingSummarize/ExportDocx
+    留 M3/M4（白名单外，前端不发送）
+  - 前端 `ui/src/meeting/`（store：宿主权威计时+本地秒针平滑+5s 状态兜底轮询+
+    seq 去重+notes 2s 节流+insertRequest 跨组件插入桥）+ MeetingMode.vue 三段
+    全屏工作台（工具菜单入口，覆盖编辑区；控制条=主题/项目/参会人折叠+状态灯+
+    计时+录音/暂停/继续/结束/生成纪要(M3 置灰)/取消/退出）+ NotesPane.vue
+    （Monaco 第二实例，标记要点 [MM:SS] ● /引用到笔记 > [MM:SS] 说话人: 内容）+
+    TranscriptStream.vue（M1 占位，渲染逻辑就绪候 transcript 事件）；
+    结束会议 ≠ 退出模式；进行中退出=确认后最小化到状态栏内置项（计时秒针与
+    轮询常驻 App.vue，最小化期间照常运转）
+  - 冒烟实证：进入即建会（默认会议\日期\时刻 三级树）→ 计时走秒 → 暂停落盘
+    phase=paused → 结束 phase=done（暂停段计入 pausedTotalSecs）→ 退出回原标签
 
 ## 目录速览
 
@@ -95,6 +119,8 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
 | `src/cache.rs`（P3） | 缓存位置 UDF/便携模式/启动清理编排 |
 | `src/find.rs`（P3） | 查找条件模型（多条件组合，大文件流式查找与前端 engine.ts 共享语义） |
 | `src/plugins.rs`（P5） | 插件清单扫描/校验/删除（id/engines/路径安全/贡献数量与长度上限，纯函数） |
+| `src/meeting.rs`（P7-M1） | 会议纪要状态机/存储树目录构建/meeting.json·notes.md 原子读写（纯函数，测试覆盖） |
+| `ui/src/meeting/`（P7-M1） | 会议前端模块：store.ts 状态/计时/节流 + NotesPane.vue（Monaco 第二实例）+ TranscriptStream.vue |
 | `ui/src/plugins/`（P5） | 前端插件模块：registry.ts 贡献注册表 + host.ts 装载编排/ctx + types.ts 镜像 |
 | `examples/plugins/`（P5） | 示例插件（crabpad-lang-toml：拷入 data_root\plugins\ 重启生效） |
 | `src/assets.rs` | 内嵌资源表二分查找 |

@@ -135,6 +135,27 @@ pub(crate) enum Inbound {
     MemInfo,
     /// 修剪工作集释放内存（主进程 + webhost 子进程）→ memReleaseResult 回包
     MemRelease,
+    /* ---------- 会议纪要（M1，设计 v1.1：9 入站 + 4 出站） ---------- */
+    /// 进入会议模式建会（无载荷字段必填：title/participants/project 全可省）；
+    /// 宿主建会话目录 <存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\
+    /// → meetingStartResult 回包
+    MeetingStart { title: Option<String>, participants: Vec<String>, project: Option<String> },
+    /// 暂停（计时冻结）→ meetingActionResult
+    MeetingPause,
+    /// 继续 → meetingActionResult
+    MeetingResume,
+    /// 结束会议（≠ 退出模式；转写收尾后转 done）→ meetingActionResult
+    MeetingStop,
+    /// 取消会议（目录保留）→ meetingActionResult
+    MeetingCancel,
+    /// 状态查询（事件丢失兜底轮询）→ meetingStatusResult
+    MeetingStatus,
+    /// 手工记录节流落盘（前端 2s 节流）→ meetingActionResult(action="notes")
+    MeetingNotes { text: String },
+    /// 录音开（M1 预留，M2 接 WASAPI 采集线程）→ meetingActionResult
+    MeetingRecordOn,
+    /// 录音关（M1 预留）→ meetingActionResult
+    MeetingRecordOff,
 }
 
 pub(crate) enum HostAction {
@@ -203,6 +224,15 @@ pub(crate) enum HostAction {
     PluginUninstall(String),
     MemInfo,
     MemRelease,
+    MeetingStart { title: Option<String>, participants: Vec<String>, project: Option<String> },
+    MeetingPause,
+    MeetingResume,
+    MeetingStop,
+    MeetingCancel,
+    MeetingStatus,
+    MeetingNotes { text: String },
+    MeetingRecordOn,
+    MeetingRecordOff,
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -631,6 +661,35 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
         }
         "memInfo" => Ok(Inbound::MemInfo),
         "memRelease" => Ok(Inbound::MemRelease),
+        /* ---------- 会议纪要（M1） ---------- */
+        "meetingStart" => Ok(Inbound::MeetingStart {
+            title: v.get("title").and_then(Value::as_str).map(str::to_string),
+            participants: v
+                .get("participants")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            project: v.get("project").and_then(Value::as_str).map(str::to_string),
+        }),
+        "meetingPause" => Ok(Inbound::MeetingPause),
+        "meetingResume" => Ok(Inbound::MeetingResume),
+        "meetingStop" => Ok(Inbound::MeetingStop),
+        "meetingCancel" => Ok(Inbound::MeetingCancel),
+        "meetingStatus" => Ok(Inbound::MeetingStatus),
+        "meetingNotes" => {
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingNotes 缺少 text".to_string())?;
+            Ok(Inbound::MeetingNotes { text: text.to_string() })
+        }
+        "meetingRecordOn" => Ok(Inbound::MeetingRecordOn),
+        "meetingRecordOff" => Ok(Inbound::MeetingRecordOff),
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -722,6 +781,17 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::PluginUninstall { id } => HostAction::PluginUninstall(id),
         Inbound::MemInfo => HostAction::MemInfo,
         Inbound::MemRelease => HostAction::MemRelease,
+        Inbound::MeetingStart { title, participants, project } => {
+            HostAction::MeetingStart { title, participants, project }
+        }
+        Inbound::MeetingPause => HostAction::MeetingPause,
+        Inbound::MeetingResume => HostAction::MeetingResume,
+        Inbound::MeetingStop => HostAction::MeetingStop,
+        Inbound::MeetingCancel => HostAction::MeetingCancel,
+        Inbound::MeetingStatus => HostAction::MeetingStatus,
+        Inbound::MeetingNotes { text } => HostAction::MeetingNotes { text },
+        Inbound::MeetingRecordOn => HostAction::MeetingRecordOn,
+        Inbound::MeetingRecordOff => HostAction::MeetingRecordOff,
     }
 }
 
@@ -1083,6 +1153,70 @@ pub(crate) fn outbound_plugin_uninstall(ok: bool, error: Option<&str>) -> String
         None => serde_json::json!({ "t": "pluginUninstallResult", "ok": ok }),
     }
     .to_string()
+}
+
+/* ---------- 会议纪要（M1：4 出站） ---------- */
+
+/// 建会结果（meetingStart 回包）：成功携带 meetingId/会话目录/计时起点（UNIX 秒，
+/// 前端本地计时锚点）；失败 ok=false + error
+pub(crate) fn outbound_meeting_start_result(
+    meeting_id: Option<&str>,
+    dir: Option<&str>,
+    started_unix: Option<i64>,
+    error: Option<&str>,
+) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "meetingStartResult", "ok": false, "error": e }),
+        None => serde_json::json!({
+            "t": "meetingStartResult", "ok": true,
+            "meetingId": meeting_id, "dir": dir, "startedUnix": started_unix,
+        }),
+    }
+    .to_string()
+}
+
+/// 会话动作结果（pause/resume/stop/cancel/notes/recordOn/recordOff 共用回包）：
+/// action = 动作名；state/seconds 随包携带（前端据此对账本地计时）
+pub(crate) fn outbound_meeting_action_result(
+    action: &str,
+    state: &str,
+    seconds: i64,
+    error: Option<&str>,
+) -> String {
+    match error {
+        Some(e) => serde_json::json!({
+            "t": "meetingActionResult", "action": action, "ok": false,
+            "state": state, "seconds": seconds, "error": e,
+        }),
+        None => serde_json::json!({
+            "t": "meetingActionResult", "action": action, "ok": true,
+            "state": state, "seconds": seconds,
+        }),
+    }
+    .to_string()
+}
+
+/// 状态查询回包（meetingStatus；事件丢失兜底轮询的对账源）
+pub(crate) fn outbound_meeting_status_result(
+    state: &str,
+    seconds: i64,
+    chunks_done: u32,
+    chunks_total: u32,
+    last_transcript: Option<&str>,
+) -> String {
+    serde_json::json!({
+        "t": "meetingStatusResult", "state": state, "seconds": seconds,
+        "chunksDone": chunks_done, "chunksTotal": chunks_total,
+        "lastTranscript": last_transcript,
+    })
+    .to_string()
+}
+
+/// 宿主事件推送（单向）：seq 会话内单调递增防乱序；
+/// kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+）
+pub(crate) fn outbound_meeting_event(seq: u64, kind: &str, payload: Value) -> String {
+    serde_json::json!({ "t": "meetingEvent", "seq": seq, "kind": kind, "payload": payload })
+        .to_string()
 }
 
 #[cfg(test)]
@@ -1948,5 +2082,100 @@ mod tests {
         let v: Value = serde_json::from_str(&outbound_mem_release(0, 2, Some("快照失败"))).unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "快照失败");
+    }
+
+    /* ---------- 会议纪要（M1：9 入站 + 4 出站） ---------- */
+
+    #[test]
+    fn parses_meeting_inbound_messages() {
+        // meetingStart：全字段可选（空参建会合法）/ participants 非字符串元素过滤
+        match parse_inbound(
+            r#"{"t":"meetingStart","title":"周会","participants":["张三",42,"李四"],"project":"智慧党建"}"#,
+        ).unwrap() {
+            Inbound::MeetingStart { title, participants, project } => {
+                assert_eq!(title.as_deref(), Some("周会"));
+                assert_eq!(participants, vec!["张三".to_string(), "李四".to_string()]);
+                assert_eq!(project.as_deref(), Some("智慧党建"));
+            }
+            _ => panic!("meetingStart 解析错误"),
+        }
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingStart"}"#).unwrap(),
+            Inbound::MeetingStart { title: None, participants, project: None } if participants.is_empty()
+        ));
+        // 无载荷六命令 + 录音开关两命令
+        assert!(matches!(parse_inbound(r#"{"t":"meetingPause"}"#).unwrap(), Inbound::MeetingPause));
+        assert!(matches!(parse_inbound(r#"{"t":"meetingResume"}"#).unwrap(), Inbound::MeetingResume));
+        assert!(matches!(parse_inbound(r#"{"t":"meetingStop"}"#).unwrap(), Inbound::MeetingStop));
+        assert!(matches!(parse_inbound(r#"{"t":"meetingCancel"}"#).unwrap(), Inbound::MeetingCancel));
+        assert!(matches!(parse_inbound(r#"{"t":"meetingStatus"}"#).unwrap(), Inbound::MeetingStatus));
+        assert!(matches!(parse_inbound(r#"{"t":"meetingRecordOn"}"#).unwrap(), Inbound::MeetingRecordOn));
+        assert!(matches!(parse_inbound(r#"{"t":"meetingRecordOff"}"#).unwrap(), Inbound::MeetingRecordOff));
+        // meetingNotes：缺 text 拒绝
+        match parse_inbound(r##"{"t":"meetingNotes","text":"# 笔记"}"##).unwrap() {
+            Inbound::MeetingNotes { text } => assert_eq!(text, "# 笔记"),
+            _ => panic!("meetingNotes 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"meetingNotes"}"#).is_err());
+        // 未知 t 拒绝（白名单语义不变）
+        assert!(parse_inbound(r#"{"t":"meetingSummarize"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"meetingExportDocx"}"#).is_err());
+        // handle 映射透传
+        assert!(matches!(
+            handle(Inbound::MeetingStart { title: None, participants: vec![], project: None }),
+            HostAction::MeetingStart { .. }
+        ));
+        assert!(matches!(handle(Inbound::MeetingStatus), HostAction::MeetingStatus));
+        assert!(matches!(
+            handle(Inbound::MeetingNotes { text: "x".into() }),
+            HostAction::MeetingNotes { text: ref t } if t == "x"
+        ));
+    }
+
+    #[test]
+    fn outbound_meeting_shapes() {
+        // meetingStartResult：成功携带 id/目录/起点；失败 ok=false + error
+        let v: Value = serde_json::from_str(&outbound_meeting_start_result(
+            Some("20260909-101000"), Some(r"D:\m\默认会议\20260909\20260909-101000"), Some(1_000), None,
+        )).unwrap();
+        assert_eq!(v["t"], "meetingStartResult");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["meetingId"], "20260909-101000");
+        assert_eq!(v["startedUnix"], 1_000);
+        let v: Value =
+            serde_json::from_str(&outbound_meeting_start_result(None, None, None, Some("已在会议中"))).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "已在会议中");
+
+        // meetingActionResult：action/state/seconds 齐全；错误分支
+        let v: Value =
+            serde_json::from_str(&outbound_meeting_action_result("pause", "paused", 95, None)).unwrap();
+        assert_eq!(v["t"], "meetingActionResult");
+        assert_eq!(v["action"], "pause");
+        assert_eq!(v["state"], "paused");
+        assert_eq!(v["seconds"], 95);
+        assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
+        let v: Value =
+            serde_json::from_str(&outbound_meeting_action_result("stop", "recording", 10, Some("非法转移"))).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "非法转移");
+
+        // meetingStatusResult：五字段齐全（lastTranscript null = 无转写）
+        let v: Value = serde_json::from_str(&outbound_meeting_status_result("recording", 120, 3, 4, None)).unwrap();
+        assert_eq!(v["t"], "meetingStatusResult");
+        assert_eq!(v["state"], "recording");
+        assert_eq!(v["seconds"], 120);
+        assert_eq!(v["chunksDone"], 3);
+        assert_eq!(v["chunksTotal"], 4);
+        assert!(v["lastTranscript"].is_null());
+
+        // meetingEvent：seq/kind/payload 三段
+        let v: Value = serde_json::from_str(&outbound_meeting_event(
+            7, "stateChanged", serde_json::json!({ "state": "paused" }),
+        )).unwrap();
+        assert_eq!(v["t"], "meetingEvent");
+        assert_eq!(v["seq"], 7);
+        assert_eq!(v["kind"], "stateChanged");
+        assert_eq!(v["payload"]["state"], "paused");
     }
 }
