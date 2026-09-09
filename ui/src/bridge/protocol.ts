@@ -52,6 +52,8 @@ export interface EditorSettings {
   keys?: KeyBindings
   autoLoadRemoteImages?: boolean
   largeFileMB?: number
+  /** JS 堆上限 MB（webhost 启动参数注入 --max-old-space-size；0 = 不限。重启生效） */
+  jsHeapMB?: number
   locale?: 'zh' | 'en'
   /** 列模式（P4：Monaco columnSelection，全局编辑器状态，非 per-tab） */
   columnMode?: boolean

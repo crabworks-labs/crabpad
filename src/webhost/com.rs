@@ -169,6 +169,36 @@ pub(crate) struct ICoreHostControllerVtbl {
     pub(crate) get_core: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT, // [25]
 }
 
+/// ICoreHostEnvironmentOptions（11 槽；对照 HostApi.h L48425-48523 C 形式 vtable）。
+/// IID 源：HostApi.h L48425（2fde08a8-1e9a-4766-8c05-95a9ceb9d1c5）。
+/// 用途：自建 options 对象传入 CreateCoreWebView2EnvironmentWithOptions 第 3 参
+/// （此前传 null = 默认选项），注入启动参数（JS 堆上限等 Chromium 开关）。
+/// 本接口由宿主实现、loader 消费（loader 调 get 读值）——11 槽全部真类型。
+/// get_* 出参为 LPWSTR（CoTaskMemAlloc 分配、调用方 CoTaskMemFree）；
+/// 不支持的属性返回空串（Language/TargetCompatibleBrowserVersion 交运行时默认值，
+/// 运行时对空串按未设置处理——与 null options 路径等价）。
+#[repr(C)]
+pub(crate) struct ICoreHostEnvironmentOptionsVtbl {
+    pub(crate) query_interface: QiFn,
+    pub(crate) add_ref: U32Fn,
+    pub(crate) release: U32Fn,
+    pub(crate) get_additional_browser_arguments:
+        unsafe extern "system" fn(*mut c_void, *mut PCWSTR) -> HRESULT, // [3]
+    pub(crate) put_additional_browser_arguments:
+        unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT, // [4]
+    pub(crate) get_language: unsafe extern "system" fn(*mut c_void, *mut PCWSTR) -> HRESULT, // [5]
+    pub(crate) put_language: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT, // [6]
+    pub(crate) get_target_compatible_browser_version:
+        unsafe extern "system" fn(*mut c_void, *mut PCWSTR) -> HRESULT, // [7]
+    pub(crate) put_target_compatible_browser_version:
+        unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT, // [8]
+    pub(crate) get_allow_sso: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT, // [9]
+    pub(crate) put_allow_sso: unsafe extern "system" fn(*mut c_void, i32) -> HRESULT, // [10]
+}
+
+pub(crate) const IID_ICoreHostEnvironmentOptions: Guid =
+    guid(0x2fde08a8, 0x1e9a, 0x4766, [0x8c, 0x05, 0x95, 0xa9, 0xce, 0xb9, 0xd1, 0xc5]);
+
 /// COREHOST_COLOR（HostApi.h：{BYTE A; BYTE R; BYTE G; BYTE B}，按值传参）。
 /// 字节序契约：A 在最低字节（x64 LE 下 4 字节 struct 传入寄存器即内存原序），
 /// 即 u32 = A | R<<8 | G<<16 | B<<24。A 仅允许 0（透明）/255（不透明），
@@ -282,6 +312,10 @@ mod tests {
         );
         assert_eq!(std::mem::size_of::<IStreamVtbl>(), 8 * 5);
         assert_eq!(std::mem::size_of::<ICoreHostSettingsVtbl>(), 8 * 21);
+        assert_eq!(
+            std::mem::size_of::<ICoreHostEnvironmentOptionsVtbl>(),
+            8 * 11
+        );
     }
 
     /// CapturePreview 完成 handler IID 与 HostApi.h L5144 字面值一致

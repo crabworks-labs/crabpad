@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 
 use windows_sys::core::PCWSTR;
-use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Com::{CoTaskMemAlloc, CoTaskMemFree};
 
 use super::com::*;
 use crate::assets;
@@ -98,6 +98,128 @@ macro_rules! com_handler {
             &$inst as *const $handler as *mut c_void
         }
     };
+}
+
+// ---------- EnvironmentOptions（自建环境选项：启动参数注入） ----------
+
+/// 启动参数寄存器（create 前由 mod.rs 写入；COM get 出参消费）。
+/// 静态存储因 options 对象按本项目「静态 handler、恒定计数」模式实现——
+/// create_env 仅在启动期调用一次，调用前写入、调用后不再变更，无竞态窗口。
+static BROWSER_ARGS: Mutex<Option<String>> = Mutex::new(None);
+
+/// 注册启动参数（create_env 调用前调用一次）
+pub(crate) fn set_browser_args(args: String) {
+    *BROWSER_ARGS.lock().unwrap() = Some(args);
+}
+
+unsafe extern "system" fn opts_get_additional_browser_arguments(
+    _: *mut c_void,
+    value: *mut PCWSTR,
+) -> HRESULT {
+    if value.is_null() {
+        return E_POINTER;
+    }
+    let s = BROWSER_ARGS.lock().unwrap().clone().unwrap_or_default();
+    *value = alloc_task_wstr(&s);
+    S_OK
+}
+
+/// String → CoTaskMemAlloc UTF-16（COM get 出参约定：调用方 CoTaskMemFree）
+unsafe fn alloc_task_wstr(s: &str) -> PCWSTR {
+    let mut w: Vec<u16> = s.encode_utf16().collect();
+    w.push(0);
+    let bytes = w.len() * 2;
+    let p = CoTaskMemAlloc(bytes) as *mut u16;
+    if p.is_null() {
+        return std::ptr::null();
+    }
+    std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+    p
+}
+
+unsafe extern "system" fn opts_get_language(_: *mut c_void, value: *mut PCWSTR) -> HRESULT {
+    if value.is_null() {
+        return E_POINTER;
+    }
+    // 空串 = 未设置（运行时取系统默认语言）
+    *value = alloc_task_wstr("");
+    S_OK
+}
+
+/// 空串 get（TargetCompatibleBrowserVersion：空 = 运行时默认版本，与 null options 等价）
+unsafe extern "system" fn opts_get_version_str(_: *mut c_void, value: *mut PCWSTR) -> HRESULT {
+    if value.is_null() {
+        return E_POINTER;
+    }
+    *value = alloc_task_wstr("");
+    S_OK
+}
+
+/// FALSE get（AllowSingleSignOnUsingOSPrimaryAccount：BOOL 出参）
+unsafe extern "system" fn opts_get_sso(_: *mut c_void, value: *mut i32) -> HRESULT {
+    if value.is_null() {
+        return E_POINTER;
+    }
+    *value = 0;
+    S_OK
+}
+
+unsafe extern "system" fn opts_put_allow_sso(_: *mut c_void, _: i32) -> HRESULT {
+    S_OK // 忽略写入（编辑器场景不用 OS 单点登录）
+}
+
+/// 槽位顺序对照 HostApi.h L48425-48523（vtable 结构：com::ICoreHostEnvironmentOptionsVtbl，
+/// 11 槽全真类型——本对象为「宿主实现、loader 消费」，loader 会调用全部 get_*）
+
+unsafe extern "system" fn opts_qi(
+    this: *mut c_void,
+    riid: *const Guid,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    if riid.is_null() || ppv.is_null() {
+        return E_POINTER;
+    }
+    if *riid == IID_IUnknown || *riid == IID_ICoreHostEnvironmentOptions || *riid == IID_IAgileObject {
+        *ppv = this;
+        return S_OK;
+    }
+    *ppv = std::ptr::null_mut();
+    E_NOINTERFACE
+}
+
+unsafe extern "system" fn opts_put_args_nop(_: *mut c_void, _: PCWSTR) -> HRESULT {
+    S_OK
+}
+unsafe extern "system" fn opts_put_language_nop(_: *mut c_void, _: PCWSTR) -> HRESULT {
+    S_OK
+}
+
+static ENV_OPTIONS_VTBL: ICoreHostEnvironmentOptionsVtbl = ICoreHostEnvironmentOptionsVtbl {
+    query_interface: opts_qi,
+    add_ref: h_add_ref,
+    release: h_release,
+    get_additional_browser_arguments: opts_get_additional_browser_arguments,
+    put_additional_browser_arguments: opts_put_args_nop,
+    get_language: opts_get_language,
+    put_language: opts_put_language_nop,
+    get_target_compatible_browser_version: opts_get_version_str,
+    put_target_compatible_browser_version: opts_put_language_nop, // 同签名 PCWSTR 入参，忽略写入
+    get_allow_sso: opts_get_sso,
+    put_allow_sso: opts_put_allow_sso,
+};
+
+#[repr(C)]
+struct EnvOptions {
+    vtbl: *const ICoreHostEnvironmentOptionsVtbl,
+}
+unsafe impl Send for EnvOptions {}
+unsafe impl Sync for EnvOptions {}
+
+static ENV_OPTIONS: EnvOptions = EnvOptions { vtbl: &ENV_OPTIONS_VTBL };
+
+/// 环境选项对象指针（传给 create_env 第 3 参；静态对象恒定计数，无需释放）
+pub(crate) fn environment_options_ptr() -> *mut c_void {
+    &ENV_OPTIONS as *const EnvOptions as *mut c_void
 }
 
 // ---------- EnvironmentCompleted ----------

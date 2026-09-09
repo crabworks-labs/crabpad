@@ -90,6 +90,8 @@ export const useSettings = defineStore('settings', {
       keys: { ...DEFAULT_KEYS },
       autoLoadRemoteImages: false,
       largeFileMB: 32,
+      /** JS 堆上限 MB（webhost 启动参数 --max-old-space-size；0 = 不限。重启生效） */
+      jsHeapMB: 1024,
       locale: 'zh',
       columnMode: false,
       wordWrap: true,
@@ -160,6 +162,11 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.largeFileMB === 'number') {
         next.largeFileMB = clampInt(patch.largeFileMB, LARGE_FILE_MB_MIN, LARGE_FILE_MB_MAX)
+      }
+      if (typeof patch.jsHeapMB === 'number') {
+        // 0 = 不限；上限 4096 防误填天文数字
+        const v = Math.round(patch.jsHeapMB)
+        next.jsHeapMB = v === 0 ? 0 : Math.max(256, Math.min(4096, v))
       }
       if (patch.locale === 'zh' || patch.locale === 'en') {
         next.locale = patch.locale

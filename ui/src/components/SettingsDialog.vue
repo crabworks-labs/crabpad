@@ -103,6 +103,7 @@ watch(
       keys: { ...d.keys },
       autoLoadRemoteImages: d.autoLoadRemoteImages,
       largeFileMB: d.largeFileMB,
+      jsHeapMB: d.jsHeapMB,
       locale: d.locale,
       columnMode: d.columnMode,
       wordWrap: d.wordWrap,
@@ -202,6 +203,19 @@ function clampLargeFileMB(): void {
   draft.largeFileMB = Math.round(
     Math.max(LARGE_FILE_MB_MIN, Math.min(LARGE_FILE_MB_MAX, draft.largeFileMB)),
   )
+}
+
+/* JS 堆上限（内存上限）：0 = 不限，256-4096 步进钳位 */
+function bumpJsHeapMB(delta: number): void {
+  const cur = draft.jsHeapMB === 0 ? 1024 : draft.jsHeapMB
+  const next = cur + delta * 128
+  draft.jsHeapMB = next < 256 ? 0 : Math.min(4096, Math.max(256, next))
+}
+
+function clampJsHeapMB(): void {
+  if (!Number.isFinite(draft.jsHeapMB) || draft.jsHeapMB < 0) draft.jsHeapMB = 1024
+  const v = Math.round(draft.jsHeapMB)
+  draft.jsHeapMB = v === 0 ? 0 : Math.max(256, Math.min(4096, v))
 }
 
 /* ---- 自动保存 ---- */
@@ -668,6 +682,32 @@ onBeforeUnmount(() => {
               >&#xFF0B;</button>
             </div>
             <span class="hint">{{ t('st.largeHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.jsHeap') }}</label>
+            <div class="stepper">
+              <button
+                type="button"
+                :title="t('st.dec')"
+                :disabled="draft.jsHeapMB === 0"
+                @click="bumpJsHeapMB(-1)"
+              >&#x2212;</button>
+              <input
+                v-model.number="draft.jsHeapMB"
+                type="number"
+                min="0"
+                max="4096"
+                step="128"
+                @change="clampJsHeapMB"
+              />
+              <button
+                type="button"
+                :title="t('st.inc')"
+                :disabled="draft.jsHeapMB >= 4096"
+                @click="bumpJsHeapMB(1)"
+              >&#xFF0B;</button>
+            </div>
+            <span class="hint">{{ t('st.jsHeapHint') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.columnMode') }}</label>

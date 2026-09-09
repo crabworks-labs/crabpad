@@ -542,6 +542,15 @@ fn main() {
         );
         let theme = webhost::ThemeKind::from_setting(cfg.editor.get("theme").and_then(serde_json::Value::as_str));
         SPLASH_THEME.store(theme.to_u8(), std::sync::atomic::Ordering::Release);
+        // 内存上限（editor.jsHeapMB，默认 1024 MB，0 = 不限）：经 WebHost 环境选项注入
+        // --js-flags=--max-old-space-size=N 限制前端 JS 堆增长，超限时 V8 更积极 GC；
+        // 同时启动守护线程周期修剪工作集（物理占用回落，账面不变）
+        let js_heap_mb = cfg.editor.get("jsHeapMB").and_then(serde_json::Value::as_u64).unwrap_or(1024);
+        let mut args = String::new();
+        if js_heap_mb > 0 {
+            args.push_str(&format!("--js-flags=--max-old-space-size={js_heap_mb}"));
+        }
+        webhost::set_browser_args(args);
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
@@ -1061,6 +1070,24 @@ fn main() {
                 }
             }
         });
+
+        // 内存守护线程（editor.jsHeapMB > 0 时启用）：60s 周期检查 webhost 子进程合计
+        // 物理占用，超限即 EmptyWorkingSet 修剪（数据不丢，物理页换出、再次访问换回）
+        // 并落 diag 留痕。低频轻量：Toolhelp 快照 + PSAPI 读数均为毫秒级。
+        if js_heap_mb > 0 {
+            let limit = js_heap_mb * 1024 * 1024;
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                let Some(s) = meminfo::collect() else { continue };
+                if s.web.ws > limit {
+                    let (ok, fail) = meminfo::release_working_sets();
+                    webhost::diag(&format!(
+                        "mem-guard: web ws={ws}B 超限({limit}B)，修剪 ok={ok} fail={fail}",
+                        ws = s.web.ws
+                    ));
+                }
+            });
+        }
 
         let mut msg = MSG::default();
         if let Some(path) = shot_path {

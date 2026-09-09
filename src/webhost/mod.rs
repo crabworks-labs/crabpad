@@ -2,6 +2,9 @@
 
 pub(crate) mod com;
 pub(crate) mod handlers;
+
+/// 启动参数注册（转发 handlers::set_browser_args；create 前调用一次）
+pub(crate) use handlers::set_browser_args;
 pub(crate) mod loader;
 
 use std::ffi::c_void;
@@ -139,11 +142,13 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, the
         let udf_w = com::wstr(&udf.to_string_lossy());
         diag(&format!("create: udf = {}", udf.display()));
 
-        // 1) 环境（异步完成 → ENV_SLOT）
+        // 1) 环境（异步完成 → ENV_SLOT）。第 3 参传自建 ICoreHostEnvironmentOptions
+        // （handlers::environment_options_ptr，静态对象），携带启动参数（JS 堆上限等，
+        // create 前经 set_browser_args 注册）；传空串属性 = 运行时默认值。
         let r = (loader.create_env)(
             std::ptr::null(),          // browserExecutableFolder：null = 自动发现 Evergreen
             udf_w.as_ptr(),
-            std::ptr::null(),          // 默认环境选项
+            handlers::environment_options_ptr(),
             handlers::env_completed_ptr(),
         );
         diag(&format!("create: create_env hr=0x{r:08X}"));
