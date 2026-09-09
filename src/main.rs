@@ -1043,6 +1043,9 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::None => {}
+                // 占位臂（Task 2 桥协议接线；真实实现 Task 3 替换：collect/release 回包）
+                bridge::HostAction::MemInfo => {}
+                bridge::HostAction::MemRelease => {}
             }
         });
 

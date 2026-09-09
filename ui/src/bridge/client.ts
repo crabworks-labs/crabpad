@@ -272,3 +272,15 @@ export function sendPluginSetEnabled(id: string, enabled: boolean): void {
 export function sendPluginUninstall(id: string): void {
   send({ t: 'pluginUninstall', id })
 }
+
+/* ---------- 关于对话框内存监控 ---------- */
+
+/** 内存占用查询（宿主回 memInfoResult） */
+export function sendMemInfo(): void {
+  send({ t: 'memInfo' })
+}
+
+/** 修剪工作集释放内存（宿主回 memReleaseResult） */
+export function sendMemRelease(): void {
+  send({ t: 'memRelease' })
+}
