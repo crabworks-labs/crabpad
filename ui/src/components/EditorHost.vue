@@ -147,6 +147,28 @@ function attachCrosshair(ed: MonacoStandaloneCodeEditor): MonacoDecorationsColle
 }
 
 const container = ref<HTMLElement | null>(null)
+
+/** 主题三值 → Monaco 主题名（P4 后迭代护眼：green = vs 浅色底座 + 豆沙绿背景覆盖） */
+function monacoThemeName(theme: 'light' | 'dark' | 'green'): string {
+  if (theme === 'dark') return 'vs-dark'
+  if (theme === 'green') return 'crabpad-green'
+  return 'vs'
+}
+
+/** 护眼主题注册（一次即可；仅覆盖背景/行号等少数色键，其余继承 vs 语法配色） */
+function defineGreenTheme(m: MonacoApi): void {
+  m.editor.defineTheme('crabpad-green', {
+    base: 'vs',
+    inherit: true,
+    rules: [],
+    colors: {
+      'editor.background': '#C7EDCC',
+      'editor.foreground': '#1D1D1F',
+      'editorLineNumber.foreground': '#5F6B61',
+      'editorLineNumber.activeForeground': '#1D1D1F',
+    },
+  })
+}
 /** 滚轮列选择监听挂载点（编辑区分屏容器；捕获期先于 Monaco 内部 wheel 监听） */
 const splitRoot = ref<HTMLElement | null>(null)
 let editor: MonacoStandaloneCodeEditor | null = null
@@ -190,8 +212,9 @@ onMounted(async () => {
     renderLineHighlight: 'none', // 当前行边框盒关闭（行定位由十字阴影承担）
     unicodeHighlight: { ambiguousCharacters: false }, // 全角标点：；（）等不再画"易混淆字符"框
   })
-  // P3 深浅主题：持久化主题在建实例后立即应用（默认 vs 仅闪现于深色用户首帧）
-  monaco.editor.setTheme(settings.editor.theme === 'dark' ? 'vs-dark' : 'vs')
+  // P3 深浅主题 + 护眼：持久化主题在建实例后立即应用（注册 green 后按三值映射）
+  defineGreenTheme(monaco)
+  monaco.editor.setTheme(monacoThemeName(settings.editor.theme))
   // P3 查找接管：addCommand 覆盖 Monaco 内置 Ctrl+F（内置查找部件不再弹出）改开
   // 多条件查找面板。已知取舍：addCommand 不感知自定义键位——用户把 find 改绑其他键后
   // Ctrl+F 仍会打开面板（Monaco 仅吞注册过的组合键；改绑键位由 App.vue 捕获期分发）。
@@ -695,11 +718,11 @@ watch(
   },
 )
 
-// P3 深浅主题实时切换（视图菜单「深色模式」/ settingsLoaded）：Monaco vs / vs-dark
+// P3 深浅主题 + 护眼实时切换（视图菜单「主题」/ 设置面板 / settingsLoaded）：Monaco 三值映射
 watch(
   () => settings.editor.theme,
   (theme) => {
-    monacoApi?.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs')
+    monacoApi?.editor.setTheme(monacoThemeName(theme))
   },
 )
 
