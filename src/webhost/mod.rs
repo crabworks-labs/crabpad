@@ -70,6 +70,52 @@ pub(crate) enum NavTarget {
     Dev(&'static str),
 }
 
+/// 主题三值（settings.editor.theme）：宿主启动链路（splash 配色/背景刷/WebHost 底色/
+/// 导航参数）与前端 `<html data-theme>` 三值对齐；未知/缺失回退浅色。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ThemeKind {
+    Light,
+    Dark,
+    Green,
+}
+
+impl ThemeKind {
+    /// editor.theme 字符串解析（settings::load 的 JSON Value 场景）
+    pub(crate) fn from_setting(v: Option<&str>) -> Self {
+        match v {
+            Some("dark") => ThemeKind::Dark,
+            Some("green") => ThemeKind::Green,
+            _ => ThemeKind::Light,
+        }
+    }
+
+    /// AtomicU8 存取序列化（0=light / 1=dark / 2=green）
+    pub(crate) fn to_u8(self) -> u8 {
+        match self {
+            ThemeKind::Light => 0,
+            ThemeKind::Dark => 1,
+            ThemeKind::Green => 2,
+        }
+    }
+
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v {
+            1 => ThemeKind::Dark,
+            2 => ThemeKind::Green,
+            _ => ThemeKind::Light,
+        }
+    }
+
+    /// chrome 基色（styles.css --chrome；COLORREF = 0x00BBGGRR）
+    pub(crate) fn chrome_bg(self) -> u32 {
+        match self {
+            ThemeKind::Light => 0x00F7F5F5, // #f5f5f7
+            ThemeKind::Dark => 0x00201E1E,  // #1e1e20
+            ThemeKind::Green => 0x00D4EDCF, // #cfedd4
+        }
+    }
+}
+
 /// 创建环境+控制器（阻塞泵消息直至就绪；调用点：main() 窗口显示后）。
 /// udf = WebHost 用户数据目录（P3 Task 7 起由 settings 决定：便携/自定义/默认）。
 ///
@@ -77,7 +123,7 @@ pub(crate) enum NavTarget {
 /// - 调用线程必须已完成 STA COM 初始化（CoInitializeEx(APARTMENTTHREADED)）；
 /// - 全进程仅调用一次（单实例约定：重复调用会覆盖 INSTANCE 并泄漏旧引用）；
 /// - 阻塞期间泵消息派发回调，不得从窗口过程/WebHost 回调内重入调用。
-pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dark: bool) -> Result<(), WebHostError> {
+pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, theme: ThemeKind) -> Result<(), WebHostError> {
     unsafe {
         diag("create: enter");
         let loader = loader::ensure().map_err(|e| {
@@ -136,11 +182,12 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
             if hr == S_OK && !ctrl2.is_null() {
                 let v2 = com::vtbl::<com::ICoreHostController2Vtbl>(ctrl2);
                 // 与原生 paint_splash / WNDCLASS 背景刷同值（styles.css --chrome）
-                let bg = if dark {
-                    com::core_host_color(0xFF, 0x1E, 0x1E, 0x20)
-                } else {
-                    com::core_host_color(0xFF, 0xF5, 0xF5, 0xF7)
+                let (r, g, b) = match theme {
+                    ThemeKind::Dark => (0x1E, 0x1E, 0x20),
+                    ThemeKind::Green => (0xCF, 0xED, 0xD4),
+                    ThemeKind::Light => (0xF5, 0xF5, 0xF7),
                 };
+                let bg = com::core_host_color(0xFF, r, g, b);
                 let hr_put = ((*v2).put_default_background_color)(ctrl2, bg);
                 diag(&format!("create: put_DefaultBackgroundColor hr=0x{hr_put:08X}"));
                 ((*v2).release)(ctrl2);
@@ -179,8 +226,12 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, dar
                 let filter = com::wstr("https://app.local/*");
                 ((*core_vtbl).add_web_resource_requested_filter)(core, filter.as_ptr(), 0 /* CONTEXT_ALL */);
                 // theme 查询参数：index.html 内联脚本据此在 CSS 生效前同步设
-                // html[data-theme]，深色用户首帧即深色变量（消除浅色闪变）
-                if dark { "https://app.local/index.html?theme=dark" } else { "https://app.local/index.html?theme=light" }
+                // html[data-theme]，深色/护眼用户首帧即对应变量（消除浅色闪变）
+                match theme {
+                    ThemeKind::Dark => "https://app.local/index.html?theme=dark",
+                    ThemeKind::Green => "https://app.local/index.html?theme=green",
+                    ThemeKind::Light => "https://app.local/index.html?theme=light",
+                }
             }
             NavTarget::Dev(url) => {
                 diag(&format!("create: dev-ui -> {url}"));
@@ -366,5 +417,34 @@ pub(crate) fn capture_preview_png(path: &str) -> Result<(), String> {
         }
         diag("capture: DONE");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::ThemeKind;
+
+    #[test]
+    fn theme_kind_parses_setting() {
+        assert_eq!(ThemeKind::from_setting(None), ThemeKind::Light);
+        assert_eq!(ThemeKind::from_setting(Some("light")), ThemeKind::Light);
+        assert_eq!(ThemeKind::from_setting(Some("dark")), ThemeKind::Dark);
+        assert_eq!(ThemeKind::from_setting(Some("green")), ThemeKind::Green);
+        assert_eq!(ThemeKind::from_setting(Some("bogus")), ThemeKind::Light);
+    }
+
+    #[test]
+    fn theme_kind_u8_roundtrip() {
+        for t in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::Green] {
+            assert_eq!(ThemeKind::from_u8(t.to_u8()), t);
+        }
+    }
+
+    #[test]
+    fn theme_kind_chrome_bg_matches_css() {
+        // COLORREF = 0x00BBGGRR，与 styles.css --chrome 同值
+        assert_eq!(ThemeKind::Light.chrome_bg(), 0x00F7F5F5); // #f5f5f7
+        assert_eq!(ThemeKind::Dark.chrome_bg(), 0x00201E1E); // #1e1e20
+        assert_eq!(ThemeKind::Green.chrome_bg(), 0x00D4EDCF); // #cfedd4
     }
 }

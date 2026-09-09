@@ -43,9 +43,9 @@ static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mu
 static STARTUP_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// WebHost 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）
 static WEBHOST_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// 启动占位深色主题：settings.editor.theme 启动早期判定（窗口类背景刷与
-/// paint_splash 配色共同消费，保证深色用户无浅色闪变）
-static SPLASH_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 启动占位主题（settings.editor.theme 启动早期判定）：paint_splash 配色与
+/// 窗口类背景刷共同消费，保证深色/护眼用户无浅色闪变
+static SPLASH_THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// 启动占位品牌 logo（exe 资源 ID 1 crabpad.ico，替代 emoji）：按所需像素尺寸
 /// 缓存复用，跨屏 DPI 变更（尺寸不符）时重载；WM_DESTROY 统一销毁
 static SPLASH_LOGO: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -295,16 +295,24 @@ unsafe fn paint_splash(hwnd: HWND) {
     let (w, h) = client_size(hwnd);
     let dpi = GetDpiForWindow(hwnd).max(96) as i32;
     let px = |v: i32| v * dpi / 96;
-    let (bg, text, text2, accent, bar_track) =
-        if SPLASH_DARK.load(std::sync::atomic::Ordering::Acquire) {
-            // 深色组：--chrome #1e1e20 / --text #e8e8ea / --text2 #98989d
-            // / --accent #e8e8ea（曜石黑主题：深色 accent 为白）/ --border #3a3a3d
+    let theme = webhost::ThemeKind::from_u8(SPLASH_THEME.load(std::sync::atomic::Ordering::Acquire));
+    let (bg, text, text2, accent, bar_track) = match theme {
+        // 深色组：--chrome #1e1e20 / --text #e8e8ea / --text2 #98989d
+        // / --accent #e8e8ea（曜石黑主题：深色 accent 为白）/ --border #3a3a3d
+        webhost::ThemeKind::Dark => {
             (0x00201E1Eu32, 0x00EAE8E8, 0x009D9898, 0x00EAE8E8, 0x003D3A3A)
-        } else {
-            // 浅色组：--chrome #f5f5f7 / --text #1d1d1f / --text2 #86868b
-            // / --accent #1d1d1f（曜石黑主题：浅色 accent 为黑）/ --border #e8e8ed
+        }
+        // 护眼组：--chrome #cfedd4 / --text #1d1d1f / --text2 #5f6b61
+        // / --accent #1d1d1f / --border #b5d6bc
+        webhost::ThemeKind::Green => {
+            (0x00D4EDCF, 0x001F1D1D, 0x00616B5F, 0x001F1D1D, 0x00BCD6B5)
+        }
+        // 浅色组：--chrome #f5f5f7 / --text #1d1d1f / --text2 #86868b
+        // / --accent #1d1d1f（曜石黑主题：浅色 accent 为黑）/ --border #e8e8ed
+        webhost::ThemeKind::Light => {
             (0x00F7F5F5, 0x001F1D1D, 0x008B8686, 0x001F1D1D, 0x00EDE8E8)
-        };
+        }
+    };
 
     // 双缓冲画布：与窗口 DC 同尺寸兼容位图
     let mem = CreateCompatibleDC(hdc);
@@ -531,8 +539,8 @@ fn main() {
         webhost::set_diag_enabled(
             cfg.editor.get("diagLog").and_then(serde_json::Value::as_bool).unwrap_or(false),
         );
-        let dark = cfg.editor.get("theme").and_then(serde_json::Value::as_str) == Some("dark");
-        SPLASH_DARK.store(dark, std::sync::atomic::Ordering::Release);
+        let theme = webhost::ThemeKind::from_setting(cfg.editor.get("theme").and_then(serde_json::Value::as_str));
+        SPLASH_THEME.store(theme.to_u8(), std::sync::atomic::Ordering::Release);
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
@@ -541,8 +549,8 @@ fn main() {
             hInstance: hinst,
             hIcon: LoadIconW(hinst, 1 as *const u16), // assets/crabpad.rc：资源 ID 1
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-            // 与 paint_splash 背景同色（--chrome，深色 #1e1e20 / 浅色 #f5f5f7），避免擦背景闪变
-            hbrBackground: CreateSolidBrush(if dark { 0x00201E1E } else { 0x00F7F5F5 }),
+            // 与 paint_splash 背景同色（--chrome：浅 #f5f5f7 / 深 #1e1e20 / 护眼 #cfedd4）
+            hbrBackground: CreateSolidBrush(theme.chrome_bg()),
             lpszMenuName: std::ptr::null(),
             lpszClassName: w!("CrabPad"),
         };
@@ -628,7 +636,7 @@ fn main() {
             return;
         };
         *STARTUP_UDF.lock().unwrap() = Some(udf.clone());
-        if let Err(e) = webhost::create(hwnd, target, udf, dark) {
+        if let Err(e) = webhost::create(hwnd, target, udf, theme) {
             let msg = match &e {
                 webhost::WebHostError::NoRuntime => {
                     "未检测到浏览器内核运行时（Evergreen Runtime）。\n\nCrabPad 需要系统安装 Evergreen 运行时后才能启动。\n请更新系统或安装相关运行时组件后重试。".to_string()
