@@ -41,6 +41,27 @@
   color-scheme: dark;
 }
 
+/* 护眼主题（豆沙绿）：浅色系第三底座，color-scheme 保持 light；
+ * 组件全走变量零改动继承；色值基线同步回填宿主 paint_splash/背景刷/WebHost 底色 */
+:root[data-theme='green'] {
+  --chrome: #cfedd4;
+  --surface: #c7edcc;
+  --text: #1d1d1f;
+  --text2: #5f6b61;
+  --accent: #1d1d1f;
+  --accent-hover: #3a3a3e;
+  --accent-fg: #ffffff;
+  --border: #b5d6bc;
+  --hover: #b5d6bc;
+  --hover2: #a9ccb1;
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.22);
+  --scrollbar-thumb: #9cc4a4;
+  --scrollbar-thumb-hover: #7fb089;
+  --find-blue: #3574f0;
+  color-scheme: light;
+}
+
 /* ---- P4 界面字体基准（IDEA 式）：--ui-font / --ui-font-size 由 App.vue 注入 <html>
  * 内联 style（settings.uiFontFamily/uiFontSize 驱动）；本表所有 chrome 字号相对推导：
  * 基准 = var(--ui-font-size)，次级文字 -1px（--fs-m）/ -2px（--fs-s），标题 +2px。
