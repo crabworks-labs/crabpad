@@ -6,7 +6,7 @@
 
 import { defineStore } from 'pinia'
 import { sendSettingsPut } from '../bridge/client'
-import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings } from '../bridge/protocol'
+import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings, ThemeName } from '../bridge/protocol'
 import { setLocale } from '../i18n'
 import { DEFAULT_KEYS, KEY_ACTIONS, normalizeBinding } from '../keys'
 
@@ -145,7 +145,7 @@ export const useSettings = defineStore('settings', {
       if (typeof patch.lineHeight === 'number' && LINE_HEIGHTS.includes(patch.lineHeight)) {
         next.lineHeight = patch.lineHeight
       }
-      if (patch.theme === 'light' || patch.theme === 'dark') {
+      if (patch.theme === 'light' || patch.theme === 'dark' || patch.theme === 'green') {
         next.theme = patch.theme
       }
       if (isAutosave(patch.autosave)) {
@@ -222,9 +222,9 @@ export const useSettings = defineStore('settings', {
       this.persistEditorSoon()
     },
 
-    /** P3 深浅主题切换（视图菜单「深色模式」勾选项）：App.vue/EditorHost 响应式消费，防抖落盘 */
-    toggleTheme(): void {
-      this.editor.theme = this.editor.theme === 'dark' ? 'light' : 'dark'
+    /** 主题设定（视图菜单「主题」子菜单/设置面板三选一）：App.vue/EditorHost 响应式消费，防抖落盘 */
+    setTheme(theme: ThemeName): void {
+      this.editor.theme = theme
       this.persistEditorSoon()
     },
 

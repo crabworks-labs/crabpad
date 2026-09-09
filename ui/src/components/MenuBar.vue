@@ -252,12 +252,33 @@ const menus = computed<MenuDef[]>(() => [
           ui.workspaceVisible = !ui.workspaceVisible
         }, // P4 后迭代：侧栏开关（无根时展开显示空态引导）
       },
+      // P4 后迭代：主题子菜单（P3 深浅 + 护眼三值）
       {
-        kind: 'item',
-        label: t('menu.dark'),
-        checkable: true,
-        checked: settings.editor.theme === 'dark',
-        action: () => settings.toggleTheme(), // P3：深浅主题（全局 CSS + Monaco 双侧消费）
+        kind: 'submenu' as const,
+        label: t('menu.theme'),
+        children: [
+          {
+            kind: 'item' as const,
+            label: t('menu.themeLight'),
+            checkable: true,
+            checked: settings.editor.theme === 'light',
+            action: () => settings.setTheme('light'),
+          },
+          {
+            kind: 'item' as const,
+            label: t('menu.themeGreen'),
+            checkable: true,
+            checked: settings.editor.theme === 'green',
+            action: () => settings.setTheme('green'),
+          },
+          {
+            kind: 'item' as const,
+            label: t('menu.themeDark'),
+            checkable: true,
+            checked: settings.editor.theme === 'dark',
+            action: () => settings.setTheme('dark'),
+          },
+        ],
       },
       // P-C-2 插件主题子菜单（chrome CSS 变量覆盖层；'' = 无）
       ...(pluginsStore.ready && pluginThemes.length > 0

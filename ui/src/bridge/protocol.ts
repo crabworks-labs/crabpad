@@ -26,9 +26,12 @@ export type KeyAction =
 /** 快捷键绑定表（值如 "Ctrl+Alt+J"，规范形见 ui/src/keys.ts；空串 = 无快捷键） */
 export type KeyBindings = Record<KeyAction, string>
 
+/** 主题三值（护眼 green 为浅色系第三底座；P4 后迭代） */
+export type ThemeName = 'light' | 'dark' | 'green'
+
 /** editor 设置子树（键值由前端定义；settingsPut 时宿主整体替换，须全量发送）：
- * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.2/1.5/2.0 四档）、theme 深浅主题
- * （P3，'light' | 'dark'）、autosave 自动保存、keys 快捷键表（P2 Task 5）、
+ * fontFamily 字体、fontSize 字号、lineHeight 行高倍率（1.0/1.2/1.5/2.0 四档）、theme 主题
+ * （P3，ThemeName 三值：'light' | 'dark' | 'green'）、autosave 自动保存、keys 快捷键表（P2 Task 5）、
  * autoLoadRemoteImages 预览远程图片直载（P3）、largeFileMB 大文件阈值（P3 Task 6，MB）、
  * locale 界面语言（P4，'zh' | 'en'）、cjkFontFamily 中文字体（P4，栈中 CJK 字形回退源）、
  * uiFontFamily / uiFontSize 界面字体（P4，chrome 层：菜单/标签/状态栏/对话框，CSS 变量驱动）、
@@ -44,7 +47,7 @@ export interface EditorSettings {
   uiFontSize?: number
   fontSize?: number
   lineHeight?: number
-  theme?: 'light' | 'dark'
+  theme?: ThemeName
   autosave?: AutosaveSettings
   keys?: KeyBindings
   autoLoadRemoteImages?: boolean
