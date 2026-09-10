@@ -184,6 +184,9 @@ export interface RecentWorkspacesMessage { t: 'recentWorkspaces' }
 export interface WorkspaceOpenPathMessage { t: 'workspaceOpenPath'; path: string }
 /** 从最近工作区列表移除记录（P4 后迭代；仅删记录，宿主回 recentWorkspacesList） */
 export interface WorkspaceRemoveMessage { t: 'workspaceRemove'; path: string }
+/** 设置/清除工作区别名（P4 后迭代）：alias trim 后空串 = 清除别名、超 64 字符宿主拒绝
+ * （静默仍回列表）；路径须在最近工作区列表内；宿主回 recentWorkspacesList */
+export interface WorkspaceAliasSetMessage { t: 'workspaceAliasSet'; path: string; alias: string }
 /** 列目录一层（P4 工作区懒加载展开；宿主回 workspaceEntries） */
 export interface WorkspaceListMessage { t: 'workspaceList'; path: string }
 /** 通用目录选择（P4 查找面板浏览按钮；宿主回 folderPicked，null = 取消） */
@@ -327,6 +330,7 @@ export type ClientMessage =
   | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
   | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
   | RecentWorkspacesMessage | WorkspaceOpenPathMessage | WorkspaceRemoveMessage
+  | WorkspaceAliasSetMessage
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage | DiffPickMessage
   | PluginListMessage | PluginSetEnabledMessage | PluginUninstallMessage
   | MemInfoMessage | MemReleaseMessage
@@ -350,8 +354,9 @@ export interface FileSaveMissingMessage { t: 'fileSaveMissing'; path: string }
 export interface FileIOErrorMessage { t: 'fileIOError'; op: string; error: string }
 export interface SettingsLoadedMessage { t: 'settingsLoaded'; editor: EditorSettings }
 export interface RecentFilesListMessage { t: 'recentFiles'; files: string[] }
-/** 最近工作区列表（P4 后迭代；paths 置顶最新） */
-export interface RecentWorkspacesListMessage { t: 'recentWorkspacesList'; paths: string[] }
+/** 最近工作区列表（P4 后迭代；paths 置顶最新；aliases = path→别名映射，仅含已设项，
+ * 空映射时宿主省略键 → 前端缺省 undefined） */
+export interface RecentWorkspacesListMessage { t: 'recentWorkspacesList'; paths: string[]; aliases?: Record<string, string> }
 /** 启动期会话下发（init 后紧随；null = 无可恢复会话） */
 export interface SessionRestoreMessage { t: 'sessionRestore'; session: SessionPayload | null }
 /** 格式化结果回包（reqId 关联）：成功无 error 字段；失败 text 为空串、error 为错误信息 */
@@ -588,10 +593,26 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return Array.isArray(o.files) && o.files.every((f) => typeof f === 'string')
         ? { t: 'recentFiles', files: o.files as string[] }
         : null
-    case 'recentWorkspacesList':
+    case 'recentWorkspacesList': {
+      // aliases 缺省合法（宿主空映射省略键）；存在但非对象 / 值非全字符串 →
+      // 降级为仅 paths（不整条拒绝，防御宿主异常载荷不崩溃）
+      let aliases: Record<string, string> | undefined
+      if (isObject(o.aliases)) {
+        const m: Record<string, string> = {}
+        let ok = true
+        for (const [k, val] of Object.entries(o.aliases)) {
+          if (typeof val !== 'string') {
+            ok = false
+            break
+          }
+          m[k] = val
+        }
+        if (ok) aliases = m
+      }
       return Array.isArray(o.paths) && o.paths.every((p) => typeof p === 'string')
-        ? { t: 'recentWorkspacesList', paths: o.paths as string[] }
+        ? { t: 'recentWorkspacesList', paths: o.paths as string[], aliases }
         : null
+    }
     case 'sessionRestore': {
       // null = 无会话（合法）；非 null 且形状非法 → 整条消息忽略
       if (o.session === null) return { t: 'sessionRestore', session: null }

@@ -218,6 +218,12 @@ export function sendWorkspaceRemove(path: string): void {
   send({ t: 'workspaceRemove', path })
 }
 
+/** 设置/清除工作区别名（P4 后迭代；alias trim 后空串 = 清除、超 64 字符宿主拒绝；
+ * 宿主回 recentWorkspacesList（无论成功与否均回最新列表）） */
+export function sendWorkspaceAliasSet(path: string, alias: string): void {
+  send({ t: 'workspaceAliasSet', path, alias })
+}
+
 /** 通用目录选择（P4；宿主回 folderPicked，null = 取消） */
 export function sendPickFolder(): void {
   send({ t: 'pickFolder' })

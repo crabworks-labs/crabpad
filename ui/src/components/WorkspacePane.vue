@@ -11,7 +11,7 @@ import { onHostMessage, sendFileOpen, sendWorkspaceList, sendWorkspaceOpen } fro
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
 import FileIcon from './FileIcon.vue'
-import { basename } from '../stores/documents'
+import { basename, useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
 
 interface Entry {
@@ -28,6 +28,7 @@ interface VisibleNode {
 }
 
 const ui = useUi()
+const docs = useDocuments()
 
 /** path → 条目缓存（展开过的目录；加载中/失败态一并记录） */
 const entries = reactive<Record<string, { loading: boolean; error: string; items: Entry[] }>>({})
@@ -134,7 +135,13 @@ onBeforeUnmount(() => {
     </template>
     <template v-else>
       <div class="workspace-head">
-        <span class="workspace-root" :title="ui.workspaceRoot">{{ basename(ui.workspaceRoot) }}</span>
+        <span class="workspace-root" :title="ui.workspaceRoot">{{ docs.aliasFor(ui.workspaceRoot) ?? basename(ui.workspaceRoot) }}</span>
+        <button
+          type="button"
+          class="ws-head-gear"
+          :title="t('ws.aliasSetting')"
+          @click="ui.openWorkspaceAlias()"
+        >&#x2699;</button>
       </div>
       <div class="workspace-body">
         <div

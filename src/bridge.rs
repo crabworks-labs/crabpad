@@ -102,6 +102,8 @@ pub(crate) enum Inbound {
     WorkspaceOpenPath { path: String },
     /// 从最近工作区列表移除记录（P4 后迭代；仅删记录）→ recentWorkspacesList 回包
     WorkspaceRemove { path: String },
+    /// 设置/清除工作区别名（P4 后迭代；alias trim 空串 = 清除）→ recentWorkspacesList 回包
+    WorkspaceAliasSet { path: String, alias: String },
     /// 通用目录选择（P4 跨文件查找面板浏览按钮）→ folderPicked 回包（null = 取消）
     PickFolder,
     /// 跨文件查找（P4）：filters = 分号通配模式拆分列表（空 = 全部）→ searchInFilesResult 回包
@@ -176,6 +178,7 @@ pub(crate) enum HostAction {
     RecentWorkspaces,
     WorkspaceOpenPath(String),
     WorkspaceRemove(String),
+    WorkspaceAliasSet { path: String, alias: String },
     SessionSave { tabs: Value, active: i64 },
     FormatTextReq { req_id: i64, format: String, action: String, text: String },
     ReadImage(String),
@@ -566,6 +569,20 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             }
             Ok(Inbound::WorkspaceRemove { path: path.to_string() })
         }
+        "workspaceAliasSet" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "workspaceAliasSet 缺少 path".to_string())?;
+            if path.trim().is_empty() {
+                return Err("workspaceAliasSet path 不能为空".to_string());
+            }
+            let alias = v
+                .get("alias")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "workspaceAliasSet 缺少 alias".to_string())?;
+            Ok(Inbound::WorkspaceAliasSet { path: path.to_string(), alias: alias.to_string() })
+        }
         "workspaceList" => {
             let path = v
                 .get("path")
@@ -739,6 +756,7 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::RecentWorkspaces => HostAction::RecentWorkspaces,
         Inbound::WorkspaceOpenPath { path } => HostAction::WorkspaceOpenPath(path),
         Inbound::WorkspaceRemove { path } => HostAction::WorkspaceRemove(path),
+        Inbound::WorkspaceAliasSet { path, alias } => HostAction::WorkspaceAliasSet { path, alias },
         Inbound::SessionSave { tabs, active } => HostAction::SessionSave { tabs, active },
         Inbound::FormatTextReq { req_id, format, action, text } => {
             HostAction::FormatTextReq { req_id, format, action, text }
@@ -848,9 +866,18 @@ pub(crate) fn outbound_recent_files(files: &[String]) -> String {
     serde_json::json!({ "t": "recentFiles", "files": files }).to_string()
 }
 
-/// 最近工作区列表回包（P4 后迭代；paths 置顶最新）
-pub(crate) fn outbound_recent_workspaces(paths: &[String]) -> String {
-    serde_json::json!({ "t": "recentWorkspacesList", "paths": paths }).to_string()
+/// 最近工作区列表回包（P4 后迭代；paths 置顶最新；aliases = path→别名映射，仅含已设项）
+pub(crate) fn outbound_recent_workspaces(records: &[crate::settings::WorkspaceRecord]) -> String {
+    let paths: Vec<&str> = records.iter().map(|r| r.path.as_str()).collect();
+    let aliases: serde_json::Map<String, Value> = records
+        .iter()
+        .filter_map(|r| r.alias.as_ref().map(|a| (r.path.clone(), Value::String(a.clone()))))
+        .collect();
+    let mut obj = serde_json::json!({ "t": "recentWorkspacesList", "paths": paths });
+    if !aliases.is_empty() {
+        obj["aliases"] = Value::Object(aliases);
+    }
+    obj.to_string()
 }
 
 /// 会话恢复（启动期紧随 init 下发；null = 无可恢复会话，前端不必等待）
@@ -1842,15 +1869,40 @@ mod tests {
             handle(Inbound::WorkspaceRemove { path: "D:\\p".into() }),
             HostAction::WorkspaceRemove(p) if p == "D:\\p"
         ));
+        // workspaceAliasSet：完整（alias trim 语义在 settings 层）/ 空 alias = 清除 / 非法载荷拒绝
+        match parse_inbound(r#"{"t":"workspaceAliasSet","path":"D:\\proj","alias":" 甲 "}"#).unwrap() {
+            Inbound::WorkspaceAliasSet { path, alias } => {
+                assert_eq!(path, "D:\\proj");
+                assert_eq!(alias, " 甲 ");
+            }
+            _ => panic!("workspaceAliasSet 解析错误"),
+        }
+        match parse_inbound(r#"{"t":"workspaceAliasSet","path":"D:\\proj","alias":""}"#).unwrap() {
+            Inbound::WorkspaceAliasSet { alias, .. } => assert_eq!(alias, ""),
+            _ => panic!("workspaceAliasSet 空 alias 应合法"),
+        }
+        assert!(parse_inbound(r#"{"t":"workspaceAliasSet","path":" ","alias":"x"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"workspaceAliasSet","path":"D:\\p"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"workspaceAliasSet","path":"D:\\p","alias":5}"#).is_err());
+        assert!(matches!(
+            handle(Inbound::WorkspaceAliasSet { path: "D:\\p".into(), alias: "a".into() }),
+            HostAction::WorkspaceAliasSet { path, alias } if path == "D:\\p" && alias == "a"
+        ));
     }
 
     #[test]
     fn outbound_recent_workspaces_shape() {
-        let v: Value = serde_json::from_str(&outbound_recent_workspaces(&["D:\\a".into(), "D:\\b".into()])).unwrap();
+        let records = vec![
+            crate::settings::WorkspaceRecord { path: "D:\\a".into(), alias: Some("甲".into()) },
+            crate::settings::WorkspaceRecord { path: "D:\\b".into(), alias: None },
+        ];
+        let v: Value = serde_json::from_str(&outbound_recent_workspaces(&records)).unwrap();
         assert_eq!(v["t"], "recentWorkspacesList");
         assert_eq!(v["paths"], serde_json::json!(["D:\\a", "D:\\b"]));
+        assert_eq!(v["aliases"], serde_json::json!({ "D:\\a": "甲" }));
         let v: Value = serde_json::from_str(&outbound_recent_workspaces(&[])).unwrap();
         assert_eq!(v["paths"], serde_json::json!([]));
+        assert!(v.get("aliases").is_none(), "无别名时省略 aliases 键");
     }
 
     #[test]

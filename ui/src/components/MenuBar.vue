@@ -477,7 +477,7 @@ onBeforeUnmount(() => {
                 @click="openRecentWorkspace(w)"
               >
                 <span class="mi-check"></span>
-                <span class="mi-label">{{ basename(w) }}</span>
+                <span class="mi-label">{{ docs.aliasFor(w) ?? basename(w) }}</span>
                 <span
                   class="mi-ws-remove"
                   :title="t('menu.recentWorkspaceRemove')"

@@ -31,13 +31,20 @@ pub(crate) struct CacheSettings {
     pub clean_on_exit: bool,
 }
 
+/// 最近工作区记录（P4 后迭代 工作区别名）：alias = None 未设别名（显示文件夹名）
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WorkspaceRecord {
+    pub path: String,
+    pub alias: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     /// None = 无记录（首次启动用默认位置）
     pub window: Option<WindowGeom>,
     pub recent: Vec<String>,
-    /// 最近工作区（文件夹工作区历史；菜单「最近的工作区」消费）
-    pub recent_workspaces: Vec<String>,
+    /// 最近工作区（文件夹工作区历史；菜单「最近的工作区」消费；含显示别名）
+    pub recent_workspaces: Vec<WorkspaceRecord>,
     /// 前端 editor 设置子树（fontSize/lineHeight 等），键值由前端定义
     pub editor: Value,
     pub cache: CacheSettings,
@@ -208,8 +215,17 @@ pub(crate) fn load() -> Settings {
     if let Some(arr) = v.get("recentWorkspaces").and_then(Value::as_array) {
         s.recent_workspaces = arr
             .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
+            .filter_map(|e| match e {
+                // 旧格式：纯字符串（无别名）
+                Value::String(p) => Some(WorkspaceRecord { path: p.clone(), alias: None }),
+                // 新格式：{"path": "...", "alias": "..."}（alias 可省略）
+                Value::Object(o) => {
+                    let path = o.get("path").and_then(Value::as_str).map(str::to_string)?;
+                    let alias = o.get("alias").and_then(Value::as_str).map(str::to_string);
+                    Some(WorkspaceRecord { path, alias })
+                }
+                _ => None,
+            })
             .collect();
         s.recent_workspaces.truncate(10);
     }
@@ -238,7 +254,14 @@ pub(crate) fn save(s: &Settings) {
             "x": g.x, "y": g.y, "w": g.w, "h": g.h, "maximized": g.maximized,
         })),
         "recent": s.recent,
-        "recentWorkspaces": s.recent_workspaces,
+        "recentWorkspaces": s
+            .recent_workspaces
+            .iter()
+            .map(|r| match &r.alias {
+                Some(a) => json!({ "path": r.path, "alias": a }),
+                None => json!({ "path": r.path }),
+            })
+            .collect::<Vec<_>>(),
         "editor": s.editor,
         "cache": {
             "udfPath": s.cache.udf_path,
@@ -257,16 +280,43 @@ pub(crate) fn push_recent(s: &mut Settings, path: &str) {
     s.recent.truncate(10);
 }
 
-/// 最近工作区更新：置顶去重截断 10（与 push_recent 同惯例）
+/// 最近工作区更新：置顶去重截断 10（重复打开保留已有别名）
 pub(crate) fn push_recent_workspace(s: &mut Settings, path: &str) {
-    s.recent_workspaces.retain(|p| !p.eq_ignore_ascii_case(path));
-    s.recent_workspaces.insert(0, path.to_string());
+    if let Some(pos) = s
+        .recent_workspaces
+        .iter()
+        .position(|r| r.path.eq_ignore_ascii_case(path))
+    {
+        let mut rec = s.recent_workspaces.remove(pos);
+        // 重开时路径以本次大小写为准（与旧实现 retain+insert 语义一致），别名保留
+        rec.path = path.to_string();
+        s.recent_workspaces.insert(0, rec);
+    } else {
+        s.recent_workspaces.insert(0, WorkspaceRecord { path: path.to_string(), alias: None });
+    }
     s.recent_workspaces.truncate(10);
 }
 
 /// 最近工作区移除：大小写不敏感；仅删记录，不影响当前工作区
 pub(crate) fn remove_recent_workspace(s: &mut Settings, path: &str) {
-    s.recent_workspaces.retain(|p| !p.eq_ignore_ascii_case(path));
+    s.recent_workspaces.retain(|r| !r.path.eq_ignore_ascii_case(path));
+}
+
+/// 工作区别名设置（P4 后迭代）：trim 后空串 = 清除；>64 字符拒绝；路径大小写不敏感
+/// 匹配（未在最近列表 = 无操作返回 false）
+pub(crate) fn set_workspace_alias(s: &mut Settings, path: &str, alias: &str) -> bool {
+    let trimmed = alias.trim();
+    if trimmed.chars().count() > 64 {
+        return false;
+    }
+    let alias_opt = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+    for r in s.recent_workspaces.iter_mut() {
+        if r.path.eq_ignore_ascii_case(path) {
+            r.alias = alias_opt;
+            return true;
+        }
+    }
+    false
 }
 
 /// 插件启用状态读取（P-A）：enabled 表缺项/形状损坏一律 true（装了即启用）
@@ -341,12 +391,14 @@ mod tests {
             push_recent_workspace(&mut s, &format!("D:\\ws{i}"));
         }
         assert_eq!(s.recent_workspaces.len(), 10);
-        assert_eq!(s.recent_workspaces[0], "D:\\ws10");
-        // 重复打开置顶去重（Windows 路径不区分大小写）
+        assert_eq!(s.recent_workspaces[0].path, "D:\\ws10");
+        // 重复打开置顶去重（Windows 路径不区分大小写），且保留已有别名
+        assert!(set_workspace_alias(&mut s, "D:\\ws5", "测试别名"));
         push_recent_workspace(&mut s, "d:\\ws5");
-        assert_eq!(s.recent_workspaces[0], "d:\\ws5");
+        assert_eq!(s.recent_workspaces[0].path, "d:\\ws5");
+        assert_eq!(s.recent_workspaces[0].alias.as_deref(), Some("测试别名"));
         assert_eq!(s.recent_workspaces.len(), 10);
-        assert!(!s.recent_workspaces[1..].iter().any(|p| p.eq_ignore_ascii_case("D:\\ws5")));
+        assert!(!s.recent_workspaces[1..].iter().any(|r| r.path.eq_ignore_ascii_case("D:\\ws5")));
     }
 
     #[test]
@@ -357,7 +409,8 @@ mod tests {
         push_recent_workspace(&mut s, "D:\\c");
         // 大小写不敏感移除中间条目
         remove_recent_workspace(&mut s, "d:\\B");
-        assert_eq!(s.recent_workspaces, vec!["D:\\c".to_string(), "D:\\a".to_string()]);
+        let paths: Vec<String> = s.recent_workspaces.iter().map(|r| r.path.clone()).collect();
+        assert_eq!(paths, vec!["D:\\c".to_string(), "D:\\a".to_string()]);
         // 移除不存在的路径：无变化
         remove_recent_workspace(&mut s, "D:\\nope");
         assert_eq!(s.recent_workspaces.len(), 2);
@@ -405,7 +458,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// recentWorkspaces 子树容错：非数组忽略回默认；非字符串元素过滤；save/load 往返
+    /// recentWorkspaces 子树容错：非数组忽略；旧格式（字符串数组）/新格式（记录数组）
+    /// 双兼容读取；save/load 往返 + 别名保留
     #[test]
     fn recent_workspaces_subtree_roundtrip() {
         let _env = APPDATA_ENV_LOCK.lock().unwrap();
@@ -419,21 +473,32 @@ mod tests {
         // 非数组 → 忽略（保持默认空）
         std::fs::write(&path, r#"{"recentWorkspaces":"bogus"}"#).unwrap();
         assert_eq!(load().recent_workspaces.len(), 0);
-        // 非字符串元素被过滤；合法元素读取
+        // 旧格式（字符串数组）：非字符串元素过滤，alias 全 None
         std::fs::write(&path, r#"{"recentWorkspaces":["D:\\a","D:\\b",42,"D:\\c"]}"#).unwrap();
         let loaded = load();
-        assert_eq!(
-            loaded.recent_workspaces,
-            vec!["D:\\a".to_string(), "D:\\b".to_string(), "D:\\c".to_string()]
-        );
-        // push + save 往返
+        let paths: Vec<String> = loaded.recent_workspaces.iter().map(|r| r.path.clone()).collect();
+        assert_eq!(paths, vec!["D:\\a".to_string(), "D:\\b".to_string(), "D:\\c".to_string()]);
+        assert!(loaded.recent_workspaces.iter().all(|r| r.alias.is_none()));
+        // 新格式（记录数组）：path/alias 读取，非法元素过滤
+        std::fs::write(
+            &path,
+            r#"{"recentWorkspaces":[{"path":"D:\\x","alias":"别名X"},{"path":"D:\\y"},42,{"alias":"缺path"}]}"#,
+        )
+        .unwrap();
+        let loaded = load();
+        assert_eq!(loaded.recent_workspaces.len(), 2);
+        assert_eq!(loaded.recent_workspaces[0].path, "D:\\x");
+        assert_eq!(loaded.recent_workspaces[0].alias.as_deref(), Some("别名X"));
+        assert_eq!(loaded.recent_workspaces[1].path, "D:\\y");
+        assert!(loaded.recent_workspaces[1].alias.is_none());
+        // push + save 往返（新格式落盘，别名保留）
         let mut s = loaded;
         push_recent_workspace(&mut s, "D:\\d");
         save(&s);
-        assert_eq!(
-            load().recent_workspaces,
-            vec!["D:\\d".to_string(), "D:\\a".to_string(), "D:\\b".to_string(), "D:\\c".to_string()]
-        );
+        let reloaded = load();
+        assert_eq!(reloaded.recent_workspaces[0].path, "D:\\d");
+        assert_eq!(reloaded.recent_workspaces[1].path, "D:\\x");
+        assert_eq!(reloaded.recent_workspaces[1].alias.as_deref(), Some("别名X"));
         match old {
             Some(v) => unsafe { std::env::set_var("APPDATA", v) },
             None => unsafe { std::env::remove_var("APPDATA") },
@@ -613,5 +678,31 @@ mod tests {
         set_portable_at(&exe, Some(&app2_root), false).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// set_workspace_alias：设置/清除/trim/长度上限/路径未在列表
+    #[test]
+    fn set_workspace_alias_set_clear_and_guards() {
+        let mut s = Settings::default();
+        push_recent_workspace(&mut s, "D:\\proj\\te");
+        // 设置：trim 后非空
+        assert!(set_workspace_alias(&mut s, "D:\\proj\\te", "  工作区甲  "));
+        assert_eq!(s.recent_workspaces[0].alias.as_deref(), Some("工作区甲"));
+        // 大小写不敏感定位
+        assert!(set_workspace_alias(&mut s, "d:\\PROJ\\TE", "乙"));
+        assert_eq!(s.recent_workspaces[0].alias.as_deref(), Some("乙"));
+        // 空串/纯空白 = 清除
+        assert!(set_workspace_alias(&mut s, "D:\\proj\\te", "   "));
+        assert!(s.recent_workspaces[0].alias.is_none());
+        // 超长（>64 字符）拒绝：不改原值
+        assert!(set_workspace_alias(&mut s, "D:\\proj\\te", "丙"));
+        let long = "长".repeat(65);
+        assert!(!set_workspace_alias(&mut s, "D:\\proj\\te", &long));
+        assert_eq!(s.recent_workspaces[0].alias.as_deref(), Some("丙"));
+        // 恰 64 字符可设
+        let ok64 = "a".repeat(64);
+        assert!(set_workspace_alias(&mut s, "D:\\proj\\te", &ok64));
+        // 路径未在最近列表：无操作
+        assert!(!set_workspace_alias(&mut s, "D:\\nope", "x"));
     }
 }

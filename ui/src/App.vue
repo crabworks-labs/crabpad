@@ -21,6 +21,7 @@ import SearchInFilesPanel from './components/SearchInFilesPanel.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import StatusBar from './components/StatusBar.vue'
 import TabBar from './components/TabBar.vue'
+import WorkspaceAliasDialog from './components/WorkspaceAliasDialog.vue'
 import WorkspacePane from './components/WorkspacePane.vue'
 import {
   onHostMessage,
@@ -29,6 +30,7 @@ import {
   sendFileSave,
   sendMemInfo,
   sendRecentFiles,
+  sendRecentWorkspaces,
   sendReady,
   sendSessionSave,
   sendSettingsGet,
@@ -235,7 +237,7 @@ const EDIT_KEY_TABLE: ReadonlyArray<{ action: KeyAction; editableOnly: boolean; 
 ]
 
 function onEditKeyCapture(ev: KeyboardEvent): void {
-  if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible) return
+  if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible || ui.workspaceAliasOpen) return
   // 焦点守卫：chrome 输入控件内不触发编辑器动作（Monaco 的 .inputarea 是 textarea 需放行）
   if (ev.target instanceof Element && ev.target.closest('input, textarea:not(.inputarea), select') !== null) {
     return
@@ -256,7 +258,7 @@ function onEditKeyCapture(ev: KeyboardEvent): void {
 /** 全局快捷键唯一入口（EditorHost 不注册 Monaco addCommand，避免双发）。
  * 键位来自 settings.keys（设置面板可改，响应式即时生效）；模态对话框打开期间不触发 */
 function onKeydown(ev: KeyboardEvent): void {
-  if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible) return
+  if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible || ui.workspaceAliasOpen) return
   const keys = settings.keys
   if (matchesBinding(keys.save, ev)) {
     ev.preventDefault()
@@ -377,7 +379,7 @@ onHostMessage((msg) => {
       docs.setRecentFiles(msg.files)
       break
     case 'recentWorkspacesList':
-      docs.setRecentWorkspaces(msg.paths)
+      docs.setRecentWorkspaces(msg.paths, msg.aliases)
       break
     case 'fileOpenCancelled':
       break // 用户取消对话框，静默
@@ -395,10 +397,13 @@ onHostMessage((msg) => {
       else docs.applyBackup(msg.path, msg.text)
       break
     case 'workspaceRoot':
-      // P4 工作区：选中目录即设根并展开侧栏（null = 用户取消，静默）
+      // P4 工作区：选中目录即设根并展开侧栏（null = 用户取消，静默）；
+      // 补发最近工作区查询——workspaceOpenPath 经此回包打开时，列表置顶/别名
+      // 变化需刷新文件菜单（workspaceOpen 对话框路径同享此刷新）
       if (msg.path !== null) {
         ui.workspaceRoot = msg.path
         ui.workspaceVisible = true
+        sendRecentWorkspaces()
       }
       break
     case 'memInfoResult':
@@ -545,6 +550,7 @@ onBeforeUnmount(() => {
     <SettingsDialog v-if="ui.settingsOpen" />
     <AboutDialog v-if="ui.aboutOpen" />
     <RunDialog v-if="ui.runDialogVisible" />
+    <WorkspaceAliasDialog v-if="ui.workspaceAliasOpen" />
     <!-- P4 编辑器右键菜单（fixed 定位随 ui.contextMenu；接管 Monaco 内置英文菜单） -->
     <ContextMenu />
     <!-- 全局消息弹窗（原生 alert/confirm 的现代化替代，唯一实例） -->

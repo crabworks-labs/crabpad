@@ -6,7 +6,8 @@
  * + P4：同文件双视图分屏（splitView → EditorHost 第二编辑器）/ 工作区侧栏
  * （workspaceRoot + workspaceVisible → WorkspacePane）/ 跨文件查找面板
  * （searchFilesVisible → SearchInFilesPanel）/ 运行命令对话框（runDialogVisible）
- * / 编辑器右键菜单（contextMenu → ContextMenu.vue，P4 接管 Monaco 内置菜单）。 */
+ * / 编辑器右键菜单（contextMenu → ContextMenu.vue，P4 接管 Monaco 内置菜单）
+ * / 工作区别名对话框（workspaceAliasOpen → WorkspaceAliasDialog，目标 = workspaceRoot）。 */
 
 import { defineStore } from 'pinia'
 import { useMeeting } from '../meeting/store'
@@ -38,6 +39,8 @@ export const useUi = defineStore('ui', {
     searchFilesFocusTick: 0,
     /** P4 运行命令对话框可见性 */
     runDialogVisible: false,
+    /** 工作区别名对话框可见性（目标 = workspaceRoot；Task 6 ⚙ 按钮接线 openWorkspaceAlias） */
+    workspaceAliasOpen: false,
     /** 关于对话框可见性（帮助菜单「关于 CrabPad」） */
     aboutOpen: false,
     /** 会议模式全屏工作台可见性（工具菜单「会议纪要…」；最小化防丢：隐藏期间
@@ -104,6 +107,14 @@ export const useUi = defineStore('ui', {
     /** P4 运行菜单「运行命令…」 */
     openRunDialog(): void {
       this.runDialogVisible = true
+    },
+    /** 工作区别名对话框：针对当前工作区（Task 6 WorkspacePane 头部 ⚙ 触发） */
+    openWorkspaceAlias(): void {
+      this.workspaceAliasOpen = true
+    },
+    /** 别名对话框关闭（取消/保存/恢复默认共用） */
+    closeWorkspaceAlias(): void {
+      this.workspaceAliasOpen = false
     },
     /** 帮助菜单「关于 CrabPad」 */
     openAbout(): void {

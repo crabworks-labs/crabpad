@@ -717,8 +717,8 @@ fn main() {
                             .as_ref()
                             .and_then(|s| s.recent_workspaces.first().cloned());
                         if let Some(ws) = last_ws {
-                            if std::path::Path::new(&ws).is_dir() {
-                                wv.post_json(&bridge::outbound_workspace_root(Some(&ws)));
+                            if std::path::Path::new(&ws.path).is_dir() {
+                                wv.post_json(&bridge::outbound_workspace_root(Some(&ws.path)));
                             }
                         }
                         // 崩溃备份检测（P3 Task 5）：正常退出已清空备份目录，
@@ -821,6 +821,22 @@ fn main() {
                         match guard.as_mut() {
                             Some(s) => {
                                 settings::remove_recent_workspace(s, &path);
+                                settings::save(s);
+                                bridge::outbound_recent_workspaces(&s.recent_workspaces)
+                            }
+                            None => bridge::outbound_recent_workspaces(&[]),
+                        }
+                    };
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::WorkspaceAliasSet { path, alias } => {
+                    // 设置/清除工作区别名（P4 后迭代；settings 层负责 trim/长度上限）→
+                    // 回最新列表刷新菜单；路径未在最近列表（false）静默仍回列表
+                    let reply = {
+                        let mut guard = SETTINGS.lock().unwrap();
+                        match guard.as_mut() {
+                            Some(s) => {
+                                settings::set_workspace_alias(s, &path, &alias);
                                 settings::save(s);
                                 bridge::outbound_recent_workspaces(&s.recent_workspaces)
                             }

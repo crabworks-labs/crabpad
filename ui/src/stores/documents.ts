@@ -114,6 +114,9 @@ export const useDocuments = defineStore('documents', {
     recentFiles: [] as string[],
     /** 最近工作区（宿主 recentWorkspacesList 回包；文件菜单子菜单消费） */
     recentWorkspaces: [] as string[],
+    /** 最近工作区别名映射（path→别名，仅含已设项；随 recentWorkspacesList 整体替换，
+     * 缺省 = 空映射——宿主空映射省略键） */
+    workspaceAliases: {} as Record<string, string>,
     /** Monaco 编辑器实例（EditorHost 挂载时注册；格式化写回时保持光标位置用） */
     editor: null as MonacoStandaloneCodeEditor | null,
     /** 在途切片写回请求：目标 model（sliceSaved 回包据此定位标签，防激活切换错位） */
@@ -613,9 +616,24 @@ export const useDocuments = defineStore('documents', {
       this.recentFiles = files
     },
 
-    /** recentWorkspacesList 回包 → 刷新文件菜单子菜单数据 */
-    setRecentWorkspaces(paths: string[]): void {
+    /** recentWorkspacesList 回包 → 刷新文件菜单子菜单数据；aliases = path→别名映射
+     * （整体替换；缺省 = 空映射，即宿主空映射省略键语义） */
+    setRecentWorkspaces(paths: string[], aliases?: Record<string, string>): void {
       this.recentWorkspaces = paths
+      this.workspaceAliases = aliases ?? {}
+    },
+
+    /** 工作区别名查询：精确匹配优先，大小写不敏感兜底（防对话框选择与历史记录
+     * 大小写差异漏显）；未设置返回 null（显示方回退文件夹名） */
+    aliasFor(path: string | null): string | null {
+      if (path === null) return null
+      const exact = this.workspaceAliases[path]
+      if (exact !== undefined) return exact
+      const lower = path.toLowerCase()
+      for (const [k, v] of Object.entries(this.workspaceAliases)) {
+        if (k.toLowerCase() === lower) return v
+      }
+      return null
     },
 
     /* ---- P3 Task 5：崩溃恢复（横幅「逐个恢复 / 忽略并清除」） ---- */
