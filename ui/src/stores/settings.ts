@@ -6,7 +6,7 @@
 
 import { defineStore } from 'pinia'
 import { sendSettingsPut } from '../bridge/client'
-import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings, ThemeName } from '../bridge/protocol'
+import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings, MeetingSettings, ThemeName } from '../bridge/protocol'
 import { setLocale } from '../i18n'
 import { DEFAULT_KEYS, KEY_ACTIONS, normalizeBinding } from '../keys'
 
@@ -51,6 +51,36 @@ function isAutosave(v: unknown): v is AutosaveSettings {
 
 function clampInt(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.floor(v)))
+}
+
+/** meeting 子树缺省值（asrModel 有业界惯用缺省 whisper-1；LLM 无缺省须显式填） */
+export const MEETING_DEFAULTS: Required<MeetingSettings> = {
+  asrUrl: '',
+  asrKey: '',
+  asrFormat: 'openai-audio',
+  asrModel: 'whisper-1',
+  llmUrl: '',
+  llmKey: '',
+  llmModel: '',
+  speaker: true,
+}
+
+/** meeting 子树逐字段合并：字符串字段仅认 string（空串合法——清空即未配置），
+ * speaker 仅认 boolean；非法类型保持现值不静默改写 */
+function mergeMeeting(patch: unknown, base: Required<MeetingSettings>): Required<MeetingSettings> {
+  if (typeof patch !== 'object' || patch === null) return base
+  const p = patch as Record<string, unknown>
+  const str = (v: unknown, cur: string): string => (typeof v === 'string' ? v : cur)
+  return {
+    asrUrl: str(p.asrUrl, base.asrUrl),
+    asrKey: str(p.asrKey, base.asrKey),
+    asrFormat: str(p.asrFormat, base.asrFormat),
+    asrModel: str(p.asrModel, base.asrModel),
+    llmUrl: str(p.llmUrl, base.llmUrl),
+    llmKey: str(p.llmKey, base.llmKey),
+    llmModel: str(p.llmModel, base.llmModel),
+    speaker: typeof p.speaker === 'boolean' ? p.speaker : base.speaker,
+  }
 }
 
 /** keys 子树逐字段合并：空串=清除合法；非法串（解析失败）保持现值；落库一律规范形 */
@@ -104,6 +134,8 @@ export const useSettings = defineStore('settings', {
       pluginTheme: '',
       /** 会议存储目录（M1：空 = 数据根\meetings；宿主每次建会读取，改后即生效） */
       meetingStorageDir: '',
+      /** 会议服务配置（M3：ASR/LLM 地址与密钥、模板、说话人开关；settingsPut 全量透传） */
+      meeting: { ...MEETING_DEFAULTS },
     } as Required<EditorSettings>,
   }),
   getters: {
@@ -134,6 +166,7 @@ export const useSettings = defineStore('settings', {
         ...this.editor,
         autosave: { ...this.editor.autosave },
         keys: { ...this.editor.keys },
+        meeting: { ...this.editor.meeting },
       }
       if (typeof patch.fontFamily === 'string' && patch.fontFamily !== '') next.fontFamily = patch.fontFamily
       if (typeof patch.cjkFontFamily === 'string' && patch.cjkFontFamily !== '') {
@@ -193,6 +226,9 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.meetingStorageDir === 'string') {
         next.meetingStorageDir = patch.meetingStorageDir
+      }
+      if (patch.meeting !== undefined) {
+        next.meeting = mergeMeeting(patch.meeting, next.meeting)
       }
       setLocale(next.locale)
       this.editor = next

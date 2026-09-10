@@ -11,3 +11,4 @@ ui/*.log
 .superpowers
 docs
 *.exe
+.zcode/

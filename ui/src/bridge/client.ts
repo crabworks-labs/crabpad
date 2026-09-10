@@ -341,3 +341,37 @@ export function sendMeetingRecordOn(): void {
 export function sendMeetingRecordOff(): void {
   send({ t: 'meetingRecordOff' })
 }
+
+/** 生成纪要（M3：手工记录全文 + 标题/参会人快照；宿主后台线程 LLM 双源总结，
+ * 回 meetingSummaryResult。项目/存储目录不变） */
+export function sendMeetingSummarize(text: string, title?: string, participants?: string[]): void {
+  const msg: { t: 'meetingSummarize'; text: string; title?: string; participants?: string[] } = { t: 'meetingSummarize', text }
+  if (title !== undefined && title !== '') msg.title = title
+  if (participants !== undefined && participants.length > 0) msg.participants = participants
+  send(msg)
+}
+
+/** 转写段确认整理（M3：按 seq 改说话人/文本；宿主落盘后回 transcript 事件确认） */
+export function sendMeetingUpdateTranscript(seq: number, speaker: string, text: string): void {
+  send({ t: 'meetingUpdateTranscript', seq, speaker, text })
+}
+
+/** 未完结会话发现（M4 崩溃恢复：宿主回 meetingRecoveryResult） */
+export function sendMeetingRecoveryStatus(): void {
+  send({ t: 'meetingRecoveryStatus' })
+}
+
+/** 恢复未完结会话（phase 保持落盘值；未完成切片由宿主重转） */
+export function sendMeetingRecover(id: string): void {
+  send({ t: 'meetingRecover', id })
+}
+
+/** 归档未完结会话（直接落 cancelled，不载入） */
+export function sendMeetingArchive(id: string): void {
+  send({ t: 'meetingArchive', id })
+}
+
+/** 资源管理器定位会话产物（name 限纯文件名，宿主二次校验目录内） */
+export function sendMeetingReveal(name: string): void {
+  send({ t: 'meetingReveal', name })
+}

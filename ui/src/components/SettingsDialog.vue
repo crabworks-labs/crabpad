@@ -9,7 +9,7 @@
  * 冲突：重复绑定双方行标红 + 警示文案，存在冲突时禁用保存。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
+import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPickFolder, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
 import type { HostMessage, KeyAction, PluginSummaryWire } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
@@ -111,6 +111,7 @@ watch(
       diagLog: d.diagLog,
       crosshair: d.crosshair,
       meetingStorageDir: d.meetingStorageDir,
+      meeting: { ...d.meeting },
     })
   },
   { deep: true },
@@ -501,6 +502,29 @@ function togglePortable(): void {
   sendPortableSet(!cachePortable.value)
 }
 
+/* ---- 会议存储目录（M1）：pickFolder 原生对话框选择，选中只改草稿、保存才落盘 ---- */
+
+/** folderPicked 仅在本次对话框发起期间接受（广播消息，防与查找面板串扰） */
+let meetingPicking = false
+
+function browseMeetingDir(): void {
+  if (meetingPicking) return
+  meetingPicking = true
+  sendPickFolder()
+}
+
+/** 重置回默认（数据目录\meetings）：清空草稿字段 */
+function resetMeetingDir(): void {
+  draft.meetingStorageDir = ''
+}
+
+function handleMeetingPick(msg: HostMessage): void {
+  if (msg.t !== 'folderPicked') return
+  meetingPicking = false
+  // null = 用户取消，静默
+  if (msg.path !== null) draft.meetingStorageDir = msg.path
+}
+
 /* ---- 关闭语义：取消 = 快照回滚（含 Esc / 遮罩点击）；保存 = 全量持久化 ---- */
 
 function cancel(): void {
@@ -523,10 +547,12 @@ onMounted(() => {
   window.addEventListener('wheel', onDialogWheel, { capture: true, passive: false })
   sendCacheInfo() // 存储区（P3 Task 7）：打开即查缓存信息
   unsubCache = onHostMessage(handleCacheMessage)
+  unsubMeetingPick = onHostMessage(handleMeetingPick)
   unsubPlugins = onHostMessage(onPluginMsg)
 })
 
 let unsubCache: (() => void) | null = null
+let unsubMeetingPick: (() => void) | null = null
 let unsubPlugins: (() => void) | null = null
 
 onBeforeUnmount(() => {
@@ -536,6 +562,8 @@ onBeforeUnmount(() => {
   resetModTrack() // 清宽限窗定时器，防卸载后回调触空引用
   unsubCache?.()
   unsubCache = null
+  unsubMeetingPick?.()
+  unsubMeetingPick = null
   unsubPlugins?.()
   unsubPlugins = null
 })
@@ -838,15 +866,70 @@ onBeforeUnmount(() => {
           <div class="field-row">
             <label>{{ t('st.meetingDir') }}</label>
             <input
-              v-model="draft.meetingStorageDir"
               class="cache-path"
-              type="text"
-              :placeholder="t('st.meetingDirPlaceholder')"
-              spellcheck="false"
+              :value="draft.meetingStorageDir || t('st.default')"
+              readonly
+              :title="draft.meetingStorageDir || t('st.meetingDirHint')"
             />
+            <button type="button" class="btn" @click="browseMeetingDir">{{ t('common.browse') }}</button>
+            <button type="button" class="btn" :disabled="draft.meetingStorageDir === ''" @click="resetMeetingDir">{{ t('st.meetingDirReset') }}</button>
             <span class="hint">{{ t('st.meetingDirHint') }}</span>
           </div>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
+        </section>
+
+        <section class="settings-section">
+          <h3>{{ t('st.meetingSection') }}</h3>
+          <div class="field-row">
+            <label>{{ t('st.asrUrl') }}</label>
+            <input v-model="draft.meeting.asrUrl" class="cache-path" type="text" placeholder="https://…/v1" spellcheck="false" />
+            <span class="hint">{{ t('st.asrUrlHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.asrKey') }}</label>
+            <input v-model="draft.meeting.asrKey" class="cache-path" type="password" :placeholder="t('st.keyPlaceholder')" spellcheck="false" />
+            <span class="hint">{{ t('st.keyHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.asrModel') }}</label>
+            <input v-model="draft.meeting.asrModel" class="cache-path" type="text" placeholder="whisper-1" spellcheck="false" />
+            <span class="hint">{{ t('st.asrModelHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.llmUrl') }}</label>
+            <input v-model="draft.meeting.llmUrl" class="cache-path" type="text" placeholder="https://…/v1" spellcheck="false" />
+            <span class="hint">{{ t('st.llmUrlHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.llmKey') }}</label>
+            <input v-model="draft.meeting.llmKey" class="cache-path" type="password" :placeholder="t('st.keyPlaceholder')" spellcheck="false" />
+            <span class="hint">{{ t('st.keyHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.llmModel') }}</label>
+            <input v-model="draft.meeting.llmModel" class="cache-path" type="text" :placeholder="t('st.llmModelPlaceholder')" spellcheck="false" />
+            <span class="hint">{{ t('st.llmModelHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.speaker') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.meeting.speaker }"
+              :title="draft.meeting.speaker ? t('st.on') : t('st.off')"
+              @click="draft.meeting.speaker = !draft.meeting.speaker"
+            ></button>
+            <span class="hint">{{ t('st.speakerHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.asrFormat') }}</label>
+            <select v-model="draft.meeting.asrFormat" class="cache-path">
+              <option value="openai-audio">openai-audio</option>
+              <option value="paraformer">paraformer</option>
+              <option value="volc">volc</option>
+            </select>
+            <span class="hint">{{ t('st.asrFormatHint') }}</span>
+          </div>
         </section>
 
         <section class="settings-section">

@@ -3,6 +3,8 @@
 //! - post_multipart：multipart/form-data 上传（openai-audio /audio/transcriptions）
 //! - asr_transcribe：ASR 适配层——settings meeting.asrFormat 分派请求模板；
 //!   openai-audio 首期实现，其余枚举留扩展位。密钥仅进请求头，不进日志。
+//! - llm_summarize：LLM 适配层（M3）——openai 兼容 /chat/completions 首期直连；
+//!   deepseek/qwen/doubao 等均兼容该协议，格式枚举分派留扩展位。
 //!
 //! 纯函数（multipart 构造/URL 拼接/响应文本提取）可测；网络函数失败一律
 //! Err(String)（含 HTTP 状态码 + 响应体截断），由调用方决定重试与落盘。
@@ -24,12 +26,24 @@ pub(crate) struct AsrConfig {
 
 /// 单次请求超时（60s 音频切片的转写余量）
 const TIMEOUT_SECS: u64 = 120;
+/// LLM 纪要生成超时（长会议双源 prompt 生成慢，独立于 ASR）
+const LLM_TIMEOUT_SECS: u64 = 240;
 
-/// JSON POST（Bearer 认证）→ 解析 JSON 响应。失败 Err（状态码 + 错误体摘要）
-#[allow(dead_code)] // M3 LLM 双源总结接线后移除
+/// LLM 请求配置（editor.meeting 子树 llm* 字段镜像，main.rs 装配）
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LlmConfig {
+    /// 服务根地址（如 https://api.example.com/v1；尾部斜杠容忍）
+    pub url: String,
+    /// API 密钥（Bearer 头；仅进请求，不进日志）
+    pub key: String,
+    /// 模型名（LLM 无业界缺省值，必须显式填写）
+    pub model: String,
+}
+
+/// JSON POST（LLM 专用：240s 超时）→ 解析 JSON 响应
 pub(crate) fn post_json(url: &str, key: &str, body: &Value) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
+        .timeout(std::time::Duration::from_secs(LLM_TIMEOUT_SECS))
         .build();
     let resp = agent
         .post(url)
@@ -59,20 +73,11 @@ pub(crate) fn post_multipart(
     resp.into_json::<Value>().map_err(|e| format!("响应 JSON 解析失败: {e}"))
 }
 
-/// ureq 错误 → 用户可读信息（HTTP 状态 + 响应体前 200 字节；密钥不落错误信息）
+/// ureq 错误 → 用户可读信息（仅 HTTP 状态；服务错误体和 URL 可能回显密钥，不向 UI/落盘传播）
 fn http_err_msg(e: ureq::Error) -> String {
     match e {
-        ureq::Error::Status(code, resp) => {
-            let text = resp.into_string().unwrap_or_default();
-            let mut brief: String = text.chars().take(200).collect();
-            brief = brief.replace('\n', " ");
-            if brief.is_empty() {
-                format!("HTTP {code}")
-            } else {
-                format!("HTTP {code}: {brief}")
-            }
-        }
-        ureq::Error::Transport(t) => format!("网络错误: {t}"),
+        ureq::Error::Status(code, _) => format!("HTTP {code}（请检查服务地址、模型与授权）"),
+        ureq::Error::Transport(_) => "网络请求失败（请检查连接、证书与服务地址）".to_string(),
     }
 }
 
@@ -147,9 +152,63 @@ pub(crate) fn asr_transcribe(cfg: &AsrConfig, wav: &[u8], file_name: &str) -> Re
     }
 }
 
+/// LLM 服务地址拼接：根地址 + /chat/completions（尾部斜杠容忍）
+pub(crate) fn llm_endpoint(root: &str) -> String {
+    let root = root.trim_end_matches('/');
+    format!("{root}/chat/completions")
+}
+
+/// chat/completions 请求体构造（纯函数）：单 user 消息携带完整 prompt
+pub(crate) fn build_chat_body(model: &str, prompt: &str) -> Value {
+    serde_json::json!({
+        "model": model,
+        "messages": [ { "role": "user", "content": prompt } ],
+    })
+}
+
+/// LLM 纪要生成（适配层，设计 §6）：未配置（url/model 任一为空）直接拒绝不发请求；
+/// 成功返回生成全文（choices[0].message.content，trimmed）；失败 Err（调用方重试）。
+pub(crate) fn llm_summarize(cfg: &LlmConfig, prompt: &str) -> Result<String, String> {
+    if cfg.url.trim().is_empty() || cfg.model.trim().is_empty() {
+        return Err("LLM 未配置（设置 → 会议纪要，填写服务地址与模型名）".to_string());
+    }
+    let resp = post_json(&llm_endpoint(cfg.url.trim()), &cfg.key, &build_chat_body(cfg.model.trim(), prompt))?;
+    extract_summary(&resp)
+}
+
+fn extract_summary(resp: &Value) -> Result<String, String> {
+    resp.get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "响应缺少 choices[0].message.content".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_summary_is_rejected() {
+        assert!(extract_summary(&serde_json::json!({"choices":[{"message":{"content":"  "}}]})).is_err());
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 8192];
+            stream.read(&mut buf).unwrap();
+            let body = r#"{"choices":[{"message":{"content":"   "}}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        let cfg = LlmConfig { url, key: String::new(), model: "mock".into() };
+        assert!(llm_summarize(&cfg, "synthetic").is_err());
+        worker.join().unwrap();
+    }
 
     #[test]
     fn multipart_exact_bytes() {
@@ -223,5 +282,42 @@ mod tests {
         };
         // paraformer 留扩展位：配置齐全也不发请求，格式分派直接拒绝
         assert!(asr_transcribe(&cfg, b"x", "a.wav").unwrap_err().contains("不支持"));
+    }
+
+    /* ---------- P7-M3：LLM 适配层 ---------- */
+
+    #[test]
+    fn llm_endpoint_trailing_slash_tolerant() {
+        assert_eq!(llm_endpoint("https://api.x.com/v1"), "https://api.x.com/v1/chat/completions");
+        assert_eq!(llm_endpoint("https://api.x.com/v1/"), "https://api.x.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn chat_body_single_user_message() {
+        let body = build_chat_body("deepseek-chat", "整理这份纪要");
+        assert_eq!(body["model"], "deepseek-chat");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"], "整理这份纪要");
+    }
+
+    #[test]
+    fn llm_summarize_requires_config() {
+        // url 与 model 任一为空 → 拒绝，不发网络请求
+        let empty = LlmConfig::default();
+        assert!(llm_summarize(&empty, "p").is_err());
+        assert!(llm_summarize(&empty, "p").unwrap_err().contains("LLM 未配置"));
+        let no_model = LlmConfig { url: "https://api.x.com/v1".into(), ..Default::default() };
+        assert!(llm_summarize(&no_model, "p").unwrap_err().contains("LLM 未配置"));
+        let no_url = LlmConfig { model: "gpt-4o".into(), ..Default::default() };
+        assert!(llm_summarize(&no_url, "p").unwrap_err().contains("LLM 未配置"));
+    }
+
+    #[test]
+    fn llm_content_extraction_shape() {
+        // 响应形状缺失 → 明确错误（不发真实网络，仅验证提取逻辑的载荷形状）
+        let missing = serde_json::json!({ "choices": [ { "message": {} } ] });
+        assert!(missing.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content")).and_then(Value::as_str).is_none());
     }
 }

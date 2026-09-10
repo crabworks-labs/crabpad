@@ -158,6 +158,19 @@ pub(crate) enum Inbound {
     MeetingRecordOn,
     /// 录音关（M1 预留）→ meetingActionResult
     MeetingRecordOff,
+    /// 生成纪要（M3，设计 §6）：LLM 双源合并（手工记录 + 转写原文）→ minutes.md
+    /// 落会话目录 → meetingSummaryResult 回包 + llmDone 事件；后台线程执行
+    MeetingSummarize { text: String, title: Option<String>, participants: Option<Vec<String>> },
+    /// 转写段确认整理（M3，设计 §1 Otter 对标）：改说话人/文本 → meetingActionResult
+    MeetingUpdateTranscript { seq: u32, speaker: String, text: String },
+    /// 未完结会话发现（M4 崩溃恢复，设计 §7）→ meetingRecoveryResult
+    MeetingRecoveryStatus,
+    /// 恢复未完结会话（转入 paused + 重转未完成切片）→ meetingActionResult
+    MeetingRecover { id: String },
+    /// 归档未完结会话（不恢复，直接落 cancelled）→ meetingActionResult
+    MeetingArchive { id: String },
+    /// 资源管理器定位会话产物（minutes.md/notes.md；路径限会话目录内）→ meetingActionResult
+    MeetingReveal { name: String },
 }
 
 pub(crate) enum HostAction {
@@ -236,6 +249,12 @@ pub(crate) enum HostAction {
     MeetingNotes { text: String },
     MeetingRecordOn,
     MeetingRecordOff,
+    MeetingSummarize { text: String, title: Option<String>, participants: Option<Vec<String>> },
+    MeetingUpdateTranscript { seq: u32, speaker: String, text: String },
+    MeetingRecoveryStatus,
+    MeetingRecover { id: String },
+    MeetingArchive { id: String },
+    MeetingReveal { name: String },
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -707,6 +726,51 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
         }
         "meetingRecordOn" => Ok(Inbound::MeetingRecordOn),
         "meetingRecordOff" => Ok(Inbound::MeetingRecordOff),
+        "meetingSummarize" => {
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingSummarize 缺少 text".to_string())?;
+            let title = v.get("title").and_then(Value::as_str).map(str::to_string);
+            let participants = v.get("participants").and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+            Ok(Inbound::MeetingSummarize { text: text.to_string(), title, participants })
+        }
+        "meetingUpdateTranscript" => {
+            let seq = v
+                .get("seq")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "meetingUpdateTranscript 缺少 seq".to_string())?;
+            if seq > u32::MAX as u64 {
+                return Err("meetingUpdateTranscript seq 越界".to_string());
+            }
+            let speaker = v
+                .get("speaker")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingUpdateTranscript 缺少 speaker".to_string())?;
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingUpdateTranscript 缺少 text".to_string())?;
+            Ok(Inbound::MeetingUpdateTranscript {
+                seq: seq as u32,
+                speaker: speaker.to_string(),
+                text: text.to_string(),
+            })
+        }
+        "meetingRecoveryStatus" => Ok(Inbound::MeetingRecoveryStatus),
+        "meetingRecover" => {
+            let id = v.get("id").and_then(Value::as_str).ok_or_else(|| "meetingRecover 缺少 id".to_string())?;
+            Ok(Inbound::MeetingRecover { id: id.to_string() })
+        }
+        "meetingArchive" => {
+            let id = v.get("id").and_then(Value::as_str).ok_or_else(|| "meetingArchive 缺少 id".to_string())?;
+            Ok(Inbound::MeetingArchive { id: id.to_string() })
+        }
+        "meetingReveal" => {
+            let name = v.get("name").and_then(Value::as_str).ok_or_else(|| "meetingReveal 缺少 name".to_string())?;
+            Ok(Inbound::MeetingReveal { name: name.to_string() })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -810,6 +874,14 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::MeetingNotes { text } => HostAction::MeetingNotes { text },
         Inbound::MeetingRecordOn => HostAction::MeetingRecordOn,
         Inbound::MeetingRecordOff => HostAction::MeetingRecordOff,
+        Inbound::MeetingSummarize { text, title, participants } => HostAction::MeetingSummarize { text, title, participants },
+        Inbound::MeetingUpdateTranscript { seq, speaker, text } => {
+            HostAction::MeetingUpdateTranscript { seq, speaker, text }
+        }
+        Inbound::MeetingRecoveryStatus => HostAction::MeetingRecoveryStatus,
+        Inbound::MeetingRecover { id } => HostAction::MeetingRecover { id },
+        Inbound::MeetingArchive { id } => HostAction::MeetingArchive { id },
+        Inbound::MeetingReveal { name } => HostAction::MeetingReveal { name },
     }
 }
 
@@ -1230,13 +1302,38 @@ pub(crate) fn outbound_meeting_status_result(
     chunks_done: u32,
     chunks_total: u32,
     last_transcript: Option<&str>,
+    transcripts: &Value,
 ) -> String {
     serde_json::json!({
         "t": "meetingStatusResult", "state": state, "seconds": seconds,
         "chunksDone": chunks_done, "chunksTotal": chunks_total,
         "lastTranscript": last_transcript,
+        "transcripts": transcripts,
     })
     .to_string()
+}
+
+/// 纪要生成结果（meetingSummarize 回包）：成功 markdown = 纪要全文 + path = 落盘路径；
+/// 失败 error（LLM 未配置/请求失败，前端展示错误 + 重试）
+pub(crate) fn outbound_meeting_summary_result(
+    meeting_id: &str,
+    markdown: Option<&str>,
+    path: Option<&str>,
+    error: Option<&str>,
+) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "meetingSummaryResult", "meetingId": meeting_id, "ok": false, "error": e }),
+        None => serde_json::json!({
+            "t": "meetingSummaryResult", "meetingId": meeting_id, "ok": true,
+            "markdown": markdown, "path": path,
+        }),
+    }
+    .to_string()
+}
+
+/// 未完结会话发现结果（M4）：sessions = 按最新优先的候选数组；空数组 = 无待恢复
+pub(crate) fn outbound_meeting_recovery_result(sessions: &Value) -> String {
+    serde_json::json!({ "t": "meetingRecoveryResult", "sessions": sessions }).to_string()
 }
 
 /// 宿主事件推送（单向）：seq 会话内单调递增防乱序；
@@ -2169,8 +2266,45 @@ mod tests {
             _ => panic!("meetingNotes 解析错误"),
         }
         assert!(parse_inbound(r#"{"t":"meetingNotes"}"#).is_err());
-        // 未知 t 拒绝（白名单语义不变）
+        // M3：meetingSummarize（text 必填）/ meetingUpdateTranscript（三字段必填）
+        match parse_inbound(r##"{"t":"meetingSummarize","text":"# 笔记"}"##).unwrap() {
+            Inbound::MeetingSummarize { text, .. } => assert_eq!(text, "# 笔记"),
+            _ => panic!("meetingSummarize 解析错误"),
+        }
         assert!(parse_inbound(r#"{"t":"meetingSummarize"}"#).is_err());
+        match parse_inbound(
+            r##"{"t":"meetingUpdateTranscript","seq":7,"speaker":"王五","text":"修正"}"##,
+        ).unwrap() {
+            Inbound::MeetingUpdateTranscript { seq, speaker, text } => {
+                assert_eq!((seq, speaker.as_str(), text.as_str()), (7, "王五", "修正"));
+            }
+            _ => panic!("meetingUpdateTranscript 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"meetingUpdateTranscript","seq":1,"speaker":"a"}"#).is_err());
+        // handle 映射
+        assert!(matches!(
+            handle(Inbound::MeetingSummarize { text: "x".into(), title: None, participants: None }),
+            HostAction::MeetingSummarize { text: ref t, .. } if t == "x"
+        ));
+        assert!(matches!(
+            handle(Inbound::MeetingUpdateTranscript { seq: 3, speaker: "a".into(), text: "b".into() }),
+            HostAction::MeetingUpdateTranscript { seq: 3, speaker: ref sp, text: ref t }
+                if sp == "a" && t == "b"
+        ));
+        // M4：崩溃恢复三命令 + reveal（id/name 必填）
+        assert!(parse_inbound(r#"{"t":"meetingRecoveryStatus"}"#).is_ok());
+        match parse_inbound(r#"{"t":"meetingRecover","id":"20260910-080000"}"#).unwrap() {
+            Inbound::MeetingRecover { id } => assert_eq!(id, "20260910-080000"),
+            _ => panic!("meetingRecover 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"meetingRecover"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"meetingArchive"}"#).is_err());
+        match parse_inbound(r#"{"t":"meetingReveal","name":"minutes.md"}"#).unwrap() {
+            Inbound::MeetingReveal { name } => assert_eq!(name, "minutes.md"),
+            _ => panic!("meetingReveal 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"meetingReveal"}"#).is_err());
+        // M4 docx 导出仍留白名单外（M4 实施前前端不发送）
         assert!(parse_inbound(r#"{"t":"meetingExportDocx"}"#).is_err());
         // handle 映射透传
         assert!(matches!(
@@ -2213,7 +2347,9 @@ mod tests {
         assert_eq!(v["error"], "非法转移");
 
         // meetingStatusResult：五字段齐全（lastTranscript null = 无转写）
-        let v: Value = serde_json::from_str(&outbound_meeting_status_result("recording", 120, 3, 4, None)).unwrap();
+        let v: Value = serde_json::from_str(&outbound_meeting_status_result(
+            "recording", 120, 3, 4, None, &serde_json::json!([]),
+        )).unwrap();
         assert_eq!(v["t"], "meetingStatusResult");
         assert_eq!(v["state"], "recording");
         assert_eq!(v["seconds"], 120);
@@ -2229,5 +2365,26 @@ mod tests {
         assert_eq!(v["seq"], 7);
         assert_eq!(v["kind"], "stateChanged");
         assert_eq!(v["payload"]["state"], "paused");
+
+        // meetingSummaryResult：成功 markdown/path；失败 error
+        let v: Value = serde_json::from_str(&outbound_meeting_summary_result(
+            "test", Some("# 纪要"), Some(r"D:\m\minutes.md"), None,
+        )).unwrap();
+        assert_eq!(v["t"], "meetingSummaryResult");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["markdown"], "# 纪要");
+        assert_eq!(v["path"], r"D:\m\minutes.md");
+        let v: Value =
+            serde_json::from_str(&outbound_meeting_summary_result("test", None, None, Some("LLM 未配置"))).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "LLM 未配置");
+
+        // meetingRecoveryResult：sessions 数组透传
+        let v: Value = serde_json::from_str(&outbound_meeting_recovery_result(
+            &serde_json::json!([{ "id": "20260910-080000", "phase": "paused" }]),
+        )).unwrap();
+        assert_eq!(v["t"], "meetingRecoveryResult");
+        assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(v["sessions"][0]["phase"], "paused");
     }
 }

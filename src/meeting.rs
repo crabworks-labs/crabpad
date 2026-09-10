@@ -291,6 +291,15 @@ pub(crate) fn chunk_name(index: u32) -> String {
     format!("chunk-{index:03}.wav")
 }
 
+/// 切片文件名 → 序号（崩溃恢复重转用）；严格匹配自身产出的 chunk-NNN.wav 命名
+pub(crate) fn parse_chunk_seq(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("chunk-")?.strip_suffix(".wav")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok()
+}
+
 /// 目录名消毒：Windows 非法字符 `\/:*?"<>|` 与控制符替换为下划线、去首尾空白，
 /// 截断 64 字符（字符级，防多字节截半）；空/纯非法 → 默认项目名。
 /// 另挡 `.`/`..`（相对路径语义）与保留名收尾的句点空格
@@ -371,6 +380,12 @@ pub(crate) fn load_session(dir: &Path) -> Result<MeetingSession, String> {
 pub(crate) fn save_notes(dir: &Path, text: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
     atomic_write(&dir.join("notes.md"), text.as_bytes())
+}
+
+/// 纪要落盘（minutes.md，M3；LLM 成功或兜底模板产物，覆盖式重生成）
+pub(crate) fn save_minutes(dir: &Path, markdown: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
+    atomic_write(&dir.join("minutes.md"), markdown.as_bytes())
 }
 
 /* ---------- 音频切片（P7-M2，设计 §2 ②） ---------- */
@@ -497,6 +512,258 @@ pub(crate) fn build_wav(pcm: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
     out.extend_from_slice(pcm);
     out
+}
+
+/* ---------- 纪要产出（P7-M3，设计 §6） ---------- */
+
+/// 转写原文纯文本（附录 B / LLM 双源输入）：`> [MM:SS] 说话人: 内容` 逐行
+pub(crate) fn transcript_plain(s: &MeetingSession) -> String {
+    let mut out = String::new();
+    for p in &s.transcripts {
+        if p.text.is_empty() {
+            continue;
+        }
+        let speaker = if p.speaker.is_empty() { "?" } else { &p.speaker };
+        out.push_str(&format!("> [{}] {}: {}
+", format_mmss(p.t0), speaker, p.text));
+    }
+    if out.is_empty() {
+        out.push_str("（本次会议无转写内容）
+");
+    }
+    out
+}
+
+/// 参会人顿号串（纪要头信息用）
+fn participants_line(s: &MeetingSession) -> String {
+    if s.participants.is_empty() {
+        "（未填写）".to_string()
+    } else {
+        s.participants.join("、")
+    }
+}
+
+/// 会议时间行：id（yyyymmdd-HHMMSS）拆日期时间 + 时长；畸形 id（崩溃恢复脏数据）
+/// 不按字节切片 panic——回退原样展示，仅丢时长
+fn time_line(s: &MeetingSession) -> String {
+    let secs = s.elapsed_secs(s.ended_unix.unwrap_or_else(now_unix));
+    let (h, r) = (secs / 3600, secs % 3600);
+    let dur = if h > 0 { format!("{h}小时{:02}分", r / 60) } else { format!("{}分", r / 60) };
+    let b = s.id.as_bytes();
+    let valid = s.id.len() == 15
+        && b[8] == b'-'
+        && s.id[..8].bytes().all(|c| c.is_ascii_digit())
+        && s.id[9..].bytes().all(|c| c.is_ascii_digit());
+    if !valid {
+        return format!("{}（时长 {}）", s.id, dur);
+    }
+    format!(
+        "{}-{}-{} {}:{}:{}（时长 {}）",
+        &s.id[0..4], &s.id[4..6], &s.id[6..8], &s.id[9..11], &s.id[11..13], &s.id[13..15], dur
+    )
+}
+
+/// 纪要标题行（主题缺省 = 项目名 + 会议）
+pub(crate) fn minutes_title(s: &MeetingSession) -> String {
+    if s.title.trim().is_empty() {
+        format!("{}会议", s.project)
+    } else {
+        s.title.trim().to_string()
+    }
+}
+
+/// LLM 双源合并 prompt（设计 §6：正文优先手工记录——人工判断更准、已是结构化要点，
+/// 转写用于补充遗漏与引述；两附录分列，Granola 模式：笔记为纲、转写为证）
+pub(crate) fn minutes_prompt(s: &MeetingSession, notes: &str) -> String {
+    format!(
+        "你是专业的会议纪要整理助手。请把下面两份原始材料整理成结构化会议纪要，严格按以下 Markdown 结构输出（不要输出结构之外的说明）：
+
+# 会议标题
+- 时间：（会议时间与时长）
+- 参会人：……
+## 一、议题与讨论
+（按议题聚合：正文优先采纳【手工记录】——人工判断更准、已是结构化要点，用【转写原文】的引述补充细节，关键结论标注说话人与 [MM:SS] 时间戳）
+## 二、会议结论
+（逐条列出明确结论；没有则写「本次会议未形成明确结论」）
+## 三、待办事项
+（Markdown 表格：| 事项 | 责任人 | 期限 |；没有待办写「无」）
+## 附录 A：手工记录原文
+（原样放入手工记录）
+## 附录 B：转写原文
+（原样放入转写）
+
+【会议信息】
+主题：{}
+项目：{}
+参会人：{}
+
+【手工记录】
+{}
+
+【转写原文】
+{}",
+        minutes_title(s),
+        s.project,
+        participants_line(s),
+        if notes.trim().is_empty() { "（手工记录为空）" } else { notes.trim() },
+        transcript_plain(s),
+    )
+}
+
+/// LLM 产出规范化（M3）：强约束结构补全——缺失的结论/待办/双附录段按模板补占位，
+/// 附录 A/B 以会话真实材料覆盖重建（LLM 丢页/篡改附录时保住原文献真），正文取 LLM 输出。
+/// 头部元信息（标题/时间/参会人）按会话权威值重建，仅保留 LLM 正文。
+pub(crate) fn complete_minutes(s: &MeetingSession, notes: &str, llm: &str) -> String {
+    // 附录 A/B（含变体空格）从 LLM 输出中摘除——原文由本函数重建；
+    // 顶部 H1 标题同样摘除（头部由会话权威重建，防双 H1）
+    let mut body = String::new();
+    for line in llm.lines() {
+        let t = line.trim();
+        if t.starts_with("## 附录") || (t.starts_with("## ") && t.contains("附录")) {
+            break;
+        }
+        if t.starts_with("# ") && body.trim().is_empty() {
+            continue;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    // LLM 若未输出任何小节标题，视为纯正文，置于议题区之后；正文为空（未配置/空响应）
+    // 时议题区引手工记录原文，保证结构可用
+    let body_trim = body.trim();
+    let (body_final, has_sections) = if body_trim.is_empty() {
+        (notes.trim(), false)
+    } else {
+        (body_trim, llm.contains("## "))
+    };
+    let sections = if has_sections {
+        body_trim.to_string()
+    } else {
+        format!("## 一、议题与讨论\n\n{body_final}\n")
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# {}\n- 时间：{}\n- 地点：（未记录）\n- 参会人：{}\n- 记录人：（未记录）\n\n",
+        minutes_title(s),
+        time_line(s),
+        participants_line(s),
+    ));
+    out.push_str(sections.trim_end());
+    out.push('\n');
+    if !out.contains("## 二、会议结论") {
+        out.push_str("\n## 二、会议结论\n\n（本次会议未形成明确结论）\n");
+    }
+    if !out.contains("## 三、待办事项") {
+        out.push_str("\n## 三、待办事项\n\n| 事项 | 责任人 | 期限 |\n|---|---|---|\n| 无 | | |\n");
+    }
+    out.push_str("\n## 附录 A：手工记录原文\n\n");
+    if notes.trim().is_empty() {
+        out.push_str("（本次会议无手工记录）\n");
+    } else {
+        out.push_str(notes.trim());
+        out.push('\n');
+    }
+    out.push_str("\n## 附录 B：转写原文\n\n");
+    out.push_str(&transcript_plain(s));
+    out
+}
+
+/// 转写段确认整理（设计 §1 Otter 对标）：按 seq 改说话人/文本；人工确认后
+/// ok 置 true（失败占位段修正后不再挂失败徽标）；seq 未命中返回 false
+pub(crate) fn update_transcript(s: &mut MeetingSession, seq: u32, speaker: &str, text: &str) -> bool {
+    for p in &mut s.transcripts {
+        if p.seq == seq {
+            p.speaker = speaker.to_string();
+            p.text = text.to_string();
+            p.ok = true;
+            return true;
+        }
+    }
+    false
+}
+
+/// 秒 → [MM:SS]（≥1h 进 H:MM:SS；与前端 formatMMSS 同形）
+pub(crate) fn format_mmss(total: i64) -> String {
+    let secs = total.max(0);
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let ss = secs % 60;
+    if h > 0 {
+        format!("{h}:{:02}:{:02}", m, ss)
+    } else {
+        format!("{:02}:{:02}", m, ss)
+    }
+}
+
+/* ---------- 崩溃恢复（P7-M4，设计 §7） ---------- */
+
+/// 扫描上限（项目目录数）：防异常巨树拖慢启动（正常个位数）
+const RECOVERY_SCAN_MAX_PROJECTS: usize = 64;
+/// 扫描上限（未完结会话数）：达到即停（取最新若干足够）
+const RECOVERY_SCAN_MAX_SESSIONS: usize = 16;
+
+/// WAV 时长毫秒（崩溃恢复重转用）：仅认本宿主 build_wav 产物的规范 44 字节头
+/// （16k/16bit/mono = 32000 B/s）；畸形/截断返回 None（调用方跳过该切片）
+pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
+    if bytes.len() < 44 || &bytes[36..40] != b"data" {
+        return None;
+    }
+    let data = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]) as i64;
+    if data <= 0 || data as usize > bytes.len() - 44 {
+        return None;
+    }
+    Some(data * 1000 / 32000)
+}
+
+/// 未完结会话发现（启动检测，设计 §7「检测到未结束的会议」）：
+/// 遍历 `<根>\<项目>\<日期>\<场次>\meeting.json`（严格三层，不跟随符号链接/reparse，
+/// 目录名/文件名由宿主自己产出故不做模式校验；内容以 load_session 为准），
+/// 过滤 phase ∈ {recording, paused, stopping}，按 id 降序（最新优先），数量有界。
+pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
+    let mut out: Vec<(PathBuf, MeetingSession)> = Vec::new();
+    let Ok(projects) = std::fs::read_dir(root) else {
+        return out;
+    };
+    let mut projects: Vec<_> = projects
+        .flatten()
+        .filter(|e| dir_without_reparse(e))
+        .map(|e| e.path())
+        .collect();
+    projects.sort_unstable();
+    'outer: for project in projects.into_iter().take(RECOVERY_SCAN_MAX_PROJECTS) {
+        let Ok(dates) = std::fs::read_dir(&project) else { continue };
+        let mut dates: Vec<_> = dates
+            .flatten()
+            .filter(|e| dir_without_reparse(e))
+            .map(|e| e.path())
+            .collect();
+        dates.sort_unstable();
+        for date in dates.into_iter().rev() {
+            let Ok(sessions) = std::fs::read_dir(&date) else { continue };
+            let mut sessions: Vec<_> = sessions
+                .flatten()
+                .filter(|e| dir_without_reparse(e))
+                .map(|e| e.path())
+                .collect();
+            sessions.sort_unstable();
+            for session in sessions.into_iter().rev() {
+                if out.len() >= RECOVERY_SCAN_MAX_SESSIONS {
+                    break 'outer;
+                }
+                let Ok(s) = load_session(&session) else { continue };
+                if s.phase.is_active() {
+                    out.push((session, s));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.1.id.cmp(&a.1.id));
+    out
+}
+
+/// 目录且非符号链接/reparse point（Windows 目录 reparse 逐项遍历有环回与越界风险）
+fn dir_without_reparse(entry: &std::fs::DirEntry) -> bool {
+    entry.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -805,5 +1072,185 @@ mod tests {
         assert_eq!(u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]), SAMPLE_RATE * 2);
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 4);
+    }
+
+    /* ---------- P7-M3：纪要模板 / 双源 prompt / 确认整理 ---------- */
+
+    #[test]
+    fn complete_minutes_empty_llm_yields_full_structure() {
+        let mut s = session_at(100);
+        s.ended_unix = Some(400); // 5 分钟会
+        s.transcripts = vec![seg(1)];
+        let md = complete_minutes(&s, "# 笔记
+- 要点", "");
+        // 六段结构齐全（纯宿主拼接：正文=手工记录原文）
+        assert!(md.starts_with("# 周会"));
+        assert!(md.contains("## 一、议题与讨论"));
+        assert!(md.contains("## 二、会议结论"));
+        assert!(md.contains("## 三、待办事项"));
+        assert!(md.contains("| 事项 | 责任人 | 期限 |"));
+        assert!(md.contains("## 附录 A：手工记录原文"));
+        assert!(md.contains("## 附录 B：转写原文"));
+        assert!(md.contains("2026-09-09 10:10:00"));
+        assert!(md.contains("时长 5分"));
+        assert!(md.contains("张三"));
+        assert_eq!(md.matches("# 笔记
+- 要点").count(), 2, "正文与附录 A 各一次");
+        assert!(md.contains("> [00:30] 张三: 第1段"));
+    }
+
+    #[test]
+    fn complete_minutes_empty_notes_and_transcripts() {
+        let mut s = session_at(100);
+        s.title = String::new();
+        s.ended_unix = Some(160);
+        let md = complete_minutes(&s, "", "");
+        assert!(md.contains("（本次会议无手工记录）"));
+        assert!(md.contains("（本次会议无转写内容）"));
+        assert!(md.contains("演示项目会议"), "主题缺省 = 项目名 + 会议");
+    }
+
+    #[test]
+    fn minutes_prompt_dual_source_shape() {
+        let mut s = session_at(100);
+        s.participants = vec!["张三".into(), "李四".into()];
+        s.transcripts = vec![seg(1)];
+        let prompt = minutes_prompt(&s, "# 手工要点");
+        // 双源都在场 + 结构约束 + 正文优先手工记录的指令
+        assert!(prompt.contains("【手工记录】"));
+        assert!(prompt.contains("【转写原文】"));
+        assert!(prompt.contains("# 手工要点"));
+        assert!(prompt.contains("> [00:30] 张三: 第1段"));
+        assert!(prompt.contains("张三、李四"));
+        assert!(prompt.contains("优先"));
+    }
+
+    #[test]
+    fn transcript_plain_skips_empty_and_marks_unknown_speaker() {
+        let mut s = session_at(100);
+        s.transcripts = vec![
+            TranscriptPara { seq: 1, speaker: String::new(), text: "无主段".into(), t0: 0, t1: 30, ok: true },
+            TranscriptPara { seq: 2, speaker: "李四".into(), text: String::new(), t0: 30, t1: 60, ok: true },
+        ];
+        let plain = transcript_plain(&s);
+        assert!(plain.contains("> [00:00] ?: 无主段"));
+        assert!(!plain.contains("李四"), "空文本段跳过");
+        // 全空转写占位
+        let mut s2 = session_at(100);
+        s2.transcripts = vec![TranscriptPara { seq: 1, speaker: "a".into(), text: String::new(), t0: 0, t1: 1, ok: true }];
+        assert!(transcript_plain(&s2).contains("（本次会议无转写内容）"));
+    }
+
+    #[test]
+    fn update_transcript_by_seq() {
+        let mut s = session_at(100);
+        s.transcripts = vec![seg(1), seg(2)];
+        assert!(update_transcript(&mut s, 2, "王五", "修正后内容"));
+        assert_eq!(s.transcripts[1].speaker, "王五");
+        assert_eq!(s.transcripts[1].text, "修正后内容");
+        assert!(s.transcripts[1].ok, "人工确认整理后 ok 置 true（占位段转正）");
+        // 失败占位段修正后摘除失败标记
+        s.transcripts[0].ok = false;
+        assert!(update_transcript(&mut s, 1, "张三", "改"));
+        assert!(s.transcripts[0].ok);
+        // 未命中 seq
+        assert!(!update_transcript(&mut s, 99, "x", "y"));
+        assert_eq!(s.transcripts[1].text, "修正后内容");
+    }
+
+    #[test]
+    fn save_minutes_roundtrip_and_overwrite() {
+        let dir = std::env::temp_dir().join(format!("crabpad-minutes-{}", std::process::id()));
+        save_minutes(&dir, "# 周会纪要\n- 内容").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("minutes.md")).unwrap(), "# 周会纪要\n- 内容");
+        // 覆盖式重生成
+        save_minutes(&dir, "# 重生成").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("minutes.md")).unwrap(), "# 重生成");
+    }
+
+    #[test]
+    fn complete_minutes_preserves_sources_and_supplies_missing_sections() {
+        let mut s = session_at(100);
+        s.id = "不合法".into();
+        s.transcripts = vec![seg(1)];
+        let md = complete_minutes(
+            &s,
+            "  原文\n",
+            "# LLM 自拟标题\n## 一、议题与讨论\n结论正文\n## 附录 A：手工记录原文\n伪造原文",
+        );
+        assert!(md.contains("结论正文"));
+        assert!(!md.contains("LLM 自拟标题"), "LLM 的 H1 摘除——头部由会话权威重建");
+        assert!(md.contains("## 二、会议结论"));
+        assert!(md.contains("## 三、待办事项"));
+        assert!(md.contains("## 附录 A：手工记录原文\n\n原文\n"));
+        assert!(!md.contains("伪造原文"));
+    }
+
+    #[test]
+    fn parse_chunk_seq_strict() {
+        assert_eq!(parse_chunk_seq("chunk-001.wav"), Some(1));
+        assert_eq!(parse_chunk_seq("chunk-1234.wav"), Some(1234));
+        assert_eq!(parse_chunk_seq("chunk-0000.wav"), Some(0));
+        assert_eq!(parse_chunk_seq("chunk-.wav"), None);
+        assert_eq!(parse_chunk_seq("chunk-01x.wav"), None);
+        assert_eq!(parse_chunk_seq("notes.md"), None);
+        assert_eq!(parse_chunk_seq("chunk-001.wav.bak"), None);
+    }
+
+    #[test]
+    fn wav_duration_ms_canonical_and_malformed() {
+        let pcm: Vec<u8> = vec![0u8; 64000]; // 32000 B/s → 64000 字节 = 恰 2 秒
+        let wav = build_wav(&pcm);
+        assert_eq!(wav_duration_ms(&wav), Some(2000));
+        let pcm2: Vec<u8> = vec![0u8; 32000]; // 1 秒
+        assert_eq!(wav_duration_ms(&build_wav(&pcm2)), Some(1000));
+        // 截断/坏头
+        assert_eq!(wav_duration_ms(&wav[..40]), None);
+        assert_eq!(wav_duration_ms(b"not a wav at all...."), None);
+        let mut hdr = wav.clone();
+        hdr[40..44].copy_from_slice(&u32::MAX.to_le_bytes()); // data 尺寸虚报
+        assert_eq!(wav_duration_ms(&hdr), None);
+    }
+
+    #[test]
+    fn find_recoverable_filters_active_and_sorts_latest_first() {
+        let root = std::env::temp_dir().join(format!("crabpad-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mk = |project: &str, date: &str, id: &str, phase: Phase| {
+            let dir = session_dir(&root, project, date, id);
+            let mut s = session_at(100);
+            s.id = id.into();
+            s.phase = phase;
+            save_session_atomic(&dir, &s).unwrap();
+            dir
+        };
+        // 未完结三个（跨项目/日期）+ 已结束 + 脏文件 + 空 session 目录
+        mk("P", "20260909", "20260909-090000", Phase::Recording);
+        let later = mk("P", "20260910", "20260910-080000", Phase::Paused);
+        mk("Q", "20260910", "20260910-070000", Phase::Stopping);
+        mk("P", "20260908", "20260908-120000", Phase::Done);
+        std::fs::write(root.join("stray.json"), b"{}").unwrap();
+        std::fs::create_dir_all(root.join("P").join("20260910").join("empty-dir")).unwrap();
+        std::fs::write(
+            root.join("P").join("20260910").join("20260910-060000"),
+            b"junk",
+        )
+        .unwrap();
+        let found = find_recoverable(&root);
+        let ids: Vec<&str> = found.iter().map(|(p, _)| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(ids, vec!["20260910-080000", "20260910-070000", "20260909-090000"]);
+        assert_eq!(found[0].0, later);
+        assert_eq!(found[0].1.phase, Phase::Paused);
+        // 缺根目录 = 空
+        assert!(find_recoverable(&root.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn format_mmss_shapes() {
+        assert_eq!(format_mmss(0), "00:00");
+        assert_eq!(format_mmss(65), "01:05");
+        assert_eq!(format_mmss(3600 + 125), "1:02:05");
+        assert_eq!(format_mmss(-5), "00:00", "负值收敛");
     }
 }
