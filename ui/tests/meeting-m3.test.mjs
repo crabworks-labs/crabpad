@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { test, beforeEach } from 'node:test'
+import { registerHooks } from 'node:module'
+import { existsSync } from 'node:fs'
+import { createPinia, setActivePinia } from 'pinia'
+
+// Match Vite's extensionless TypeScript imports without adding a test dependency.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('.') && context.parentURL) {
+      const url = new URL(`${specifier}.ts`, context.parentURL)
+      if (existsSync(url)) return nextResolve(url.href, context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+const { parseHostMessage } = await import('../src/bridge/protocol.ts')
+const { useMeeting } = await import('../src/meeting/store.ts')
+const { useSettings } = await import('../src/stores/settings.ts')
+const sent = []
+globalThis.window = { chrome: { webview: { postMessage: (msg) => sent.push(structuredClone(msg)) } }, setTimeout, clearTimeout }
+beforeEach(() => { setActivePinia(createPinia()); sent.length = 0 })
+const segment = { seq: 1, speaker: 'A', text: 'Original', t0: 2, ok: true }
+function meeting() {
+  const store = useMeeting()
+  store.handleStartResult({ t: 'meetingStartResult', ok: true, meetingId: 'm1', dir: 'test-only' })
+  store.phase = 'done'
+  store.handleEvent({ t: 'meetingEvent', seq: 1, kind: 'transcript', payload: segment })
+  return store
+}
+function action(store, name, ok, error) {
+  store.handleActionResult({ t: 'meetingActionResult', action: name, ok, state: store.phase, seconds: 4, error })
+}
+
+test('summary parse requires meeting identity and validates optional fields', () => {
+  const valid = { t: 'meetingSummaryResult', meetingId: 'm1', ok: true, markdown: '# Minutes', path: 'minutes.md' }
+  assert.deepEqual(parseHostMessage(valid), valid)
+  for (const invalid of [ { ...valid, meetingId: undefined }, { ...valid, ok: 1 }, { ...valid, markdown: {} }, { ...valid, path: [] }, { ...valid, error: 1 } ]) assert.equal(parseHostMessage(invalid), null)
+  assert.equal(parseHostMessage({ t: 'meetingSummaryResult', meetingId: 'm1', ok: false, error: 'failed' })?.ok, false)
+})
+
+test('reject malformed meeting phases, sequences and transcript payloads', () => {
+  assert.equal(parseHostMessage({ t: 'meetingActionResult', action: 'summarize', ok: true, state: 'oops', seconds: 0 }), null)
+  for (const payload of [{ ...segment, seq: -1 }, { ...segment, speaker: 3 }, { ...segment, ok: 'yes' }, null]) {
+    assert.equal(parseHostMessage({ t: 'meetingEvent', seq: 2, kind: 'transcript', payload }), null)
+  }
+  assert.equal(parseHostMessage({ t: 'meetingEvent', seq: NaN, kind: 'llmDone', payload: {} }), null)
+})
+
+test('summary carries latest notes and metadata, blocks overlap/reset/new meeting', () => {
+  const store = meeting()
+  store.notes = 'Latest notes'
+  store.title = ' Updated title '
+  store.participantsText = ' A，B、C; D '
+  store.project = 'Never move folder'
+  assert.equal(store.summarize(), true)
+  assert.deepEqual(sent.at(-1), { t: 'meetingSummarize', text: 'Latest notes', title: 'Updated title', participants: ['A', 'B', 'C', 'D'] })
+  assert.equal(store.summaryBusy, true)
+  assert.equal(store.summaryView, 'result')
+  assert.equal(store.summarize(), false)
+  const count = sent.length
+  store.reset()
+  store.startMeeting()
+  store.cancelMeeting()
+  assert.equal(sent.length, count)
+  assert.equal(store.meetingId, 'm1')
+  assert.equal(store.minimized, true)
+})
+
+test('accept acknowledgment is not completion; stale result and llmDone do not unlock', () => {
+  const store = meeting()
+  store.summarize()
+  action(store, 'summarize', true)
+  store.handleEvent({ t: 'meetingEvent', seq: 2, kind: 'llmDone', payload: {} })
+  store.handleSummaryResult({ t: 'meetingSummaryResult', meetingId: 'other', ok: true, markdown: 'stale' })
+  assert.equal(store.summaryBusy, true)
+  assert.equal(store.summaryResult, null)
+  store.handleSummaryResult({ t: 'meetingSummaryResult', meetingId: 'm1', ok: true, markdown: '<script>untrusted</script>', path: 'minutes.md' })
+  assert.equal(store.summaryBusy, false)
+  assert.equal(store.summaryResult.markdown, '<script>untrusted</script>')
+})
+
+test('summary errors allow retry without losing previous result or manual notes', () => {
+  const store = meeting()
+  store.notes = 'Keep manual'
+  store.summarize()
+  store.handleSummaryResult({ t: 'meetingSummaryResult', meetingId: 'm1', ok: true, markdown: 'Old result' })
+  store.summarize()
+  store.handleSummaryResult({ t: 'meetingSummaryResult', meetingId: 'm1', ok: false, error: 'Network failed' })
+  assert.equal(store.summaryError, 'Network failed')
+  assert.equal(store.summaryResult.markdown, 'Old result')
+  assert.equal(store.summaryBusy, false)
+  assert.equal(store.summarize(), true)
+  action(store, 'summarize', false)
+  assert.equal(store.summaryBusy, false)
+  assert.ok(store.summaryError)
+  assert.equal(store.notes, 'Keep manual')
+})
+
+test('edit cancel preserves confirmed transcript and save blocks duplicate per seq', () => {
+  const store = meeting()
+  store.beginTranscriptEdit(1)
+  store.transcriptEdits[1].text = 'Discard me'
+  store.cancelTranscriptEdit(1)
+  assert.equal(store.transcriptEdits[1], undefined)
+  assert.equal(store.transcripts[0].text, 'Original')
+  store.beginTranscriptEdit(1)
+  store.transcriptEdits[1].text = 'Corrected'
+  store.transcriptEdits[1].speaker = 'New speaker'
+  assert.equal(store.saveTranscriptEdit(1), true)
+  assert.deepEqual(sent.at(-1), { t: 'meetingUpdateTranscript', seq: 1, speaker: 'New speaker', text: 'Corrected' })
+  assert.equal(store.saveTranscriptEdit(1), false)
+  store.cancelTranscriptEdit(1)
+  assert.equal(store.transcriptEdits[1].pending, true)
+  action(store, 'updateTranscript', true)
+  assert.equal(store.transcripts[0].text, 'Original')
+  assert.equal(store.transcriptEdits[1].pending, true)
+  store.handleEvent({ t: 'meetingEvent', seq: 2, kind: 'transcript', payload: { ...segment, text: 'Corrected', speaker: 'New speaker' } })
+  assert.equal(store.transcripts.length, 1)
+  assert.equal(store.transcripts[0].text, 'Corrected')
+  assert.equal(store.transcriptEdits[1], undefined)
+})
+
+test('failed edit unlocks correct FIFO draft for retry without optimistic mutation', () => {
+  const store = meeting()
+  store.handleEvent({ t: 'meetingEvent', seq: 2, kind: 'transcript', payload: { ...segment, seq: 2 } })
+  for (const seq of [1, 2]) { store.beginTranscriptEdit(seq); store.transcriptEdits[seq].text = `Edit ${seq}`; store.saveTranscriptEdit(seq) }
+  action(store, 'updateTranscript', true)
+  action(store, 'updateTranscript', false, 'Disk failed')
+  assert.equal(store.transcriptEdits[1].pending, true)
+  assert.equal(store.transcriptEdits[2].pending, false)
+  assert.equal(store.transcriptEdits[2].error, 'Disk failed')
+  assert.equal(store.transcripts[1].text, 'Original')
+  assert.equal(store.saveTranscriptEdit(2), true)
+})
+
+test('summary waits for pending edits; stale transcript events cannot overwrite confirmations', () => {
+  const store = meeting()
+  store.beginTranscriptEdit(1)
+  store.saveTranscriptEdit(1)
+  assert.equal(store.summarize(), false)
+  store.handleEvent({ t: 'meetingEvent', seq: 3, kind: 'transcript', payload: { ...segment, text: 'Confirmed' } })
+  store.handleEvent({ t: 'meetingEvent', seq: 2, kind: 'transcript', payload: segment })
+  assert.equal(store.transcripts[0].text, 'Confirmed')
+  assert.equal(store.summarize(), true)
+  store.beginTranscriptEdit(1)
+  assert.equal(store.transcriptEdits[1], undefined)
+})
+
+test('meeting settings defaults merge partial validated patches and survive full persistence', () => {
+  const store = useSettings()
+  assert.deepEqual(store.editor.meeting, { asrUrl: '', asrKey: '', asrFormat: 'openai-audio', asrModel: 'whisper-1', llmUrl: '', llmKey: '', llmModel: '', speaker: true })
+  store.applyEditor({ meeting: { asrUrl: 'https://asr.example/v1', asrKey: 'private-asr', llmKey: 'private-llm', speaker: false } })
+  store.applyEditor({ meeting: { llmModel: 'custom', asrKey: null, speaker: 'true', llmUrl: 8 } })
+  store.applyEditor({ fontSize: 16 })
+  assert.equal(store.editor.meeting.asrKey, 'private-asr')
+  assert.equal(store.editor.meeting.llmKey, 'private-llm')
+  assert.equal(store.editor.meeting.llmModel, 'custom')
+  assert.equal(store.editor.meeting.speaker, false)
+  assert.equal(store.editor.meeting.llmUrl, '')
+  store.persistEditor()
+  assert.deepEqual(sent.at(-1).editor.meeting, store.editor.meeting)
+  const snapshot = store.editorPayload()
+  snapshot.meeting.asrKey = 'not shared'
+  assert.equal(store.editor.meeting.asrKey, 'private-asr')
+  store.applyEditor({ meeting: { asrKey: '' } })
+  assert.equal(store.editor.meeting.asrKey, '')
+})
+
+test('M4 recovery: parse guards, candidate flow, status transcript sync, reveal', () => {
+  const cand = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, chunksDone: 1, chunksTotal: 2, dir: 'D' }
+  const valid = { t: 'meetingRecoveryResult', sessions: [cand] }
+  assert.deepEqual(parseHostMessage(valid), valid)
+  assert.equal(parseHostMessage({ t: 'meetingRecoveryResult', sessions: 'x' }), null)
+  assert.equal(parseHostMessage({ ...valid, sessions: [{ ...cand, id: 1 }] }), null)
+  const store = useMeeting()
+  store.handleRecoveryResult(parseHostMessage(valid))
+  assert.equal(store.recoveryCandidates.length, 1)
+  // 恢复：发送命令；回包 ok 后清候选，状态经 stateChanged 到 paused
+  assert.equal(store.recover('s1'), true)
+  assert.deepEqual(sent.at(-1), { t: 'meetingRecover', id: 's1' })
+  store.handleActionResult({ t: 'meetingActionResult', action: 'recover', ok: true, state: 'paused', seconds: 9 })
+  assert.equal(store.meetingId, 's1', '恢复回包回填会话身份')
+  assert.equal(store.dir, 'D')
+  assert.equal(store.recoveryCandidates.length, 0)
+  store.meetingId = null
+  // 归档：ok 回包移除对应候选
+  store.archive('s1')
+  store.handleActionResult({ t: 'meetingActionResult', action: 'archive', ok: true, state: 'idle', seconds: 0 })
+  assert.equal(store.recoveryCandidates.length, 0)
+  // 状态对账：transcripts 全量同步 + 恢复后 reveal 校验文件名
+  store.handleStatusResult({ t: 'meetingStatusResult', state: 'paused', seconds: 5, chunksDone: 1, chunksTotal: 2, lastTranscript: null, transcripts: [segment] })
+  assert.equal(store.transcripts.length, 1)
+  assert.equal(store.transcripts[0].speaker, 'A')
+  assert.equal(store.requestReveal('minutes.md'), true)
+  assert.equal(store.requestReveal('../escape'), false)
+  assert.deepEqual(sent.at(-1), { t: 'meetingReveal', name: 'minutes.md' })
+})

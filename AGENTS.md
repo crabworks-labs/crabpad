@@ -125,6 +125,42 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     收尾短切片 → ASR 未配置→5 段失败占位（转写流实时渲染时间戳/失败徽标/说话人?）
     → 结束会议 phase=done（chunks 5/5）→ 退出模式。ASR 配置入口：settings.json
     editor.meeting 子树（asrUrl/asrKey/asrFormat/asrModel），设置面板分组留 M3
+- **P7-M3（已实施）LLM 双源总结 + 确认整理 + 设置分组**（设计规格 §1/§5/§6）：
+  - 宿主：`meetingSummarize{text,title?,participants?}`（后台线程 240s 超时 LLM→
+    `meeting::complete_minutes` 结构规范化——头元信息按会话权威重建/摘除 LLM 的 H1
+    与附录重建保原文真/缺段补占位→minutes.md 原子落盘→`meetingSummaryResult`
+    {meetingId,ok,markdown?,path?,error?}）；`meeting_llm_cfg`（llmUrl/llmKey/llmModel）；
+    busy 门控（AtomicBool 防并发总结，受理≠完成）；空 LLM 响应拒绝（Err 不落盘）；
+    `meetingUpdateTranscript{seq,speaker,text}` 按段修正+ok 置 true（失败占位转正）+
+    transcript 事件确认收口（前端草稿以事件为准不乐观改）
+  - 前端：store `summarize()`（hasPendingEdits/meetingId/summaryBusy 三重门）+
+    `handleSummaryResult`（meetingId 防旧包串扰；失败保旧结果可重试）+ transcript
+    按 seq upsert + `transcriptEdits` 草稿（pending 锁定、FIFO 回包对账、确认事件
+    清草稿）+ 生成中锁破坏性命令/退出降级最小化；TranscriptStream 段内联编辑
+    （说话人+文本双输入）；MeetingMode 笔记/纪要双页签（结果纯文本渲染防注入 +
+    路径 + 打开文件夹 + 重新生成）；设置面板「会议纪要」分组（asr*/llm* 全字段 +
+    speaker 开关保留但 hint 如实标注 openai-audio 不支持分离）；EditorSettings.meeting
+    子树（asrModel 缺省 whisper-1）经 settingsPut 全量透传
+  - 冒烟实证（隔离便携目录 + 本地回环 mock ASR/LLM）：录音收尾切片→mock 转写落
+    meeting.json→段编辑（说话人改名+纠错）→确认事件收口→生成纪要（mock LLM 双源
+    结构+头元信息重建）→minutes.md 落盘→UI 纪要页签渲染
+- **P7-M4（已实施，除 docx 导出外）崩溃恢复 + revealPath**（设计规格 §7/§9 M4）：
+  - 宿主：`meeting::find_recoverable`（存储根三层有界扫描，拒 symlink/reparse，
+    phase ∈ recording/paused/stopping，最新优先）+ `wav_duration_ms`（规范 44 字节头）
+    + `parse_chunk_seq`；`meetingRecoveryStatus/Recover/Archive/Reveal{name}` 四命令；
+    Recover=载入会话（phase 保持落盘值**不自动开麦**）+未完成切片（transcripts 缺 seq）
+    重转入队（时间窗=按序 WAV 时长累计，**秒**——曾因 ms/s 单位错显示 16:40）+
+    chunk_seq 续号；Archive=直接落 cancelled；Reveal=纯文件名+canonicalize 双校验
+    限会话目录内+explorer /select
+  - 前端：statusResult 增 `transcripts` 全量对账（恢复/重连权威同步）；进入工作台
+    先查恢复候选——**有候选不自动建会**（先横幅等用户决定，无候选才「进入即建会」，
+    原实现自动建会致横幅永远不出的缺陷已修）；恢复回包回填 meetingId/dir（否则
+    生成纪要等 meetingId 门禁全禁用）；归档确认弹窗+回包移除候选
+  - 冒烟实证：杀进程遗留 recording 会话→重启动横幅（含待重转切片数）→归档空会话
+    →横幅自动切下一候选→恢复（paused 不开麦、chunk-002 重转 [00:01] 时间正确、
+    原段落不重转）→生成纪要→打开文件夹 explorer 精确定位 minutes.md
+  - **docx 导出未实施**：设计指定 docx-rs 为新 crate，按「新增依赖先确认」约定
+    留用户确认后实施（meetingSummarize 白名单外 meetingExportDocx 同样留位）
 
 ## 目录速览
 

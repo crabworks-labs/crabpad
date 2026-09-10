@@ -430,18 +430,24 @@ onHostMessage((msg) => {
       sendMemInfo()
       break
     }
-    /* ---------- 会议纪要（M1）：四出站统一转 meeting store ---------- */
+    /* ---------- 会议纪要（M1）：出站统一转 meeting store ---------- */
     case 'meetingStartResult':
       meeting.handleStartResult(msg)
       break
     case 'meetingActionResult':
-      meeting.applyState(msg.action, msg.state, msg.seconds, msg.error)
+      meeting.handleActionResult(msg)
       break
     case 'meetingStatusResult':
       meeting.handleStatusResult(msg)
       break
     case 'meetingEvent':
       meeting.handleEvent(msg)
+      break
+    case 'meetingSummaryResult':
+      meeting.handleSummaryResult(msg)
+      break
+    case 'meetingRecoveryResult':
+      meeting.handleRecoveryResult(msg)
       break
     default:
       break // init/echoReply：P0 兼容消息，暂不处理

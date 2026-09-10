@@ -147,8 +147,12 @@ function openHit(path: string, line: number): void {
   docs.openAndReveal(path, line)
 }
 
+/** folderPicked 仅在本次对话框发起期间接受（广播消息，防与设置面板等串扰） */
+let picking = false
+
 function browse(): void {
-  if (searching.value) return
+  if (searching.value || picking) return
+  picking = true
   sendPickFolder()
 }
 
@@ -183,7 +187,11 @@ function handleMsg(msg: HostMessage): void {
       runSearch() // 替换后自动刷新结果
       break
     case 'folderPicked':
-      if (msg.path !== null && !searching.value) root.value = msg.path
+      // null = 用户取消；仅接受自己发起的对话框回包
+      if (picking) {
+        picking = false
+        if (msg.path !== null && !searching.value) root.value = msg.path
+      }
       break
   }
 }

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-/** 转写流（会议模式右栏，M1 占位）：只读段落流 + 跟随滚动开关 + 悬停暂停 + 悬停操作。
- * M2 起 transcript 事件驱动 store.transcripts 追加（本组件渲染逻辑已就绪）；
- * M1 无转写产出，展示占位空态。每段悬停出「引用到笔记」（以
- * > [MM:SS] 说话人: 内容 经 store.insertRequest 桥接进手工记录光标处）与
- * 「编辑」（M3 确认整理：转写段纠错/说话人改名，M1 置灰）。 */
+/** 转写流（会议模式右栏）：只读段落流 + 跟随滚动开关 + 悬停暂停 + 悬停操作。
+ * transcript 事件驱动 store.transcripts（按 seq upsert，确认整理的宿主确认事件
+ * 覆盖本地段）。每段悬停出「引用到笔记」（以 > [MM:SS] 说话人: 内容 经
+ * store.insertRequest 桥接进手工记录光标处）与「编辑」（M3 确认整理：纠错/改名，
+ * 草稿在 store.transcriptEdits，宿主确认事件到达才落正式段）。 */
 
 import { computed, ref, watch } from 'vue'
 import { useMeeting } from './store'
@@ -39,6 +39,24 @@ function speakerClass(speaker: string): string {
 function quote(seg: (typeof meeting.transcripts)[number]): void {
   meeting.quoteSegment(seg)
 }
+
+/* ---- 确认整理（M3）：草稿在 store，宿主确认事件到达才落正式段 ---- */
+
+function editing(seq: number): boolean {
+  return meeting.transcriptEdits[seq] !== undefined
+}
+
+function beginEdit(seq: number): void {
+  meeting.beginTranscriptEdit(seq)
+}
+
+function saveEdit(seq: number): void {
+  meeting.saveTranscriptEdit(seq)
+}
+
+function cancelEdit(seq: number): void {
+  meeting.cancelTranscriptEdit(seq)
+}
 </script>
 
 <template>
@@ -72,17 +90,59 @@ function quote(seg: (typeof meeting.transcripts)[number]): void {
         <div class="ts-meta">
           <span class="ts-time">[{{ formatMMSS(seg.t0) }}]</span>
           <span class="ts-speaker" :class="speakerClass(seg.speaker)">{{ seg.speaker === '' ? '?' : seg.speaker }}</span>
-          <span v-if="!seg.ok" class="ts-failed">{{ t('meeting.segFailed') }}</span>
+          <span v-if="!seg.ok && !editing(seg.seq)" class="ts-failed">{{ t('meeting.segFailed') }}</span>
           <span class="ts-actions">
             <button type="button" class="ts-btn" :title="t('meeting.quoteHint')" @click="quote(seg)">
               {{ t('meeting.quote') }}
             </button>
-            <button type="button" class="ts-btn" disabled :title="t('meeting.editM3Hint')">
+            <button
+              v-if="!editing(seg.seq)"
+              type="button"
+              class="ts-btn"
+              :title="t('meeting.editHint')"
+              @click="beginEdit(seg.seq)"
+            >
               {{ t('meeting.edit') }}
             </button>
           </span>
         </div>
-        <div class="ts-text">{{ seg.text }}</div>
+        <!-- 编辑草稿态：说话人 + 文本双输入，保存/取消；pending 期间锁定 -->
+        <div v-if="editing(seg.seq)" class="ts-edit">
+          <input
+            v-model="meeting.transcriptEdits[seg.seq].speaker"
+            class="ts-edit-speaker"
+            type="text"
+            :placeholder="t('meeting.speakerPlaceholder')"
+            :disabled="meeting.transcriptEdits[seg.seq].pending"
+            spellcheck="false"
+          />
+          <textarea
+            v-model="meeting.transcriptEdits[seg.seq].text"
+            class="ts-edit-text"
+            rows="3"
+            :disabled="meeting.transcriptEdits[seg.seq].pending"
+            spellcheck="false"
+          ></textarea>
+          <span v-if="meeting.transcriptEdits[seg.seq].error !== null" class="ts-failed">
+            {{ meeting.transcriptEdits[seg.seq].error }}
+          </span>
+          <span v-else-if="meeting.transcriptEdits[seg.seq].pending" class="ts-pending">{{ t('meeting.saving') }}</span>
+          <span class="ts-edit-actions">
+            <button
+              type="button"
+              class="ts-btn primary"
+              :disabled="meeting.transcriptEdits[seg.seq].pending"
+              @click="saveEdit(seg.seq)"
+            >{{ t('common.save') }}</button>
+            <button
+              type="button"
+              class="ts-btn"
+              :disabled="meeting.transcriptEdits[seg.seq].pending"
+              @click="cancelEdit(seg.seq)"
+            >{{ t('common.cancel') }}</button>
+          </span>
+        </div>
+        <div v-else class="ts-text">{{ seg.text }}</div>
       </div>
     </div>
   </div>
@@ -206,5 +266,50 @@ function quote(seg: (typeof meeting.transcripts)[number]): void {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.ts-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ts-edit-speaker {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 2px 8px;
+  font-size: var(--fs-s);
+  width: 180px;
+}
+.ts-edit-text {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 4px 8px;
+  font-size: var(--fs-m);
+  resize: vertical;
+  font-family: inherit;
+}
+.ts-edit-speaker:focus,
+.ts-edit-text:focus {
+  outline: 1px solid var(--accent);
+}
+.ts-edit-speaker:disabled,
+.ts-edit-text:disabled {
+  opacity: 0.6;
+}
+.ts-pending {
+  color: var(--text2);
+  font-size: var(--fs-s);
+}
+.ts-edit-actions {
+  display: flex;
+  gap: 6px;
+}
+.ts-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
 }
 </style>

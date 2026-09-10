@@ -37,7 +37,20 @@ export type ThemeName = 'light' | 'dark' | 'green'
  * uiFontFamily / uiFontSize 界面字体（P4，chrome 层：菜单/标签/状态栏/对话框，CSS 变量驱动）、
  * diagLog 诊断日志（宿主 diag.log 写盘门控，保存即生效；env CRABPAD_DIAG=1 优先强制开）、
  * crosshair 鼠标悬停十字阴影（P4 后迭代，默认开；阴影严格落在鼠标所在行/列） */
+export interface MeetingSettings {
+  asrUrl: string
+  asrKey: string
+  /** Only openai-audio is implemented; retain custom values without silently rewriting settings. */
+  asrFormat: string
+  asrModel: string
+  llmUrl: string
+  llmKey: string
+  llmModel: string
+  speaker: boolean
+}
+
 export interface EditorSettings {
+  meeting?: MeetingSettings
   fontFamily?: string
   /** 中文字体（编辑区 CJK 字形回退源；ASCII 恒走等宽 fontFamily 保步进一致） */
   cjkFontFamily?: string
@@ -245,6 +258,41 @@ export interface MeetingNotesMessage { t: 'meetingNotes'; text: string }
 export interface MeetingRecordOnMessage { t: 'meetingRecordOn' }
 /** 录音关（M1 预留） */
 export interface MeetingRecordOffMessage { t: 'meetingRecordOff' }
+/** Notes and current metadata; project/storage directory remain unchanged. */
+export interface MeetingSummarizeMessage { t: 'meetingSummarize'; text: string; title?: string; participants?: string[] }
+export interface MeetingUpdateTranscriptMessage { t: 'meetingUpdateTranscript'; seq: number; speaker: string; text: string }
+export interface MeetingSummaryResultMessage {
+  t: 'meetingSummaryResult'
+  meetingId: string
+  ok: boolean
+  markdown?: string
+  path?: string
+  error?: string
+}
+/** 恢复会议（M4）：statusResult.transcripts 全量对账；未完结会话扫描三命令 */
+export interface MeetingRecoveryStatusMessage { t: 'meetingRecoveryStatus' }
+export interface MeetingRecoverMessage { t: 'meetingRecover'; id: string }
+export interface MeetingArchiveMessage { t: 'meetingArchive'; id: string }
+export interface MeetingRevealMessage { t: 'meetingReveal'; name: string }
+/** 未完结会话候选（按最新优先；空数组 = 无待恢复） */
+export interface MeetingRecoveryCandidate {
+  id: string
+  phase: MeetingPhase
+  title: string
+  project: string
+  startedUnix: number
+  chunksDone: number
+  chunksTotal: number
+  dir: string
+}
+export interface MeetingRecoveryResultMessage { t: 'meetingRecoveryResult'; sessions: MeetingRecoveryCandidate[] }
+export interface MeetingTranscriptPayload {
+  seq: number
+  speaker: string
+  text: string
+  t0: number
+  ok: boolean
+}
 
 /* ---------- P-A 插件体系 ---------- */
 
@@ -299,6 +347,7 @@ export interface MeetingActionResultMessage {
   error?: string
 }
 /** 状态查询回包：state/seconds/切片进度/最近转写（null = 尚无转写） */
+/** 转写段（M3 镜像 meeting.json transcripts） */
 export interface MeetingStatusResultMessage {
   t: 'meetingStatusResult'
   state: MeetingPhase
@@ -306,6 +355,8 @@ export interface MeetingStatusResultMessage {
   chunksDone: number
   chunksTotal: number
   lastTranscript: string | null
+  /** M4：转写段全量对账（恢复/重连后前端权威同步；无会话 = 空数组） */
+  transcripts?: MeetingTranscriptPayload[]
 }
 /** 宿主事件推送（单向）：seq 会话内单调递增防乱序；
  * kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+） */
@@ -337,6 +388,8 @@ export type ClientMessage =
   | MeetingStartMessage | MeetingPauseMessage | MeetingResumeMessage | MeetingStopMessage
   | MeetingCancelMessage | MeetingStatusMessage | MeetingNotesMessage
   | MeetingRecordOnMessage | MeetingRecordOffMessage
+  | MeetingSummarizeMessage | MeetingUpdateTranscriptMessage
+  | MeetingRecoveryStatusMessage | MeetingRecoverMessage | MeetingArchiveMessage | MeetingRevealMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -528,7 +581,8 @@ export type HostMessage =
   | PluginListResultMessage | PluginSetEnabledResultMessage | PluginUninstallResultMessage
   | MemInfoResultMessage | MemReleaseResultMessage
   | MeetingStartResultMessage | MeetingActionResultMessage
-  | MeetingStatusResultMessage | MeetingEventMessage
+  | MeetingStatusResultMessage | MeetingEventMessage | MeetingSummaryResultMessage
+  | MeetingRecoveryResultMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -548,11 +602,24 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'diffLoaded', 'diffCancelled',
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
   'memInfoResult', 'memReleaseResult',
-  'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent',
+  'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
+  'meetingRecoveryResult',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
+}
+
+export function isMeetingPhase(v: unknown): v is MeetingPhase {
+  return typeof v === 'string' && ['idle', 'recording', 'paused', 'stopping', 'done', 'cancelled'].includes(v)
+}
+function isNonnegativeNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0
+}
+export function isMeetingTranscript(v: unknown): v is MeetingTranscriptPayload {
+  return isObject(v) && isNonnegativeNumber(v.seq) && Number.isSafeInteger(v.seq)
+    && typeof v.speaker === 'string' && typeof v.text === 'string'
+    && isNonnegativeNumber(v.t0) && typeof v.ok === 'boolean'
 }
 
 /** t 白名单粗校验（不校验字段；字段级校验见 parseHostMessage） */
@@ -839,26 +906,57 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         : null
     case 'meetingActionResult':
       return typeof o.action === 'string' && typeof o.ok === 'boolean'
-        && typeof o.state === 'string' && typeof o.seconds === 'number'
+        && isMeetingPhase(o.state) && isNonnegativeNumber(o.seconds)
         && (o.error === undefined || typeof o.error === 'string')
         ? {
             t: 'meetingActionResult', action: o.action, ok: o.ok,
             state: o.state as MeetingPhase, seconds: o.seconds, error: o.error,
           }
         : null
-    case 'meetingStatusResult':
-      return typeof o.state === 'string' && typeof o.seconds === 'number'
-        && typeof o.chunksDone === 'number' && typeof o.chunksTotal === 'number'
-        && (o.lastTranscript === null || typeof o.lastTranscript === 'string')
-        ? {
-            t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
-            chunksDone: o.chunksDone, chunksTotal: o.chunksTotal, lastTranscript: o.lastTranscript,
-          }
-        : null
+    case 'meetingStatusResult': {
+      if (!isMeetingPhase(o.state) || !isNonnegativeNumber(o.seconds)
+        || typeof o.chunksDone !== 'number' || typeof o.chunksTotal !== 'number'
+        || (o.lastTranscript !== null && typeof o.lastTranscript !== 'string')) return null
+      let transcripts: MeetingTranscriptPayload[] | undefined
+      if (o.transcripts !== undefined) {
+        if (!Array.isArray(o.transcripts)) return null
+        for (const seg of o.transcripts) {
+          if (!isMeetingTranscript(seg)) return null
+        }
+        transcripts = o.transcripts as MeetingTranscriptPayload[]
+      }
+      return {
+        t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
+        chunksDone: o.chunksDone, chunksTotal: o.chunksTotal, lastTranscript: o.lastTranscript,
+        ...(transcripts !== undefined ? { transcripts } : {}),
+      }
+    }
+    case 'meetingSummaryResult':
+      if (typeof o.meetingId !== 'string' || o.meetingId === '' || typeof o.ok !== 'boolean'
+        || (o.markdown !== undefined && typeof o.markdown !== 'string')
+        || (o.path !== undefined && typeof o.path !== 'string')
+        || (o.error !== undefined && typeof o.error !== 'string')) return null
+      return {
+        t: 'meetingSummaryResult', meetingId: o.meetingId, ok: o.ok,
+        ...(o.markdown !== undefined ? { markdown: o.markdown } : {}),
+        ...(o.path !== undefined ? { path: o.path } : {}),
+        ...(o.error !== undefined ? { error: o.error } : {}),
+      }
+    case 'meetingRecoveryResult': {
+      if (!Array.isArray(o.sessions)) return null
+      for (const c of o.sessions) {
+        if (!isObject(c) || typeof c.id !== 'string' || typeof c.phase !== 'string'
+          || typeof c.title !== 'string' || typeof c.project !== 'string'
+          || typeof c.startedUnix !== 'number' || typeof c.chunksDone !== 'number'
+          || typeof c.chunksTotal !== 'number' || typeof c.dir !== 'string') return null
+      }
+      return { t: 'meetingRecoveryResult', sessions: o.sessions as MeetingRecoveryResultMessage['sessions'] }
+    }
     case 'meetingEvent':
-      return typeof o.seq === 'number' && typeof o.kind === 'string'
-        ? { t: 'meetingEvent', seq: o.seq, kind: o.kind, payload: o.payload }
-        : null
+      if (!isNonnegativeNumber(o.seq) || !Number.isSafeInteger(o.seq) || typeof o.kind !== 'string') return null
+      if (o.kind === 'transcript' && !isMeetingTranscript(o.payload)) return null
+      if (o.kind === 'stateChanged' && (!isObject(o.payload) || !isMeetingPhase(o.payload.state))) return null
+      return { t: 'meetingEvent', seq: o.seq, kind: o.kind, payload: o.payload }
   }
 }
 

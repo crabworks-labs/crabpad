@@ -1148,6 +1148,30 @@ fn main() {
                     let reply = flow_meeting_record_off();
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::MeetingUpdateTranscript { seq, speaker, text } => {
+                    let reply = flow_meeting_update_transcript(seq, &speaker, &text);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingSummarize { text, title, participants } => {
+                    let reply = flow_meeting_summarize(&text, title, participants);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingRecoveryStatus => {
+                    let reply = flow_meeting_recovery_status();
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingRecover { id } => {
+                    let reply = flow_meeting_recover(&id);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingArchive { id } => {
+                    let reply = flow_meeting_archive(&id);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingReveal { name } => {
+                    let reply = flow_meeting_reveal(&name);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
             }
         });
 
@@ -1705,18 +1729,33 @@ fn finish_meeting_now() {
     }
 }
 
-/// meetingStatus：事件丢失兜底轮询的对账源（state/seconds/切片进度/最近转写）
+/// meetingStatus：事件丢失兜底轮询的对账源（state/seconds/切片进度/转写段全量——
+/// 恢复/重连后前端以本回包为权威同步 transcripts）
 fn flow_meeting_status() -> String {
+    use serde_json::Value;
     let guard = MEETING.lock().unwrap();
     match guard.as_ref() {
-        Some(s) => bridge::outbound_meeting_status_result(
-            s.phase.as_str(),
-            s.elapsed_secs(meeting::now_unix()),
-            s.chunks_done,
-            s.chunks_total,
-            s.last_transcript.as_deref(),
-        ),
-        None => bridge::outbound_meeting_status_result("idle", 0, 0, 0, None),
+        Some(s) => {
+            let transcripts: Vec<Value> = s
+                .transcripts
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "seq": p.seq, "speaker": p.speaker, "text": p.text,
+                        "t0": p.t0, "t1": p.t1, "ok": p.ok,
+                    })
+                })
+                .collect();
+            bridge::outbound_meeting_status_result(
+                s.phase.as_str(),
+                s.elapsed_secs(meeting::now_unix()),
+                s.chunks_done,
+                s.chunks_total,
+                s.last_transcript.as_deref(),
+                &serde_json::json!(transcripts),
+            )
+        }
+        None => bridge::outbound_meeting_status_result("idle", 0, 0, 0, None, &serde_json::json!([])),
     }
 }
 
@@ -1794,6 +1833,232 @@ fn flow_meeting_record_off() -> String {
     handle.unwrap().stop();
     *MEETING_ASR_TX.lock().unwrap() = None; // 管线线程的 tx 克隆保住最终一片
     meeting_reply_action("recordOff", true, None)
+}
+
+/// meetingUpdateTranscript（M3 确认整理，设计 §1 Otter 对标）：按 seq 改说话人/文本
+/// （失败占位段修正后 ok 置 true 摘除失败标记）→ meeting.json 落盘 → 回 actionResult
+fn flow_meeting_update_transcript(seq: u32, speaker: &str, text: &str) -> String {
+    let dir = MEETING_DIR.lock().unwrap().clone();
+    // 结果在锁作用域内算完再回包（meeting_reply_action 内部再取 MEETING 锁）
+    let result = match (&dir, MEETING.lock().unwrap().as_mut()) {
+        (Some(d), Some(s)) => {
+            let mut updated = s.clone();
+            if !meeting::update_transcript(&mut updated, seq, speaker, text) {
+                Err("转写段不存在".to_string())
+            } else {
+                meeting::save_session_atomic(d, &updated).map(|()| {
+                    *s = updated;
+                    if let Some(p) = s.transcripts.iter().find(|p| p.seq == seq) {
+                        meeting_push_event("transcript", serde_json::json!({
+                            "seq": p.seq, "speaker": p.speaker, "text": p.text,
+                            "t0": p.t0, "t1": p.t1, "ok": p.ok,
+                        }));
+                    }
+                })
+            }
+        }
+        _ => Err("无进行中的会议".to_string()),
+    };
+    meeting_reply_action("updateTranscript", result.is_ok(), result.err().as_deref())
+}
+
+/// editor.meeting 子树 → LLM 配置（llmUrl/llmKey/llmModel；密钥仅进请求，不进日志）
+fn meeting_llm_cfg() -> http::LlmConfig {
+    let guard = SETTINGS.lock().unwrap();
+    let m = guard
+        .as_ref()
+        .and_then(|s| s.editor.get("meeting"))
+        .cloned()
+        .unwrap_or(serde_json::json!({}));
+    http::LlmConfig {
+        url: m.get("llmUrl").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+        key: m.get("llmKey").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+        model: m.get("llmModel").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+    }
+}
+
+static MEETING_SUMMARY_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn flow_meeting_summarize(notes: &str, title: Option<String>, participants: Option<Vec<String>>) -> String {
+    use std::sync::atomic::Ordering;
+    if MEETING_SUMMARY_BUSY.swap(true, Ordering::AcqRel) {
+        return meeting_reply_action("summarize", false, Some("纪要正在生成，请等待完成"));
+    }
+    let dir = MEETING_DIR.lock().unwrap().clone();
+    let prepared = (|| {
+        let dir = dir.ok_or("无进行中的会议")?;
+        let mut guard = MEETING.lock().unwrap();
+        let current = guard.as_mut().ok_or("无进行中的会议")?;
+        let mut snapshot = current.clone();
+        if let Some(title) = title { snapshot.title = title; }
+        if let Some(participants) = participants { snapshot.participants = participants; }
+        meeting::save_notes(&dir, notes)?;
+        meeting::save_session_atomic(&dir, &snapshot)?;
+        *current = snapshot.clone();
+        Ok::<_, String>((dir, snapshot))
+    })();
+    let (dir, session) = match prepared {
+        Ok(pair) => pair,
+        Err(e) => {
+            MEETING_SUMMARY_BUSY.store(false, Ordering::Release);
+            return meeting_reply_action("summarize", false, Some(&e));
+        }
+    };
+    let prompt = meeting::minutes_prompt(&session, notes);
+    let notes = notes.to_string();
+    let cfg = meeting_llm_cfg();
+    let spawned = std::thread::Builder::new().name("meeting-llm".into()).spawn(move || {
+        let result = http::llm_summarize(&cfg, &prompt).and_then(|body| {
+            let markdown = meeting::complete_minutes(&session, &notes, &body);
+            meeting::save_minutes(&dir, &markdown)?;
+            Ok(markdown)
+        });
+        let path = dir.join("minutes.md").to_string_lossy().into_owned();
+        let reply = match result {
+            Ok(markdown) => bridge::outbound_meeting_summary_result(&session.id, Some(&markdown), Some(&path), None),
+            Err(e) => bridge::outbound_meeting_summary_result(&session.id, None, None, Some(&e)),
+        };
+        post_to_ui(reply);
+        MEETING_SUMMARY_BUSY.store(false, Ordering::Release);
+    });
+    if let Err(e) = spawned {
+        MEETING_SUMMARY_BUSY.store(false, Ordering::Release);
+        return meeting_reply_action("summarize", false, Some(&format!("无法启动纪要任务: {e}")));
+    }
+    meeting_reply_action("summarize", true, None)
+}
+
+/// meetingRecoveryStatus（M4，设计 §7）：扫描存储根下未完结会话（recording/paused/
+/// stopping，最新优先）。存在活动会话时返回空数组（无横幅必要）
+fn flow_meeting_recovery_status() -> String {
+    use serde_json::Value;
+    if MEETING.lock().unwrap().as_ref().map(|s| s.phase.is_active()).unwrap_or(false) {
+        return bridge::outbound_meeting_recovery_result(&serde_json::json!([]));
+    }
+    let sessions: Vec<Value> = meeting_storage_root()
+        .map(|root| {
+            meeting::find_recoverable(&root)
+                .iter()
+                .map(|(dir, s)| {
+                    serde_json::json!({
+                        "id": s.id, "phase": s.phase.as_str(), "title": s.title,
+                        "project": s.project, "startedUnix": s.started_unix,
+                        "chunksDone": s.chunks_done, "chunksTotal": s.chunks_total,
+                        "dir": dir.to_string_lossy(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    bridge::outbound_meeting_recovery_result(&serde_json::json!(sessions))
+}
+
+/// meetingRecover：载入未完结会话（phase 保持落盘值，一般 paused——不自动开麦），
+/// 未完成切片（chunk-NNN.wav 无对应 transcript 段）按 WAV 时长累计时间窗重转入队
+fn flow_meeting_recover(id: &str) -> String {
+    let Some(root) = meeting_storage_root() else {
+        return meeting_reply_action("recover", false, Some("存储根不可用"));
+    };
+    let found = meeting::find_recoverable(&root).into_iter().find(|(_, s)| s.id == id);
+    let Some((dir, mut s)) = found else {
+        return meeting_reply_action("recover", false, Some("会话不存在或已结束"));
+    };
+    // 已在途会话（最小化回工作台等）拒绝重复恢复
+    if MEETING.lock().unwrap().is_some() {
+        return meeting_reply_action("recover", false, Some("已有进行中的会议"));
+    }
+    // 未完成切片重转：跳过已有 transcript 段的 seq；时间窗 = 按序 WAV 时长累计
+    // （M2 切片时间未单独落盘，累计值与切分时刻一致量级；逐段如实来自音频长度）
+    let mut jobs: Vec<AsrJob> = Vec::new();
+    let mut t0: i64 = 0;
+    let mut max_seq: u32 = 0;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut wavs: Vec<(u32, std::path::PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                meeting::parse_chunk_seq(&name).map(|seq| (seq, e.path()))
+            })
+            .collect();
+        wavs.sort_unstable_by_key(|(seq, _)| *seq);
+        for (seq, path) in wavs {
+            max_seq = max_seq.max(seq);
+            let done = s.transcripts.iter().any(|p| p.seq == seq);
+            let dur = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| meeting::wav_duration_ms(&bytes))
+                .unwrap_or(0);
+            if !done {
+                let dur_secs = dur / 1000; // wav_duration_ms 为毫秒；AsrJob 时间窗与
+                // M2 切片一致用秒（前端 formatMMSS 消费）
+                jobs.push(AsrJob { path: path.to_string_lossy().into_owned(), seq, t0, t1: t0 + dur_secs });
+                t0 += dur_secs;
+            } else {
+                t0 += dur / 1000;
+            }
+        }
+    }
+    s.chunk_seq = max_seq;
+    if let Err(e) = meeting::save_session_atomic(&dir, &s) {
+        return meeting_reply_action("recover", false, Some(&e));
+    }
+    *MEETING.lock().unwrap() = Some(s);
+    *MEETING_DIR.lock().unwrap() = Some(dir.clone());
+    if !jobs.is_empty() {
+        let pending = jobs.len() as u32;
+        let (asr_tx, asr_rx) = std::sync::mpsc::channel::<AsrJob>();
+        *MEETING_ASR_TX.lock().unwrap() = Some(asr_tx.clone());
+        spawn_asr_worker(asr_rx, dir.clone());
+        MEETING_ASR_PENDING.fetch_add(pending, std::sync::atomic::Ordering::AcqRel);
+        for job in jobs {
+            let _ = asr_tx.send(job);
+        }
+    }
+    meeting_push_event(
+        "stateChanged",
+        serde_json::json!({ "state": MEETING.lock().unwrap().as_ref().map(|s| s.phase.as_str()).unwrap_or("idle") }),
+    );
+    meeting_reply_action("recover", true, None)
+}
+
+/// meetingArchive：未完结会话直接落 cancelled（数据/目录保留），不载入不重转
+fn flow_meeting_archive(id: &str) -> String {
+    let Some(root) = meeting_storage_root() else {
+        return meeting_reply_action("archive", false, Some("存储根不可用"));
+    };
+    let found = meeting::find_recoverable(&root).into_iter().find(|(_, s)| s.id == id);
+    let Some((dir, mut s)) = found else {
+        return meeting_reply_action("archive", false, Some("会话不存在或已结束"));
+    };
+    s.phase = meeting::Phase::Cancelled;
+    s.ended_unix = Some(meeting::now_unix());
+    if let Err(e) = meeting::save_session_atomic(&dir, &s) {
+        return meeting_reply_action("archive", false, Some(&e));
+    }
+    meeting_reply_action("archive", true, None)
+}
+
+/// meetingReveal（M4）：资源管理器定位会话产物。name 仅认纯文件名（无分隔符），
+/// 解析后二次校验仍位于会话目录内（防符号链接/相对路径逃逸），文件须已存在
+fn flow_meeting_reveal(name: &str) -> String {
+    if name.is_empty() || name.contains('\\') || name.contains('/') || name.contains("..") {
+        return meeting_reply_action("reveal", false, Some("非法文件名"));
+    }
+    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
+        return meeting_reply_action("reveal", false, Some("无进行中的会议"));
+    };
+    let dir_canon = match std::fs::canonicalize(&dir) {
+        Ok(p) => p,
+        Err(e) => return meeting_reply_action("reveal", false, Some(&format!("会话目录不可解析: {e}"))),
+    };
+    let path = dir_canon.join(name);
+    match std::fs::canonicalize(&path) {
+        Ok(p) if p.parent() == Some(dir_canon.as_path()) && p.is_file() => {
+            crate::ffi::reveal_in_explorer(&path.to_string_lossy());
+            meeting_reply_action("reveal", true, None)
+        }
+        _ => meeting_reply_action("reveal", false, Some("文件不存在或越出会话目录")),
+    }
 }
 
 /// 采集事件管线线程：PCM → 切片器（静音对齐 30~60s）→ chunk-NNN.wav 落盘 → 入 ASR 队列

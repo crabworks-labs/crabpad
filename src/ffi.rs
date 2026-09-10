@@ -95,3 +95,12 @@ pub(crate) fn shell_open_url(url: &str) {
         ShellExecuteW(0, std::ptr::null(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
     }
 }
+
+/// 资源管理器中定位文件（explorer /select；路径由调用方校验后传入）
+pub(crate) fn reveal_in_explorer(path: &str) {
+    let exe: Vec<u16> = "explorer.exe".encode_utf16().chain(std::iter::once(0)).collect();
+    let params: Vec<u16> = format!("/select,{path}").encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        ShellExecuteW(0, std::ptr::null(), exe.as_ptr(), params.as_ptr(), std::ptr::null(), 1);
+    }
+}
