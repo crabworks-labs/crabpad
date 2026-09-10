@@ -86,6 +86,21 @@ pub(crate) enum MeetingOut {
     StateChanged(Phase),
 }
 
+/// 转写段落（meeting.json transcripts 数组元素；与前端 TranscriptSegment 镜像）
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TranscriptPara {
+    /// 段序号（会话内递增，前端列表 key / 去重）
+    pub seq: u32,
+    /// 说话人（M2 云端分离不启用则空串；M3 确认整理可改名）
+    pub speaker: String,
+    pub text: String,
+    /// 段起始/结束秒（相对会议计时，来自切片时间窗）
+    pub t0: i64,
+    pub t1: i64,
+    /// 识别成功（false = 重试后仍失败，前端显示「识别失败」可手动重转）
+    pub ok: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MeetingSession {
     /// 会话 id = 目录名 = yyyymmdd-HHMMSS（本地时间，建会瞬间）
@@ -102,10 +117,14 @@ pub(crate) struct MeetingSession {
     pub paused_total_secs: i64,
     /// 当前暂停起点（None = 不在暂停中）
     pub paused_at_unix: Option<i64>,
-    /// 音频切片进度（M1 恒 0；M2 接采集线程后驱动）
+    /// 音频切片进度（M2 采集管线驱动）
     pub chunks_done: u32,
     pub chunks_total: u32,
-    /// 最近一段转写文本（meetingStatus 增量对账用；M1 占位）
+    /// 已落盘切片数（chunk-NNN.wav 序号基准）
+    pub chunk_seq: u32,
+    /// 转写段落数组（逐段追加；崩溃恢复源的一部分）
+    pub transcripts: Vec<TranscriptPara>,
+    /// 最近一段转写文本（meetingStatus 增量对账用）
     pub last_transcript: Option<String>,
 }
 
@@ -130,6 +149,8 @@ impl MeetingSession {
             paused_at_unix: None,
             chunks_done: 0,
             chunks_total: 0,
+            chunk_seq: 0,
+            transcripts: Vec::new(),
             last_transcript: None,
         }
     }
@@ -153,6 +174,11 @@ impl MeetingSession {
             "pausedAtUnix": self.paused_at_unix,
             "chunksDone": self.chunks_done,
             "chunksTotal": self.chunks_total,
+            "chunkSeq": self.chunk_seq,
+            "transcripts": self.transcripts.iter().map(|p| json!({
+                "seq": p.seq, "speaker": p.speaker, "text": p.text,
+                "t0": p.t0, "t1": p.t1, "ok": p.ok,
+            })).collect::<Vec<_>>(),
             "lastTranscript": self.last_transcript,
         })
     }
@@ -176,6 +202,25 @@ impl MeetingSession {
             paused_at_unix: v.get("pausedAtUnix").and_then(Value::as_i64),
             chunks_done: v.get("chunksDone").and_then(Value::as_u64).unwrap_or(0) as u32,
             chunks_total: v.get("chunksTotal").and_then(Value::as_u64).unwrap_or(0) as u32,
+            chunk_seq: v.get("chunkSeq").and_then(Value::as_u64).unwrap_or(0) as u32,
+            transcripts: v
+                .get("transcripts")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            Some(TranscriptPara {
+                                seq: p.get("seq").and_then(Value::as_u64)? as u32,
+                                speaker: p.get("speaker").and_then(Value::as_str).unwrap_or("").to_string(),
+                                text: p.get("text").and_then(Value::as_str)?.to_string(),
+                                t0: p.get("t0").and_then(Value::as_i64)?,
+                                t1: p.get("t1").and_then(Value::as_i64).unwrap_or(0),
+                                ok: p.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             last_transcript: str_at("lastTranscript"),
         })
     }
@@ -326,6 +371,132 @@ pub(crate) fn load_session(dir: &Path) -> Result<MeetingSession, String> {
 pub(crate) fn save_notes(dir: &Path, text: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
     atomic_write(&dir.join("notes.md"), text.as_bytes())
+}
+
+/* ---------- 音频切片（P7-M2，设计 §2 ②） ---------- */
+
+/// 采集格式常量（16kHz / 16bit / 单声道，WASAPI AUTOCONVERTPCM 目标格式）
+pub(crate) const SAMPLE_RATE: u32 = 16_000;
+/// 最短切片时长（秒，静音点未到也至少积累这么久）
+pub(crate) const CHUNK_MIN_SECS: u32 = 30;
+/// 强制切片时长（秒，持续说话不无限增长）
+pub(crate) const CHUNK_MAX_SECS: u32 = 60;
+/// 静音判定 RMS 阈值（i16 满幅 32768 的 ~1%，室内底噪之下、气声之上）
+pub(crate) const SILENCE_RMS: f64 = 350.0;
+/// 扫描窗口：1024 样本 ≈ 64ms（静音对齐粒度）
+const WINDOW: usize = 1024;
+
+/// 切片器产出：一段完整 PCM（i16 单声道）+ 会议计时起止秒
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ChunkOut {
+    pub samples: Vec<i16>,
+    pub t0: i64,
+    pub t1: i64,
+}
+
+/// PCM 切片器：喂样本流，静音点对齐产出 30~60s 切片（纯函数，无 IO）。
+/// 策略：64ms 窗扫 RMS——满 MIN 且遇静音窗 → 在窗起点切；满 MAX → 在窗终点强切；
+/// 切片须含可听内容（自上次切片后出现过 ≥ 阈值窗口），纯静音缓冲在满 MIN 后
+/// 静默排空（不发 ASR、不产生空段落，缓冲不随长时间静音无限增长）；
+/// flush 把不足一片的余量整体产出（停止录音/最小化退出时收尾）。
+#[derive(Debug)]
+pub(crate) struct PcmChunker {
+    buf: Vec<i16>,
+    /// buf[0] 的绝对秒（已消费样本推算）
+    start_secs: i64,
+    /// 已消费（切出）总样本数
+    consumed: u64,
+    /// 自上次切片以来 buf 中出现过可听窗口（纯静音段不成片）
+    audible: bool,
+}
+
+impl PcmChunker {
+    pub(crate) fn new() -> PcmChunker {
+        PcmChunker { buf: Vec::new(), start_secs: 0, consumed: 0, audible: false }
+    }
+
+    /// 喂入样本；积累出一个完整切片时返回（一次 feed 至多产出一片，余量续存）
+    pub(crate) fn feed(&mut self, samples: &[i16]) -> Option<ChunkOut> {
+        self.buf.extend_from_slice(samples);
+        self.scan()
+    }
+
+    /// 停止录音/收尾：把剩余不足一片的 PCM 整体产出
+    pub(crate) fn flush(&mut self) -> Option<ChunkOut> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        let n = self.buf.len();
+        let samples = self.buf.drain(..n).collect::<Vec<_>>();
+        Some(self.take(n, samples))
+    }
+
+    fn scan(&mut self) -> Option<ChunkOut> {
+        let min = CHUNK_MIN_SECS as usize;
+        let max = CHUNK_MAX_SECS as usize;
+        let mut pos = 0usize;
+        while pos + WINDOW <= self.buf.len() {
+            let window_end = pos + WINDOW;
+            let elapsed = (self.consumed as usize + window_end) / SAMPLE_RATE as usize;
+            let loud = rms(&self.buf[pos..window_end]) >= SILENCE_RMS;
+            if loud {
+                self.audible = true;
+            } else if elapsed >= min {
+                if self.audible {
+                    // 静音点对齐：可听内容已满 MIN，在静音窗起点成片
+                    let samples = self.buf.drain(..pos).collect::<Vec<_>>();
+                    return Some(self.take(pos, samples));
+                }
+                // 纯静音（不成片）：静默排空到静音窗终点，缓冲不无限增长
+                self.buf.drain(..window_end);
+                self.consumed += window_end as u64;
+                self.start_secs = (self.consumed / SAMPLE_RATE as u64) as i64;
+                pos = 0;
+                continue;
+            }
+            if elapsed >= max {
+                let samples = self.buf.drain(..window_end).collect::<Vec<_>>();
+                return Some(self.take(window_end, samples));
+            }
+            pos = window_end;
+        }
+        None
+    }
+
+    fn take(&mut self, n: usize, samples: Vec<i16>) -> ChunkOut {
+        let t0 = self.start_secs;
+        self.consumed += n as u64;
+        self.start_secs = (self.consumed / SAMPLE_RATE as u64) as i64;
+        self.audible = false;
+        ChunkOut { samples, t0, t1: self.start_secs }
+    }
+}
+
+/// 窗口 RMS（i16 → f64 均方根）
+fn rms(samples: &[i16]) -> f64 {
+    let sum: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    (sum / samples.len().max(1) as f64).sqrt()
+}
+
+/// PCM（16k/16bit/mono i16 LE）→ WAV 文件字节（44 字节标准头，ASR 上传直接用）
+pub(crate) fn build_wav(pcm: &[u8]) -> Vec<u8> {
+    let byte_rate = SAMPLE_RATE * 2; // mono 16bit
+    let mut out = Vec::with_capacity(44 + pcm.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(pcm);
+    out
 }
 
 #[cfg(test)]
@@ -550,5 +721,89 @@ mod tests {
         save_notes(&dir, "覆盖内容").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("notes.md")).unwrap(), "覆盖内容");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /* ---------- P7-M2：转写段落 / 切片器 / WAV ---------- */
+
+    fn seg(seq: u32) -> TranscriptPara {
+        TranscriptPara { seq, speaker: "张三".into(), text: format!("第{seq}段"), t0: seq as i64 * 30, t1: seq as i64 * 30 + 30, ok: true }
+    }
+
+    #[test]
+    fn transcripts_roundtrip_via_session_json() {
+        let mut s = session_at(100);
+        s.transcripts = vec![seg(1), TranscriptPara { ok: false, text: "识别失败段".into(), speaker: String::new(), ..seg(2) }];
+        let back = MeetingSession::from_json(&s.to_json()).unwrap();
+        assert_eq!(back.transcripts.len(), 2);
+        assert_eq!(back.transcripts[0].text, "第1段");
+        assert!(back.transcripts[1].speaker.is_empty());
+        assert!(!back.transcripts[1].ok, "失败标记往返保留");
+        // 旧版 meeting.json（无 transcripts 键）容忍为空
+        let legacy = json!({ "id": "x", "startedUnix": 1 });
+        assert!(MeetingSession::from_json(&legacy).unwrap().transcripts.is_empty());
+    }
+
+    fn loud(n: usize) -> Vec<i16> {
+        (0..n).map(|i| if (i / 1024) % 2 == 0 { 8000 } else { -8000 }).collect()
+    }
+    fn silence(n: usize) -> Vec<i16> {
+        vec![0i16; n]
+    }
+
+    #[test]
+    fn chunker_silence_aligned_cut_after_min() {
+        let sr = SAMPLE_RATE as usize;
+        let mut c = PcmChunker::new();
+        // 31s 说话 + 1s 静音：满 MIN 后遇静音窗 → 切出 ~31s
+        let mut all = loud(31 * sr);
+        all.extend_from_slice(&silence(sr));
+        let chunk = c.feed(&all).expect("满 MIN + 静音应产出切片");
+        assert!(chunk.t1 >= CHUNK_MIN_SECS as i64, "切片应达到最短时长");
+        assert!(chunk.t1 <= (CHUNK_MIN_SECS + 2) as i64, "静音对齐不显著超时");
+        assert_eq!(chunk.t0, 0);
+        // 余量（剩余静音）不产出
+        assert!(c.feed(&[]).is_none());
+    }
+
+    #[test]
+    fn chunker_force_cut_at_max_when_continuous_speech() {
+        let sr = SAMPLE_RATE as usize;
+        let mut c = PcmChunker::new();
+        // 65s 持续说话：MAX 强切
+        let chunk = c.feed(&loud(65 * sr)).expect("持续说话应在 MAX 处强切");
+        assert!((chunk.t1 - chunk.t0) >= CHUNK_MAX_SECS as i64, "强切时长达 MAX");
+        // 剩余 5s 说话在 flush 产出
+        let rest = c.flush().expect("flush 产出余量");
+        assert_eq!(rest.t0, chunk.t1, "时间轴连续");
+        assert_eq!(rest.t1, 65, "收尾到秒");
+    }
+
+    #[test]
+    fn chunker_short_flush_keeps_partial() {
+        let mut c = PcmChunker::new();
+        assert!(c.feed(&loud(5 * SAMPLE_RATE as usize)).is_none(), "未满 MIN 不产出");
+        let partial = c.flush().expect("flush 产出未满片余量");
+        assert_eq!(partial.t0, 0);
+        assert_eq!(partial.t1, 5);
+        // 空会话 flush 无产出
+        let mut empty = PcmChunker::new();
+        assert!(empty.flush().is_none());
+    }
+
+    #[test]
+    fn wav_header_standard_layout() {
+        let pcm = [0x01u8, 0x02, 0x03, 0x04];
+        let wav = build_wav(&pcm);
+        assert_eq!(wav.len(), 44 + 4);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        // PCM / mono / 16k / 字节率 32000 / 块对齐 2 / 16bit
+        assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1);
+        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1);
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), SAMPLE_RATE);
+        assert_eq!(u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]), SAMPLE_RATE * 2);
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 4);
     }
 }

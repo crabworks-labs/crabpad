@@ -103,6 +103,28 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     轮询常驻 App.vue，最小化期间照常运转）
   - 冒烟实证：进入即建会（默认会议\日期\时刻 三级树）→ 计时走秒 → 暂停落盘
     phase=paused → 结束 phase=done（暂停段计入 pausedTotalSecs）→ 退出回原标签
+- **P7-M2（已实施）ASR 接入——录音采集 + 切片 + 转写管线**（设计规格 §3.1/§9 M2）：
+  - 新 crate `ureq 2.x`（rustls，设计文档已确认；`.cargo/config.toml` 曾为绕沙箱 schannel
+    走本地代理 127.0.0.1:8787，已切回 rsproxy 直连，备份 config.toml.bak）
+  - `src/http.rs`：post_json（M3 LLM 预留）/post_multipart + build_multipart 纯函数 +
+    asr_transcribe 适配层（asrFormat 分派，openai-audio 首期：/audio/transcriptions
+    multipart，model 缺省 whisper-1，未配置直接拒绝不发请求）；密钥仅进请求头不进日志
+  - `src/meeting_audio.rs`：WASAPI 手写 COM FFI（windows-sys 0.60 不含 WASAPI 接口，
+    IID/CLSID/槽位=Windows ABI 常量，权威 mmdeviceapi.h/audioclient.h——与 HostApi.h
+    无关）；共享模式 + AUTOCONVERTPCM 直出 16k/16bit/mono；采集线程独立 COM 初始化，
+    Pause/Resume/Stop 命令通道，设备丢失/初始化失败走 DeviceLost 事件不 panic
+  - `src/meeting.rs` 扩展：TranscriptPara 段落数组（meeting.json transcripts 往返）+
+    PcmChunker 静音对齐切片器（64ms 窗 RMS，满 30s 遇静音窗切/满 60s 强切/纯静音
+    缓冲满 30s 静默排空不成片）+ build_wav（44 字节头）——单测 30+（累计 183 全绿）
+  - main.rs 管线（线程三件套）：采集线程（WASAPI）→ 管线线程（PCM→切片→落盘
+    chunk-NNN.wav→chunkDone 事件→入队）→ ASR worker（3 次尝试重试→失败段落 ok=false
+    +transcript 事件→队列排空且 stopping→Finish=done）；AsrJob 载荷带精确 t0/t1；
+    设备丢失→状态机转 paused+error 事件（设计 §7）；meetingRecordOn/Off 接采集线程
+    （幂等），Pause/Resume 同步转发采集
+  - 真机冒烟实证：开始录音→chunk-001.wav 精确 30s（958KB≈30s×32KB/s）→ 停止录音
+    收尾短切片 → ASR 未配置→5 段失败占位（转写流实时渲染时间戳/失败徽标/说话人?）
+    → 结束会议 phase=done（chunks 5/5）→ 退出模式。ASR 配置入口：settings.json
+    editor.meeting 子树（asrUrl/asrKey/asrFormat/asrModel），设置面板分组留 M3
 
 ## 目录速览
 

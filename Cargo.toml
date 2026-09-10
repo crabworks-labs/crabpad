@@ -19,6 +19,8 @@ chardetng = "0.1"
 encoding_rs = "0.8"
 # 文件对话框（P1 接线）
 rfd = "0.17.2"
+# 同步 HTTP（P7-M2：ASR/LLM 桥接，设计规格已确认新增；rustls 免系统证书依赖）
+ureq = { version = "2.10", default-features = false, features = ["tls", "gzip", "json"] }
 serde_json = "1.0.151"
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
@@ -32,4 +34,5 @@ windows-sys = { version = "0.60", features = [
     "Win32_System_SystemInformation",
     "Win32_Security",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
 ] }
