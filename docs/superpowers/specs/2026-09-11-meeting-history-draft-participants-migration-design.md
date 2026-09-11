@@ -1,7 +1,7 @@
 # 会议历史、草稿会议、参会人档案与存储迁移设计
 
 **日期：** 2026-09-11  
-**状态：** 已获用户确认，待实施计划
+**状态：** 已实施（SQLite + FTS5 即 §7.6 的 DB-1 阶段；实现状态注记见文末附录）
 
 ## 1. 目标与范围
 
@@ -244,3 +244,10 @@ embedding 生成不放在 UI 或实时录音线程中，而由可取消、可重
 ## 8. 非目标
 
 本次不增加 docx 导出，不引入远程会议同步，不改变 ASR/LLM 服务协议，不把会议索引迁移到数据库，也不重构 WebHost 或既有桥分发边界。
+
+## 附录：实现状态注记（2026-09-11，Task 1-8）
+
+- 本规格已于 2026-09-11 实施完毕（feature/meeting-history-sqlite 分支，Task 1-8）。§7.6 的阶段计划中实际落地 **DB-1**（SQLite + FTS5，可重建元数据/全文索引）；DB-0 的索引接口抽象随 `src/db.rs`（`DbStore` 唯一 SQLite 边界）一并交付；DB-2（sqlite-vec 语义检索）**未引入**——`search_semantic` 显式返回 `CapabilityUnavailable`，前端按既有 lexical 降级路径承接，DB-3 依赖未引入。
+- 参会人档案：`meeting.json` 中 `participants` 升级为对象数组（name/organization/title/contact）；旧 `string[]` 数组读取时逐项兼容转换（`Participant::from_json`），`meetingStart` 入站协议保持 `string[]` 不变。
+- 存储迁移：多源（默认目录 + 历史自定义目录）按规范化路径键去重后合并；全程「复制校验—提交索引—删除源」，失败保留 tombstone 可重试，绝不删除索引唯一对应的权威文件。
+- 依赖实际锁定版本：`rusqlite 0.32.1`（bundled，SQLite 3.46.0 静态编译，FTS5 启用）+ `libsqlite3-sys 0.30.1`；单文件 EXE 无外部 SQLite DLL（release 产物导入表仅系统 DLL 与 VC runtime）。许可证清单见 `.superpowers/sdd/task-8-report.md`。

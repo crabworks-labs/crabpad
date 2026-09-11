@@ -1680,7 +1680,6 @@ pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
 
 /// 内存占用回包（关于对话框）：字节单位（host = 主进程，web = webhost 子进程合计）。
 /// error 存在 = 快照整体失败（前端数字区显示 --）；单进程读失败已按 0 跳过
-#[allow(dead_code)] // Task 3 main.rs 分发接线后移除
 pub(crate) fn outbound_mem_info(
     host_ws: u64,
     host_priv: u64,
@@ -1701,7 +1700,6 @@ pub(crate) fn outbound_mem_info(
 
 /// 工作集修剪结果（关于对话框）：released/failed = 成功/失败进程数；
 /// 部分失败不算整体错误（ok = true，前端按 failedProc 提示）；整体异常= error
-#[allow(dead_code)] // Task 3 main.rs 分发接线后移除
 pub(crate) fn outbound_mem_release(released: u32, failed: u32, error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({

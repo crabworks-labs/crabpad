@@ -124,7 +124,6 @@ pub(crate) struct MemoryItem {
 }
 
 pub(crate) struct DbStore {
-    path: PathBuf,
     connection: Mutex<Connection>,
 }
 
@@ -150,7 +149,6 @@ impl DbStore {
             return Err(error);
         }
         Ok(DbStore {
-            path: path.to_path_buf(),
             connection: Mutex::new(connection),
         })
     }
@@ -554,11 +552,6 @@ impl DbStore {
                 .map(|_| ())
                 .map_err(|e| format!("更新会议索引路径失败: {e}"))
         })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
     }
 }
 

@@ -21,7 +21,6 @@ pub(crate) enum Phase {
     /// 尚未开始的草稿会议；不启动计时、录音或 ASR。
     Draft,
     /// 无会话（旧格式兼容）
-    #[allow(dead_code)]
     Idle,
     /// 会议进行中（M2 起含录音采集；纯手工记录亦用此态）
     Recording,
@@ -49,7 +48,6 @@ impl Phase {
     }
 
     /// 落盘/恢复解析（未知值回 Idle，调用方视为无会话）
-    #[allow(dead_code)] // M4 崩溃恢复接线（load_session 消费）后移除
     pub(crate) fn from_str(s: &str) -> Phase {
         match s {
             "draft" => Phase::Draft,
@@ -274,7 +272,6 @@ impl MeetingSession {
         })
     }
 
-    #[allow(dead_code)] // M4 崩溃恢复接线（load_session 消费）后移除
     fn from_json(v: &Value) -> Option<MeetingSession> {
         let str_at = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
         Some(MeetingSession {
@@ -388,7 +385,6 @@ fn ev_name(ev: MeetingEv) -> &'static str {
 }
 
 /// 音频切片文件名：chunk-001.wav（三位零填充，>999 自然进位不截断）
-#[allow(dead_code)] // M2 采集线程接线（切片落盘消费）后移除
 pub(crate) fn chunk_name(index: u32) -> String {
     format!("chunk-{index:03}.wav")
 }
@@ -507,7 +503,6 @@ pub(crate) fn save_session_atomic(dir: &Path, s: &MeetingSession) -> Result<(), 
 }
 
 /// 会话恢复（崩溃恢复源；文件缺失/解析失败一律 Err，调用方按无会话处理）
-#[allow(dead_code)] // M4 崩溃恢复（启动检测未完结会话）接线后移除
 pub(crate) fn load_session(dir: &Path) -> Result<MeetingSession, String> {
     let raw = std::fs::read_to_string(dir.join("meeting.json"))
         .map_err(|e| format!("读取 meeting.json 失败: {e}"))?;
@@ -889,17 +884,6 @@ pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
         return None;
     }
     Some(data * 1000 / 32000)
-}
-
-/// 未完结会话发现（启动检测，设计 §7「检测到未结束的会议」）：
-/// 遍历 `<根>\<项目>\<日期>\<场次>\meeting.json`（严格三层，不跟随符号链接/reparse，
-/// 目录名/文件名由宿主自己产出故不做模式校验；内容以 load_session 为准），
-/// 过滤 phase ∈ {recording, paused, stopping}，按 id 降序（最新优先），数量有界。
-#[allow(dead_code)]
-pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
-    let mut found = find_sessions(root, true);
-    found.truncate(RECOVERY_SCAN_MAX_SESSIONS);
-    found
 }
 
 /// Exact authoritative-file lookup used by commands that address one meeting.
@@ -2481,7 +2465,7 @@ mod tests {
             b"junk",
         )
         .unwrap();
-        let found = find_recoverable(&root);
+        let found = find_sessions_in_roots(&[root.clone()], true).unwrap();
         let ids: Vec<&str> = found
             .iter()
             .map(|(p, _)| p.file_name().unwrap().to_str().unwrap())
@@ -2493,7 +2477,11 @@ mod tests {
         assert_eq!(found[0].0, later);
         assert_eq!(found[0].1.phase, Phase::Paused);
         // 缺根目录 = 空
-        assert!(find_recoverable(&root.join("missing")).is_empty());
+        assert!(
+            find_sessions_in_roots(&[root.join("missing")], true)
+                .unwrap()
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
