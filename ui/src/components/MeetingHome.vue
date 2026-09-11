@@ -119,8 +119,8 @@ function close(): void {
         </datalist>
         <button type="button" class="btn" @click="meeting.commitParticipantInput()">{{ t('meeting.participantAdd') }}</button>
         <span class="mh-chips">
-          <span v-for="p in meeting.participants" :key="p" class="mh-chip">
-            {{ p }}
+          <span v-for="p in meeting.participants" :key="p.name" class="mh-chip">
+            {{ p.name }}
             <button type="button" class="mh-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p)">×</button>
           </span>
         </span>

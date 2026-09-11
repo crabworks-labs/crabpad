@@ -216,8 +216,8 @@ onBeforeUnmount(() => {
           </datalist>
           <button type="button" class="btn" @click="meeting.commitParticipantInput()">{{ t('meeting.participantAdd') }}</button>
           <span class="mm-chips">
-            <span v-for="p in meeting.participants" :key="p" class="mm-chip">
-              {{ p }}
+            <span v-for="p in meeting.participants" :key="p.name" class="mm-chip">
+              {{ p.name }}
               <button type="button" class="mm-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p)">×</button>
             </span>
           </span>
