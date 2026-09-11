@@ -437,6 +437,9 @@ onHostMessage((msg) => {
       break
     }
     /* ---------- 会议纪要（M1）：出站统一转 meeting store ---------- */
+    case 'meetingCreateResult':
+      meeting.handleCreateResult(msg)
+      break
     case 'meetingStartResult':
       meeting.handleStartResult(msg)
       break

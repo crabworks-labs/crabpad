@@ -6,7 +6,7 @@
 
 import { defineStore } from 'pinia'
 import { sendSettingsPut } from '../bridge/client'
-import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings, LocalAsrSettings, MeetingSettings, ThemeName } from '../bridge/protocol'
+import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings, LocalAsrSettings, MeetingSettings, Participant, ThemeName } from '../bridge/protocol'
 import { setLocale } from '../i18n'
 import { DEFAULT_KEYS, KEY_ACTIONS, normalizeBinding } from '../keys'
 
@@ -74,7 +74,20 @@ function mergeMeeting(patch: unknown, base: Required<MeetingSettings>): Required
   const p = patch as Record<string, unknown>
   const str = (v: unknown, cur: string): string => (typeof v === 'string' ? v : cur)
   const history = Array.isArray(p.participantHistory)
-    ? p.participantHistory.filter((v): v is string => typeof v === 'string' && v.trim() !== '').slice(0, 50)
+    ? p.participantHistory.flatMap((v): Participant[] => {
+        if (typeof v === 'string' && v.trim() !== '') {
+          return [{ name: v.trim(), organization: '', title: '', contact: '' }]
+        }
+        if (typeof v !== 'object' || v === null) return []
+        const profile = v as Record<string, unknown>
+        if (typeof profile.name !== 'string' || profile.name.trim() === '') return []
+        return [{
+          name: profile.name.trim(),
+          organization: typeof profile.organization === 'string' ? profile.organization : '',
+          title: typeof profile.title === 'string' ? profile.title : '',
+          contact: typeof profile.contact === 'string' ? profile.contact : '',
+        }]
+      }).filter((profile, index, all) => all.findIndex((item) => item.name === profile.name) === index).slice(0, 50)
     : base.participantHistory
   const l = (p.local ?? {}) as Record<string, unknown>
   const lp = base.local

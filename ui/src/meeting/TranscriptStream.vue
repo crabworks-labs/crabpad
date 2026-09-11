@@ -6,8 +6,7 @@
  * 草稿在 store.transcriptEdits，宿主确认事件到达才落正式段）。 */
 
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useMeeting } from './store'
-import { formatMMSS } from './store'
+import { formatMMSS, recordingForTranscript, useMeeting } from './store'
 import { t } from '../i18n'
 
 const meeting = useMeeting()
@@ -19,12 +18,8 @@ const listEl = ref<HTMLElement | null>(null)
 const playingSeq = ref<number | null>(null)
 const audioEl = ref<HTMLAudioElement | null>(null)
 
-function chunkNameFor(t0: number): string | null {
-  // 时间窗 = 每片 30~60s；以 30s 粒度估算片序（与 PcmChunker 满片节奏一致，
-  // 静音切导致的偏移以最近片兜底；宿主按文件名严格校验，越界 404 静默）
-  if (meeting.chunksTotal === 0) return null
-  const idx = Math.min(meeting.chunksTotal, Math.max(1, Math.floor(t0 / 30) + 1))
-  return `chunk-${String(idx).padStart(3, '0')}.wav`
+function chunkNameFor(seg: { seq: number; t0: number }): string | null {
+  return recordingForTranscript(seg, meeting.recordings, meeting.chunksTotal)
 }
 
 function togglePlay(seg: { seq: number; t0: number }): void {
@@ -32,7 +27,7 @@ function togglePlay(seg: { seq: number; t0: number }): void {
     stopPlay()
     return
   }
-  const name = chunkNameFor(seg.t0)
+  const name = chunkNameFor(seg)
   if (name === null) return
   stopPlay()
   const audio = new Audio(`https://app.local/meeting-audio/${name}`)

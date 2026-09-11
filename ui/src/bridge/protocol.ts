@@ -58,8 +58,8 @@ export interface MeetingSettings {
   llmKey: string
   llmModel: string
   speaker: boolean
-  /** 参会人历史（添加模式自动沉淀，供下拉选择；上限 50） */
-  participantHistory: string[]
+  /** 参会人历史档案（按姓名去重，供会议弹窗搜索选择；上限 50） */
+  participantHistory: Participant[]
   /** 本地语音转文字引擎（打开会议模式自动开启、关闭自动结束） */
   local: LocalAsrSettings
 }

@@ -13,6 +13,7 @@ import { useSettings } from '../stores/settings'
 import {
   sendMeetingArchive,
   sendMeetingCancel,
+  sendMeetingCreateDraft,
   sendMeetingList,
   sendMeetingModeOff,
   sendMeetingModeOn,
@@ -25,13 +26,16 @@ import {
   sendMeetingReveal,
   sendMeetingResume,
   sendMeetingStart,
+  sendMeetingStartDraft,
   sendMeetingStorageMigrate,
   sendMeetingStatus,
   sendMeetingStop,
   sendMeetingSummarize,
+  sendMeetingUpdateParticipants,
   sendMeetingUpdateTranscript,
 } from '../bridge/client'
 import type {
+  MeetingCreateResultMessage,
   MeetingEventMessage,
   MeetingListResultMessage,
   MeetingOpenResultMessage,
@@ -47,6 +51,44 @@ import type {
 
 /** 会议历史列表条目（全阶段） */
 export type MeetingListItem = MeetingSummary
+
+export interface MeetingProjectGroup {
+  project: string
+  meetings: MeetingListItem[]
+}
+
+/** 项目按最近会议倒序；项目内按真实创建时间倒序。 */
+export function groupMeetingsByProject(items: MeetingListItem[]): MeetingProjectGroup[] {
+  const groups = new Map<string, MeetingListItem[]>()
+  for (const item of items) {
+    const key = item.project === '默认会议' ? '' : item.project
+    const group = groups.get(key) ?? []
+    group.push(item)
+    groups.set(key, group)
+  }
+  return [...groups.entries()]
+    .map(([project, meetings]) => ({ project, meetings: meetings.sort((a, b) => b.createdAt - a.createdAt) }))
+    .sort((a, b) => (b.meetings[0]?.createdAt ?? 0) - (a.meetings[0]?.createdAt ?? 0))
+}
+
+export function participantTooltip(profile: Participant): string {
+  return [profile.name, profile.organization, profile.title, profile.contact].filter((value) => value.trim() !== '').join('\n')
+}
+
+/** 优先以 transcript seq 匹配宿主返回的真实 chunk 文件；旧数据才回退 30 秒估算。 */
+export function recordingForTranscript(
+  segment: Pick<TranscriptSegment, 'seq' | 't0'>,
+  recordings: string[],
+  chunksTotal: number,
+): string | null {
+  const seqPattern = new RegExp(`^chunk-${String(segment.seq).padStart(3, '0')}\\.wav$`, 'i')
+  const exact = recordings.find((name) => seqPattern.test(name))
+  if (exact !== undefined) return exact
+  if (recordings.length > 0) return null
+  if (chunksTotal === 0) return null
+  const index = Math.min(chunksTotal, Math.max(1, Math.floor(segment.t0 / 30) + 1))
+  return `chunk-${String(index).padStart(3, '0')}.wav`
+}
 
 /** 转写段（M1 占位：M2 由 transcript 事件填充；形状与 meeting.json 段落数组镜像） */
 export interface TranscriptSegment {
@@ -80,8 +122,13 @@ export const useMeeting = defineStore('meeting', {
     project: '',
     /** 参会人（chips 添加模式；startMeeting/summarize 直接送数组） */
     participants: [] as Participant[],
-    /** 参会人输入框（添加模式：Enter/按钮/失焦提交为 chip 并入历史） */
+    /** 参会人输入与历史档案搜索 */
     participantInput: '',
+    participantSearch: '',
+    /** 独立新建会议弹窗；createStartAfterSave 关联异步 create 回包。 */
+    createDialogOpen: false,
+    createBusy: false,
+    createStartAfterSave: false,
     /** 手工记录全文（NotesPane 内容镜像；2s 节流经 meetingNotes 落盘） */
     notes: '',
     /** 宿主权威计时秒 + 本地秒针（recording 相位自增，回包重锚归零） */
@@ -150,12 +197,77 @@ export const useMeeting = defineStore('meeting', {
     hasPendingEdits(state): boolean {
       return Object.values(state.transcriptEdits).some((d) => d.pending)
     },
+    /** 可搜索的历史参会人档案；已选姓名排除。 */
+    participantHistory(state): Participant[] {
+      const query = state.participantSearch.trim().toLocaleLowerCase()
+      return useSettings().meeting.participantHistory.filter((profile) => {
+        if (state.participants.some((selected) => selected.name === profile.name)) return false
+        if (query === '') return true
+        return [profile.name, profile.organization, profile.title, profile.contact]
+          .some((value) => value.toLocaleLowerCase().includes(query))
+      })
+    },
   },
 
   actions: {
     /* ---------- 桥命令封装 ---------- */
 
-    /** 进入工作台即建会（设计：meetingStart 不带录音开关，进入即建会话目录） */
+    /* ---------- 草稿创建/启动 ---------- */
+
+    openCreateDialog(): void {
+      if (this.isActive || this.createBusy) return
+      this.title = ''
+      this.project = ''
+      this.participants = []
+      this.participantInput = ''
+      this.participantSearch = ''
+      this.lastError = null
+      this.createDialogOpen = true
+    },
+
+    closeCreateDialog(): void {
+      if (!this.createBusy) this.createDialogOpen = false
+    },
+
+    createDraft(startAfterSave = false): boolean {
+      if (this.createBusy || this.title.trim() === '') return false
+      this.createBusy = true
+      this.createStartAfterSave = startAfterSave
+      this.lastError = null
+      this.persistParticipantHistory()
+      sendMeetingCreateDraft(this.project.trim(), this.title.trim(), this.participants.map((p) => ({ ...p })))
+      return true
+    },
+
+    handleCreateResult(msg: MeetingCreateResultMessage): void {
+      this.createBusy = false
+      if (!msg.ok || msg.meetingId == null) {
+        this.lastError = msg.error ?? '保存会议失败'
+        return
+      }
+      this.meetingId = msg.meetingId
+      this.dir = msg.dir ?? null
+      this.phase = msg.phase ?? 'draft'
+      this.createdAt = Math.floor(Date.now() / 1000)
+      this.createDialogOpen = false
+      if (this.createStartAfterSave) {
+        this.view = 'workbench'
+        sendMeetingStartDraft(msg.meetingId)
+      } else {
+        this.view = 'list'
+        this.refreshHistory()
+      }
+      this.createStartAfterSave = false
+    },
+
+    startDraft(): boolean {
+      if (this.meetingId === null || this.phase !== 'draft') return false
+      this.saveParticipants()
+      sendMeetingStartDraft(this.meetingId)
+      return true
+    },
+
+    /** 进入工作台即建会（旧入口保留） */
     startMeeting(): void {
       if (this.summaryBusy) return // 纪要生成中：防建新会悬挂旧任务
       sendMeetingStart(this.title.trim(), this.participants.map((p) => p.name), this.project.trim())
@@ -261,6 +373,13 @@ export const useMeeting = defineStore('meeting', {
       if (msg.action === 'updateTranscript') {
         this.ackTranscriptEdit(msg.ok, msg.ok ? '' : msg.error ?? '保存失败')
       }
+      if (msg.action === 'start' && msg.ok) {
+        this.phase = msg.state
+        this.view = 'workbench'
+      }
+      if (msg.action === 'updateParticipants' && !msg.ok) {
+        this.lastError = msg.error ?? '保存参会人失败'
+      }
       // M4 恢复/归档对账（meetingOpen 已统一承载恢复场景）
       if (msg.action === 'archive' && msg.ok) {
         this.refreshHistory() // 列表页归档：刷新历史
@@ -279,6 +398,9 @@ export const useMeeting = defineStore('meeting', {
       this.chunksDone = msg.chunksDone
       this.chunksTotal = msg.chunksTotal
       this.lastTranscript = msg.lastTranscript
+      if (msg.participants !== undefined) this.participants = msg.participants.map((p) => ({ ...p }))
+      if (msg.createdAt !== undefined) this.createdAt = msg.createdAt
+      if (msg.recordings !== undefined) this.recordings = [...msg.recordings]
       // M4：transcripts 全量对账（恢复/重连后以宿主为权威；在途编辑草稿保留）
       if (msg.transcripts !== undefined) {
         this.transcripts = msg.transcripts.map((p) => ({
@@ -394,18 +516,55 @@ export const useMeeting = defineStore('meeting', {
       this.refreshHistory()
     },
 
-    /* ---------- 参会人添加模式（用户需求：chips + 历史可选 + 手输入历史） ---------- */
+    /* ---------- 参会人档案 ---------- */
 
-    /** 添加参会人：非空去重入列，并沉淀进设置历史（跨会话可选） */
+    addParticipantProfile(profile: Participant): boolean {
+      const normalized = {
+        name: profile.name.trim(),
+        organization: profile.organization.trim(),
+        title: profile.title.trim(),
+        contact: profile.contact.trim(),
+      }
+      if (normalized.name === '' || this.participants.some((p) => p.name === normalized.name)) return false
+      this.participants.push(normalized)
+      this.participantSearch = ''
+      return true
+    },
+
+    /** 添加纯姓名参会人（批量输入兼容入口）。 */
     addParticipant(name: string): boolean {
       const n = name.trim()
-      if (n === '' || this.participants.some((p) => p.name === n)) return false
-      this.participants.push({ name: n, organization: '', title: '', contact: '' })
+      const exact = useSettings().meeting.participantHistory.find((profile) => profile.name === n)
+      return this.addParticipantProfile(exact ?? { name: n, organization: '', title: '', contact: '' })
+    },
+
+    updateParticipant(index: number, profile: Participant): boolean {
+      if (index < 0 || index >= this.participants.length || profile.name.trim() === '') return false
+      const duplicate = this.participants.some((item, i) => i !== index && item.name === profile.name.trim())
+      if (duplicate) return false
+      this.participants.splice(index, 1, {
+        name: profile.name.trim(), organization: profile.organization.trim(),
+        title: profile.title.trim(), contact: profile.contact.trim(),
+      })
+      return true
+    },
+
+    persistParticipantHistory(): void {
       const settings = useSettings()
-      const history = settings.meeting.participantHistory.filter((h) => h !== n)
-      history.unshift(n)
-      settings.applyEditor({ meeting: { participantHistory: history.slice(0, 50) } })
+      const next = [...settings.meeting.participantHistory.map((p) => ({ ...p }))]
+      for (const profile of this.participants) {
+        const index = next.findIndex((saved) => saved.name === profile.name)
+        if (index >= 0) next.splice(index, 1)
+        next.unshift({ ...profile })
+      }
+      settings.applyEditor({ meeting: { participantHistory: next.slice(0, 50) } })
       settings.persistEditorSoon()
+    },
+
+    saveParticipants(): boolean {
+      this.persistParticipantHistory()
+      if (this.meetingId === null) return false
+      sendMeetingUpdateParticipants(this.meetingId, this.participants.map((p) => ({ ...p })))
       return true
     },
 

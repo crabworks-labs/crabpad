@@ -16,7 +16,7 @@ registerHooks({
 })
 const { parseHostMessage } = await import('../src/bridge/protocol.ts')
 const { sendMeetingCreateDraft, sendMeetingStartDraft, sendMeetingStorageMigrate, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
-const { useMeeting } = await import('../src/meeting/store.ts')
+const { groupMeetingsByProject, participantTooltip, recordingForTranscript, useMeeting } = await import('../src/meeting/store.ts')
 const { useSettings } = await import('../src/stores/settings.ts')
 const sent = []
 globalThis.window = { chrome: { webview: { postMessage: (msg) => sent.push(structuredClone(msg)) } }, setTimeout, clearTimeout }
@@ -176,7 +176,7 @@ test('meeting settings defaults merge partial validated patches and survive full
   assert.equal(store.editor.meeting.speaker, false)
   assert.equal(store.editor.meeting.llmUrl, '')
   store.applyEditor({ meeting: { participantHistory: ['张三', 42, ''], local: { port: 0 } } })
-  assert.deepEqual(store.editor.meeting.participantHistory, ['张三'])
+  assert.deepEqual(store.editor.meeting.participantHistory, [{ name: '张三', organization: '', title: '', contact: '' }])
   assert.equal(store.editor.meeting.local.port, 18930, '非法端口回缺省')
   store.persistEditor()
   assert.deepEqual(sent.at(-1).editor.meeting, store.editor.meeting)
@@ -201,6 +201,71 @@ test('draft meeting bridge commands and metadata remain mirrored', () => {
   assert.deepEqual(parseHostMessage(created), created)
   const status = { t: 'meetingStatusResult', state: 'draft', seconds: 0, chunksDone: 0, chunksTotal: 0, lastTranscript: null, transcripts: [], participants, createdAt: 10, recordings: ['chunk-001.wav'] }
   assert.deepEqual(parseHostMessage(status), status)
+})
+
+test('Task 5 groups meetings by project and sorts each project newest first', () => {
+  const mk = (id, project, createdAt) => ({ id, project, createdAt, phase: 'done', title: id, startedUnix: createdAt, endedUnix: createdAt + 1, chunksDone: 0, chunksTotal: 0, hasMinutes: false, dir: id, draft: false, participants: [], recordings: [] })
+  const groups = groupMeetingsByProject([
+    mk('old', 'Alpha', 10), mk('default', '', 40), mk('new', 'Alpha', 30), mk('beta', 'Beta', 20),
+  ])
+  assert.deepEqual(groups.map((g) => [g.project, g.meetings.map((m) => m.id)]), [
+    ['', ['default']], ['Alpha', ['new', 'old']], ['Beta', ['beta']],
+  ])
+})
+
+test('Task 5 draft creation supports save and save-and-start while errors retain form data', () => {
+  const store = useMeeting()
+  store.openCreateDialog()
+  store.project = ' Project '
+  store.title = ' Weekly '
+  store.participants = [{ name: 'Alice', organization: 'CrabPad', title: 'Lead', contact: 'alice@example.com' }]
+  assert.equal(store.createDraft(false), true)
+  assert.deepEqual(sent.at(-1), { t: 'meetingCreateDraft', project: 'Project', title: 'Weekly', participants: store.participants })
+  assert.equal(store.createDialogOpen, true, 'dialog remains until host confirms creation')
+  store.handleCreateResult({ t: 'meetingCreateResult', ok: false, error: 'Disk full' })
+  assert.equal(store.createDialogOpen, true)
+  assert.equal(store.title, ' Weekly ')
+  assert.equal(store.lastError, 'Disk full')
+  assert.equal(store.createDraft(true), true)
+  store.handleCreateResult({ t: 'meetingCreateResult', ok: true, meetingId: 'draft-1', dir: 'D', phase: 'draft' })
+  assert.deepEqual(sent.at(-1), { t: 'meetingStartDraft', meetingId: 'draft-1' })
+  assert.equal(store.createDialogOpen, false)
+  assert.equal(store.view, 'workbench')
+})
+
+test('Task 5 participant profiles search, select, edit, tooltip and persist by name', () => {
+  const settings = useSettings()
+  settings.applyEditor({ meeting: { participantHistory: [
+    { name: 'Alice', organization: 'CrabPad', title: 'Lead', contact: 'alice@example.com' },
+    { name: 'Bob', organization: 'Partner', title: 'PM', contact: '13800000000' },
+  ] } })
+  const store = useMeeting()
+  store.meetingId = 'm1'
+  store.participantSearch = 'crab'
+  assert.deepEqual(store.participantHistory.map((p) => p.name), ['Alice'])
+  assert.equal(store.addParticipantProfile(settings.meeting.participantHistory[0]), true)
+  store.updateParticipant(0, { name: 'Alice', organization: 'CrabPad Labs', title: 'Director', contact: 'new@example.com' })
+  assert.equal(participantTooltip(store.participants[0]), 'Alice\nCrabPad Labs\nDirector\nnew@example.com')
+  store.saveParticipants()
+  assert.deepEqual(settings.meeting.participantHistory[0], store.participants[0])
+  assert.deepEqual(sent.findLast((message) => message.t === 'meetingUpdateParticipants'), { t: 'meetingUpdateParticipants', meetingId: 'm1', participants: store.participants })
+})
+
+test('Task 5 opens and starts a draft and uses real recording metadata for playback', () => {
+  const item = { id: 'd1', phase: 'draft', title: 'Draft', project: 'P', startedUnix: 0, endedUnix: null, chunksDone: 0, chunksTotal: 0, hasMinutes: false, dir: 'D', draft: true, createdAt: 12, participants: [], recordings: [] }
+  const store = useMeeting()
+  store.handleListResult({ t: 'meetingListResult', sessions: [item] })
+  store.openMeeting('d1')
+  store.handleOpenResult({ t: 'meetingOpenResult', ok: true, meetingId: 'd1', dir: 'D', phase: 'draft', seconds: 0, notes: '', transcripts: [], participants: [{ name: 'Alice', organization: 'O', title: 'T', contact: 'C' }], createdAt: 12, recordings: ['chunk-002.wav', 'chunk-005.wav'] })
+  assert.deepEqual(store.participants.map((p) => p.name), ['Alice'])
+  assert.deepEqual(store.recordings, ['chunk-002.wav', 'chunk-005.wav'])
+  assert.equal(store.startDraft(), true)
+  assert.deepEqual(sent.at(-1), { t: 'meetingStartDraft', meetingId: 'd1' })
+  action(store, 'start', true)
+  assert.equal(store.phase, 'draft', 'host state remains authoritative in synthetic reply')
+  assert.equal(recordingForTranscript({ seq: 5, t0: 1 }, store.recordings, 9), 'chunk-005.wav')
+  assert.equal(recordingForTranscript({ seq: 2, t0: 999 }, store.recordings, 9), 'chunk-002.wav')
+  assert.equal(recordingForTranscript({ seq: 8, t0: 61 }, [], 4), 'chunk-003.wav')
 })
 
 test('meeting storage migration protocol validates, sends, and stores retry state', () => {

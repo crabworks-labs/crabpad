@@ -6,19 +6,17 @@
  * 工作台保留可生成纪要/回放，返回列表落盘复位。计时秒针与 5s 状态兜底
  * 轮询在 App.vue 常驻，最小化期间照常运转。 */
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import NotesPane from '../meeting/NotesPane.vue'
 import TranscriptStream from '../meeting/TranscriptStream.vue'
 import MeetingHome from './MeetingHome.vue'
-import { useMeeting } from '../meeting/store'
+import { participantTooltip, useMeeting } from '../meeting/store'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
-import { useSettings } from '../stores/settings'
 
 const emit = defineEmits<{ close: [] }>()
 
 const meeting = useMeeting()
-const settings = useSettings()
 
 /** 相位状态灯文案与配色键 */
 const phaseText = computed(() => t(`meeting.phase.${meeting.phase}`))
@@ -60,16 +58,13 @@ watch(
   },
 )
 
-/* ---- 参会人添加模式（chips + 历史 datalist） ---- */
-
-const historyOptions = computed(() =>
-  settings.meeting.participantHistory.filter((h) => !meeting.participants.some((p) => p.name === h)),
-)
+/* ---- 参会人添加模式 ---- */
 
 function onParticipantKeydown(e: KeyboardEvent): void {
   if (e.key === 'Enter') {
     e.preventDefault()
     meeting.commitParticipantInput()
+    meeting.saveParticipants()
   }
 }
 
@@ -104,16 +99,6 @@ async function doCancel(): Promise<void> {
   meeting.cancelMeeting()
 }
 
-onMounted(() => {
-  // 新建：表单值已在 MeetingHome 填进 store，这里才建会（「进入即建会」语义
-  // 收敛到显式新建路径；历史打开/最小化返回不重复建会）
-  if (meeting.entryNew && meeting.phase === 'idle' && meeting.meetingId === null) {
-    meeting.startMeeting()
-  }
-  meeting.entryNew = false
-  meeting.pollStatus()
-})
-
 onBeforeUnmount(() => {
   if (renameTimer !== undefined) {
     window.clearTimeout(renameTimer)
@@ -147,9 +132,14 @@ onBeforeUnmount(() => {
           <span class="mm-timer">{{ meeting.elapsedText }}</span>
           <span class="mm-flex"></span>
           <button
+            v-if="meeting.phase === 'draft'"
+            type="button"
+            class="btn primary"
+            @click="meeting.startDraft()"
+          >{{ t('meeting.homeStart') }}</button>
+          <button
             type="button"
             class="btn"
-            :class="{ on: meeting.recordOn }"
             :disabled="!meeting.isActive"
             @click="toggleRecord"
           >{{ meeting.recordOn ? t('meeting.recordStop') : t('meeting.recordStart') }}</button>
@@ -206,20 +196,30 @@ onBeforeUnmount(() => {
             v-model="meeting.participantInput"
             class="mm-input"
             type="text"
-            list="participant-history-wb"
             :placeholder="t('meeting.participantInputHint')"
             @keydown="onParticipantKeydown"
-            @blur="meeting.commitParticipantInput()"
           />
-          <datalist id="participant-history-wb">
-            <option v-for="h in historyOptions" :key="h" :value="h" />
-          </datalist>
-          <button type="button" class="btn" @click="meeting.commitParticipantInput()">{{ t('meeting.participantAdd') }}</button>
+          <button type="button" class="btn" @click="meeting.commitParticipantInput(); meeting.saveParticipants()">{{ t('meeting.participantAdd') }}</button>
           <span class="mm-chips">
-            <span v-for="p in meeting.participants" :key="p.name" class="mm-chip">
+            <span v-for="p in meeting.participants" :key="p.name" class="mm-chip" :title="participantTooltip(p)">
               {{ p.name }}
-              <button type="button" class="mm-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p.name)">×</button>
+              <button type="button" class="mm-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p.name); meeting.saveParticipants()">×</button>
             </span>
+          </span>
+          <button v-if="meeting.meetingId !== null" type="button" class="btn" @click="meeting.saveParticipants()">{{ t('meeting.saveParticipants') }}</button>
+          <span class="mm-history">
+            <input v-model="meeting.participantSearch" class="mm-input" :placeholder="t('meeting.participantSearch')" />
+            <span v-if="meeting.participantSearch.trim() !== ''" class="mm-history-menu">
+              <button v-for="p in meeting.participantHistory" :key="p.name" type="button" :title="participantTooltip(p)" @click="meeting.addParticipantProfile(p); meeting.saveParticipants()">
+                <strong>{{ p.name }}</strong><small>{{ [p.organization, p.title, p.contact].filter(Boolean).join(' · ') }}</small>
+              </button>
+            </span>
+          </span>
+          <span v-for="(p, index) in meeting.participants" :key="`${p.name}-profile`" class="mm-profile">
+            <input v-model="p.name" class="mm-input" :placeholder="t('meeting.participantName')" />
+            <input v-model="p.organization" class="mm-input" :placeholder="t('meeting.participantOrganization')" />
+            <input v-model="p.title" class="mm-input" :placeholder="t('meeting.participantTitle')" />
+            <input v-model="p.contact" class="mm-input" :placeholder="t('meeting.participantContact')" @change="meeting.updateParticipant(index, p)" />
           </span>
         </div>
       </header>
@@ -392,6 +392,12 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 .mm-chip-x:hover { color: #c46a6a; }
+.mm-profile { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 6px; }
+.mm-history { position: relative; }
+.mm-history-menu { position: absolute; z-index: 5; top: 100%; left: 0; width: 300px; max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 8px 20px rgba(0,0,0,.18); }
+.mm-history-menu button { width: 100%; display: flex; gap: 8px; border: 0; border-bottom: 1px solid var(--border); padding: 6px 8px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.mm-history-menu button:hover { background: var(--hover); }
+.mm-history-menu small { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mm-body { flex: 1; min-height: 0; display: flex; }
 .mm-notes { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mm-pane-head {
