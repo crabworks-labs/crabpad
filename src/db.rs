@@ -106,7 +106,7 @@ impl DbStore {
                     params![session.id, session.project, session.title, session.phase.as_str(), session.started_unix, session.ended_unix, dir.to_string_lossy()],
                 ).map_err(|e| format!("写入会议索引失败: {e}"))?;
                 for participant in &session.participants {
-                    connection.execute("INSERT INTO meeting_participants (meeting_id, name) VALUES (?1, ?2)", params![session.id, participant])
+                    connection.execute("INSERT INTO meeting_participants (meeting_id, name) VALUES (?1, ?2)", params![session.id, &participant.name])
                         .map_err(|e| format!("写入参会人索引失败: {e}"))?;
                 }
                 let notes_path = dir.join("notes.md");

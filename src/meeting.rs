@@ -18,7 +18,9 @@ pub(crate) const DEFAULT_PROJECT: &str = "默认会议";
 /// 会话阶段（与前端 meeting store / protocol.ts 字符串严格镜像）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// 无会话（meetingStart 起点态；M1 生产路径经 from_str 产出，M2 起全链路消费）
+    /// 尚未开始的草稿会议；不启动计时、录音或 ASR。
+    Draft,
+    /// 无会话（旧格式兼容）
     #[allow(dead_code)]
     Idle,
     /// 会议进行中（M2 起含录音采集；纯手工记录亦用此态）
@@ -36,6 +38,7 @@ pub(crate) enum Phase {
 impl Phase {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Phase::Draft => "draft",
             Phase::Idle => "idle",
             Phase::Recording => "recording",
             Phase::Paused => "paused",
@@ -49,6 +52,7 @@ impl Phase {
     #[allow(dead_code)] // M4 崩溃恢复接线（load_session 消费）后移除
     pub(crate) fn from_str(s: &str) -> Phase {
         match s {
+            "draft" => Phase::Draft,
             "recording" => Phase::Recording,
             "paused" => Phase::Paused,
             "stopping" => Phase::Stopping,
@@ -101,6 +105,31 @@ pub(crate) struct TranscriptPara {
     pub ok: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Participant {
+    pub name: String,
+    pub organization: String,
+    pub title: String,
+    pub contact: String,
+}
+
+pub(crate) fn participant(name: String) -> Participant { Participant { name, organization: String::new(), title: String::new(), contact: String::new() } }
+
+impl Participant {
+    fn from_json(v: &Value) -> Option<Self> {
+        if let Some(name) = v.as_str() {
+            return Some(Self { name: name.to_string(), organization: String::new(), title: String::new(), contact: String::new() });
+        }
+        Some(Self {
+            name: v.get("name")?.as_str()?.to_string(),
+            organization: v.get("organization").and_then(Value::as_str).unwrap_or("").to_string(),
+            title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+            contact: v.get("contact").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+    }
+    fn to_json(&self) -> Value { json!({"name": self.name, "organization": self.organization, "title": self.title, "contact": self.contact}) }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MeetingSession {
     /// 会话 id = 目录名 = yyyymmdd-HHMMSS（本地时间，建会瞬间）
@@ -108,7 +137,7 @@ pub(crate) struct MeetingSession {
     /// 所属项目（已消毒目录名；空 = 默认会议）
     pub project: String,
     pub title: String,
-    pub participants: Vec<String>,
+    pub participants: Vec<Participant>,
     pub phase: Phase,
     /// 建会时刻（UNIX 秒；计时起点）
     pub started_unix: i64,
@@ -141,7 +170,7 @@ impl MeetingSession {
             id,
             project,
             title,
-            participants,
+            participants: participants.into_iter().map(|name| Participant { name, organization: String::new(), title: String::new(), contact: String::new() }).collect(),
             phase: Phase::Recording,
             started_unix,
             ended_unix: None,
@@ -155,8 +184,24 @@ impl MeetingSession {
         }
     }
 
+    pub(crate) fn create_draft(
+        id: String, project: String, title: String, participants: Vec<Participant>, started_unix: i64,
+    ) -> MeetingSession {
+        let mut s = Self::new(id, project, title, Vec::new(), started_unix);
+        s.participants = participants;
+        s.phase = Phase::Draft;
+        s
+    }
+
+    pub(crate) fn start_draft(&mut self, now_unix: i64) -> bool {
+        if self.phase != Phase::Draft { return false; }
+        self.started_unix = now_unix;
+        self.phase = Phase::Recording;
+        true
+    }
     /// 会议已计时秒数（暂停段剔除；未开始/已结束按端点收敛）
     pub(crate) fn elapsed_secs(&self, now_unix: i64) -> i64 {
+        if self.phase == Phase::Draft { return 0; }
         let cur_pause = self.paused_at_unix.map_or(0, |at| (now_unix - at).max(0));
         (now_unix - self.started_unix - self.paused_total_secs - cur_pause).max(0)
     }
@@ -166,7 +211,7 @@ impl MeetingSession {
             "id": self.id,
             "project": self.project,
             "title": self.title,
-            "participants": self.participants,
+            "participants": self.participants.iter().map(Participant::to_json).collect::<Vec<_>>(),
             "phase": self.phase.as_str(),
             "startedUnix": self.started_unix,
             "endedUnix": self.ended_unix,
@@ -193,7 +238,7 @@ impl MeetingSession {
             participants: v
                 .get("participants")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|a| a.iter().filter_map(Participant::from_json).collect())
                 .unwrap_or_default(),
             phase: Phase::from_str(str_at("phase").as_deref().unwrap_or("idle")),
             started_unix: v.get("startedUnix").and_then(Value::as_i64)?,
@@ -229,7 +274,7 @@ impl MeetingSession {
 /// 状态机转移（纯函数）：合法转移改写会话并回 StateChanged，否则 Error（会话不动）
 pub(crate) fn advance(s: &mut MeetingSession, ev: MeetingEv, now_unix: i64) -> MeetingOut {
     match (ev, s.phase) {
-        (MeetingEv::Start, Phase::Idle) => {
+        (MeetingEv::Start, Phase::Idle) | (MeetingEv::Start, Phase::Draft) => {
             s.started_unix = now_unix;
             s.phase = Phase::Recording;
             MeetingOut::StateChanged(Phase::Recording)
@@ -327,7 +372,17 @@ pub(crate) fn session_dir(root: &Path, project: &str, date: &str, id: &str) -> P
     root.join(proj).join(date).join(id)
 }
 
-/// 本地日期 yyyymmdd（纯函数：调用方从 local_now_parts 取值）
+pub(crate) fn unique_session_dir(root: &Path, project: &str, date: &str, id: &str) -> PathBuf {
+    let base = session_dir(root, project, date, id);
+    if !base.exists() { return base; }
+    for n in 2..1000 {
+        let candidate = base.with_file_name(format!("{id}-{n}"));
+        if !candidate.exists() { return candidate; }
+    }
+    base.with_file_name(format!("{id}-{}", std::process::id()))
+}
+
+
 pub(crate) fn date_str(y: u16, m: u16, d: u16) -> String {
     format!("{y:04}{m:02}{d:02}")
 }
@@ -539,7 +594,7 @@ fn participants_line(s: &MeetingSession) -> String {
     if s.participants.is_empty() {
         "（未填写）".to_string()
     } else {
-        s.participants.join("、")
+        s.participants.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、")
     }
 }
 
@@ -814,6 +869,39 @@ mod tests {
         )
     }
 
+    #[test]
+    fn participant_profiles_read_legacy_and_object_arrays() {
+        let legacy = json!({ "id": "x", "startedUnix": 1, "participants": ["张三", 42] });
+        let old = MeetingSession::from_json(&legacy).unwrap();
+        assert_eq!(old.participants[0], Participant { name: "张三".into(), organization: "".into(), title: "".into(), contact: "".into() });
+        let modern = json!({ "id": "x", "startedUnix": 1, "participants": [{ "name": "李四", "organization": "单位", "title": "经理", "contact": "tel" }] });
+        let parsed = MeetingSession::from_json(&modern).unwrap();
+        assert_eq!(parsed.participants[0].organization, "单位");
+        assert_eq!(parsed.to_json()["participants"][0]["contact"], "tel");
+    }
+
+    #[test]
+    fn draft_can_start_but_does_not_count_time_before_start() {
+        let mut s = MeetingSession::create_draft("id".into(), "P".into(), "T".into(), vec![], 100);
+        assert_eq!(s.phase, Phase::Draft);
+        assert_eq!(s.elapsed_secs(200), 0);
+        assert!(s.start_draft(200));
+        assert_eq!(s.phase, Phase::Recording);
+        assert_eq!(s.started_unix, 200);
+        assert!(!s.start_draft(300));
+    }
+
+    #[test]
+    fn same_second_session_directory_gets_stable_suffix() {
+        let root = std::env::temp_dir().join(format!("crabpad-unique-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let first = unique_session_dir(&root, "P", "20260911", "20260911-120000");
+        std::fs::create_dir_all(&first).unwrap();
+        let second = unique_session_dir(&root, "P", "20260911", "20260911-120000");
+        assert_eq!(second.file_name().unwrap(), "20260911-120000-2");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /* ---------- 命名与目录 ---------- */
 
     #[test]
@@ -968,7 +1056,7 @@ mod tests {
         assert_eq!(back.id, s.id);
         assert_eq!(back.phase, Phase::Paused);
         assert_eq!(back.paused_at_unix, Some(150));
-        assert_eq!(back.participants, vec!["张三".to_string()]);
+        assert_eq!(back.participants[0].name, "张三");
     }
 
     #[test]
@@ -1147,7 +1235,7 @@ mod tests {
     #[test]
     fn minutes_prompt_dual_source_shape() {
         let mut s = session_at(100);
-        s.participants = vec!["张三".into(), "李四".into()];
+        s.participants = vec![Participant { name: "张三".into(), organization: "".into(), title: "".into(), contact: "".into() }, Participant { name: "李四".into(), organization: "".into(), title: "".into(), contact: "".into() }];
         s.transcripts = vec![seg(1)];
         let prompt = minutes_prompt(&s, "# 手工要点");
         // 双源都在场 + 结构约束 + 正文优先手工记录的指令

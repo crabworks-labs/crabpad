@@ -1951,7 +1951,9 @@ fn flow_meeting_summarize(notes: &str, title: Option<String>, participants: Opti
         let current = guard.as_mut().ok_or("无进行中的会议")?;
         let mut snapshot = current.clone();
         if let Some(title) = title { snapshot.title = title; }
-        if let Some(participants) = participants { snapshot.participants = participants; }
+        if let Some(participants) = participants {
+            snapshot.participants = participants.into_iter().map(meeting::participant).collect();
+        }
         meeting::save_notes(&dir, notes)?;
         meeting::save_session_atomic(&dir, &snapshot)?;
         *current = snapshot.clone();

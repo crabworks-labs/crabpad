@@ -177,7 +177,7 @@ test('meeting settings defaults merge partial validated patches and survive full
 })
 
 test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
-  const item = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, endedUnix: null, chunksDone: 1, chunksTotal: 2, hasMinutes: true, dir: 'D' }
+  const item = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, endedUnix: null, chunksDone: 1, chunksTotal: 2, hasMinutes: true, dir: 'D', draft: false, createdAt: 1 }
   const valid = { t: 'meetingListResult', sessions: [item] }
   assert.deepEqual(parseHostMessage(valid), valid)
   assert.equal(parseHostMessage({ t: 'meetingListResult', sessions: 'x' }), null)
@@ -190,7 +190,7 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   assert.deepEqual(sent.at(-1), { t: 'meetingOpen', id: 's1' })
   assert.equal(store.title, 'T')
   assert.equal(store.project, 'P')
-  const open = { t: 'meetingOpenResult', ok: true, meetingId: 's1', dir: 'D', phase: 'paused', seconds: 9, notes: 'N', transcripts: [segment] }
+  const open = { t: 'meetingOpenResult', ok: true, meetingId: 's1', dir: 'D', phase: 'paused', seconds: 9, notes: 'N', transcripts: [segment], participants: [{ name: 'A', organization: '', title: '', contact: '' }], createdAt: 1, recordings: [] }
   assert.deepEqual(parseHostMessage(open), open)
   assert.equal(parseHostMessage({ ...open, meetingId: '' }), null)
   assert.equal(parseHostMessage({ ...open, transcripts: [null] }), null)

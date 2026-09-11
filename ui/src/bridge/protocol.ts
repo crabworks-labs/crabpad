@@ -253,8 +253,11 @@ export interface MemReleaseMessage { t: 'memRelease' }
 
 /* ---------- 会议纪要（M1：9 入站；与 src/bridge.rs 严格镜像） ---------- */
 
+/** 参会人档案（旧协议字符串可由宿主兼容转换） */
+export interface Participant { name: string; organization: string; title: string; contact: string }
+
 /** 会话阶段（与宿主 meeting.rs Phase 字符串镜像） */
-export type MeetingPhase = 'idle' | 'recording' | 'paused' | 'stopping' | 'done' | 'cancelled'
+export type MeetingPhase = 'idle' | 'draft' | 'recording' | 'paused' | 'stopping' | 'done' | 'cancelled'
 
 /** 进入会议模式建会（进入即建会话目录；三字段全可省——空项目落「默认会议」目录） */
 export interface MeetingStartMessage { t: 'meetingStart'; title?: string; participants?: string[]; project?: string }
@@ -305,6 +308,8 @@ export interface MeetingSummary {
   chunksTotal: number
   hasMinutes: boolean
   dir: string
+  draft: boolean
+  createdAt: number
 }
 export interface MeetingListResultMessage { t: 'meetingListResult'; sessions: MeetingSummary[] }
 export interface MeetingOpenResultMessage {
@@ -317,6 +322,9 @@ export interface MeetingOpenResultMessage {
   notes?: string
   minutes?: string
   transcripts?: MeetingTranscriptPayload[]
+  participants: Participant[]
+  createdAt: number
+  recordings: string[]
   error?: string
 }
 export interface MeetingTranscriptPayload {
@@ -657,6 +665,18 @@ export function isMeetingTranscript(v: unknown): v is MeetingTranscriptPayload {
     && isNonnegativeNumber(v.t0) && typeof v.ok === 'boolean'
 }
 
+function isParticipant(v: unknown): v is Participant {
+  return isObject(v) && typeof v.name === 'string' && typeof v.organization === 'string'
+    && typeof v.title === 'string' && typeof v.contact === 'string'
+}
+
+function normalizeParticipants(v: unknown): Participant[] {
+  if (!Array.isArray(v)) return []
+  return v.flatMap((p) => typeof p === 'string'
+    ? [{ name: p, organization: '', title: '', contact: '' }]
+    : isParticipant(p) ? [p] : [])
+}
+
 /** t 白名单粗校验（不校验字段；字段级校验见 parseHostMessage） */
 export function isHostMessage(v: unknown): v is HostMessage {
   return isObject(v) && typeof v.t === 'string' && HOST_TYPES.has(v.t)
@@ -980,12 +1000,13 @@ export function parseHostMessage(v: unknown): HostMessage | null {
     case 'meetingListResult': {
       if (!Array.isArray(o.sessions)) return null
       for (const c of o.sessions) {
-        if (!isObject(c) || typeof c.id !== 'string' || typeof c.phase !== 'string'
+        if (!isObject(c) || typeof c.id !== 'string' || !isMeetingPhase(c.phase)
           || typeof c.title !== 'string' || typeof c.project !== 'string'
           || typeof c.startedUnix !== 'number'
           || (c.endedUnix !== null && typeof c.endedUnix !== 'number')
           || typeof c.chunksDone !== 'number' || typeof c.chunksTotal !== 'number'
-          || typeof c.hasMinutes !== 'boolean' || typeof c.dir !== 'string') return null
+          || typeof c.hasMinutes !== 'boolean' || typeof c.dir !== 'string'
+          || typeof c.draft !== 'boolean' || typeof c.createdAt !== 'number') return null
       }
       return { t: 'meetingListResult', sessions: o.sessions as MeetingListResultMessage['sessions'] }
     }
@@ -995,10 +1016,13 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         return { t: 'meetingOpenResult', ok: false, error: typeof o.error === 'string' ? o.error : undefined }
       }
       if (typeof o.meetingId !== 'string' || o.meetingId === '' || typeof o.dir !== 'string'
-        || typeof o.phase !== 'string' || typeof o.seconds !== 'number'
+        || !isMeetingPhase(o.phase) || typeof o.seconds !== 'number'
         || typeof o.notes !== 'string'
         || (o.minutes !== undefined && typeof o.minutes !== 'string')
         || !Array.isArray(o.transcripts)) return null
+      const participants = normalizeParticipants(o.participants)
+      const createdAt = typeof o.createdAt === 'number' ? o.createdAt : 0
+      const recordings = Array.isArray(o.recordings) && o.recordings.every((r) => typeof r === 'string') ? o.recordings as string[] : []
       for (const seg of o.transcripts) {
         if (!isMeetingTranscript(seg)) return null
       }
@@ -1006,6 +1030,7 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         t: 'meetingOpenResult', ok: true,
         meetingId: o.meetingId, dir: o.dir, phase: o.phase as MeetingPhase, seconds: o.seconds,
         notes: o.notes,
+        participants, createdAt, recordings,
         ...(o.minutes !== undefined ? { minutes: o.minutes } : {}),
         transcripts: o.transcripts as MeetingTranscriptPayload[],
       }
