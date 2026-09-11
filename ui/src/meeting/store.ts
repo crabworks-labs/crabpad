@@ -25,6 +25,7 @@ import {
   sendMeetingReveal,
   sendMeetingResume,
   sendMeetingStart,
+  sendMeetingStorageMigrate,
   sendMeetingStatus,
   sendMeetingStop,
   sendMeetingSummarize,
@@ -37,6 +38,8 @@ import type {
   MeetingPhase,
   MeetingStartResultMessage,
   MeetingStatusResultMessage,
+  MeetingStorageMigrateResultMessage,
+  MeetingStorageMigrationSource,
   MeetingSummary,
   MeetingSummaryResultMessage,
   Participant,
@@ -124,6 +127,10 @@ export const useMeeting = defineStore('meeting', {
     /** 回放音频（当前打开会话的 chunk-NNN.wav 文件名数组） */
     recordings: [] as string[],
     createdAt: 0,
+    /** Storage migration state; presentation is intentionally deferred to Task 6. */
+    storageMigrationBusy: false,
+    storageMigrationRetryable: false,
+    storageMigrationSources: [] as MeetingStorageMigrationSource[],
   }),
 
   getters: {
@@ -298,6 +305,20 @@ export const useMeeting = defineStore('meeting', {
 
     refreshHistory(): void {
       sendMeetingList()
+    },
+
+    migrateStorage(): void {
+      if (this.storageMigrationBusy) return
+      this.storageMigrationBusy = true
+      sendMeetingStorageMigrate()
+    },
+
+    handleStorageMigrateResult(msg: MeetingStorageMigrateResultMessage): void {
+      this.storageMigrationBusy = false
+      this.storageMigrationRetryable = msg.retryable
+      this.storageMigrationSources = msg.sources.map((source) => ({ ...source }))
+      if (!msg.ok) this.lastError = msg.sources.find((source) => source.error !== null)?.error ?? '会议存储迁移失败'
+      this.refreshHistory()
     },
 
     /** 新建会议：进空白工作台（meetingStart 由 MeetingMode 挂载后触发） */

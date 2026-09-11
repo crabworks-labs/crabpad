@@ -15,7 +15,7 @@ registerHooks({
   },
 })
 const { parseHostMessage } = await import('../src/bridge/protocol.ts')
-const { sendMeetingCreateDraft, sendMeetingStartDraft, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
+const { sendMeetingCreateDraft, sendMeetingStartDraft, sendMeetingStorageMigrate, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
 const { useMeeting } = await import('../src/meeting/store.ts')
 const { useSettings } = await import('../src/stores/settings.ts')
 const sent = []
@@ -201,6 +201,31 @@ test('draft meeting bridge commands and metadata remain mirrored', () => {
   assert.deepEqual(parseHostMessage(created), created)
   const status = { t: 'meetingStatusResult', state: 'draft', seconds: 0, chunksDone: 0, chunksTotal: 0, lastTranscript: null, transcripts: [], participants, createdAt: 10, recordings: ['chunk-001.wav'] }
   assert.deepEqual(parseHostMessage(status), status)
+})
+
+test('meeting storage migration protocol validates, sends, and stores retry state', () => {
+  const result = {
+    t: 'meetingStorageMigrateResult', ok: false, retryable: true,
+    sources: [{ source: 'D:\\old', copied: true, verified: true, deleted: false, error: 'locked' }],
+  }
+  assert.deepEqual(parseHostMessage(result), result)
+  for (const invalid of [
+    { ...result, ok: 1 },
+    { ...result, retryable: 'yes' },
+    { ...result, sources: 'bad' },
+    { ...result, sources: [{ ...result.sources[0], source: 1 }] },
+    { ...result, sources: [{ ...result.sources[0], error: 1 }] },
+  ]) assert.equal(parseHostMessage(invalid), null)
+  sendMeetingStorageMigrate()
+  assert.deepEqual(sent.at(-1), { t: 'meetingStorageMigrate' })
+  const store = useMeeting()
+  store.handleStorageMigrateResult(result)
+  assert.equal(store.storageMigrationBusy, false)
+  assert.equal(store.storageMigrationRetryable, true)
+  assert.deepEqual(store.storageMigrationSources, result.sources)
+  store.migrateStorage()
+  assert.equal(store.storageMigrationBusy, true)
+  assert.deepEqual(sent.at(-1), { t: 'meetingStorageMigrate' })
 })
 
 test('M4+: meeting list/open flows, status transcript sync, reveal', () => {

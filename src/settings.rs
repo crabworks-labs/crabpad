@@ -111,6 +111,18 @@ pub(crate) fn active_udf(s: &Settings) -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("CrabPad").join("Cache"))
 }
 
+pub(crate) fn portable_destination(enabled: bool) -> Result<PathBuf, String> {
+    if enabled {
+        Ok(exe_dir()
+            .ok_or_else(|| "无法定位程序目录".to_string())?
+            .join("Data"))
+    } else {
+        std::env::var_os("APPDATA")
+            .map(|base| PathBuf::from(base).join("CrabPad"))
+            .ok_or_else(|| "无 APPDATA 环境，无法迁回".to_string())
+    }
+}
+
 /// 便携模式切换（真实路径）：迁移 settings.json / session.json / backup\，维护 marker
 pub(crate) fn set_portable(enabled: bool) -> Result<(), String> {
     let exe = exe_dir().ok_or_else(|| "无法定位程序目录".to_string())?;
@@ -170,10 +182,6 @@ fn migrate_data(from: &Path, to: &Path) -> Result<(), String> {
             .map_err(|e| format!("迁移插件目录失败: {e}"))?;
     }
     let src_meetings = from.join("meetings");
-    if src_meetings.is_dir() {
-        copy_dir(&src_meetings, &to.join("meetings"))
-            .map_err(|e| format!("迁移会议目录失败: {e}"))?;
-    }
     rewrite_portable_meeting_history(
         &to.join("settings.json"),
         &src_meetings,
@@ -401,21 +409,59 @@ pub(crate) fn set_workspace_alias(s: &mut Settings, path: &str, alias: &str) -> 
     false
 }
 
+pub(crate) fn normalize_storage_path(path: &str) -> Option<PathBuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = PathBuf::from(trimmed.replace('/', "\\"));
+    let absolute = if raw.is_absolute() {
+        raw
+    } else {
+        std::env::current_dir().ok()?.join(raw)
+    };
+    let mut lexical = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                lexical.pop();
+            }
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+    Some(std::fs::canonicalize(&lexical).unwrap_or(lexical))
+}
+
+pub(crate) fn storage_path_key(path: &Path) -> String {
+    let normalized =
+        normalize_storage_path(&path.to_string_lossy()).unwrap_or_else(|| path.to_path_buf());
+    normalized
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
 pub(crate) fn record_meeting_storage_paths<'a>(
     settings: &mut Settings,
     paths: impl IntoIterator<Item = &'a str>,
 ) {
     for path in paths {
-        let path = path.trim();
-        if path.is_empty()
-            || settings
-                .meeting_storage_history
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(path))
-        {
+        let Some(path) = normalize_storage_path(path) else {
+            continue;
+        };
+        let key = storage_path_key(&path);
+        if settings.meeting_storage_history.iter().any(|existing| {
+            normalize_storage_path(existing)
+                .map(|value| storage_path_key(&value) == key)
+                .unwrap_or(false)
+        }) {
             continue;
         }
-        settings.meeting_storage_history.push(path.to_string());
+        settings
+            .meeting_storage_history
+            .push(path.to_string_lossy().into_owned());
     }
 }
 
@@ -859,11 +905,16 @@ mod tests {
         let mut s = Settings::default();
         record_meeting_storage_paths(
             &mut s,
-            [r"D:\OldDefault\meetings", r"D:\Custom", r"d:\custom", "  "],
+            [
+                r"D:\OldDefault\meetings",
+                r"D:\Custom\team\..\meetings\",
+                r"d:/custom/./meetings",
+                "  ",
+            ],
         );
         assert_eq!(
             s.meeting_storage_history,
-            vec![r"D:\OldDefault\meetings", r"D:\Custom"]
+            vec![r"D:\OldDefault\meetings", r"D:\Custom\meetings"]
         );
         save(&s);
         assert_eq!(load().meeting_storage_history, s.meeting_storage_history);
@@ -875,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn portable_data_migration_copies_default_meeting_tree_and_rewrites_history() {
+    fn portable_data_migration_rewrites_default_meeting_history_without_blind_copy() {
         let base =
             std::env::temp_dir().join(format!("crabpad_portable_meetings_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -889,7 +940,10 @@ mod tests {
         )
         .unwrap();
         migrate_data(&from, &to).unwrap();
-        assert!(to.join("meetings/P/20260911/m1/meeting.json").is_file());
+        assert!(
+            !to.join("meetings/P/20260911/m1/meeting.json").exists(),
+            "meeting migration is orchestrated by main with transactional validation"
+        );
         let saved: Value =
             serde_json::from_str(&std::fs::read_to_string(to.join("settings.json")).unwrap())
                 .unwrap();

@@ -298,6 +298,8 @@ export interface MeetingRenameMessage { t: 'meetingRename'; title: string }
 export interface MeetingModeOnMessage { t: 'meetingModeOn' }
 export interface MeetingModeOffMessage { t: 'meetingModeOff' }
 export interface MeetingArchiveMessage { t: 'meetingArchive'; id: string }
+/** Retry migration of retained/default meeting storage roots into the active root. */
+export interface MeetingStorageMigrateMessage { t: 'meetingStorageMigrate' }
 export interface MeetingRevealMessage { t: 'meetingReveal'; name: string }
 /** 会话列表条目（全阶段；最新优先） */
 export interface MeetingSummary {
@@ -317,6 +319,19 @@ export interface MeetingSummary {
   recordings?: string[]
 }
 export interface MeetingListResultMessage { t: 'meetingListResult'; sessions: MeetingSummary[] }
+export interface MeetingStorageMigrationSource {
+  source: string
+  copied: boolean
+  verified: boolean
+  deleted: boolean
+  error: string | null
+}
+export interface MeetingStorageMigrateResultMessage {
+  t: 'meetingStorageMigrateResult'
+  ok: boolean
+  retryable: boolean
+  sources: MeetingStorageMigrationSource[]
+}
 export type MeetingOpenResultMessage = {
   t: 'meetingOpenResult'
   ok: true
@@ -452,7 +467,7 @@ export type ClientMessage =
   | MeetingSummarizeMessage | MeetingUpdateTranscriptMessage
   | MeetingListMessage | MeetingOpenMessage | MeetingRenameMessage
   | MeetingModeOnMessage | MeetingModeOffMessage
-  | MeetingArchiveMessage | MeetingRevealMessage
+  | MeetingArchiveMessage | MeetingStorageMigrateMessage | MeetingRevealMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -645,7 +660,7 @@ export type HostMessage =
   | MemInfoResultMessage | MemReleaseResultMessage
   | MeetingCreateResultMessage | MeetingStartResultMessage | MeetingActionResultMessage
   | MeetingStatusResultMessage | MeetingEventMessage | MeetingSummaryResultMessage
-  | MeetingListResultMessage | MeetingOpenResultMessage
+  | MeetingListResultMessage | MeetingOpenResultMessage | MeetingStorageMigrateResultMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -666,7 +681,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
   'memInfoResult', 'memReleaseResult',
   'meetingCreateResult', 'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
-  'meetingListResult', 'meetingOpenResult',
+  'meetingListResult', 'meetingOpenResult', 'meetingStorageMigrateResult',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -1055,6 +1070,24 @@ export function parseHostMessage(v: unknown): HostMessage | null {
           participants, recordings } as MeetingSummary)
       }
       return { t: 'meetingListResult', sessions }
+    }
+    case 'meetingStorageMigrateResult': {
+      if (typeof o.ok !== 'boolean' || typeof o.retryable !== 'boolean' || !Array.isArray(o.sources)) return null
+      const sources: MeetingStorageMigrationSource[] = []
+      for (const source of o.sources) {
+        if (!isObject(source) || typeof source.source !== 'string'
+          || typeof source.copied !== 'boolean' || typeof source.verified !== 'boolean'
+          || typeof source.deleted !== 'boolean'
+          || (source.error !== null && typeof source.error !== 'string')) return null
+        sources.push({
+          source: source.source,
+          copied: source.copied,
+          verified: source.verified,
+          deleted: source.deleted,
+          error: source.error,
+        })
+      }
+      return { t: 'meetingStorageMigrateResult', ok: o.ok, retryable: o.retryable, sources }
     }
     case 'meetingOpenResult': {
       if (typeof o.ok !== 'boolean') return null

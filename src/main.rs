@@ -882,11 +882,12 @@ fn main() {
         // 10s 兜底定时器防前端异常导致永久启动画面。
         SetTimer(hwnd, SPLASH_TIMEOUT_TIMER_ID, 10_000, None);
         *SETTINGS.lock().unwrap() = Some(cfg); // WebHost 就绪后设置才生效（失败路径不落盘）
-        // SQLite is a rebuildable acceleration layer; failures never block editor startup.
-        if let Some(root) = meeting_storage_root() {
+        // SQLite is a rebuildable acceleration layer; rebuild every retained root at startup.
+        let roots = meeting_storage_roots();
+        if let Some(root) = roots.first() {
             let db_path = root.join("history.sqlite3");
             match db::DbStore::open(&db_path) {
-                Ok(store) => match store.rebuild_from_files(&root) {
+                Ok(store) => match store.rebuild_from_roots(&roots) {
                     Ok(_) => *MEETING_DB.lock().unwrap() = Some(store),
                     Err(error) => webhost::diag(&format!(
                         "meeting db rebuild failed; using file scan: {error}"
@@ -1027,7 +1028,16 @@ fn main() {
                         if old
                             .as_deref()
                             .zip(new.as_deref())
-                            .map(|(a, b)| !a.eq_ignore_ascii_case(b))
+                            .map(|(a, b)| {
+                                let a = settings::normalize_storage_path(a);
+                                let b = settings::normalize_storage_path(b);
+                                a.zip(b)
+                                    .map(|(a, b)| {
+                                        settings::storage_path_key(&a)
+                                            != settings::storage_path_key(&b)
+                                    })
+                                    .unwrap_or(true)
+                            })
                             .unwrap_or(false)
                         {
                             if let Some(old) = old.as_deref() {
@@ -1277,16 +1287,7 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PortableSet(enabled) => {
-                    let reply = match settings::set_portable(enabled) {
-                        Ok(()) => {
-                            if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
-                                s.cache.portable = enabled;
-                                settings::save(s); // 落盘位置已随 marker 切换
-                            }
-                            bridge::outbound_portable_set_done(None)
-                        }
-                        Err(e) => bridge::outbound_portable_set_done(Some(&e)),
-                    };
+                    let reply = flow_portable_set(enabled);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::WorkspaceOpen => {
@@ -2110,6 +2111,39 @@ fn flow_mem_release() -> String {
     bridge::outbound_mem_release(ok, fail, None)
 }
 
+fn flow_portable_set(enabled: bool) -> String {
+    let target_data = match settings::portable_destination(enabled) {
+        Ok(path) => path,
+        Err(error) => return bridge::outbound_portable_set_done(Some(&error)),
+    };
+    let target_meetings = target_data.join("meetings");
+    let roots = meeting_storage_roots();
+    let report = meeting::migrate_meeting_roots(&roots, &target_meetings);
+    if report
+        .sources
+        .iter()
+        .any(|source| source.error.is_some() || !source.deleted)
+    {
+        let error = report
+            .sources
+            .iter()
+            .find_map(|source| source.error.as_deref())
+            .unwrap_or("会议存储迁移未完成");
+        return bridge::outbound_portable_set_done(Some(error));
+    }
+    if let Err(error) = settings::set_portable(enabled) {
+        return bridge::outbound_portable_set_done(Some(&error));
+    }
+    if let Some(settings) = SETTINGS.lock().unwrap().as_mut() {
+        settings.cache.portable = enabled;
+        settings.editor["meetingStorageDir"] =
+            serde_json::Value::String(target_meetings.to_string_lossy().into_owned());
+        settings.meeting_storage_history.clear();
+        settings::save(settings);
+    }
+    bridge::outbound_portable_set_done(None)
+}
+
 // ---------- 会议纪要（M1，meeting.rs 状态机 + 会话落盘编排） ----------
 
 /// 会议存储根：editor.meetingStorageDir（设置→存储 自定义，非空生效）>
@@ -2135,13 +2169,20 @@ fn meeting_storage_roots() -> Vec<std::path::PathBuf> {
     if let Some(current) = meeting_storage_root() {
         roots.push(current);
     }
+    if let Some(default) = settings::data_root().map(|root| root.join("meetings")) {
+        if !roots
+            .iter()
+            .any(|root| settings::storage_path_key(root) == settings::storage_path_key(&default))
+        {
+            roots.push(default);
+        }
+    }
     if let Some(settings) = SETTINGS.lock().unwrap().as_ref() {
         for path in &settings.meeting_storage_history {
             let candidate = std::path::PathBuf::from(path);
             if candidate.is_dir()
                 && !roots.iter().any(|root| {
-                    root.to_string_lossy()
-                        .eq_ignore_ascii_case(&candidate.to_string_lossy())
+                    settings::storage_path_key(root) == settings::storage_path_key(&candidate)
                 })
             {
                 roots.push(candidate);
@@ -2851,22 +2892,60 @@ fn flow_meeting_summarize(
 fn flow_meeting_storage_migrate() -> String {
     let Some(target) = meeting_storage_root() else {
         return bridge::outbound_meeting_storage_migrate_result(&meeting::MigrationReport {
-            sources: vec![meeting::MigrationSourceResult { source: std::path::PathBuf::new(), copied: false, verified: false, deleted: false, error: Some("存储根不可用".into()) }],
+            sources: vec![meeting::MigrationSourceResult {
+                source: std::path::PathBuf::new(),
+                copied: false,
+                verified: false,
+                deleted: false,
+                error: Some("存储根不可用".into()),
+            }],
         });
     };
     let default = settings::data_root().map(|root| root.join("meetings"));
     let sources = {
         let guard = SETTINGS.lock().unwrap();
-        let mut paths: Vec<std::path::PathBuf> = guard.as_ref().map(|s| s.meeting_storage_history.iter().map(std::path::PathBuf::from).collect()).unwrap_or_default();
-        if let Some(path) = default { paths.insert(0, path); }
+        let mut paths: Vec<std::path::PathBuf> = guard
+            .as_ref()
+            .map(|s| {
+                s.meeting_storage_history
+                    .iter()
+                    .map(std::path::PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(path) = default {
+            paths.insert(0, path);
+        }
         paths
     };
     let report = meeting::migrate_meeting_roots(&sources, &target);
-    if let Ok(store) = db::DbStore::open(&target.join("history.sqlite3")) {
-        if store.rebuild_from_files(&target).is_ok() { *MEETING_DB.lock().unwrap() = Some(store); }
+    let mut rebuild_error = None;
+    match db::DbStore::open(&target.join("history.sqlite3")) {
+        Ok(store) => match store.rebuild_from_roots(&meeting_storage_roots()) {
+            Ok(_) => *MEETING_DB.lock().unwrap() = Some(store),
+            Err(error) => rebuild_error = Some(format!("SQLite 索引重建失败: {error}")),
+        },
+        Err(error) => rebuild_error = Some(format!("SQLite 索引打开失败: {error}")),
+    }
+    let mut report = report;
+    if let Some(error) = rebuild_error {
+        webhost::diag(&error);
+        report.sources.push(meeting::MigrationSourceResult {
+            source: target.clone(),
+            copied: false,
+            verified: false,
+            deleted: false,
+            error: Some(error),
+        });
     }
     if let Some(settings) = SETTINGS.lock().unwrap().as_mut() {
-        let failed: Vec<String> = report.sources.iter().filter(|item| item.error.is_some() || !item.deleted).filter(|item| item.source != target).map(|item| item.source.to_string_lossy().into_owned()).collect();
+        let failed: Vec<String> = report
+            .sources
+            .iter()
+            .filter(|item| item.error.is_some() || !item.deleted)
+            .filter(|item| item.source != target)
+            .map(|item| item.source.to_string_lossy().into_owned())
+            .collect();
         settings.meeting_storage_history.clear();
         settings::record_meeting_storage_paths(settings, failed.iter().map(String::as_str));
         settings::save(settings);
@@ -2878,14 +2957,19 @@ fn flow_meeting_storage_migrate() -> String {
 fn flow_meeting_list() -> String {
     use serde_json::Value;
     let roots = meeting_storage_roots();
-    let mut by_id = std::collections::BTreeMap::new();
-    for root in &roots {
-        for item in meeting::find_sessions(root, false) { by_id.entry(item.1.id.clone()).or_insert(item); }
-    }
-    let mut found: Vec<_> = by_id.into_values().collect();
-    found.sort_by(|a, b| b.1.created_at.cmp(&a.1.created_at).then_with(|| b.1.id.cmp(&a.1.id)));
-    if let Some(store)=MEETING_DB.lock().unwrap().as_ref() {
-        if let Err(error)=store.rebuild_from_roots(&roots) { webhost::diag(&format!("meeting db list refresh failed; using file scan: {error}")); }
+    let found = match meeting::find_sessions_in_roots(&roots, false) {
+        Ok(found) => found,
+        Err(error) => {
+            webhost::diag(&format!("meeting multi-root list conflict: {error}"));
+            Vec::new()
+        }
+    };
+    if let Some(store) = MEETING_DB.lock().unwrap().as_ref() {
+        if let Err(error) = store.rebuild_from_roots(&roots) {
+            webhost::diag(&format!(
+                "meeting db list refresh failed; using file scan: {error}"
+            ));
+        }
     }
     let sessions: Vec<Value> = found.iter()
         .map(|(dir, s)| {
@@ -2946,11 +3030,24 @@ fn flow_meeting_open(id: &str) -> String {
             Some("存储根不可用"),
         );
     };
-    let found = roots.into_iter().find_map(|root| {
-        meeting::find_sessions(&root, false)
-            .into_iter()
-            .find(|(_, s)| s.id == id)
-    });
+    let found = match meeting::find_session_by_id_in_roots(&roots, id) {
+        Ok(found) => found,
+        Err(error) => {
+            return bridge::outbound_meeting_open_result(
+                "",
+                "",
+                "",
+                0,
+                "",
+                None,
+                &serde_json::json!([]),
+                &serde_json::json!([]),
+                0,
+                &serde_json::json!([]),
+                Some(&error),
+            );
+        }
+    };
     let Some((dir, mut s)) = found else {
         return bridge::outbound_meeting_open_result(
             "",
@@ -3194,10 +3291,15 @@ fn flow_meeting_mode_off() -> String {
 
 /// meetingArchive：未完结会话直接落 cancelled（数据/目录保留），不载入不重转
 fn flow_meeting_archive(id: &str) -> String {
-    let Some(root) = meeting_storage_root() else {
+    let roots = meeting_storage_roots();
+    if roots.is_empty() {
         return meeting_reply_action("archive", false, Some("存储根不可用"));
+    }
+    let found = match meeting::find_session_by_id_in_roots(&roots, id) {
+        Ok(found) => found,
+        Err(error) => return meeting_reply_action("archive", false, Some(&error)),
     };
-    let Some((dir, mut s)) = meeting::find_session_by_id(&root, id) else {
+    let Some((dir, mut s)) = found else {
         return meeting_reply_action("archive", false, Some("会话不存在或已结束"));
     };
     let disposition = {

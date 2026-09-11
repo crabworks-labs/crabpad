@@ -904,6 +904,8 @@ pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
 
 /// Exact authoritative-file lookup used by commands that address one meeting.
 /// Unlike recovery discovery, this deliberately has no 16-session result cap.
+#[allow(dead_code)]
+#[allow(dead_code)]
 pub(crate) fn find_session_by_id(root: &Path, id: &str) -> Option<(PathBuf, MeetingSession)> {
     let projects = std::fs::read_dir(root).ok()?;
     for project in projects.flatten().filter(dir_without_reparse) {
@@ -958,11 +960,13 @@ pub(crate) fn archive_disposition(
     if target.phase != Phase::Draft && !target.phase.is_active() {
         return Err("会话不存在或已结束".to_string());
     }
-    Ok(if current.map(|s| s.id.as_str()) == Some(target.id.as_str()) {
-        ArchiveDisposition::Current
-    } else {
-        ArchiveDisposition::Detached
-    })
+    Ok(
+        if current.map(|s| s.id.as_str()) == Some(target.id.as_str()) {
+            ArchiveDisposition::Current
+        } else {
+            ArchiveDisposition::Detached
+        },
+    )
 }
 
 /// 会话扫描（会议历史列表，M4 后迭代）：only_active=false 时返回全部阶段会话
@@ -1013,6 +1017,48 @@ pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, Mee
     }
     out.sort_by(|a, b| b.1.id.cmp(&a.1.id));
     out
+}
+
+pub(crate) fn find_sessions_in_roots(
+    roots: &[PathBuf],
+    only_active: bool,
+) -> Result<Vec<(PathBuf, MeetingSession)>, String> {
+    let mut ordered = roots.to_vec();
+    ordered.sort_by_key(|root| normalized_path_key(root));
+    ordered.dedup_by(|a, b| normalized_path_key(a) == normalized_path_key(b));
+    let mut by_id =
+        std::collections::BTreeMap::<String, (PathBuf, MeetingSession, Vec<MigrationFile>)>::new();
+    for root in ordered {
+        for (dir, session) in find_sessions(&root, only_active) {
+            let files = collect_session_files(&dir, &root)?;
+            if let Some((existing_dir, _, existing_files)) = by_id.get(&session.id) {
+                if !same_manifest(existing_dir, existing_files, &dir, &files)? {
+                    return Err(format!("多存储根存在冲突的 meetingId: {}", session.id));
+                }
+            } else {
+                by_id.insert(session.id.clone(), (dir, session, files));
+            }
+        }
+    }
+    let mut out: Vec<_> = by_id
+        .into_values()
+        .map(|(dir, session, _)| (dir, session))
+        .collect();
+    out.sort_by(|a, b| {
+        b.1.created_at
+            .cmp(&a.1.created_at)
+            .then_with(|| b.1.id.cmp(&a.1.id))
+    });
+    Ok(out)
+}
+
+pub(crate) fn find_session_by_id_in_roots(
+    roots: &[PathBuf],
+    id: &str,
+) -> Result<Option<(PathBuf, MeetingSession)>, String> {
+    Ok(find_sessions_in_roots(roots, false)?
+        .into_iter()
+        .find(|(_, session)| session.id == id))
 }
 
 /// 会话目录重命名目标（M4 后迭代：主题 → 文件夹名，用户需求）。
@@ -1072,10 +1118,32 @@ struct MigrationFile {
     hash: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MigrationStep {
+    Copy,
+    Commit,
+    Delete,
+}
+
+#[derive(Clone)]
+struct PlannedSession {
+    source: PathBuf,
+    relative: PathBuf,
+    files: Vec<MigrationFile>,
+    commit: bool,
+}
+
 /// Safely moves only strict `<project>/<date>/<meeting>/...` meeting trees.
-/// Each source is isolated: a failure leaves that source intact and does not
-/// prevent subsequent roots from being attempted.
+/// A source is preflighted and staged completely before any target path changes.
 pub(crate) fn migrate_meeting_roots(sources: &[PathBuf], target: &Path) -> MigrationReport {
+    migrate_meeting_roots_with_hook(sources, target, &mut |_, _| Ok(()))
+}
+
+fn migrate_meeting_roots_with_hook(
+    sources: &[PathBuf],
+    target: &Path,
+    hook: &mut dyn FnMut(MigrationStep, usize) -> Result<(), String>,
+) -> MigrationReport {
     let mut report = MigrationReport::default();
     let mut seen = Vec::<String>::new();
     for source in sources {
@@ -1091,7 +1159,7 @@ pub(crate) fn migrate_meeting_roots(sources: &[PathBuf], target: &Path) -> Migra
             deleted: false,
             error: None,
         };
-        match migrate_one_root(source, target, report.sources.len()) {
+        match migrate_one_root(source, target, report.sources.len(), hook) {
             Ok((copied, deleted)) => {
                 result.copied = copied;
                 result.verified = true;
@@ -1105,26 +1173,7 @@ pub(crate) fn migrate_meeting_roots(sources: &[PathBuf], target: &Path) -> Migra
 }
 
 fn normalized_path_key(path: &Path) -> String {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(path)
-    };
-    let mut clean = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                clean.pop();
-            }
-            other => clean.push(other.as_os_str()),
-        }
-    }
-    clean
-        .to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
+    crate::settings::storage_path_key(path)
 }
 
 fn roots_overlap(source: &Path, target: &Path) -> bool {
@@ -1135,59 +1184,197 @@ fn roots_overlap(source: &Path, target: &Path) -> bool {
         || source.strip_prefix(&(target.clone() + "\\")).is_some()
 }
 
-fn migrate_one_root(source: &Path, target: &Path, ordinal: usize) -> Result<(bool, bool), String> {
+fn migrate_one_root(
+    source: &Path,
+    target: &Path,
+    ordinal: usize,
+    hook: &mut dyn FnMut(MigrationStep, usize) -> Result<(), String>,
+) -> Result<(bool, bool), String> {
     if roots_overlap(source, target) {
         return Err("源与目标相同或嵌套，拒绝迁移".into());
     }
     if !source.exists() {
-        return Ok((false, false));
+        return Ok((false, true));
     }
     reject_reparse_path(source)?;
-    std::fs::create_dir_all(target).map_err(|e| format!("创建迁移目标失败: {e}"))?;
-    reject_reparse_path(target)?;
-
-    let sessions = collect_meeting_sessions(source)?;
-    if sessions.is_empty() {
-        return Ok((false, false));
+    if target.exists() {
+        reject_reparse_path(target)?;
     }
-    let stage = target.join(format!(".crabpad-migrate-{}-{ordinal}", std::process::id()));
+
+    let source_sessions = collect_meeting_sessions(source)?;
+    if source_sessions.is_empty() {
+        return Ok((false, remove_empty_root(source)?));
+    }
+    let mut target_by_id =
+        std::collections::BTreeMap::<String, (PathBuf, Vec<MigrationFile>)>::new();
+    if target.exists() {
+        for session in collect_meeting_sessions(target)? {
+            let loaded = load_session(&session)?;
+            let files = collect_session_files(&session, target)?;
+            if let Some((prior, prior_files)) = target_by_id.get(&loaded.id) {
+                if !same_manifest(prior, prior_files, &session, &files)? {
+                    return Err(format!("目标存在冲突的重复 meetingId: {}", loaded.id));
+                }
+            } else {
+                target_by_id.insert(loaded.id, (session, files));
+            }
+        }
+    }
+
+    let mut source_by_id = std::collections::BTreeMap::<String, PlannedSession>::new();
+    for session in source_sessions {
+        let loaded = load_session(&session)?;
+        let relative = session
+            .strip_prefix(source)
+            .map_err(|_| "会议目录越界".to_string())?
+            .to_path_buf();
+        let files = collect_session_files(&session, source)?;
+        if let Some(prior) = source_by_id.get(&loaded.id) {
+            if !same_manifest(&prior.source, &prior.files, &session, &files)? {
+                return Err(format!("源存在冲突的重复 meetingId: {}", loaded.id));
+            }
+            continue;
+        }
+        let commit = if let Some((existing, existing_files)) = target_by_id.get(&loaded.id) {
+            if !same_manifest(existing, existing_files, &session, &files)? {
+                return Err(format!("meetingId 内容冲突: {}", loaded.id));
+            }
+            false
+        } else {
+            let destination = target.join(&relative);
+            if destination.exists() {
+                return Err(format!(
+                    "不同 meetingId 不得覆盖目标目录: {}",
+                    destination.display()
+                ));
+            }
+            true
+        };
+        source_by_id.insert(
+            loaded.id,
+            PlannedSession {
+                source: session,
+                relative,
+                files,
+                commit,
+            },
+        );
+    }
+    let plans: Vec<_> = source_by_id.into_values().collect();
+    let parent = target
+        .parent()
+        .ok_or_else(|| "迁移目标缺少父目录".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("创建迁移目标父目录失败: {e}"))?;
+    let stage = parent.join(format!(".crabpad-migrate-{}-{ordinal}", std::process::id()));
     if stage.exists() {
         std::fs::remove_dir_all(&stage).map_err(|e| format!("清理迁移临时目录失败: {e}"))?;
     }
     std::fs::create_dir(&stage).map_err(|e| format!("创建迁移临时目录失败: {e}"))?;
-    let operation = (|| {
-        let mut manifests = Vec::new();
-        for session in &sessions {
-            let relative = session
-                .strip_prefix(source)
-                .map_err(|_| "会议目录越界".to_string())?;
-            let files = collect_session_files(session, source)?;
-            copy_files(session, &stage.join(relative), &files)?;
-            verify_files(&stage.join(relative), &files)?;
-            manifests.push((relative.to_path_buf(), files));
+    let staged = (|| {
+        for (index, plan) in plans.iter().enumerate() {
+            hook(MigrationStep::Copy, index)?;
+            if plan.commit {
+                copy_files(&plan.source, &stage.join(&plan.relative), &plan.files)?;
+                verify_files(&stage.join(&plan.relative), &plan.files)?;
+            }
         }
-        for (relative, files) in &manifests {
-            merge_staged_session(&stage.join(relative), &target.join(relative), files)?;
-            verify_files(&target.join(relative), files)?;
-        }
-        Ok::<_, String>(manifests)
+        Ok::<(), String>(())
     })();
-    let _ = std::fs::remove_dir_all(&stage);
-    let manifests = operation?;
-
-    for (relative, _) in &manifests {
-        let session = source.join(relative);
-        std::fs::remove_dir_all(&session)
-            .map_err(|e| format!("已复制校验，但删除源会议失败 ({}): {e}", session.display()))?;
-        remove_empty_parents(session.parent(), source);
+    if let Err(error) = staged {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(error);
     }
-    let deleted = match std::fs::remove_dir(source) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => false,
-        Err(e) => return Err(format!("已复制校验，但删除源目录失败: {e}")),
-    };
-    Ok((true, deleted))
+
+    std::fs::create_dir_all(target).map_err(|e| format!("创建迁移目标失败: {e}"))?;
+    reject_reparse_path(target)?;
+    let mut committed = Vec::<PathBuf>::new();
+    for (index, plan) in plans.iter().enumerate() {
+        if !plan.commit {
+            continue;
+        }
+        let destination = target.join(&plan.relative);
+        let result = (|| {
+            hook(MigrationStep::Commit, index)?;
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建目标层级失败: {e}"))?;
+            }
+            std::fs::rename(stage.join(&plan.relative), &destination)
+                .map_err(|e| format!("提交迁移会议失败: {e}"))?;
+            verify_files(&destination, &plan.files)
+        })();
+        if let Err(error) = result {
+            rollback_commits(&committed, target, &stage);
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(error);
+        }
+        committed.push(plan.relative.clone());
+    }
+    let _ = std::fs::remove_dir_all(&stage);
+
+    hook(MigrationStep::Delete, 0)?;
+    let tombstone = source.with_file_name(format!(
+        ".crabpad-migrated-{}-{ordinal}",
+        std::process::id()
+    ));
+    if tombstone.exists() {
+        std::fs::remove_dir_all(&tombstone).map_err(|e| format!("清理旧迁移源失败: {e}"))?;
+    }
+    std::fs::rename(source, &tombstone).map_err(|e| format!("删除源前原子移交失败: {e}"))?;
+    if let Err(error) = std::fs::remove_dir_all(&tombstone) {
+        // The source path has already disappeared atomically; retain the tombstone for diagnosis
+        // and let a retry treat the original source as completed.
+        return Err(format!(
+            "源已移交但清理迁移残留失败 ({}): {error}",
+            tombstone.display()
+        ));
+    }
+    Ok((true, true))
+}
+
+fn same_manifest(
+    a_root: &Path,
+    a: &[MigrationFile],
+    b_root: &Path,
+    b: &[MigrationFile],
+) -> Result<bool, String> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    let mut aa = a.to_vec();
+    let mut bb = b.to_vec();
+    aa.sort_by(|x, y| x.relative.cmp(&y.relative));
+    bb.sort_by(|x, y| x.relative.cmp(&y.relative));
+    if !aa
+        .iter()
+        .zip(&bb)
+        .all(|(x, y)| x.relative == y.relative && x.size == y.size && x.hash == y.hash)
+    {
+        return Ok(false);
+    }
+    verify_files(a_root, &aa)?;
+    verify_files(b_root, &bb)?;
+    Ok(true)
+}
+
+fn rollback_commits(committed: &[PathBuf], target: &Path, stage: &Path) {
+    for relative in committed.iter().rev() {
+        let from = target.join(relative);
+        let to = stage.join(relative);
+        if let Some(parent) = to.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::rename(from, to);
+        remove_empty_parents(target.join(relative).parent(), target);
+    }
+}
+
+fn remove_empty_root(source: &Path) -> Result<bool, String> {
+    match std::fs::remove_dir(source) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(false),
+        Err(e) => Err(format!("删除空源目录失败: {e}")),
+    }
 }
 
 fn collect_meeting_sessions(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -1312,49 +1499,6 @@ fn verify_files(root: &Path, files: &[MigrationFile]) -> Result<(), String> {
         if bytes.len() as u64 != file.size || fnv1a(&bytes) != file.hash {
             return Err(format!("迁移文件大小/hash 校验失败: {}", path.display()));
         }
-    }
-    Ok(())
-}
-
-fn merge_staged_session(
-    stage: &Path,
-    destination: &Path,
-    files: &[MigrationFile],
-) -> Result<(), String> {
-    if destination.exists() {
-        reject_reparse_path(destination)?;
-        let source_id = load_session(stage)?.id;
-        let target_id = load_session(destination)?.id;
-        if source_id != target_id {
-            return Err(format!(
-                "目标同名会议 meetingId 冲突: {source_id} != {target_id}"
-            ));
-        }
-        for file in files {
-            let staged = stage.join(&file.relative);
-            let target = destination.join(&file.relative);
-            if target.exists() {
-                let bytes =
-                    std::fs::read(&target).map_err(|e| format!("读取目标会议文件失败: {e}"))?;
-                if bytes.len() as u64 != file.size || fnv1a(&bytes) != file.hash {
-                    return Err(format!(
-                        "同一 meetingId 的文件内容冲突: {}",
-                        target.display()
-                    ));
-                }
-            } else {
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("创建目标会议目录失败: {e}"))?;
-                }
-                std::fs::copy(staged, target).map_err(|e| format!("合并会议文件失败: {e}"))?;
-            }
-        }
-    } else {
-        if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建目标层级失败: {e}"))?;
-        }
-        std::fs::rename(stage, destination).map_err(|e| format!("切换迁移会议目录失败: {e}"))?;
     }
     Ok(())
 }
@@ -1511,17 +1655,20 @@ mod tests {
         use std::collections::HashSet;
         use std::sync::{Arc, Barrier};
 
-        let root = std::env::temp_dir().join(format!("crabpad_meeting_concurrent_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("crabpad_meeting_concurrent_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let barrier = Arc::new(Barrier::new(8));
-        let handles: Vec<_> = (0..8).map(|_| {
-            let root = root.clone();
-            let barrier = Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                barrier.wait();
-                allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap()
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap()
+                })
             })
-        }).collect();
+            .collect();
         let allocated: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         let ids: HashSet<_> = allocated.iter().map(|(_, id)| id.clone()).collect();
         assert_eq!(ids.len(), 8);
@@ -2374,6 +2521,81 @@ mod tests {
             "same"
         );
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migration_is_source_transactional_across_commit_and_delete_failures() {
+        let mk = |root: &Path, id: &str| {
+            let dir = root.join("P/20260911").join(id);
+            let mut session = session_at(1);
+            session.id = id.into();
+            save_session_atomic(&dir, &session).unwrap();
+        };
+        for (failure, expected_target_count) in
+            [(MigrationStep::Commit, 0), (MigrationStep::Delete, 2)]
+        {
+            let base = std::env::temp_dir().join(format!(
+                "crabpad-migrate-txn-{:?}-{}",
+                failure,
+                std::process::id()
+            ));
+            let source = base.join("source");
+            let target = base.join("target");
+            mk(&source, "a");
+            mk(&source, "b");
+            let mut triggered = false;
+            let report =
+                migrate_meeting_roots_with_hook(&[source.clone()], &target, &mut |step, index| {
+                    if step == failure
+                        && (failure == MigrationStep::Delete || index == 1)
+                        && !triggered
+                    {
+                        triggered = true;
+                        Err("injected failure".into())
+                    } else {
+                        Ok(())
+                    }
+                });
+            assert!(report.sources[0].error.is_some());
+            assert!(source.join("P/20260911/a/meeting.json").is_file());
+            assert!(source.join("P/20260911/b/meeting.json").is_file());
+            assert_eq!(find_sessions(&target, false).len(), expected_target_count);
+            let _ = std::fs::remove_dir_all(base);
+        }
+    }
+
+    #[test]
+    fn migration_global_meeting_id_collision_is_checked_across_relative_paths() {
+        let base =
+            std::env::temp_dir().join(format!("crabpad-migrate-id-global-{}", std::process::id()));
+        let source = base.join("source");
+        let target = base.join("target");
+        let mut session = session_at(1);
+        session.id = "same-id".into();
+        save_session_atomic(&source.join("A/20260911/one"), &session).unwrap();
+        save_session_atomic(&target.join("B/20260910/two"), &session).unwrap();
+        std::fs::write(source.join("A/20260911/one/notes.md"), "source").unwrap();
+        std::fs::write(target.join("B/20260910/two/notes.md"), "target").unwrap();
+        let report = migrate_meeting_roots(&[source.clone()], &target);
+        assert!(
+            report.sources[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("meetingId")
+        );
+        assert!(source.exists());
+        assert!(!target.join("A/20260911/one").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn missing_migration_source_is_completed_not_retryable() {
+        let base =
+            std::env::temp_dir().join(format!("crabpad-migrate-missing-{}", std::process::id()));
+        let report = migrate_meeting_roots(&[base.join("missing")], &base.join("target"));
+        assert!(report.sources[0].verified && report.sources[0].deleted);
+        assert!(report.sources[0].error.is_none());
     }
 
     fn copy_test_tree(source: &Path, target: &Path) {

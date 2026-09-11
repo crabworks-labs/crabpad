@@ -117,6 +117,7 @@ impl DbStore {
         Ok(result)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn rebuild_from_files(&self, root: &Path) -> Result<RebuildReport, String> {
         self.rebuild_from_roots(&[root.to_path_buf()])
     }

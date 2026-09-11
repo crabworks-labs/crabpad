@@ -398,6 +398,11 @@ export function sendMeetingArchive(id: string): void {
   send({ t: 'meetingArchive', id })
 }
 
+/** Retry safe migration of retained meeting roots into the active root. */
+export function sendMeetingStorageMigrate(): void {
+  send({ t: 'meetingStorageMigrate' })
+}
+
 /** 资源管理器定位会话产物（name 限纯文件名，宿主二次校验目录内） */
 export function sendMeetingReveal(name: string): void {
   send({ t: 'meetingReveal', name })
