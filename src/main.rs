@@ -2757,10 +2757,13 @@ fn flow_meeting_archive(id: &str) -> String {
     let Some(root) = meeting_storage_root() else {
         return meeting_reply_action("archive", false, Some("存储根不可用"));
     };
-    let found = meeting::find_sessions(&root, false)
+    let found = meeting::find_recoverable(&root)
         .into_iter()
-        .find(|(_, s)| {
-            s.id == id && !matches!(s.phase, meeting::Phase::Done | meeting::Phase::Cancelled)
+        .find(|(_, s)| s.id == id)
+        .or_else(|| {
+            meeting::find_sessions(&root, false)
+                .into_iter()
+                .find(|(_, s)| s.id == id && s.phase == meeting::Phase::Draft)
         });
     let Some((dir, mut s)) = found else {
         return meeting_reply_action("archive", false, Some("会话不存在或已结束"));
