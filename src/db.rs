@@ -5,29 +5,43 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection};
 
-fn scan_all_sessions(root: &Path) -> Vec<(PathBuf, crate::meeting::MeetingSession)> {
+fn scan_all_sessions(root: &Path) -> Result<Vec<(PathBuf, crate::meeting::MeetingSession)>, String> {
     let mut out = Vec::new();
-    let Ok(projects) = std::fs::read_dir(root) else { return out };
-    for project in projects.flatten() {
-        if !is_real_dir(&project) { continue; }
-        let Ok(dates) = std::fs::read_dir(project.path()) else { continue };
-        for date in dates.flatten() {
-            if !is_real_dir(&date) { continue; }
-            let Ok(sessions) = std::fs::read_dir(date.path()) else { continue };
-            for session in sessions.flatten() {
-                if !is_real_dir(&session) { continue; }
-                if let Ok(value) = crate::meeting::load_session(&session.path()) {
-                    out.push((session.path(), value));
-                }
+    let projects = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(error) => return Err(format!("读取会议存储根失败 ({}): {error}", root.display())),
+    };
+    for project in projects {
+        let project = project.map_err(|e| format!("读取项目目录项失败 ({}): {e}", root.display()))?;
+        if !is_real_dir(&project)? { continue; }
+        let project_path = project.path();
+        let dates = std::fs::read_dir(&project_path)
+            .map_err(|e| format!("读取项目目录失败 ({}): {e}", project_path.display()))?;
+        for date in dates {
+            let date = date.map_err(|e| format!("读取日期目录项失败 ({}): {e}", project_path.display()))?;
+            if !is_real_dir(&date)? { continue; }
+            let date_path = date.path();
+            let sessions = std::fs::read_dir(&date_path)
+                .map_err(|e| format!("读取日期目录失败 ({}): {e}", date_path.display()))?;
+            for session in sessions {
+                let session = session.map_err(|e| format!("读取会议目录项失败 ({}): {e}", date_path.display()))?;
+                if !is_real_dir(&session)? { continue; }
+                let session_path = session.path();
+                let value = crate::meeting::load_session(&session_path)
+                    .map_err(|e| format!("读取会议会话失败 ({}): {e}", session_path.display()))?;
+                out.push((session_path, value));
             }
         }
     }
     out.sort_by(|a, b| b.1.id.cmp(&a.1.id));
-    out
+    Ok(out)
 }
 
-fn is_real_dir(entry: &std::fs::DirEntry) -> bool {
-    entry.file_type().map(|kind| kind.is_dir() && !kind.is_symlink()).unwrap_or(false)
+fn is_real_dir(entry: &std::fs::DirEntry) -> Result<bool, String> {
+    let kind = entry.file_type()
+        .map_err(|e| format!("读取目录项类型失败 ({}): {e}", entry.path().display()))?;
+    Ok(kind.is_dir() && !kind.is_symlink())
 }
 
 pub(crate) const SCHEMA_VERSION: i32 = 1;
@@ -77,7 +91,7 @@ impl DbStore {
     }
 
     pub(crate) fn rebuild_from_files(&self, root: &Path) -> Result<RebuildReport, String> {
-        let sessions = scan_all_sessions(root);
+        let sessions = scan_all_sessions(root)?;
         self.with_write(|connection| {
             connection.execute_batch(
                 "DELETE FROM meeting_participants;
@@ -166,4 +180,29 @@ mod tests {
     fn fts_tracks_update_and_delete() { let root=temp_path("fts_multi"); let _=fs::remove_dir_all(&root); let db=DbStore::open(&root.join("history.sqlite3")).unwrap(); db.with_write(|c| { c.execute("INSERT INTO search_documents (kind,meeting_id,source_path,body) VALUES ('notes','m1','one','决议')",[]).map_err(|e|e.to_string())?; c.execute("INSERT INTO search_documents (kind,meeting_id,source_path,body) VALUES ('notes','m2','two','其他')",[]).map_err(|e|e.to_string())?; Ok(()) }).unwrap(); db.with_write(|c|c.execute("UPDATE search_documents SET body='更新后' WHERE source_path='one'",[]).map(|_|()).map_err(|e|e.to_string())).unwrap(); let n=db.with_write(|c|c.query_row("SELECT COUNT(*) FROM search_documents_fts WHERE search_documents_fts MATCH '更新后'",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())).unwrap(); assert_eq!(n,1); db.with_write(|c|c.execute("DELETE FROM search_documents WHERE source_path='two'",[]).map(|_|()).map_err(|e|e.to_string())).unwrap(); let n=db.with_write(|c|c.query_row("SELECT COUNT(*) FROM search_documents_fts WHERE search_documents_fts MATCH '其他'",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())).unwrap(); assert_eq!(n,0); drop(db); let _=fs::remove_dir_all(root); }
     #[test]
     fn rebuild_scans_more_than_recovery_limit() { let root=temp_path("many"); let _=fs::remove_dir_all(&root); for n in 0..20 { let dir=root.join("项目").join("20260911").join(format!("20260911-{n:06}")); let s=MeetingSession::new(format!("20260911-{n:06}"),"项目".into(),format!("会议{n}"),vec![],n); save_session_atomic(&dir,&s).unwrap(); } let db=DbStore::open(&root.join("history.sqlite3")).unwrap(); assert_eq!(db.rebuild_from_files(&root).unwrap().meetings,20); drop(db); let _=fs::remove_dir_all(root); }
+
+    #[test]
+    fn rebuild_rejects_corrupt_session_without_destroying_existing_index() {
+        let root = temp_path("corrupt_scan"); let _ = fs::remove_dir_all(&root);
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        db.with_write(|c| { c.execute("INSERT INTO meetings (id,project,title,phase,started_unix,source_path) VALUES ('old','p','old','done',1,'old')", []).map(|_| ()).map_err(|e| e.to_string()) }).unwrap();
+        let dir = root.join("项目/20260911/20260911-100000"); fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("meeting.json"), b"{broken").unwrap();
+        let error = db.rebuild_from_files(&root).unwrap_err();
+        assert!(error.contains("meeting.json"));
+        let count = db.with_write(|c| c.query_row("SELECT COUNT(*) FROM meetings WHERE id='old'", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(count, 1);
+        drop(db); let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rebuild_treats_missing_root_as_empty_but_rejects_unreadable_root() {
+        let root = temp_path("scan_root"); let _ = fs::remove_dir_all(&root);
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        let missing = root.join("does-not-exist");
+        assert_eq!(db.rebuild_from_files(&missing).unwrap(), RebuildReport { meetings: 0, transcript_paragraphs: 0 });
+        let file_root = root.join("not-a-directory"); fs::write(&file_root, b"x").unwrap();
+        assert!(db.rebuild_from_files(&file_root).is_err());
+        drop(db); let _ = fs::remove_dir_all(root);
+    }
 }

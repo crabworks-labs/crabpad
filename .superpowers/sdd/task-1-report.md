@@ -28,3 +28,10 @@
 - 输出中仍有仓库既有 `src/host.rs:1032` unused doc comment warning，以及 build.rs 的既有 ui/dist 回退提示；本修复未新增 warning。此前“零 warning”表述应理解为“未新增 warning”。
 - 修复提交：待提交。
 - 仍存 concerns：新建数据库在迁移失败时采取保守保留策略（仅确认文件长度为 0 才清理），不会误删 SQLite 产物；Task 1 仍未接入 UI 查询或增量写入。
+
+## Task 1 复审修复（扫描错误与原子重建）
+- `src/db.rs`：`scan_all_sessions` 改为 `Result`，严格传播存储根、项目/日期目录、目录项类型、`meeting.json` 的 IO/解析错误；仅将不存在的存储根视为空目录。`notes.md` 继续仅将 NotFound 视为空，其余错误失败。
+- 重建先完成全量扫描，再在 `with_write` 事务中删除并重建索引；扫描或写入失败均不会破坏旧索引，事务自动回滚。
+- 新增回归测试：损坏 `meeting.json` 拒绝重建且保留既有索引；缺失根为空而非目录根错误失败。
+- 验证命令：`cargo test --bin crabpad db:: --offline`（11 passed, 0 failed）；`cargo test --bin crabpad --offline`（214 passed, 0 failed）；`cargo check --bin crabpad --offline`（通过）。输出仍有既有 `src/host.rs:1032` unused doc comment 与 ui/dist 回退提示。
+- 修复提交：待提交。
