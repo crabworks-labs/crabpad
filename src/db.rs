@@ -356,15 +356,55 @@ mod tests {
         assert_eq!(row.0, "新周会");
         assert_eq!(row.1, 10);
         assert_eq!(row.2, dir.to_string_lossy());
-        let counts = db
+        let counters = db
             .with_write(|c| {
-                Ok((
-                    c.query_row("SELECT chunks_done FROM meetings WHERE id='m1'", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?,
-                    c.query_row("SELECT COUNT(*) FROM transcript_paragraphs WHERE meeting_id='m1'", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?,
-                ))
+                c.query_row(
+                    "SELECT chunks_done,chunks_total,chunk_seq FROM meetings WHERE id='m1'",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .map_err(|e| e.to_string())
             })
             .unwrap();
-        assert_eq!(counts, (s.chunks_done as i64, s.transcripts.len() as i64));
+        assert_eq!(counters, (1, 2, 2));
+        s.transcripts[0] = TranscriptPara {
+            seq: 1,
+            speaker: "王五".into(),
+            text: "人工修正".into(),
+            t0: 2,
+            t1: 31,
+            ok: true,
+        };
+        db.sync_session(&dir, &s).unwrap();
+        let transcript = db
+            .with_write(|c| {
+                c.query_row(
+                    "SELECT seq,speaker,text,t0,t1,ok FROM transcript_paragraphs WHERE meeting_id='m1'",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, bool>(5)?,
+                        ))
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(
+            transcript,
+            (1, "王五".into(), "人工修正".into(), 2, 31, true)
+        );
         let participant=db.with_write(|c| c.query_row("SELECT name,organization,title,contact,ordinal FROM meeting_participants WHERE meeting_id='m1'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).map_err(|e|e.to_string())).unwrap();
         assert_eq!(
             participant,
