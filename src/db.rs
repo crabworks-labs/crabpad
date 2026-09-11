@@ -118,7 +118,17 @@ impl DbStore {
     }
 
     pub(crate) fn rebuild_from_files(&self, root: &Path) -> Result<RebuildReport, String> {
-        let sessions = scan_all_sessions(root)?;
+        self.rebuild_from_roots(&[root.to_path_buf()])
+    }
+
+    pub(crate) fn rebuild_from_roots(&self, roots: &[PathBuf]) -> Result<RebuildReport, String> {
+        let mut by_id = std::collections::BTreeMap::new();
+        for root in roots {
+            for item in scan_all_sessions(root)? {
+                by_id.entry(item.1.id.clone()).or_insert(item);
+            }
+        }
+        let sessions: Vec<_> = by_id.into_values().collect();
         self.with_write(|connection| {
             connection
                 .execute_batch(

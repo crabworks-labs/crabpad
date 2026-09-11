@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -113,21 +113,47 @@ pub(crate) struct Participant {
     pub contact: String,
 }
 
-pub(crate) fn participant(name: String) -> Participant { Participant { name, organization: String::new(), title: String::new(), contact: String::new() } }
+pub(crate) fn participant(name: String) -> Participant {
+    Participant {
+        name,
+        organization: String::new(),
+        title: String::new(),
+        contact: String::new(),
+    }
+}
 
 impl Participant {
     fn from_json(v: &Value) -> Option<Self> {
         if let Some(name) = v.as_str() {
-            return Some(Self { name: name.to_string(), organization: String::new(), title: String::new(), contact: String::new() });
+            return Some(Self {
+                name: name.to_string(),
+                organization: String::new(),
+                title: String::new(),
+                contact: String::new(),
+            });
         }
         Some(Self {
             name: v.get("name")?.as_str()?.to_string(),
-            organization: v.get("organization").and_then(Value::as_str).unwrap_or("").to_string(),
-            title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-            contact: v.get("contact").and_then(Value::as_str).unwrap_or("").to_string(),
+            organization: v
+                .get("organization")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            title: v
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            contact: v
+                .get("contact")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         })
     }
-    fn to_json(&self) -> Value { json!({"name": self.name, "organization": self.organization, "title": self.title, "contact": self.contact}) }
+    fn to_json(&self) -> Value {
+        json!({"name": self.name, "organization": self.organization, "title": self.title, "contact": self.contact})
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -172,7 +198,15 @@ impl MeetingSession {
             id,
             project,
             title,
-            participants: participants.into_iter().map(|name| Participant { name, organization: String::new(), title: String::new(), contact: String::new() }).collect(),
+            participants: participants
+                .into_iter()
+                .map(|name| Participant {
+                    name,
+                    organization: String::new(),
+                    title: String::new(),
+                    contact: String::new(),
+                })
+                .collect(),
             phase: Phase::Recording,
             created_at: started_unix,
             started_unix,
@@ -188,7 +222,11 @@ impl MeetingSession {
     }
 
     pub(crate) fn create_draft(
-        id: String, project: String, title: String, participants: Vec<Participant>, started_unix: i64,
+        id: String,
+        project: String,
+        title: String,
+        participants: Vec<Participant>,
+        started_unix: i64,
     ) -> MeetingSession {
         let mut s = Self::new(id, project, title, Vec::new(), started_unix);
         s.participants = participants;
@@ -197,14 +235,18 @@ impl MeetingSession {
     }
 
     pub(crate) fn start_draft(&mut self, now_unix: i64) -> bool {
-        if self.phase != Phase::Draft { return false; }
+        if self.phase != Phase::Draft {
+            return false;
+        }
         self.started_unix = now_unix;
         self.phase = Phase::Recording;
         true
     }
     /// 会议已计时秒数（暂停段剔除；未开始/已结束按端点收敛）
     pub(crate) fn elapsed_secs(&self, now_unix: i64) -> i64 {
-        if self.phase == Phase::Draft { return 0; }
+        if self.phase == Phase::Draft {
+            return 0;
+        }
         let cur_pause = self.paused_at_unix.map_or(0, |at| (now_unix - at).max(0));
         (now_unix - self.started_unix - self.paused_total_secs - cur_pause).max(0)
     }
@@ -245,11 +287,16 @@ impl MeetingSession {
                 .map(|a| a.iter().filter_map(Participant::from_json).collect())
                 .unwrap_or_default(),
             phase: Phase::from_str(str_at("phase").as_deref().unwrap_or("idle")),
-            created_at: v.get("createdAt").and_then(Value::as_i64)
+            created_at: v
+                .get("createdAt")
+                .and_then(Value::as_i64)
                 .or_else(|| v.get("startedUnix").and_then(Value::as_i64))?,
             started_unix: v.get("startedUnix").and_then(Value::as_i64)?,
             ended_unix: v.get("endedUnix").and_then(Value::as_i64),
-            paused_total_secs: v.get("pausedTotalSecs").and_then(Value::as_i64).unwrap_or(0),
+            paused_total_secs: v
+                .get("pausedTotalSecs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
             paused_at_unix: v.get("pausedAtUnix").and_then(Value::as_i64),
             chunks_done: v.get("chunksDone").and_then(Value::as_u64).unwrap_or(0) as u32,
             chunks_total: v.get("chunksTotal").and_then(Value::as_u64).unwrap_or(0) as u32,
@@ -262,7 +309,11 @@ impl MeetingSession {
                         .filter_map(|p| {
                             Some(TranscriptPara {
                                 seq: p.get("seq").and_then(Value::as_u64)? as u32,
-                                speaker: p.get("speaker").and_then(Value::as_str).unwrap_or("").to_string(),
+                                speaker: p
+                                    .get("speaker")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
                                 text: p.get("text").and_then(Value::as_str)?.to_string(),
                                 t0: p.get("t0").and_then(Value::as_i64)?,
                                 t1: p.get("t1").and_then(Value::as_i64).unwrap_or(0),
@@ -321,11 +372,7 @@ pub(crate) fn advance(s: &mut MeetingSession, ev: MeetingEv, now_unix: i64) -> M
             s.phase = Phase::Cancelled;
             MeetingOut::StateChanged(Phase::Cancelled)
         }
-        (ev, p) => MeetingOut::Error(format!(
-            "状态机拒绝 {} 于 {} 阶段",
-            ev_name(ev),
-            p.as_str()
-        )),
+        (ev, p) => MeetingOut::Error(format!("状态机拒绝 {} 于 {} 阶段", ev_name(ev), p.as_str())),
     }
 }
 
@@ -362,7 +409,11 @@ pub(crate) fn sanitize_component(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' if c.is_ascii_graphic() || c == ' ' => '_',
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                if c.is_ascii_graphic() || c == ' ' =>
+            {
+                '_'
+            }
             c if (c as u32) < 0x20 => '_',
             c => c,
         })
@@ -384,11 +435,23 @@ pub(crate) fn session_dir(root: &Path, project: &str, date: &str, id: &str) -> P
 
 /// Allocate a session directory exclusively. `create_dir` is the authoritative
 /// race-free allocation; collisions advance through stable numeric suffixes.
-pub(crate) fn allocate_session_dir(root: &Path, project: &str, date: &str, id: &str) -> Result<(PathBuf, String), String> {
-    let parent = session_dir(root, project, date, "").parent().unwrap().to_path_buf();
+pub(crate) fn allocate_session_dir(
+    root: &Path,
+    project: &str,
+    date: &str,
+    id: &str,
+) -> Result<(PathBuf, String), String> {
+    let parent = session_dir(root, project, date, "")
+        .parent()
+        .unwrap()
+        .to_path_buf();
     std::fs::create_dir_all(&parent).map_err(|e| format!("创建会议日期目录失败: {e}"))?;
     for n in 1..1000u32 {
-        let candidate_id = if n == 1 { id.to_string() } else { format!("{id}-{n}") };
+        let candidate_id = if n == 1 {
+            id.to_string()
+        } else {
+            format!("{id}-{n}")
+        };
         let candidate = parent.join(&candidate_id);
         match std::fs::create_dir(&candidate) {
             Ok(()) => return Ok((candidate, candidate_id)),
@@ -412,7 +475,9 @@ pub(crate) fn stamp_str(y: u16, m: u16, d: u16, hh: u16, mm: u16, ss: u16) -> St
 pub(crate) fn local_now_parts() -> (u16, u16, u16, u16, u16, u16) {
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut st) };
-    (st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond)
+    (
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+    )
 }
 
 /// UNIX 秒（时钟回拨等异常回 0，elapsed 侧已 clamp）
@@ -435,7 +500,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// 会话落盘（meeting.json，每次状态变更/段落完成即写）
 pub(crate) fn save_session_atomic(dir: &Path, s: &MeetingSession) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
-    atomic_write(&dir.join("meeting.json"), s.to_json().to_string().as_bytes())
+    atomic_write(
+        &dir.join("meeting.json"),
+        s.to_json().to_string().as_bytes(),
+    )
 }
 
 /// 会话恢复（崩溃恢复源；文件缺失/解析失败一律 Err，调用方按无会话处理）
@@ -498,7 +566,12 @@ pub(crate) struct PcmChunker {
 
 impl PcmChunker {
     pub(crate) fn new() -> PcmChunker {
-        PcmChunker { buf: Vec::new(), start_secs: 0, consumed: 0, audible: false }
+        PcmChunker {
+            buf: Vec::new(),
+            start_secs: 0,
+            consumed: 0,
+            audible: false,
+        }
     }
 
     /// 喂入样本；积累出一个完整切片时返回（一次 feed 至多产出一片，余量续存）
@@ -554,7 +627,11 @@ impl PcmChunker {
         self.consumed += n as u64;
         self.start_secs = (self.consumed / SAMPLE_RATE as u64) as i64;
         self.audible = false;
-        ChunkOut { samples, t0, t1: self.start_secs }
+        ChunkOut {
+            samples,
+            t0,
+            t1: self.start_secs,
+        }
     }
 }
 
@@ -594,13 +671,24 @@ pub(crate) fn transcript_plain(s: &MeetingSession) -> String {
         if p.text.is_empty() {
             continue;
         }
-        let speaker = if p.speaker.is_empty() { "?" } else { &p.speaker };
-        out.push_str(&format!("> [{}] {}: {}
-", format_mmss(p.t0), speaker, p.text));
+        let speaker = if p.speaker.is_empty() {
+            "?"
+        } else {
+            &p.speaker
+        };
+        out.push_str(&format!(
+            "> [{}] {}: {}
+",
+            format_mmss(p.t0),
+            speaker,
+            p.text
+        ));
     }
     if out.is_empty() {
-        out.push_str("（本次会议无转写内容）
-");
+        out.push_str(
+            "（本次会议无转写内容）
+",
+        );
     }
     out
 }
@@ -610,7 +698,11 @@ fn participants_line(s: &MeetingSession) -> String {
     if s.participants.is_empty() {
         "（未填写）".to_string()
     } else {
-        s.participants.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、")
+        s.participants
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join("、")
     }
 }
 
@@ -619,7 +711,11 @@ fn participants_line(s: &MeetingSession) -> String {
 fn time_line(s: &MeetingSession) -> String {
     let secs = s.elapsed_secs(s.ended_unix.unwrap_or_else(now_unix));
     let (h, r) = (secs / 3600, secs % 3600);
-    let dur = if h > 0 { format!("{h}小时{:02}分", r / 60) } else { format!("{}分", r / 60) };
+    let dur = if h > 0 {
+        format!("{h}小时{:02}分", r / 60)
+    } else {
+        format!("{}分", r / 60)
+    };
     let b = s.id.as_bytes();
     let valid = s.id.len() == 15
         && b[8] == b'-'
@@ -630,7 +726,13 @@ fn time_line(s: &MeetingSession) -> String {
     }
     format!(
         "{}-{}-{} {}:{}:{}（时长 {}）",
-        &s.id[0..4], &s.id[4..6], &s.id[6..8], &s.id[9..11], &s.id[11..13], &s.id[13..15], dur
+        &s.id[0..4],
+        &s.id[4..6],
+        &s.id[6..8],
+        &s.id[9..11],
+        &s.id[11..13],
+        &s.id[13..15],
+        dur
     )
 }
 
@@ -741,7 +843,12 @@ pub(crate) fn complete_minutes(s: &MeetingSession, notes: &str, llm: &str) -> St
 
 /// 转写段确认整理（设计 §1 Otter 对标）：按 seq 改说话人/文本；人工确认后
 /// ok 置 true（失败占位段修正后不再挂失败徽标）；seq 未命中返回 false
-pub(crate) fn update_transcript(s: &mut MeetingSession, seq: u32, speaker: &str, text: &str) -> bool {
+pub(crate) fn update_transcript(
+    s: &mut MeetingSession,
+    seq: u32,
+    speaker: &str,
+    text: &str,
+) -> bool {
     for p in &mut s.transcripts {
         if p.seq == seq {
             p.speaker = speaker.to_string();
@@ -800,11 +907,17 @@ pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
 pub(crate) fn find_session_by_id(root: &Path, id: &str) -> Option<(PathBuf, MeetingSession)> {
     let projects = std::fs::read_dir(root).ok()?;
     for project in projects.flatten().filter(dir_without_reparse) {
-        let Ok(dates) = std::fs::read_dir(project.path()) else { continue };
+        let Ok(dates) = std::fs::read_dir(project.path()) else {
+            continue;
+        };
         for date in dates.flatten().filter(dir_without_reparse) {
-            let Ok(sessions) = std::fs::read_dir(date.path()) else { continue };
+            let Ok(sessions) = std::fs::read_dir(date.path()) else {
+                continue;
+            };
             for dir in sessions.flatten().filter(dir_without_reparse) {
-                let Ok(session) = load_session(&dir.path()) else { continue };
+                let Ok(session) = load_session(&dir.path()) else {
+                    continue;
+                };
                 if session.id == id {
                     return Some((dir.path(), session));
                 }
@@ -866,7 +979,9 @@ pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, Mee
         .collect();
     projects.sort_unstable();
     'outer: for project in projects.into_iter().take(RECOVERY_SCAN_MAX_PROJECTS) {
-        let Ok(dates) = std::fs::read_dir(&project) else { continue };
+        let Ok(dates) = std::fs::read_dir(&project) else {
+            continue;
+        };
         let mut dates: Vec<_> = dates
             .flatten()
             .filter(|e| dir_without_reparse(e))
@@ -874,7 +989,9 @@ pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, Mee
             .collect();
         dates.sort_unstable();
         for date in dates.into_iter().rev() {
-            let Ok(sessions) = std::fs::read_dir(&date) else { continue };
+            let Ok(sessions) = std::fs::read_dir(&date) else {
+                continue;
+            };
             let mut sessions: Vec<_> = sessions
                 .flatten()
                 .filter(|e| dir_without_reparse(e))
@@ -885,7 +1002,9 @@ pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, Mee
                 if out.len() >= RECOVERY_SCAN_MAX_SESSIONS {
                     break 'outer;
                 }
-                let Ok(s) = load_session(&session) else { continue };
+                let Ok(s) = load_session(&session) else {
+                    continue;
+                };
                 if !only_active || s.phase.is_active() {
                     out.push((session, s));
                 }
@@ -926,7 +1045,356 @@ pub(crate) fn rename_target(
 
 /// 目录且非符号链接/reparse point（Windows 目录 reparse 逐项遍历有环回与越界风险）
 fn dir_without_reparse(entry: &std::fs::DirEntry) -> bool {
-    entry.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false)
+    entry
+        .file_type()
+        .map(|t| t.is_dir() && !t.is_symlink())
+        .unwrap_or(false)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MigrationSourceResult {
+    pub source: PathBuf,
+    pub copied: bool,
+    pub verified: bool,
+    pub deleted: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MigrationReport {
+    pub sources: Vec<MigrationSourceResult>,
+}
+
+#[derive(Clone)]
+struct MigrationFile {
+    relative: PathBuf,
+    size: u64,
+    hash: u64,
+}
+
+/// Safely moves only strict `<project>/<date>/<meeting>/...` meeting trees.
+/// Each source is isolated: a failure leaves that source intact and does not
+/// prevent subsequent roots from being attempted.
+pub(crate) fn migrate_meeting_roots(sources: &[PathBuf], target: &Path) -> MigrationReport {
+    let mut report = MigrationReport::default();
+    let mut seen = Vec::<String>::new();
+    for source in sources {
+        let key = normalized_path_key(source);
+        if seen.iter().any(|item| item == &key) {
+            continue;
+        }
+        seen.push(key);
+        let mut result = MigrationSourceResult {
+            source: source.clone(),
+            copied: false,
+            verified: false,
+            deleted: false,
+            error: None,
+        };
+        match migrate_one_root(source, target, report.sources.len()) {
+            Ok((copied, deleted)) => {
+                result.copied = copied;
+                result.verified = true;
+                result.deleted = deleted;
+            }
+            Err(error) => result.error = Some(error),
+        }
+        report.sources.push(result);
+    }
+    report
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    let mut clean = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    clean
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+fn roots_overlap(source: &Path, target: &Path) -> bool {
+    let source = normalized_path_key(source);
+    let target = normalized_path_key(target);
+    source == target
+        || target.strip_prefix(&(source.clone() + "\\")).is_some()
+        || source.strip_prefix(&(target.clone() + "\\")).is_some()
+}
+
+fn migrate_one_root(source: &Path, target: &Path, ordinal: usize) -> Result<(bool, bool), String> {
+    if roots_overlap(source, target) {
+        return Err("源与目标相同或嵌套，拒绝迁移".into());
+    }
+    if !source.exists() {
+        return Ok((false, false));
+    }
+    reject_reparse_path(source)?;
+    std::fs::create_dir_all(target).map_err(|e| format!("创建迁移目标失败: {e}"))?;
+    reject_reparse_path(target)?;
+
+    let sessions = collect_meeting_sessions(source)?;
+    if sessions.is_empty() {
+        return Ok((false, false));
+    }
+    let stage = target.join(format!(".crabpad-migrate-{}-{ordinal}", std::process::id()));
+    if stage.exists() {
+        std::fs::remove_dir_all(&stage).map_err(|e| format!("清理迁移临时目录失败: {e}"))?;
+    }
+    std::fs::create_dir(&stage).map_err(|e| format!("创建迁移临时目录失败: {e}"))?;
+    let operation = (|| {
+        let mut manifests = Vec::new();
+        for session in &sessions {
+            let relative = session
+                .strip_prefix(source)
+                .map_err(|_| "会议目录越界".to_string())?;
+            let files = collect_session_files(session, source)?;
+            copy_files(session, &stage.join(relative), &files)?;
+            verify_files(&stage.join(relative), &files)?;
+            manifests.push((relative.to_path_buf(), files));
+        }
+        for (relative, files) in &manifests {
+            merge_staged_session(&stage.join(relative), &target.join(relative), files)?;
+            verify_files(&target.join(relative), files)?;
+        }
+        Ok::<_, String>(manifests)
+    })();
+    let _ = std::fs::remove_dir_all(&stage);
+    let manifests = operation?;
+
+    for (relative, _) in &manifests {
+        let session = source.join(relative);
+        std::fs::remove_dir_all(&session)
+            .map_err(|e| format!("已复制校验，但删除源会议失败 ({}): {e}", session.display()))?;
+        remove_empty_parents(session.parent(), source);
+    }
+    let deleted = match std::fs::remove_dir(source) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => false,
+        Err(e) => return Err(format!("已复制校验，但删除源目录失败: {e}")),
+    };
+    Ok((true, deleted))
+}
+
+fn collect_meeting_sessions(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for project in read_real_dirs(root)? {
+        for date in read_real_dirs(&project)? {
+            for session in read_real_dirs(&date)? {
+                let loaded = load_session(&session)
+                    .map_err(|e| format!("无效会议目录 ({}): {e}", session.display()))?;
+                if loaded.id.trim().is_empty() {
+                    return Err(format!("会议 meetingId 为空 ({})", session.display()));
+                }
+                out.push(session);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read_real_dirs(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(path)
+        .map_err(|e| format!("读取会议目录失败 ({}): {e}", path.display()))?
+    {
+        let entry = entry.map_err(|e| format!("读取会议目录项失败: {e}"))?;
+        let ty = entry
+            .file_type()
+            .map_err(|e| format!("读取目录项类型失败: {e}"))?;
+        if ty.is_symlink() {
+            return Err(format!(
+                "会议树包含 symlink/reparse: {}",
+                entry.path().display()
+            ));
+        }
+        if ty.is_dir() {
+            reject_reparse_path(&entry.path())?;
+            out.push(entry.path());
+        } else if entry.file_name() != "history.sqlite3" {
+            return Err(format!(
+                "会议树层级包含非目录项: {}",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn collect_session_files(session: &Path, root: &Path) -> Result<Vec<MigrationFile>, String> {
+    if !session.starts_with(root) {
+        return Err("会议目录越界".into());
+    }
+    let mut files = Vec::new();
+    collect_files_recursive(session, session, &mut files)?;
+    if !files
+        .iter()
+        .any(|f| f.relative == Path::new("meeting.json"))
+    {
+        return Err(format!("会议目录缺少 meeting.json: {}", session.display()));
+    }
+    Ok(files)
+}
+
+fn collect_files_recursive(
+    base: &Path,
+    dir: &Path,
+    out: &mut Vec<MigrationFile>,
+) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("读取会议文件失败: {e}"))? {
+        let entry = entry.map_err(|e| format!("读取会议文件项失败: {e}"))?;
+        let ty = entry
+            .file_type()
+            .map_err(|e| format!("读取会议文件类型失败: {e}"))?;
+        if ty.is_symlink() {
+            return Err(format!(
+                "会议目录包含 symlink/reparse: {}",
+                entry.path().display()
+            ));
+        }
+        if ty.is_dir() {
+            reject_reparse_path(&entry.path())?;
+            collect_files_recursive(base, &entry.path(), out)?;
+        } else if ty.is_file() {
+            let bytes =
+                std::fs::read(entry.path()).map_err(|e| format!("读取迁移源文件失败: {e}"))?;
+            out.push(MigrationFile {
+                relative: entry
+                    .path()
+                    .strip_prefix(base)
+                    .map_err(|_| "会议文件越界".to_string())?
+                    .to_path_buf(),
+                size: bytes.len() as u64,
+                hash: fnv1a(&bytes),
+            });
+        } else {
+            return Err(format!(
+                "会议目录包含不支持的文件类型: {}",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn copy_files(source: &Path, destination: &Path, files: &[MigrationFile]) -> Result<(), String> {
+    for file in files {
+        let from = source.join(&file.relative);
+        let to = destination.join(&file.relative);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建迁移目录失败: {e}"))?;
+        }
+        std::fs::copy(&from, &to)
+            .map_err(|e| format!("复制会议文件失败 ({}): {e}", from.display()))?;
+    }
+    Ok(())
+}
+
+fn verify_files(root: &Path, files: &[MigrationFile]) -> Result<(), String> {
+    for file in files {
+        let path = root.join(&file.relative);
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("校验迁移文件失败 ({}): {e}", path.display()))?;
+        if bytes.len() as u64 != file.size || fnv1a(&bytes) != file.hash {
+            return Err(format!("迁移文件大小/hash 校验失败: {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+fn merge_staged_session(
+    stage: &Path,
+    destination: &Path,
+    files: &[MigrationFile],
+) -> Result<(), String> {
+    if destination.exists() {
+        reject_reparse_path(destination)?;
+        let source_id = load_session(stage)?.id;
+        let target_id = load_session(destination)?.id;
+        if source_id != target_id {
+            return Err(format!(
+                "目标同名会议 meetingId 冲突: {source_id} != {target_id}"
+            ));
+        }
+        for file in files {
+            let staged = stage.join(&file.relative);
+            let target = destination.join(&file.relative);
+            if target.exists() {
+                let bytes =
+                    std::fs::read(&target).map_err(|e| format!("读取目标会议文件失败: {e}"))?;
+                if bytes.len() as u64 != file.size || fnv1a(&bytes) != file.hash {
+                    return Err(format!(
+                        "同一 meetingId 的文件内容冲突: {}",
+                        target.display()
+                    ));
+                }
+            } else {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("创建目标会议目录失败: {e}"))?;
+                }
+                std::fs::copy(staged, target).map_err(|e| format!("合并会议文件失败: {e}"))?;
+            }
+        }
+    } else {
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建目标层级失败: {e}"))?;
+        }
+        std::fs::rename(stage, destination).map_err(|e| format!("切换迁移会议目录失败: {e}"))?;
+    }
+    Ok(())
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ *byte as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn remove_empty_parents(mut current: Option<&Path>, stop: &Path) {
+    while let Some(path) = current {
+        if path == stop {
+            break;
+        }
+        if std::fs::remove_dir(path).is_err() {
+            break;
+        }
+        current = path.parent();
+    }
+}
+
+fn reject_reparse_path(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("读取路径属性失败 ({}): {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("拒绝 symlink/reparse 路径: {}", path.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(format!("拒绝 symlink/reparse 路径: {}", path.display()));
+        }
+    }
+    if !meta.is_dir() {
+        return Err(format!("路径不是目录: {}", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -947,7 +1415,15 @@ mod tests {
     fn participant_profiles_read_legacy_and_object_arrays() {
         let legacy = json!({ "id": "x", "startedUnix": 1, "participants": ["张三", 42] });
         let old = MeetingSession::from_json(&legacy).unwrap();
-        assert_eq!(old.participants[0], Participant { name: "张三".into(), organization: "".into(), title: "".into(), contact: "".into() });
+        assert_eq!(
+            old.participants[0],
+            Participant {
+                name: "张三".into(),
+                organization: "".into(),
+                title: "".into(),
+                contact: "".into()
+            }
+        );
         let modern = json!({ "id": "x", "startedUnix": 1, "participants": [{ "name": "李四", "organization": "单位", "title": "经理", "contact": "tel" }] });
         let parsed = MeetingSession::from_json(&modern).unwrap();
         assert_eq!(parsed.participants[0].organization, "单位");
@@ -971,39 +1447,62 @@ mod tests {
     fn legacy_session_creation_time_falls_back_to_started_time() {
         let old = MeetingSession::from_json(&json!({ "id": "old", "startedUnix": 77 })).unwrap();
         assert_eq!(old.created_at, 77);
-        let modern = MeetingSession::from_json(&json!({ "id": "new", "createdAt": 55, "startedUnix": 77 })).unwrap();
+        let modern =
+            MeetingSession::from_json(&json!({ "id": "new", "createdAt": 55, "startedUnix": 77 }))
+                .unwrap();
         assert_eq!(modern.created_at, 55);
         assert_eq!(modern.to_json()["createdAt"], 55);
     }
 
     #[test]
     fn draft_rejects_non_start_transitions_and_recording_pipeline() {
-        for ev in [MeetingEv::Pause, MeetingEv::Resume, MeetingEv::Stop, MeetingEv::Cancel] {
-            let mut s = MeetingSession::create_draft("id".into(), "P".into(), "T".into(), vec![], 100);
+        for ev in [
+            MeetingEv::Pause,
+            MeetingEv::Resume,
+            MeetingEv::Stop,
+            MeetingEv::Cancel,
+        ] {
+            let mut s =
+                MeetingSession::create_draft("id".into(), "P".into(), "T".into(), vec![], 100);
             assert!(matches!(advance(&mut s, ev, 200), MeetingOut::Error(_)));
             assert_eq!(s.phase, Phase::Draft);
         }
         assert!(!can_start_recording_pipeline(Phase::Draft));
         assert!(can_start_recording_pipeline(Phase::Recording));
-        for phase in [Phase::Idle, Phase::Paused, Phase::Stopping, Phase::Done, Phase::Cancelled] {
+        for phase in [
+            Phase::Idle,
+            Phase::Paused,
+            Phase::Stopping,
+            Phase::Done,
+            Phase::Cancelled,
+        ] {
             assert!(!can_start_recording_pipeline(phase));
         }
     }
 
     #[test]
     fn same_second_session_directory_gets_stable_suffix_without_overwrite() {
-        let root = std::env::temp_dir().join(format!("crabpad_meeting_same_second_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "crabpad_meeting_same_second_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
-        let (first, first_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        let (first, first_id) =
+            allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
         std::fs::write(first.join("owner"), "first").unwrap();
-        let (second, second_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
-        let (third, third_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        let (second, second_id) =
+            allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        let (third, third_id) =
+            allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
         assert_eq!(first.file_name().unwrap().to_string_lossy(), first_id);
         assert_eq!(second.file_name().unwrap().to_string_lossy(), second_id);
         assert_eq!(third.file_name().unwrap().to_string_lossy(), third_id);
         assert_eq!(second_id, "20260911-120000-2");
         assert_eq!(third_id, "20260911-120000-3");
-        assert_eq!(std::fs::read_to_string(first.join("owner")).unwrap(), "first");
+        assert_eq!(
+            std::fs::read_to_string(first.join("owner")).unwrap(),
+            "first"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1030,7 +1529,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-
     /* ---------- 命名与目录 ---------- */
 
     #[test]
@@ -1043,7 +1541,10 @@ mod tests {
 
     #[test]
     fn sanitize_component_replaces_illegal_chars() {
-        assert_eq!(sanitize_component("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
+        assert_eq!(
+            sanitize_component("a/b\\c:d*e?f\"g<h>i|j"),
+            "a_b_c_d_e_f_g_h_i_j"
+        );
         // 控制符同样替换；首尾空白去除
         assert_eq!(sanitize_component("  项目\u{0007}名  "), "项目_名");
         // 纯非法字符 → 全下划线（仍是合法目录名，不回退）
@@ -1067,10 +1568,18 @@ mod tests {
 
     #[test]
     fn session_dir_layout_with_project() {
-        let dir = session_dir(Path::new(r"D:\meetings"), "智慧党建", "20260909", "20260909-101000");
+        let dir = session_dir(
+            Path::new(r"D:\meetings"),
+            "智慧党建",
+            "20260909",
+            "20260909-101000",
+        );
         assert_eq!(
             dir,
-            PathBuf::from(r"D:\meetings").join("智慧党建").join("20260909").join("20260909-101000")
+            PathBuf::from(r"D:\meetings")
+                .join("智慧党建")
+                .join("20260909")
+                .join("20260909-101000")
         );
     }
 
@@ -1079,11 +1588,20 @@ mod tests {
         let dir = session_dir(Path::new(r"D:\meetings"), "", "20260909", "20260909-101000");
         assert_eq!(
             dir,
-            PathBuf::from(r"D:\meetings").join(DEFAULT_PROJECT).join("20260909").join("20260909-101000")
+            PathBuf::from(r"D:\meetings")
+                .join(DEFAULT_PROJECT)
+                .join("20260909")
+                .join("20260909-101000")
         );
         // 非法字符项目名消毒后入树
         let dir2 = session_dir(Path::new(r"D:\m"), "a:b", "20260909", "20260909-101000");
-        assert_eq!(dir2, PathBuf::from(r"D:\m").join("a_b").join("20260909").join("20260909-101000"));
+        assert_eq!(
+            dir2,
+            PathBuf::from(r"D:\m")
+                .join("a_b")
+                .join("20260909")
+                .join("20260909-101000")
+        );
     }
 
     #[test]
@@ -1101,7 +1619,10 @@ mod tests {
             ..session_at(0)
         };
         s.phase = Phase::Idle;
-        assert_eq!(advance(&mut s, MeetingEv::Start, 100), MeetingOut::StateChanged(Phase::Recording));
+        assert_eq!(
+            advance(&mut s, MeetingEv::Start, 100),
+            MeetingOut::StateChanged(Phase::Recording)
+        );
         assert_eq!(s.phase, Phase::Recording);
         assert_eq!(s.started_unix, 100);
     }
@@ -1109,26 +1630,44 @@ mod tests {
     #[test]
     fn start_twice_rejected() {
         let mut s = session_at(0);
-        assert!(matches!(advance(&mut s, MeetingEv::Start, 10), MeetingOut::Error(_)));
+        assert!(matches!(
+            advance(&mut s, MeetingEv::Start, 10),
+            MeetingOut::Error(_)
+        ));
         assert_eq!(s.phase, Phase::Recording, "非法转移不改变状态");
     }
 
     #[test]
     fn pause_only_when_recording() {
         let mut s = session_at(100);
-        assert_eq!(advance(&mut s, MeetingEv::Pause, 160), MeetingOut::StateChanged(Phase::Paused));
+        assert_eq!(
+            advance(&mut s, MeetingEv::Pause, 160),
+            MeetingOut::StateChanged(Phase::Paused)
+        );
         assert_eq!(s.paused_at_unix, Some(160));
         // idle/paused 下再 pause 拒绝
-        let mut idle = MeetingSession { phase: Phase::Idle, ..session_at(0) };
-        assert!(matches!(advance(&mut idle, MeetingEv::Pause, 10), MeetingOut::Error(_)));
-        assert!(matches!(advance(&mut s, MeetingEv::Pause, 200), MeetingOut::Error(_)));
+        let mut idle = MeetingSession {
+            phase: Phase::Idle,
+            ..session_at(0)
+        };
+        assert!(matches!(
+            advance(&mut idle, MeetingEv::Pause, 10),
+            MeetingOut::Error(_)
+        ));
+        assert!(matches!(
+            advance(&mut s, MeetingEv::Pause, 200),
+            MeetingOut::Error(_)
+        ));
     }
 
     #[test]
     fn resume_accumulates_paused_secs() {
         let mut s = session_at(100);
         advance(&mut s, MeetingEv::Pause, 160);
-        assert_eq!(advance(&mut s, MeetingEv::Resume, 220), MeetingOut::StateChanged(Phase::Recording));
+        assert_eq!(
+            advance(&mut s, MeetingEv::Resume, 220),
+            MeetingOut::StateChanged(Phase::Recording)
+        );
         assert_eq!(s.paused_total_secs, 60);
         assert_eq!(s.paused_at_unix, None);
         assert_eq!(s.elapsed_secs(300), 140, "elapsed 剔除暂停段");
@@ -1146,18 +1685,30 @@ mod tests {
     #[test]
     fn stop_then_finish_done() {
         let mut s = session_at(100);
-        assert_eq!(advance(&mut s, MeetingEv::Stop, 200), MeetingOut::StateChanged(Phase::Stopping));
-        assert_eq!(advance(&mut s, MeetingEv::Finish, 210), MeetingOut::StateChanged(Phase::Done));
+        assert_eq!(
+            advance(&mut s, MeetingEv::Stop, 200),
+            MeetingOut::StateChanged(Phase::Stopping)
+        );
+        assert_eq!(
+            advance(&mut s, MeetingEv::Finish, 210),
+            MeetingOut::StateChanged(Phase::Done)
+        );
         assert_eq!(s.ended_unix, Some(210));
         // done 后一切转移拒绝
-        assert!(matches!(advance(&mut s, MeetingEv::Start, 300), MeetingOut::Error(_)));
+        assert!(matches!(
+            advance(&mut s, MeetingEv::Start, 300),
+            MeetingOut::Error(_)
+        ));
     }
 
     #[test]
     fn stop_from_paused_ok_and_finishes_pause_segment() {
         let mut s = session_at(100);
         advance(&mut s, MeetingEv::Pause, 150);
-        assert_eq!(advance(&mut s, MeetingEv::Stop, 260), MeetingOut::StateChanged(Phase::Stopping));
+        assert_eq!(
+            advance(&mut s, MeetingEv::Stop, 260),
+            MeetingOut::StateChanged(Phase::Stopping)
+        );
         assert_eq!(s.paused_total_secs, 110, "暂停中结束：末段暂停计入累计");
         assert_eq!(s.elapsed_secs(300), 90);
     }
@@ -1165,13 +1716,25 @@ mod tests {
     #[test]
     fn cancel_from_active_phases_ok() {
         for phase in [Phase::Recording, Phase::Paused, Phase::Stopping] {
-            let mut s = MeetingSession { phase, ..session_at(100) };
-            assert_eq!(advance(&mut s, MeetingEv::Cancel, 200), MeetingOut::StateChanged(Phase::Cancelled));
+            let mut s = MeetingSession {
+                phase,
+                ..session_at(100)
+            };
+            assert_eq!(
+                advance(&mut s, MeetingEv::Cancel, 200),
+                MeetingOut::StateChanged(Phase::Cancelled)
+            );
             assert_eq!(s.phase, Phase::Cancelled);
             assert_eq!(s.ended_unix, Some(200));
         }
-        let mut idle = MeetingSession { phase: Phase::Idle, ..session_at(0) };
-        assert!(matches!(advance(&mut idle, MeetingEv::Cancel, 10), MeetingOut::Error(_)));
+        let mut idle = MeetingSession {
+            phase: Phase::Idle,
+            ..session_at(0)
+        };
+        assert!(matches!(
+            advance(&mut idle, MeetingEv::Cancel, 10),
+            MeetingOut::Error(_)
+        ));
     }
 
     /* ---------- 落盘与恢复 ---------- */
@@ -1190,7 +1753,10 @@ mod tests {
 
     #[test]
     fn session_json_corrupt_returns_none() {
-        assert!(MeetingSession::from_json(&json!({})).is_none(), "缺 id/startedUnix 拒绝");
+        assert!(
+            MeetingSession::from_json(&json!({})).is_none(),
+            "缺 id/startedUnix 拒绝"
+        );
         // 未知 phase 回 Idle（调用方按无会话处理）
         let v = json!({ "id": "x", "startedUnix": 1, "phase": "bogus" });
         assert_eq!(MeetingSession::from_json(&v).unwrap().phase, Phase::Idle);
@@ -1228,7 +1794,8 @@ mod tests {
 
     #[test]
     fn save_notes_roundtrip_and_overwrite() {
-        let dir = std::env::temp_dir().join(format!("crabpad_meeting_notes_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("crabpad_meeting_notes_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         save_notes(&dir, "# 周会\n- [00:10] ● 要点").unwrap();
         assert!(!dir.join("notes.md.tmp").exists());
@@ -1237,20 +1804,38 @@ mod tests {
             "# 周会\n- [00:10] ● 要点"
         );
         save_notes(&dir, "覆盖内容").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("notes.md")).unwrap(), "覆盖内容");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notes.md")).unwrap(),
+            "覆盖内容"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /* ---------- P7-M2：转写段落 / 切片器 / WAV ---------- */
 
     fn seg(seq: u32) -> TranscriptPara {
-        TranscriptPara { seq, speaker: "张三".into(), text: format!("第{seq}段"), t0: seq as i64 * 30, t1: seq as i64 * 30 + 30, ok: true }
+        TranscriptPara {
+            seq,
+            speaker: "张三".into(),
+            text: format!("第{seq}段"),
+            t0: seq as i64 * 30,
+            t1: seq as i64 * 30 + 30,
+            ok: true,
+        }
     }
 
     #[test]
     fn transcripts_roundtrip_via_session_json() {
         let mut s = session_at(100);
-        s.transcripts = vec![seg(1), TranscriptPara { ok: false, text: "识别失败段".into(), speaker: String::new(), ..seg(2) }];
+        s.transcripts = vec![
+            seg(1),
+            TranscriptPara {
+                ok: false,
+                text: "识别失败段".into(),
+                speaker: String::new(),
+                ..seg(2)
+            },
+        ];
         let back = MeetingSession::from_json(&s.to_json()).unwrap();
         assert_eq!(back.transcripts.len(), 2);
         assert_eq!(back.transcripts[0].text, "第1段");
@@ -1258,11 +1843,18 @@ mod tests {
         assert!(!back.transcripts[1].ok, "失败标记往返保留");
         // 旧版 meeting.json（无 transcripts 键）容忍为空
         let legacy = json!({ "id": "x", "startedUnix": 1 });
-        assert!(MeetingSession::from_json(&legacy).unwrap().transcripts.is_empty());
+        assert!(
+            MeetingSession::from_json(&legacy)
+                .unwrap()
+                .transcripts
+                .is_empty()
+        );
     }
 
     fn loud(n: usize) -> Vec<i16> {
-        (0..n).map(|i| if (i / 1024) % 2 == 0 { 8000 } else { -8000 }).collect()
+        (0..n)
+            .map(|i| if (i / 1024) % 2 == 0 { 8000 } else { -8000 })
+            .collect()
     }
     fn silence(n: usize) -> Vec<i16> {
         vec![0i16; n]
@@ -1277,7 +1869,10 @@ mod tests {
         all.extend_from_slice(&silence(sr));
         let chunk = c.feed(&all).expect("满 MIN + 静音应产出切片");
         assert!(chunk.t1 >= CHUNK_MIN_SECS as i64, "切片应达到最短时长");
-        assert!(chunk.t1 <= (CHUNK_MIN_SECS + 2) as i64, "静音对齐不显著超时");
+        assert!(
+            chunk.t1 <= (CHUNK_MIN_SECS + 2) as i64,
+            "静音对齐不显著超时"
+        );
         assert_eq!(chunk.t0, 0);
         // 余量（剩余静音）不产出
         assert!(c.feed(&[]).is_none());
@@ -1289,7 +1884,10 @@ mod tests {
         let mut c = PcmChunker::new();
         // 65s 持续说话：MAX 强切
         let chunk = c.feed(&loud(65 * sr)).expect("持续说话应在 MAX 处强切");
-        assert!((chunk.t1 - chunk.t0) >= CHUNK_MAX_SECS as i64, "强切时长达 MAX");
+        assert!(
+            (chunk.t1 - chunk.t0) >= CHUNK_MAX_SECS as i64,
+            "强切时长达 MAX"
+        );
         // 剩余 5s 说话在 flush 产出
         let rest = c.flush().expect("flush 产出余量");
         assert_eq!(rest.t0, chunk.t1, "时间轴连续");
@@ -1299,7 +1897,10 @@ mod tests {
     #[test]
     fn chunker_short_flush_keeps_partial() {
         let mut c = PcmChunker::new();
-        assert!(c.feed(&loud(5 * SAMPLE_RATE as usize)).is_none(), "未满 MIN 不产出");
+        assert!(
+            c.feed(&loud(5 * SAMPLE_RATE as usize)).is_none(),
+            "未满 MIN 不产出"
+        );
         let partial = c.flush().expect("flush 产出未满片余量");
         assert_eq!(partial.t0, 0);
         assert_eq!(partial.t1, 5);
@@ -1319,8 +1920,14 @@ mod tests {
         // PCM / mono / 16k / 字节率 32000 / 块对齐 2 / 16bit
         assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1);
         assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1);
-        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), SAMPLE_RATE);
-        assert_eq!(u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]), SAMPLE_RATE * 2);
+        assert_eq!(
+            u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+            SAMPLE_RATE
+        );
+        assert_eq!(
+            u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]),
+            SAMPLE_RATE * 2
+        );
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 4);
     }
@@ -1332,8 +1939,12 @@ mod tests {
         let mut s = session_at(100);
         s.ended_unix = Some(400); // 5 分钟会
         s.transcripts = vec![seg(1)];
-        let md = complete_minutes(&s, "# 笔记
-- 要点", "");
+        let md = complete_minutes(
+            &s,
+            "# 笔记
+- 要点",
+            "",
+        );
         // 六段结构齐全（纯宿主拼接：正文=手工记录原文）
         assert!(md.starts_with("# 周会"));
         assert!(md.contains("## 一、议题与讨论"));
@@ -1345,8 +1956,15 @@ mod tests {
         assert!(md.contains("2026-09-09 10:10:00"));
         assert!(md.contains("时长 5分"));
         assert!(md.contains("张三"));
-        assert_eq!(md.matches("# 笔记
-- 要点").count(), 2, "正文与附录 A 各一次");
+        assert_eq!(
+            md.matches(
+                "# 笔记
+- 要点"
+            )
+            .count(),
+            2,
+            "正文与附录 A 各一次"
+        );
         assert!(md.contains("> [00:30] 张三: 第1段"));
     }
 
@@ -1364,7 +1982,20 @@ mod tests {
     #[test]
     fn minutes_prompt_dual_source_shape() {
         let mut s = session_at(100);
-        s.participants = vec![Participant { name: "张三".into(), organization: "".into(), title: "".into(), contact: "".into() }, Participant { name: "李四".into(), organization: "".into(), title: "".into(), contact: "".into() }];
+        s.participants = vec![
+            Participant {
+                name: "张三".into(),
+                organization: "".into(),
+                title: "".into(),
+                contact: "".into(),
+            },
+            Participant {
+                name: "李四".into(),
+                organization: "".into(),
+                title: "".into(),
+                contact: "".into(),
+            },
+        ];
         s.transcripts = vec![seg(1)];
         let prompt = minutes_prompt(&s, "# 手工要点");
         // 双源都在场 + 结构约束 + 正文优先手工记录的指令
@@ -1380,15 +2011,36 @@ mod tests {
     fn transcript_plain_skips_empty_and_marks_unknown_speaker() {
         let mut s = session_at(100);
         s.transcripts = vec![
-            TranscriptPara { seq: 1, speaker: String::new(), text: "无主段".into(), t0: 0, t1: 30, ok: true },
-            TranscriptPara { seq: 2, speaker: "李四".into(), text: String::new(), t0: 30, t1: 60, ok: true },
+            TranscriptPara {
+                seq: 1,
+                speaker: String::new(),
+                text: "无主段".into(),
+                t0: 0,
+                t1: 30,
+                ok: true,
+            },
+            TranscriptPara {
+                seq: 2,
+                speaker: "李四".into(),
+                text: String::new(),
+                t0: 30,
+                t1: 60,
+                ok: true,
+            },
         ];
         let plain = transcript_plain(&s);
         assert!(plain.contains("> [00:00] ?: 无主段"));
         assert!(!plain.contains("李四"), "空文本段跳过");
         // 全空转写占位
         let mut s2 = session_at(100);
-        s2.transcripts = vec![TranscriptPara { seq: 1, speaker: "a".into(), text: String::new(), t0: 0, t1: 1, ok: true }];
+        s2.transcripts = vec![TranscriptPara {
+            seq: 1,
+            speaker: "a".into(),
+            text: String::new(),
+            t0: 0,
+            t1: 1,
+            ok: true,
+        }];
         assert!(transcript_plain(&s2).contains("（本次会议无转写内容）"));
     }
 
@@ -1399,7 +2051,10 @@ mod tests {
         assert!(update_transcript(&mut s, 2, "王五", "修正后内容"));
         assert_eq!(s.transcripts[1].speaker, "王五");
         assert_eq!(s.transcripts[1].text, "修正后内容");
-        assert!(s.transcripts[1].ok, "人工确认整理后 ok 置 true（占位段转正）");
+        assert!(
+            s.transcripts[1].ok,
+            "人工确认整理后 ok 置 true（占位段转正）"
+        );
         // 失败占位段修正后摘除失败标记
         s.transcripts[0].ok = false;
         assert!(update_transcript(&mut s, 1, "张三", "改"));
@@ -1413,10 +2068,16 @@ mod tests {
     fn save_minutes_roundtrip_and_overwrite() {
         let dir = std::env::temp_dir().join(format!("crabpad-minutes-{}", std::process::id()));
         save_minutes(&dir, "# 周会纪要\n- 内容").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("minutes.md")).unwrap(), "# 周会纪要\n- 内容");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("minutes.md")).unwrap(),
+            "# 周会纪要\n- 内容"
+        );
         // 覆盖式重生成
         save_minutes(&dir, "# 重生成").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("minutes.md")).unwrap(), "# 重生成");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("minutes.md")).unwrap(),
+            "# 重生成"
+        );
     }
 
     #[test]
@@ -1430,7 +2091,10 @@ mod tests {
             "# LLM 自拟标题\n## 一、议题与讨论\n结论正文\n## 附录 A：手工记录原文\n伪造原文",
         );
         assert!(md.contains("结论正文"));
-        assert!(!md.contains("LLM 自拟标题"), "LLM 的 H1 摘除——头部由会话权威重建");
+        assert!(
+            !md.contains("LLM 自拟标题"),
+            "LLM 的 H1 摘除——头部由会话权威重建"
+        );
         assert!(md.contains("## 二、会议结论"));
         assert!(md.contains("## 三、待办事项"));
         assert!(md.contains("## 附录 A：手工记录原文\n\n原文\n"));
@@ -1449,7 +2113,8 @@ mod tests {
             s.phase = Phase::Recording;
             save_session_atomic(&dir, &s).unwrap();
         }
-        let (dir, found) = find_session_by_id(&root, "20260911-000000").expect("oldest active session must remain exactly addressable");
+        let (dir, found) = find_session_by_id(&root, "20260911-000000")
+            .expect("oldest active session must remain exactly addressable");
         assert_eq!(found.id, "20260911-000000");
         assert_eq!(dir.file_name().unwrap().to_string_lossy(), found.id);
         let _ = std::fs::remove_dir_all(root);
@@ -1457,7 +2122,8 @@ mod tests {
 
     #[test]
     fn draft_host_decisions_do_not_activate_audio_and_validate_start_identity() {
-        let draft = MeetingSession::create_draft("draft-1".into(), "P".into(), "T".into(), vec![], 100);
+        let draft =
+            MeetingSession::create_draft("draft-1".into(), "P".into(), "T".into(), vec![], 100);
         assert!(!can_start_recording_pipeline(draft.phase));
         assert!(prepare_start_draft(Some(&draft), "other", 200).is_err());
         let mut recording = draft.clone();
@@ -1472,9 +2138,18 @@ mod tests {
     fn archive_decision_distinguishes_current_and_detached_sessions() {
         let draft = MeetingSession::create_draft("draft".into(), "P".into(), "T".into(), vec![], 1);
         let active = session_at(1);
-        assert_eq!(archive_disposition(Some(&active), &active), Ok(ArchiveDisposition::Current));
-        assert_eq!(archive_disposition(None, &active), Ok(ArchiveDisposition::Detached));
-        assert_eq!(archive_disposition(Some(&draft), &active), Ok(ArchiveDisposition::Detached));
+        assert_eq!(
+            archive_disposition(Some(&active), &active),
+            Ok(ArchiveDisposition::Current)
+        );
+        assert_eq!(
+            archive_disposition(None, &active),
+            Ok(ArchiveDisposition::Detached)
+        );
+        assert_eq!(
+            archive_disposition(Some(&draft), &active),
+            Ok(ArchiveDisposition::Detached)
+        );
         let mut done = active.clone();
         done.phase = Phase::Done;
         assert!(archive_disposition(None, &done).is_err());
@@ -1512,11 +2187,23 @@ mod tests {
         // 空标题 → None
         assert_eq!(rename_target("周会", "  ", &exists), None);
         // 非法字符消毒
-        assert_eq!(rename_target("a", "周/会:1", &exists), Some("周_会_1".to_string()));
+        assert_eq!(
+            rename_target("a", "周/会:1", &exists),
+            Some("周_会_1".to_string())
+        );
         // 冲突追加序号
-        assert_eq!(rename_target("a", "周会", &exists), Some("周会-2".to_string()));
-        assert_eq!(rename_target("a", "项目评审", &exists), Some("项目评审-2".to_string()));
-        assert_eq!(rename_target("a", "项目评审-2", &exists), Some("项目评审-2".to_string()));
+        assert_eq!(
+            rename_target("a", "周会", &exists),
+            Some("周会-2".to_string())
+        );
+        assert_eq!(
+            rename_target("a", "项目评审", &exists),
+            Some("项目评审-2".to_string())
+        );
+        assert_eq!(
+            rename_target("a", "项目评审-2", &exists),
+            Some("项目评审-2".to_string())
+        );
     }
 
     #[test]
@@ -1570,13 +2257,131 @@ mod tests {
         )
         .unwrap();
         let found = find_recoverable(&root);
-        let ids: Vec<&str> = found.iter().map(|(p, _)| p.file_name().unwrap().to_str().unwrap()).collect();
-        assert_eq!(ids, vec!["20260910-080000", "20260910-070000", "20260909-090000"]);
+        let ids: Vec<&str> = found
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["20260910-080000", "20260910-070000", "20260909-090000"]
+        );
         assert_eq!(found[0].0, later);
         assert_eq!(found[0].1.phase, Phase::Paused);
         // 缺根目录 = 空
         assert!(find_recoverable(&root.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migration_rejects_same_or_nested_roots_and_deduplicates_sources() {
+        let base =
+            std::env::temp_dir().join(format!("crabpad-migrate-guards-{}", std::process::id()));
+        let source = base.join("source");
+        let nested = source.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let report = migrate_meeting_roots(&[source.clone(), source.clone(), nested], &source);
+        assert_eq!(report.sources.len(), 2);
+        assert!(
+            report
+                .sources
+                .iter()
+                .all(|item| item.error.is_some() && !item.deleted)
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migration_merges_distinct_meetings_and_deletes_verified_source() {
+        let base =
+            std::env::temp_dir().join(format!("crabpad-migrate-merge-{}", std::process::id()));
+        let source = base.join("source");
+        let target = base.join("target");
+        let mk = |root: &Path, id: &str, note: &str| {
+            let dir = root.join("P/20260911").join(id);
+            let mut session = session_at(1);
+            session.id = id.into();
+            save_session_atomic(&dir, &session).unwrap();
+            std::fs::write(dir.join("notes.md"), note).unwrap();
+        };
+        mk(&source, "meeting-a", "source");
+        mk(&target, "meeting-b", "target");
+        let report = migrate_meeting_roots(&[source.clone()], &target);
+        assert!(
+            report.sources[0].copied && report.sources[0].verified && report.sources[0].deleted
+        );
+        assert!(report.sources[0].error.is_none());
+        assert!(target.join("P/20260911/meeting-a/notes.md").is_file());
+        assert!(target.join("P/20260911/meeting-b/notes.md").is_file());
+        assert!(!source.exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migration_preserves_source_on_conflicting_id_or_invalid_entry() {
+        let base =
+            std::env::temp_dir().join(format!("crabpad-migrate-fail-{}", std::process::id()));
+        let source = base.join("source");
+        let target = base.join("target");
+        let source_dir = source.join("P/20260911/same-name");
+        let target_dir = target.join("P/20260911/same-name");
+        let mut source_session = session_at(1);
+        source_session.id = "source-id".into();
+        let mut target_session = session_at(1);
+        target_session.id = "target-id".into();
+        save_session_atomic(&source_dir, &source_session).unwrap();
+        save_session_atomic(&target_dir, &target_session).unwrap();
+        let report = migrate_meeting_roots(&[source.clone()], &target);
+        assert!(
+            report.sources[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("meetingId")
+        );
+        assert!(!report.sources[0].deleted);
+        assert!(source_dir.join("meeting.json").is_file());
+
+        std::fs::remove_dir_all(&target).unwrap();
+        std::fs::create_dir_all(source.join("P/20260911/bad")).unwrap();
+        std::fs::write(source.join("P/20260911/bad/junction-like-file"), "bad").unwrap();
+        let report = migrate_meeting_roots(&[source.clone()], &target);
+        assert!(report.sources[0].error.is_some());
+        assert!(
+            source.exists(),
+            "copy/validation failure must preserve the source"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migration_accepts_identical_existing_meeting_without_overwrite() {
+        let base =
+            std::env::temp_dir().join(format!("crabpad-migrate-identical-{}", std::process::id()));
+        let source = base.join("source");
+        let target = base.join("target");
+        let source_dir = source.join("P/20260911/same");
+        let target_dir = target.join("P/20260911/same");
+        let mut session = session_at(1);
+        session.id = "same-id".into();
+        save_session_atomic(&source_dir, &session).unwrap();
+        std::fs::write(source_dir.join("notes.md"), "same").unwrap();
+        std::fs::create_dir_all(target_dir.parent().unwrap()).unwrap();
+        copy_test_tree(&source_dir, &target_dir);
+        let report = migrate_meeting_roots(&[source.clone()], &target);
+        assert!(report.sources[0].verified && report.sources[0].deleted);
+        assert_eq!(
+            std::fs::read_to_string(target_dir.join("notes.md")).unwrap(),
+            "same"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    fn copy_test_tree(source: &Path, target: &Path) {
+        std::fs::create_dir_all(target).unwrap();
+        for entry in std::fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+        }
     }
 
     #[test]

@@ -280,6 +280,8 @@ pub(crate) enum Inbound {
     MeetingArchive {
         id: String,
     },
+    /// Execute migration from all recorded meeting roots into the active root.
+    MeetingStorageMigrate,
     /// 资源管理器定位会话产物（minutes.md/notes.md；路径限会话目录内）→ meetingActionResult
     MeetingReveal {
         name: String,
@@ -437,6 +439,7 @@ pub(crate) enum HostAction {
     MeetingArchive {
         id: String,
     },
+    MeetingStorageMigrate,
     MeetingReveal {
         name: String,
     },
@@ -1116,6 +1119,7 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .ok_or_else(|| "meetingArchive 缺少 id".to_string())?;
             Ok(Inbound::MeetingArchive { id: id.to_string() })
         }
+        "meetingStorageMigrate" => Ok(Inbound::MeetingStorageMigrate),
         "meetingReveal" => {
             let name = v
                 .get("name")
@@ -1339,6 +1343,7 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::MeetingModeOn => HostAction::MeetingModeOn,
         Inbound::MeetingModeOff => HostAction::MeetingModeOff,
         Inbound::MeetingArchive { id } => HostAction::MeetingArchive { id },
+        Inbound::MeetingStorageMigrate => HostAction::MeetingStorageMigrate,
         Inbound::MeetingReveal { name } => HostAction::MeetingReveal { name },
     }
 }
@@ -1834,6 +1839,35 @@ pub(crate) fn outbound_meeting_summary_result(
     .to_string()
 }
 
+pub(crate) fn outbound_meeting_storage_migrate_result(
+    report: &crate::meeting::MigrationReport,
+) -> String {
+    let sources: Vec<Value> = report
+        .sources
+        .iter()
+        .map(|item| {
+            serde_json::json!({
+                "source": item.source.to_string_lossy(),
+                "copied": item.copied,
+                "verified": item.verified,
+                "deleted": item.deleted,
+                "error": item.error,
+            })
+        })
+        .collect();
+    let retryable = report
+        .sources
+        .iter()
+        .any(|item| item.error.is_some() || !item.deleted);
+    serde_json::json!({
+        "t": "meetingStorageMigrateResult",
+        "ok": !retryable,
+        "retryable": retryable,
+        "sources": sources,
+    })
+    .to_string()
+}
+
 /// 会议历史列表（M4 后迭代）：sessions 按最新优先全阶段数组
 pub(crate) fn outbound_meeting_list_result(sessions: &Value) -> String {
     serde_json::json!({ "t": "meetingListResult", "sessions": sessions }).to_string()
@@ -1876,6 +1910,33 @@ pub(crate) fn outbound_meeting_event(seq: u64, kind: &str, payload: Value) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_storage_migration_command_and_per_source_result_shape() {
+        assert!(matches!(
+            handle(parse_inbound(r#"{"t":"meetingStorageMigrate"}"#).unwrap()),
+            HostAction::MeetingStorageMigrate
+        ));
+        let report = crate::meeting::MigrationReport {
+            sources: vec![crate::meeting::MigrationSourceResult {
+                source: std::path::PathBuf::from(r"D:\old"),
+                copied: true,
+                verified: true,
+                deleted: false,
+                error: Some("directory busy".into()),
+            }],
+        };
+        let value: Value =
+            serde_json::from_str(&outbound_meeting_storage_migrate_result(&report)).unwrap();
+        assert_eq!(value["t"], "meetingStorageMigrateResult");
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["retryable"], true);
+        assert_eq!(value["sources"][0]["source"], r"D:\old");
+        assert_eq!(value["sources"][0]["copied"], true);
+        assert_eq!(value["sources"][0]["verified"], true);
+        assert_eq!(value["sources"][0]["deleted"], false);
+        assert_eq!(value["sources"][0]["error"], "directory busy");
+    }
 
     #[test]
     fn parses_draft_meeting_commands_and_profiles() {

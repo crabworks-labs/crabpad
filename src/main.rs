@@ -1001,6 +1001,39 @@ fn main() {
                             .unwrap_or(false),
                     );
                     if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
+                        let old = s
+                            .editor
+                            .get("meetingStorageDir")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string)
+                            .or_else(|| {
+                                settings::data_root().map(|root| {
+                                    root.join("meetings").to_string_lossy().into_owned()
+                                })
+                            });
+                        let new = editor
+                            .get("meetingStorageDir")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string)
+                            .or_else(|| {
+                                settings::data_root().map(|root| {
+                                    root.join("meetings").to_string_lossy().into_owned()
+                                })
+                            });
+                        if old
+                            .as_deref()
+                            .zip(new.as_deref())
+                            .map(|(a, b)| !a.eq_ignore_ascii_case(b))
+                            .unwrap_or(false)
+                        {
+                            if let Some(old) = old.as_deref() {
+                                settings::record_meeting_storage_paths(s, [old]);
+                            }
+                        }
                         s.editor = editor;
                         settings::save(s);
                     }
@@ -1486,6 +1519,10 @@ fn main() {
                     let reply = flow_meeting_archive(&id);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::MeetingStorageMigrate => {
+                    let reply = flow_meeting_storage_migrate();
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
                 bridge::HostAction::MeetingReveal { name } => {
                     let reply = flow_meeting_reveal(&name);
                     webhost::with_instance(|wv| wv.post_json(&reply));
@@ -1674,7 +1711,10 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel::<u8>();
             let sender = super::PipelineSender::new(tx);
             super::close_sender_for_capture_exit(exit, &sender);
-            assert!(rx.recv().is_err(), "capture exit {exit:?} must close ASR input");
+            assert!(
+                rx.recv().is_err(),
+                "capture exit {exit:?} must close ASR input"
+            );
         }
 
         let (tx, rx) = std::sync::mpsc::channel::<u8>();
@@ -1682,7 +1722,10 @@ mod tests {
         sender.send(1).unwrap();
         super::close_sender_for_asr_only(&sender);
         assert_eq!(rx.recv().unwrap(), 1);
-        assert!(rx.recv().is_err(), "ASR-only recovery must close after enqueue");
+        assert!(
+            rx.recv().is_err(),
+            "ASR-only recovery must close after enqueue"
+        );
     }
 
     #[test]
@@ -2085,6 +2128,27 @@ fn meeting_storage_root() -> Option<std::path::PathBuf> {
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from);
     custom.or_else(|| settings::data_root().map(|r| r.join("meetings")))
+}
+
+fn meeting_storage_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(current) = meeting_storage_root() {
+        roots.push(current);
+    }
+    if let Some(settings) = SETTINGS.lock().unwrap().as_ref() {
+        for path in &settings.meeting_storage_history {
+            let candidate = std::path::PathBuf::from(path);
+            if candidate.is_dir()
+                && !roots.iter().any(|root| {
+                    root.to_string_lossy()
+                        .eq_ignore_ascii_case(&candidate.to_string_lossy())
+                })
+            {
+                roots.push(candidate);
+            }
+        }
+    }
+    roots
 }
 
 /// 推送会议事件（seq 会话内单调递增；经 post_to_ui 走 WM_APP 派发，
@@ -2607,12 +2671,8 @@ fn flow_meeting_record_on() -> String {
     let asr_join = spawn_asr_worker(asr_rx, token.clone(), meeting_id.clone());
     // 采集事件管线（PCM → 切片 → 落盘 → 入队）
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<meeting_audio::CaptureEvent>();
-    let pipeline_join = spawn_capture_pipeline(
-        ev_rx,
-        asr_sender.clone(),
-        token.clone(),
-        meeting_id.clone(),
-    );
+    let pipeline_join =
+        spawn_capture_pipeline(ev_rx, asr_sender.clone(), token.clone(), meeting_id.clone());
     MEETING_PIPELINES.lock().unwrap().push(MeetingPipeline {
         meeting_id,
         token,
@@ -2788,34 +2848,60 @@ fn flow_meeting_summarize(
     meeting_reply_action("summarize", true, None)
 }
 
+fn flow_meeting_storage_migrate() -> String {
+    let Some(target) = meeting_storage_root() else {
+        return bridge::outbound_meeting_storage_migrate_result(&meeting::MigrationReport {
+            sources: vec![meeting::MigrationSourceResult { source: std::path::PathBuf::new(), copied: false, verified: false, deleted: false, error: Some("存储根不可用".into()) }],
+        });
+    };
+    let default = settings::data_root().map(|root| root.join("meetings"));
+    let sources = {
+        let guard = SETTINGS.lock().unwrap();
+        let mut paths: Vec<std::path::PathBuf> = guard.as_ref().map(|s| s.meeting_storage_history.iter().map(std::path::PathBuf::from).collect()).unwrap_or_default();
+        if let Some(path) = default { paths.insert(0, path); }
+        paths
+    };
+    let report = meeting::migrate_meeting_roots(&sources, &target);
+    if let Ok(store) = db::DbStore::open(&target.join("history.sqlite3")) {
+        if store.rebuild_from_files(&target).is_ok() { *MEETING_DB.lock().unwrap() = Some(store); }
+    }
+    if let Some(settings) = SETTINGS.lock().unwrap().as_mut() {
+        let failed: Vec<String> = report.sources.iter().filter(|item| item.error.is_some() || !item.deleted).filter(|item| item.source != target).map(|item| item.source.to_string_lossy().into_owned()).collect();
+        settings.meeting_storage_history.clear();
+        settings::record_meeting_storage_paths(settings, failed.iter().map(String::as_str));
+        settings::save(settings);
+    }
+    bridge::outbound_meeting_storage_migrate_result(&report)
+}
+
 /// 会议历史列表（M4 后迭代）：全阶段会话按最新优先（含 done/cancelled 供查看/回放）
 fn flow_meeting_list() -> String {
     use serde_json::Value;
-    let sessions: Vec<Value> = meeting_storage_root()
-        .map(|root| {
-            let found=meeting::find_sessions(&root, false);
-            if let Some(store)=MEETING_DB.lock().unwrap().as_ref() {
-                if let Err(error)=store.rebuild_from_files(&root) {
-                    webhost::diag(&format!("meeting db list refresh failed; using file scan: {error}"));
-                }
-            }
-            found.iter()
-                .map(|(dir, s)| {
-                    serde_json::json!({
-                        "id": s.id, "phase": s.phase.as_str(), "title": s.title,
-                        "project": s.project, "startedUnix": s.started_unix,
-                        "endedUnix": s.ended_unix,
-                        "chunksDone": s.chunks_done, "chunksTotal": s.chunks_total,
-                        "participants": s.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>(),
-                        "recordings": meeting_recordings(dir),
-                        "hasMinutes": dir.join("minutes.md").is_file(),
-                        "dir": dir.to_string_lossy(),
-                        "draft": s.phase == meeting::Phase::Draft, "createdAt": s.created_at,
-                    })
-                })
-                .collect()
+    let roots = meeting_storage_roots();
+    let mut by_id = std::collections::BTreeMap::new();
+    for root in &roots {
+        for item in meeting::find_sessions(root, false) { by_id.entry(item.1.id.clone()).or_insert(item); }
+    }
+    let mut found: Vec<_> = by_id.into_values().collect();
+    found.sort_by(|a, b| b.1.created_at.cmp(&a.1.created_at).then_with(|| b.1.id.cmp(&a.1.id)));
+    if let Some(store)=MEETING_DB.lock().unwrap().as_ref() {
+        if let Err(error)=store.rebuild_from_roots(&roots) { webhost::diag(&format!("meeting db list refresh failed; using file scan: {error}")); }
+    }
+    let sessions: Vec<Value> = found.iter()
+        .map(|(dir, s)| {
+            serde_json::json!({
+                "id": s.id, "phase": s.phase.as_str(), "title": s.title,
+                "project": s.project, "startedUnix": s.started_unix,
+                "endedUnix": s.ended_unix,
+                "chunksDone": s.chunks_done, "chunksTotal": s.chunks_total,
+                "participants": s.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>(),
+                "recordings": meeting_recordings(dir),
+                "hasMinutes": dir.join("minutes.md").is_file(),
+                "dir": dir.to_string_lossy(),
+                "draft": s.phase == meeting::Phase::Draft, "createdAt": s.created_at,
+            })
         })
-        .unwrap_or_default();
+        .collect();
     bridge::outbound_meeting_list_result(&serde_json::json!(sessions))
 }
 
@@ -2844,7 +2930,8 @@ fn flow_meeting_open(id: &str) -> String {
             Some("已有进行中的会议，请先结束或退出"),
         );
     }
-    let Some(root) = meeting_storage_root() else {
+    let roots = meeting_storage_roots();
+    if roots.is_empty() {
         return bridge::outbound_meeting_open_result(
             "",
             "",
@@ -2859,9 +2946,11 @@ fn flow_meeting_open(id: &str) -> String {
             Some("存储根不可用"),
         );
     };
-    let found = meeting::find_sessions(&root, false)
-        .into_iter()
-        .find(|(_, s)| s.id == id);
+    let found = roots.into_iter().find_map(|root| {
+        meeting::find_sessions(&root, false)
+            .into_iter()
+            .find(|(_, s)| s.id == id)
+    });
     let Some((dir, mut s)) = found else {
         return bridge::outbound_meeting_open_result(
             "",
@@ -3125,7 +3214,10 @@ fn flow_meeting_archive(id: &str) -> String {
     } else {
         Vec::new()
     };
-    let tokens: Vec<_> = pipelines.iter().map(|pipeline| pipeline.token.clone()).collect();
+    let tokens: Vec<_> = pipelines
+        .iter()
+        .map(|pipeline| pipeline.token.clone())
+        .collect();
     let mut archive_error = None;
     archive_commit(&MEETING_PERSIST, &tokens, || {
         if disposition == meeting::ArchiveDisposition::Current {

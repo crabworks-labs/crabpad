@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 便携模式标记文件名：exe 同级 Data\ 下存在该文件 → 便携（设置/会话/备份/UDF 全入 Data\）
 pub(crate) const PORTABLE_MARKER: &str = "portable.marker";
@@ -51,6 +51,8 @@ pub(crate) struct Settings {
     /// 插件子树（P-A）：形状 {"enabled": {"<pluginId>": bool}}，键值前端/宿主共用；
     /// 宿主持写权（pluginSetEnabled）；enabled 缺省 = true（装了即启用）
     pub plugins: Value,
+    /// Previously active/default meeting roots retained until safe migration succeeds.
+    pub meeting_storage_history: Vec<String>,
 }
 
 impl Default for Settings {
@@ -62,13 +64,16 @@ impl Default for Settings {
             editor: json!({ "fontSize": 14, "lineHeight": 1.0 }),
             cache: CacheSettings::default(),
             plugins: json!({ "enabled": {} }),
+            meeting_storage_history: Vec::new(),
         }
     }
 }
 
 /// exe 所在目录（None = 定位失败，便携判定降级为非便携）
 fn exe_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
 /// 宿主数据根目录判定（纯函数版，便于测试）：exe 目录下有 Data\portable.marker → 便携根；
@@ -103,8 +108,7 @@ pub(crate) fn active_udf(s: &Settings) -> Option<PathBuf> {
     if let Some(p) = s.cache.udf_path.as_deref() {
         return Some(PathBuf::from(p));
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(|base| PathBuf::from(base).join("CrabPad").join("Cache"))
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("CrabPad").join("Cache"))
 }
 
 /// 便携模式切换（真实路径）：迁移 settings.json / session.json / backup\，维护 marker
@@ -116,7 +120,11 @@ pub(crate) fn set_portable(enabled: bool) -> Result<(), String> {
 
 /// set_portable 的可测核心（显式注入 exe 目录与 %APPDATA% 根）。
 /// 关停时不删除 Data\（内含运行期仍在使用的 WebHost UDF，重启后自然弃用）
-fn set_portable_at(exe_dir: &Path, appdata_root: Option<&Path>, enabled: bool) -> Result<(), String> {
+fn set_portable_at(
+    exe_dir: &Path,
+    appdata_root: Option<&Path>,
+    enabled: bool,
+) -> Result<(), String> {
     let data = exe_dir.join("Data");
     let marker = data.join(PORTABLE_MARKER);
     if enabled {
@@ -128,7 +136,8 @@ fn set_portable_at(exe_dir: &Path, appdata_root: Option<&Path>, enabled: bool) -
         if let Some(src) = appdata_root.filter(|p| p.is_dir()) {
             migrate_data(src, &data)?;
         }
-        std::fs::write(&marker, b"CrabPad portable").map_err(|e| format!("写入便携标记失败: {e}"))?;
+        std::fs::write(&marker, b"CrabPad portable")
+            .map_err(|e| format!("写入便携标记失败: {e}"))?;
         Ok(())
     } else {
         if !marker.is_file() {
@@ -144,6 +153,7 @@ fn set_portable_at(exe_dir: &Path, appdata_root: Option<&Path>, enabled: bool) -
 
 /// 迁移宿主数据（settings.json / session.json / backup\）：源存在才复制，目标同名覆盖
 fn migrate_data(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("创建迁移目标失败: {e}"))?;
     for name in ["settings.json", "session.json"] {
         let src = from.join(name);
         if src.is_file() {
@@ -156,9 +166,50 @@ fn migrate_data(from: &Path, to: &Path) -> Result<(), String> {
     }
     let src_plugins = from.join("plugins");
     if src_plugins.is_dir() {
-        copy_dir(&src_plugins, &to.join("plugins")).map_err(|e| format!("迁移插件目录失败: {e}"))?;
+        copy_dir(&src_plugins, &to.join("plugins"))
+            .map_err(|e| format!("迁移插件目录失败: {e}"))?;
     }
+    let src_meetings = from.join("meetings");
+    if src_meetings.is_dir() {
+        copy_dir(&src_meetings, &to.join("meetings"))
+            .map_err(|e| format!("迁移会议目录失败: {e}"))?;
+    }
+    rewrite_portable_meeting_history(
+        &to.join("settings.json"),
+        &src_meetings,
+        &to.join("meetings"),
+    )?;
     Ok(())
+}
+
+fn rewrite_portable_meeting_history(
+    path: &Path,
+    old_default: &Path,
+    new_default: &Path,
+) -> Result<(), String> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("读取迁移设置失败: {e}"))?;
+    let mut value: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("解析迁移设置失败: {e}"))?;
+    let old_key = old_default.to_string_lossy();
+    let new_path = new_default.to_string_lossy().into_owned();
+    if let Some(array) = value
+        .get_mut("meetingStorageHistory")
+        .and_then(Value::as_array_mut)
+    {
+        for item in array.iter_mut() {
+            if item
+                .as_str()
+                .map(|s| s.eq_ignore_ascii_case(&old_key))
+                .unwrap_or(false)
+            {
+                *item = Value::String(new_path.clone());
+            }
+        }
+    }
+    std::fs::write(path, value.to_string()).map_err(|e| format!("写入迁移设置失败: {e}"))
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -185,13 +236,23 @@ pub(crate) fn settings_path() -> Option<PathBuf> {
 /// serde_json 不接受前导 BOM——缺失此处理 = 解析失败回默认值，
 /// 退出保存时再把默认值写回，用户全部设置（含最近文件）静默丢失。
 pub(crate) fn load() -> Settings {
-    let Some(path) = settings_path() else { return Settings::default() };
-    let Ok(raw) = std::fs::read_to_string(&path) else { return Settings::default() };
+    let Some(path) = settings_path() else {
+        return Settings::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Settings::default();
+    };
     let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw.as_str());
-    let Ok(v) = serde_json::from_str::<Value>(raw) else { return Settings::default() };
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Settings::default();
+    };
     let mut s = Settings::default();
     if let Some(w) = v.get("window").filter(|w| w.is_object()) {
-        let g = |k: &str| w.get(k).and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
+        let g = |k: &str| {
+            w.get(k)
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+        };
         if let (Some(x), Some(y), Some(ww), Some(hh)) = (g("x"), g("y"), g("w"), g("h")) {
             if ww >= 300 && hh >= 200 {
                 s.window = Some(WindowGeom {
@@ -217,7 +278,10 @@ pub(crate) fn load() -> Settings {
             .iter()
             .filter_map(|e| match e {
                 // 旧格式：纯字符串（无别名）
-                Value::String(p) => Some(WorkspaceRecord { path: p.clone(), alias: None }),
+                Value::String(p) => Some(WorkspaceRecord {
+                    path: p.clone(),
+                    alias: None,
+                }),
                 // 新格式：{"path": "...", "alias": "..."}（alias 可省略）
                 Value::Object(o) => {
                     let path = o.get("path").and_then(Value::as_str).map(str::to_string)?;
@@ -235,10 +299,16 @@ pub(crate) fn load() -> Settings {
     if let Some(c) = v.get("cache").filter(|c| c.is_object()) {
         s.cache.udf_path = c.get("udfPath").and_then(Value::as_str).map(str::to_string);
         s.cache.portable = c.get("portable").and_then(Value::as_bool).unwrap_or(false);
-        s.cache.clean_on_exit = c.get("cleanOnExit").and_then(Value::as_bool).unwrap_or(false);
+        s.cache.clean_on_exit = c
+            .get("cleanOnExit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     }
     if let Some(p) = v.get("plugins").filter(|p| p.is_object()) {
         s.plugins = p.clone();
+    }
+    if let Some(paths) = v.get("meetingStorageHistory").and_then(Value::as_array) {
+        record_meeting_storage_paths(&mut s, paths.iter().filter_map(Value::as_str));
     }
     s
 }
@@ -269,6 +339,7 @@ pub(crate) fn save(s: &Settings) {
             "cleanOnExit": s.cache.clean_on_exit,
         },
         "plugins": s.plugins,
+        "meetingStorageHistory": s.meeting_storage_history,
     });
     let _ = std::fs::write(&path, v.to_string());
 }
@@ -292,14 +363,21 @@ pub(crate) fn push_recent_workspace(s: &mut Settings, path: &str) {
         rec.path = path.to_string();
         s.recent_workspaces.insert(0, rec);
     } else {
-        s.recent_workspaces.insert(0, WorkspaceRecord { path: path.to_string(), alias: None });
+        s.recent_workspaces.insert(
+            0,
+            WorkspaceRecord {
+                path: path.to_string(),
+                alias: None,
+            },
+        );
     }
     s.recent_workspaces.truncate(10);
 }
 
 /// 最近工作区移除：大小写不敏感；仅删记录，不影响当前工作区
 pub(crate) fn remove_recent_workspace(s: &mut Settings, path: &str) {
-    s.recent_workspaces.retain(|r| !r.path.eq_ignore_ascii_case(path));
+    s.recent_workspaces
+        .retain(|r| !r.path.eq_ignore_ascii_case(path));
 }
 
 /// 工作区别名设置（P4 后迭代）：trim 后空串 = 清除；>64 字符拒绝；路径大小写不敏感
@@ -309,7 +387,11 @@ pub(crate) fn set_workspace_alias(s: &mut Settings, path: &str, alias: &str) -> 
     if trimmed.chars().count() > 64 {
         return false;
     }
-    let alias_opt = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+    let alias_opt = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    };
     for r in s.recent_workspaces.iter_mut() {
         if r.path.eq_ignore_ascii_case(path) {
             r.alias = alias_opt;
@@ -317,6 +399,24 @@ pub(crate) fn set_workspace_alias(s: &mut Settings, path: &str, alias: &str) -> 
         }
     }
     false
+}
+
+pub(crate) fn record_meeting_storage_paths<'a>(
+    settings: &mut Settings,
+    paths: impl IntoIterator<Item = &'a str>,
+) {
+    for path in paths {
+        let path = path.trim();
+        if path.is_empty()
+            || settings
+                .meeting_storage_history
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(path))
+        {
+            continue;
+        }
+        settings.meeting_storage_history.push(path.to_string());
+    }
 }
 
 /// 插件启用状态读取（P-A）：enabled 表缺项/形状损坏一律 true（装了即启用）
@@ -354,7 +454,8 @@ mod tests {
         let _env = APPDATA_ENV_LOCK.lock().unwrap();
         // 重定向到空临时目录使设置文件必缺失：load() 回默认值。
         // （原实现读真实 %APPDATA%——机器上跑过 CrabPad 后 recent 非空，环境依赖假失败）
-        let dir = std::env::temp_dir().join(format!("crabpad_settings_default_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("crabpad_settings_default_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let old = std::env::var_os("APPDATA");
@@ -398,7 +499,11 @@ mod tests {
         assert_eq!(s.recent_workspaces[0].path, "d:\\ws5");
         assert_eq!(s.recent_workspaces[0].alias.as_deref(), Some("测试别名"));
         assert_eq!(s.recent_workspaces.len(), 10);
-        assert!(!s.recent_workspaces[1..].iter().any(|r| r.path.eq_ignore_ascii_case("D:\\ws5")));
+        assert!(
+            !s.recent_workspaces[1..]
+                .iter()
+                .any(|r| r.path.eq_ignore_ascii_case("D:\\ws5"))
+        );
     }
 
     #[test]
@@ -424,7 +529,8 @@ mod tests {
     #[test]
     fn plugins_subtree_roundtrip() {
         let _env = APPDATA_ENV_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("crabpad_settings_plugins_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("crabpad_settings_plugins_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let old = std::env::var_os("APPDATA");
@@ -463,7 +569,8 @@ mod tests {
     #[test]
     fn recent_workspaces_subtree_roundtrip() {
         let _env = APPDATA_ENV_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("crabpad_settings_wsws_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("crabpad_settings_wsws_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let old = std::env::var_os("APPDATA");
@@ -474,10 +581,25 @@ mod tests {
         std::fs::write(&path, r#"{"recentWorkspaces":"bogus"}"#).unwrap();
         assert_eq!(load().recent_workspaces.len(), 0);
         // 旧格式（字符串数组）：非字符串元素过滤，alias 全 None
-        std::fs::write(&path, r#"{"recentWorkspaces":["D:\\a","D:\\b",42,"D:\\c"]}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"recentWorkspaces":["D:\\a","D:\\b",42,"D:\\c"]}"#,
+        )
+        .unwrap();
         let loaded = load();
-        let paths: Vec<String> = loaded.recent_workspaces.iter().map(|r| r.path.clone()).collect();
-        assert_eq!(paths, vec!["D:\\a".to_string(), "D:\\b".to_string(), "D:\\c".to_string()]);
+        let paths: Vec<String> = loaded
+            .recent_workspaces
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "D:\\a".to_string(),
+                "D:\\b".to_string(),
+                "D:\\c".to_string()
+            ]
+        );
         assert!(loaded.recent_workspaces.iter().all(|r| r.alias.is_none()));
         // 新格式（记录数组）：path/alias 读取，非法元素过滤
         std::fs::write(
@@ -498,7 +620,10 @@ mod tests {
         let reloaded = load();
         assert_eq!(reloaded.recent_workspaces[0].path, "D:\\d");
         assert_eq!(reloaded.recent_workspaces[1].path, "D:\\x");
-        assert_eq!(reloaded.recent_workspaces[1].alias.as_deref(), Some("别名X"));
+        assert_eq!(
+            reloaded.recent_workspaces[1].alias.as_deref(),
+            Some("别名X")
+        );
         match old {
             Some(v) => unsafe { std::env::set_var("APPDATA", v) },
             None => unsafe { std::env::remove_var("APPDATA") },
@@ -519,9 +644,16 @@ mod tests {
         // \u{FEFF} 前导 BOM + 有效 JSON（经 settings_path 定位真实数据根）
         let path = settings_path().expect("APPDATA 已设置，路径可得");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "\u{FEFF}{\"editor\":{\"fontSize\":18},\"recent\":[\"x.md\"]}").unwrap();
+        std::fs::write(
+            &path,
+            "\u{FEFF}{\"editor\":{\"fontSize\":18},\"recent\":[\"x.md\"]}",
+        )
+        .unwrap();
         let loaded = load();
-        assert_eq!(loaded.editor["fontSize"], 18, "BOM 文件应正常解析而非回默认值");
+        assert_eq!(
+            loaded.editor["fontSize"], 18,
+            "BOM 文件应正常解析而非回默认值"
+        );
         assert_eq!(loaded.recent, vec!["x.md".to_string()]);
         match old {
             Some(v) => unsafe { std::env::set_var("APPDATA", v) },
@@ -534,19 +666,27 @@ mod tests {
     #[test]
     fn save_load_roundtrip_via_file() {
         let _env = APPDATA_ENV_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("crabpad_settings_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("crabpad_settings_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // 临时替换 APPDATA：进程环境变量（测试内串行安全；edition 2024 set_var 为 unsafe）
         let old = std::env::var_os("APPDATA");
         unsafe { std::env::set_var("APPDATA", &dir) };
         let mut s = Settings {
-            window: Some(WindowGeom { x: 10, y: 20, w: 800, h: 600, maximized: true }),
+            window: Some(WindowGeom {
+                x: 10,
+                y: 20,
+                w: 800,
+                h: 600,
+                maximized: true,
+            }),
             recent: vec!["a.md".into()],
             recent_workspaces: Vec::new(),
             editor: json!({ "fontSize": 16 }),
             cache: CacheSettings::default(),
             plugins: json!({ "enabled": {} }),
+            meeting_storage_history: Vec::new(),
         };
         push_recent(&mut s, "b.sql");
         save(&s);
@@ -558,7 +698,8 @@ mod tests {
         std::fs::write(
             dir.join("CrabPad").join("settings.json"),
             r#"{"window":{"x":0,"y":0,"w":10,"h":10},"recent":[],"editor":{}}"#,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(load().window.is_none());
         // 损坏 JSON 回默认
         std::fs::write(dir.join("CrabPad").join("settings.json"), "{broken").unwrap();
@@ -574,7 +715,8 @@ mod tests {
     #[test]
     fn cache_subtree_roundtrip() {
         let _env = APPDATA_ENV_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("crabpad_settings_cache_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("crabpad_settings_cache_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let old = std::env::var_os("APPDATA");
@@ -609,7 +751,8 @@ mod tests {
     #[test]
     fn data_root_portable_marker_detection() {
         let _env = APPDATA_ENV_LOCK.lock().unwrap();
-        let appdata = std::env::temp_dir().join(format!("crabpad_dataroot_app_{}", std::process::id()));
+        let appdata =
+            std::env::temp_dir().join(format!("crabpad_dataroot_app_{}", std::process::id()));
         let exe = std::env::temp_dir().join(format!("crabpad_dataroot_exe_{}", std::process::id()));
         for d in [&appdata, &exe] {
             let _ = std::fs::remove_dir_all(d);
@@ -651,7 +794,11 @@ mod tests {
         std::fs::write(app_root.join("session.json"), r#"{"tabs":[],"active":0}"#).unwrap();
         std::fs::write(app_root.join("backup").join("x.bak"), "bak").unwrap();
         std::fs::create_dir_all(app_root.join("plugins").join("p-x")).unwrap();
-        std::fs::write(app_root.join("plugins").join("p-x").join("plugin.json"), "{}").unwrap();
+        std::fs::write(
+            app_root.join("plugins").join("p-x").join("plugin.json"),
+            "{}",
+        )
+        .unwrap();
 
         set_portable_at(&exe, Some(&app_root), true).unwrap();
         assert!(exe.join("Data").join(PORTABLE_MARKER).is_file());
@@ -661,23 +808,96 @@ mod tests {
         );
         assert!(exe.join("Data").join("session.json").is_file());
         assert!(exe.join("Data").join("backup").join("x.bak").is_file());
-        assert!(exe.join("Data").join("plugins").join("p-x").join("plugin.json").is_file());
+        assert!(
+            exe.join("Data")
+                .join("plugins")
+                .join("p-x")
+                .join("plugin.json")
+                .is_file()
+        );
         // 幂等：重复开启不再迁移
         set_portable_at(&exe, Some(&app_root), true).unwrap();
 
         set_portable_at(&exe, Some(&app2_root), false).unwrap();
-        assert!(!exe.join("Data").join(PORTABLE_MARKER).is_file(), "marker 应摘除");
-        assert!(exe.join("Data").join("settings.json").is_file(), "Data 目录本身保留");
+        assert!(
+            !exe.join("Data").join(PORTABLE_MARKER).is_file(),
+            "marker 应摘除"
+        );
+        assert!(
+            exe.join("Data").join("settings.json").is_file(),
+            "Data 目录本身保留"
+        );
         assert_eq!(
             std::fs::read_to_string(app2_root.join("settings.json")).unwrap(),
             r#"{"recent":["a"]}"#
         );
         assert!(app2_root.join("backup").join("x.bak").is_file());
-        assert!(app2_root.join("plugins").join("p-x").join("plugin.json").is_file());
+        assert!(
+            app2_root
+                .join("plugins")
+                .join("p-x")
+                .join("plugin.json")
+                .is_file()
+        );
         // 本就非便携时关闭幂等
         set_portable_at(&exe, Some(&app2_root), false).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn meeting_storage_history_roundtrips_and_normalizes_duplicates() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let base = std::env::temp_dir().join(format!(
+            "crabpad_settings_meeting_history_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let old = std::env::var_os("APPDATA");
+        unsafe { std::env::set_var("APPDATA", &base) };
+        let mut s = Settings::default();
+        record_meeting_storage_paths(
+            &mut s,
+            [r"D:\OldDefault\meetings", r"D:\Custom", r"d:\custom", "  "],
+        );
+        assert_eq!(
+            s.meeting_storage_history,
+            vec![r"D:\OldDefault\meetings", r"D:\Custom"]
+        );
+        save(&s);
+        assert_eq!(load().meeting_storage_history, s.meeting_storage_history);
+        match old {
+            Some(v) => unsafe { std::env::set_var("APPDATA", v) },
+            None => unsafe { std::env::remove_var("APPDATA") },
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn portable_data_migration_copies_default_meeting_tree_and_rewrites_history() {
+        let base =
+            std::env::temp_dir().join(format!("crabpad_portable_meetings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let from = base.join("app");
+        let to = base.join("Data");
+        std::fs::create_dir_all(from.join("meetings/P/20260911/m1")).unwrap();
+        std::fs::write(from.join("meetings/P/20260911/m1/meeting.json"), "{}").unwrap();
+        std::fs::write(
+            from.join("settings.json"),
+            json!({"meetingStorageHistory":[from.join("meetings").to_string_lossy()]}).to_string(),
+        )
+        .unwrap();
+        migrate_data(&from, &to).unwrap();
+        assert!(to.join("meetings/P/20260911/m1/meeting.json").is_file());
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(to.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["meetingStorageHistory"][0],
+            to.join("meetings").to_string_lossy().as_ref()
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 
     /// set_workspace_alias：设置/清除/trim/长度上限/路径未在列表
