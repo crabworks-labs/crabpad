@@ -3,7 +3,7 @@
  * 无宿主（纯浏览器打开，如 vite dev 裸跑）时发送仅告警，保证页面可独立调试。
  */
 
-import { parseHostMessage, type ClientMessage, type EditorSettings, type FormatAction, type FormatKind, type HostMessage, type SessionTabPayload } from './protocol'
+import { parseHostMessage, type ClientMessage, type EditorSettings, type FormatAction, type FormatKind, type HostMessage, type MeetingSearchMessage, type MeetingSearchMode, type SessionTabPayload } from './protocol'
 import type { Connector, Rule } from '../find/engine'
 
 type HostMessageHandler = (msg: HostMessage) => void
@@ -407,11 +407,11 @@ export function sendMeetingStorageMigrate(): void {
  * 宿主检索命令实现前回包缺位，前端超时回退本地历史扫描） */
 export function sendMeetingSearch(
   query: string,
-  mode: import('./protocol').MeetingSearchMode = 'lexical',
+  mode: MeetingSearchMode = 'lexical',
   project?: string,
   limit?: number,
 ): void {
-  const msg: import('./protocol').MeetingSearchMessage = { t: 'meetingSearch', query, mode }
+  const msg: MeetingSearchMessage = { t: 'meetingSearch', query, mode }
   if (project !== undefined && project !== '') msg.project = project
   if (limit !== undefined) msg.limit = limit
   send(msg)

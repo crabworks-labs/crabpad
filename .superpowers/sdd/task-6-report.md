@@ -32,3 +32,13 @@ Implemented the frontend meeting search interface (lexical with explicit semanti
 ## Commit
 
 - Single commit containing the code changes and this report: `feat: expose meeting search and migration results` (see `git log -1` for the final hash).
+
+## Review Follow-up (2026-09-11, 4 nits)
+
+- `ui/src/bridge/protocol.ts` `meetingSearchResult`: `error` now only propagates when it is a string (`typeof o.error === 'string' ? { error: o.error } : {}`, matching the `meetingOpenResult` pattern); item `createdAt` and nullable `t0/t1` switched to the `isNonnegativeNumber` guard, so `NaN`/`Infinity`/negative values are rejected while `t0/t1` keep their `number | null` union.
+- `ui/src/i18n.ts`: removed the unreferenced dead key `meeting.searchDegraded` (zh + en); confirmed no `t('meeting.searchDegraded')` usage anywhere (the store state `searchDegraded` and its MeetingHome rendering are unrelated to this i18n key).
+- `ui/src/meeting/store.ts`: removed the inaccurate comment above `clearSearch` ("回退扫描期间的实时匹配…") — the method actually cancels the fallback timer and clears the search state.
+- `ui/src/bridge/client.ts`: `sendMeetingSearch` now uses top-level `type MeetingSearchMode, type MeetingSearchMessage` imports instead of inline `import('./protocol')` annotations.
+- Test: extended the Task 6 protocol test with negative cases — non-string `error: 1` is dropped from the parsed payload (while `error: 'boom'` round-trips), and `NaN`/`Infinity`/negative `createdAt`, `NaN t0`, `Infinity t1` are rejected outright.
+
+Verification: `node --test tests/*.test.mjs` — 21 passed, 0 failed; `npm run build` (vue-tsc + Vite) passed.

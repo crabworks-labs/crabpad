@@ -374,6 +374,18 @@ test('Task 6 meeting search protocol validates result payloads and mirrors the r
     { ...result, items: [{ ...SEARCH_ITEM, t0: 'x' }] },
     { ...result, items: [{ ...SEARCH_ITEM, dir: null }] },
   ]) assert.equal(parseHostMessage(invalid), null)
+  // 非字符串 error 不透传（参照 meetingOpenResult 收敛为缺省）
+  const withBadError = parseHostMessage({ ...result, error: 1 })
+  assert.equal(withBadError?.error, undefined)
+  assert.equal(parseHostMessage({ ...result, error: 'boom' })?.error, 'boom')
+  // 数值字段拒绝 NaN/Infinity/负值（isNonnegativeNumber 守卫）
+  for (const invalid of [
+    { ...result, items: [{ ...SEARCH_ITEM, createdAt: NaN }] },
+    { ...result, items: [{ ...SEARCH_ITEM, createdAt: Infinity }] },
+    { ...result, items: [{ ...SEARCH_ITEM, createdAt: -1 }] },
+    { ...result, items: [{ ...SEARCH_ITEM, t0: NaN }] },
+    { ...result, items: [{ ...SEARCH_ITEM, t1: Infinity }] },
+  ]) assert.equal(parseHostMessage(invalid), null)
 })
 
 test('Task 6 local fallback scans history by title/project with project filter, limit and newest-first', () => {

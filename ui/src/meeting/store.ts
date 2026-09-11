@@ -535,7 +535,6 @@ export const useMeeting = defineStore('meeting', {
       this.applySearchResult(msg.query, msg.items.map((item) => ({ ...item })), msg.degraded, msg.error)
     },
 
-    /** 回退扫描期间的实时匹配（输入即查；不影响在途宿主检索回包） */
     clearSearch(): void {
       clearSearchFallback()
       this.searchQuery = ''

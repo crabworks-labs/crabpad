@@ -1138,9 +1138,9 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         if (!isObject(item) || typeof item.meetingId !== 'string' || item.meetingId === ''
           || typeof item.project !== 'string' || typeof item.title !== 'string'
           || typeof item.kind !== 'string' || typeof item.snippet !== 'string'
-          || typeof item.createdAt !== 'number'
-          || (item.t0 !== null && typeof item.t0 !== 'number')
-          || (item.t1 !== null && typeof item.t1 !== 'number')
+          || !isNonnegativeNumber(item.createdAt)
+          || (item.t0 !== null && !isNonnegativeNumber(item.t0))
+          || (item.t1 !== null && !isNonnegativeNumber(item.t1))
           || typeof item.dir !== 'string') return null
         items.push({
           meetingId: item.meetingId, project: item.project, title: item.title,
@@ -1151,7 +1151,7 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return {
         t: 'meetingSearchResult', query: o.query, mode: o.mode as MeetingSearchMode,
         items, degraded: o.degraded,
-        ...(o.error !== undefined ? { error: o.error } : {}),
+        ...(typeof o.error === 'string' ? { error: o.error } : {}),
       }
     }
     case 'meetingOpenResult': {
