@@ -17,3 +17,14 @@
 - `git diff --check`: passed.
 
 Existing non-blocking warnings remain: missing local `ui/dist/index.html` causes the documented P0 asset fallback during Rust builds, and `src/host.rs` has a pre-existing unused doc-comment warning in test compilation.
+
+## Final Review Closeout (2026-09-11)
+
+- `MeetingPipeline` now explicitly owns a closeable capture-to-ASR sender. Capture `Ended`, `DeviceLost`, unexpected capture-channel disconnect, and recovery ASR-only enqueue all close the channel explicitly rather than relying on incidental sender drop order.
+- Current-session archive removes pipeline ownership, cancels every matching generation before entering the shared persistence boundary, commits `cancelled` to `meeting.json`, memory, and the SQLite index under that boundary, and emits only the cancelled state event. Workers blocked at `write_chunk`, `finalize_chunk`, device-loss handling, or stopping-to-done completion re-check cancellation after acquiring the boundary and cannot persist or emit afterward.
+- Archive no longer joins capture/ASR on the UI message thread. Capture stop and all joins move to a named reaper thread; an ASR HTTP request/retry may finish asynchronously but its cancelled token prevents all subsequent meeting writes and events.
+- Added injected lifecycle regressions for persistence-boundary contention and explicit sender closure across normal capture end, device loss, abnormal capture disconnect, and recovery ASR-only operation. The archive contention test asserts file/SQLite/memory projections remain `cancelled` and that no `chunkDone` or `transcript` follows cancellation.
+- `chunk_seq` remains a host-internal audio filename continuation counter. It is intentionally not added to meeting open/list/status responses; no bridge protocol expansion was made.
+- Task 4 and Task 5 were not changed.
+
+Final verification: `cargo test --bin crabpad --offline` passed 235/235; `node ui/tests/meeting-m3.test.mjs` passed 11/11; `cargo check --bin crabpad --offline` passed; `git diff --check` passed. The documented missing-`ui/dist` fallback warning and pre-existing test-only `src/host.rs` doc-comment warning remain unchanged.

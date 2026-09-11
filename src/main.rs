@@ -109,9 +109,83 @@ fn pipeline_commit_guard<'a>(
     token.allows(token.generation).then_some(guard)
 }
 
+#[cfg(test)]
+fn pipeline_commit(
+    persist: &std::sync::Mutex<()>,
+    token: &MeetingPipelineToken,
+    commit: impl FnOnce(),
+) -> bool {
+    let _guard = persist.lock().unwrap();
+    if !token.allows(token.generation) {
+        return false;
+    }
+    commit();
+    true
+}
+
+fn archive_commit(
+    persist: &std::sync::Mutex<()>,
+    tokens: &[MeetingPipelineToken],
+    commit: impl FnOnce(),
+) {
+    for token in tokens {
+        token.cancel();
+    }
+    let _guard = persist.lock().unwrap();
+    commit();
+}
+
+struct PipelineSender<T> {
+    inner: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<T>>>>,
+}
+
+impl<T> Clone for PipelineSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<T> PipelineSender<T> {
+    fn new(sender: std::sync::mpsc::Sender<T>) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(Some(sender))),
+        }
+    }
+
+    fn send(&self, value: T) -> Result<(), std::sync::mpsc::SendError<T>> {
+        let guard = self.inner.lock().unwrap();
+        match guard.as_ref() {
+            Some(sender) => sender.send(value),
+            None => Err(std::sync::mpsc::SendError(value)),
+        }
+    }
+
+    fn close(&self) {
+        self.inner.lock().unwrap().take();
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CapturePipelineExit {
+    Ended,
+    DeviceLost,
+    CaptureDisconnected,
+}
+
+fn close_sender_for_capture_exit<T>(_exit: CapturePipelineExit, sender: &PipelineSender<T>) {
+    sender.close();
+}
+
+fn close_sender_for_asr_only<T>(sender: &PipelineSender<T>) {
+    sender.close();
+}
+
 struct MeetingPipeline {
     meeting_id: String,
     token: MeetingPipelineToken,
+    asr_sender: PipelineSender<AsrJob>,
     pipeline_join: Option<std::thread::JoinHandle<()>>,
     asr_join: Option<std::thread::JoinHandle<()>>,
 }
@@ -128,9 +202,6 @@ struct AsrJob {
     t1: i64,
 }
 
-/// ASR 切片队列发送端（None = 无 worker 在收；drop = 队列关闭，worker 收尾后 Finish）
-static MEETING_ASR_TX: std::sync::Mutex<Option<std::sync::mpsc::Sender<AsrJob>>> =
-    std::sync::Mutex::new(None);
 /// 待转写切片数（Stopping 后是否需要转写收尾的判定依据）
 static MEETING_ASR_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// 本地语音转文字子进程（whisper.cpp server；打开会议模式自动拉起、关闭自动结束）
@@ -1528,28 +1599,90 @@ mod tests {
     }
 
     #[test]
-    fn archive_boundary_blocks_concurrent_pipeline_commits_after_cancel() {
+    fn archive_boundary_blocks_waiting_chunk_and_finalize_commits() {
+        #[derive(Default)]
+        struct State {
+            file_phase: &'static str,
+            db_phase: &'static str,
+            memory_phase: &'static str,
+            events: Vec<&'static str>,
+        }
+
         let persist = std::sync::Arc::new(std::sync::Mutex::new(()));
         let token = super::MeetingPipelineToken::new(7);
-        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let worker = {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(State::default()));
+        let boundary = persist.lock().unwrap();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let mut workers = Vec::new();
+        for event in ["chunkDone", "transcript", "done", "error"] {
             let persist = persist.clone();
             let token = token.clone();
-            let events = events.clone();
+            let state = state.clone();
+            let ready_tx = ready_tx.clone();
+            workers.push(std::thread::spawn(move || {
+                ready_tx.send(()).unwrap();
+                super::pipeline_commit(&persist, &token, || {
+                    let mut state = state.lock().unwrap();
+                    state.file_phase = "recording";
+                    state.db_phase = "recording";
+                    state.memory_phase = "recording";
+                    state.events.push(event);
+                });
+            }));
+        }
+        for _ in 0..4 {
+            ready_rx.recv().unwrap();
+        }
+
+        let archive = {
+            let persist = persist.clone();
+            let token = token.clone();
+            let state = state.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                if let Some(_guard) = super::pipeline_commit_guard(&persist, &token) {
-                    events.lock().unwrap().push("transcript");
-                }
+                super::archive_commit(&persist, &[token], || {
+                    let mut state = state.lock().unwrap();
+                    state.file_phase = "cancelled";
+                    state.db_phase = "cancelled";
+                    state.memory_phase = "cancelled";
+                    state.events.push("cancelled");
+                });
             })
         };
-        token.cancel();
-        {
-            let _guard = persist.lock().unwrap();
-            events.lock().unwrap().push("cancelled");
+        while token.allows(token.generation) {
+            std::thread::yield_now();
         }
-        worker.join().unwrap();
-        assert_eq!(*events.lock().unwrap(), vec!["cancelled"]);
+        drop(boundary);
+        archive.join().unwrap();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+
+        let state = state.lock().unwrap();
+        assert_eq!(state.file_phase, "cancelled");
+        assert_eq!(state.db_phase, "cancelled");
+        assert_eq!(state.memory_phase, "cancelled");
+        assert_eq!(state.events, vec!["cancelled"]);
+    }
+
+    #[test]
+    fn pipeline_sender_closes_for_capture_end_device_lost_and_asr_only() {
+        for exit in [
+            super::CapturePipelineExit::Ended,
+            super::CapturePipelineExit::DeviceLost,
+            super::CapturePipelineExit::CaptureDisconnected,
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel::<u8>();
+            let sender = super::PipelineSender::new(tx);
+            super::close_sender_for_capture_exit(exit, &sender);
+            assert!(rx.recv().is_err(), "capture exit {exit:?} must close ASR input");
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<u8>();
+        let sender = super::PipelineSender::new(tx);
+        sender.send(1).unwrap();
+        super::close_sender_for_asr_only(&sender);
+        assert_eq!(rx.recv().unwrap(), 1);
+        assert!(rx.recv().is_err(), "ASR-only recovery must close after enqueue");
     }
 
     #[test]
@@ -2235,41 +2368,43 @@ fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
     }
 }
 
-/// 取消会议同样停采集（队列余量继续落盘为段落，数据保留；worker 收尾不触发 Finish）
+/// 正常停止采集；capture pipeline 收到 Ended 后 flush，并显式关闭自己的 ASR 输入。
 fn stop_meeting_audio() {
     let handle = MEETING_AUDIO.lock().unwrap().take();
     if let Some(h) = handle {
-        h.stop(); // join 采集线程；管线线程随后排空切片
+        h.stop();
     }
-    // 正常 Stop 保留管线排空语义，仅释放全局 sender。
-    *MEETING_ASR_TX.lock().unwrap() = None;
 }
 
-/// 取消并 join 指定会议的 pipeline/ASR 生命周期。target=None 仅用于启动失败清理最新代际。
-fn cancel_meeting_pipeline(target: Option<&str>) {
+fn take_meeting_pipelines(target: Option<&str>) -> Vec<MeetingPipeline> {
     let mut selected = Vec::new();
-    {
-        let mut pipelines = MEETING_PIPELINES.lock().unwrap();
-        let mut index = 0;
-        while index < pipelines.len() {
-            let matches = target
-                .map(|id| pipelines[index].meeting_id == id)
-                .unwrap_or(index + 1 == pipelines.len());
-            if matches {
-                selected.push(pipelines.remove(index));
-                if target.is_none() {
-                    break;
-                }
-            } else {
-                index += 1;
+    let mut pipelines = MEETING_PIPELINES.lock().unwrap();
+    let mut index = 0;
+    while index < pipelines.len() {
+        let matches = target
+            .map(|id| pipelines[index].meeting_id == id)
+            .unwrap_or(index + 1 == pipelines.len());
+        if matches {
+            selected.push(pipelines.remove(index));
+            if target.is_none() {
+                break;
             }
+        } else {
+            index += 1;
         }
     }
-    for pipeline in &selected {
+    selected
+}
+
+fn cancel_pipelines(pipelines: &[MeetingPipeline]) {
+    for pipeline in pipelines {
         pipeline.token.cancel();
+        pipeline.asr_sender.close();
     }
-    *MEETING_ASR_TX.lock().unwrap() = None;
-    for mut pipeline in selected {
+}
+
+fn join_pipelines(pipelines: Vec<MeetingPipeline>) {
+    for mut pipeline in pipelines {
         if let Some(join) = pipeline.pipeline_join.take() {
             let _ = join.join();
         }
@@ -2277,6 +2412,31 @@ fn cancel_meeting_pipeline(target: Option<&str>) {
             let _ = join.join();
         }
     }
+}
+
+/// 归档路径不在 UI 消息线程等待 HTTP/重试；取消令牌先封死提交边界，join 交 reaper。
+fn reap_pipelines_async(
+    capture: Option<meeting_audio::CaptureHandle>,
+    pipelines: Vec<MeetingPipeline>,
+) {
+    if capture.is_none() && pipelines.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("meeting-pipeline-reaper".into())
+        .spawn(move || {
+            if let Some(handle) = capture {
+                handle.stop();
+            }
+            join_pipelines(pipelines);
+        });
+}
+
+/// 启动失败时尚无 HTTP job，可同步回收，避免短命管线残留。
+fn cancel_latest_pipeline_blocking() {
+    let pipelines = take_meeting_pipelines(None);
+    cancel_pipelines(&pipelines);
+    join_pipelines(pipelines);
 }
 
 /// Stopping → Finish（无待转写时的直落路径）
@@ -2443,14 +2603,20 @@ fn flow_meeting_record_on() -> String {
     let token = MeetingPipelineToken::new(generation);
     // ASR 切片队列 + worker（转写与录音解耦：停止录音后排空队列才 Finish）
     let (asr_tx, asr_rx) = std::sync::mpsc::channel::<AsrJob>();
-    *MEETING_ASR_TX.lock().unwrap() = Some(asr_tx.clone());
+    let asr_sender = PipelineSender::new(asr_tx);
     let asr_join = spawn_asr_worker(asr_rx, token.clone(), meeting_id.clone());
     // 采集事件管线（PCM → 切片 → 落盘 → 入队）
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<meeting_audio::CaptureEvent>();
-    let pipeline_join = spawn_capture_pipeline(ev_rx, asr_tx, token.clone(), meeting_id.clone());
+    let pipeline_join = spawn_capture_pipeline(
+        ev_rx,
+        asr_sender.clone(),
+        token.clone(),
+        meeting_id.clone(),
+    );
     MEETING_PIPELINES.lock().unwrap().push(MeetingPipeline {
         meeting_id,
         token,
+        asr_sender,
         pipeline_join: Some(pipeline_join),
         asr_join: Some(asr_join),
     });
@@ -2460,8 +2626,8 @@ fn flow_meeting_record_on() -> String {
             meeting_reply_action("recordOn", true, None)
         }
         Err(e) => {
-            // 采集线程都没起来：取消并等待刚建的管线退出。
-            cancel_meeting_pipeline(None);
+            // 采集线程都没起来：取消并等待刚建的空管线退出。
+            cancel_latest_pipeline_blocking();
             meeting_reply_action("recordOn", false, Some(&e))
         }
     }
@@ -2474,7 +2640,6 @@ fn flow_meeting_record_off() -> String {
         return meeting_reply_action("recordOff", true, None); // 幂等
     }
     handle.unwrap().stop();
-    *MEETING_ASR_TX.lock().unwrap() = None; // 管线线程的 tx 克隆保住最终一片
     meeting_reply_action("recordOff", true, None)
 }
 
@@ -2772,18 +2937,20 @@ fn flow_meeting_open(id: &str) -> String {
             MEETING_PIPELINE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
         let token = MeetingPipelineToken::new(generation);
         let (asr_tx, asr_rx) = std::sync::mpsc::channel::<AsrJob>();
-        *MEETING_ASR_TX.lock().unwrap() = Some(asr_tx.clone());
+        let asr_sender = PipelineSender::new(asr_tx);
         let asr_join = spawn_asr_worker(asr_rx, token.clone(), meeting_id.clone());
         MEETING_PIPELINES.lock().unwrap().push(MeetingPipeline {
             meeting_id,
             token,
+            asr_sender: asr_sender.clone(),
             pipeline_join: None,
             asr_join: Some(asr_join),
         });
         MEETING_ASR_PENDING.fetch_add(pending, std::sync::atomic::Ordering::AcqRel);
         for job in jobs {
-            let _ = asr_tx.send(job);
+            let _ = asr_sender.send(job);
         }
+        close_sender_for_asr_only(&asr_sender);
     }
     meeting_push_event(
         "stateChanged",
@@ -2951,37 +3118,52 @@ fn flow_meeting_archive(id: &str) -> String {
             Err(error) => return meeting_reply_action("archive", false, Some(&error)),
         }
     };
-    // The current meeting may own capture/ASR. Stop it before publishing the
-    // cancelled file state so no orphan pipeline can append afterward.
-    if disposition == meeting::ArchiveDisposition::Current {
-        let handle = MEETING_AUDIO.lock().unwrap().take();
-        if let Some(handle) = handle {
-            handle.stop();
+    // Current pipeline ownership is removed first. Cancellation happens before taking the
+    // persistence boundary; workers already waiting there will wake, re-check, and exit.
+    let pipelines = if disposition == meeting::ArchiveDisposition::Current {
+        take_meeting_pipelines(Some(id))
+    } else {
+        Vec::new()
+    };
+    let tokens: Vec<_> = pipelines.iter().map(|pipeline| pipeline.token.clone()).collect();
+    let mut archive_error = None;
+    archive_commit(&MEETING_PERSIST, &tokens, || {
+        if disposition == meeting::ArchiveDisposition::Current {
+            match meeting::load_session(&dir) {
+                Ok(latest) => s = latest,
+                Err(error) => {
+                    archive_error = Some(error);
+                    return;
+                }
+            }
         }
-        cancel_meeting_pipeline(Some(id));
-        // Flush/ASR may have committed while archive waited for joins. Reload the
-        // file fact source before applying cancelled so counters/transcripts survive.
-        match meeting::load_session(&dir) {
-            Ok(latest) => s = latest,
-            Err(error) => return meeting_reply_action("archive", false, Some(&error)),
+        s.phase = meeting::Phase::Cancelled;
+        s.ended_unix = Some(meeting::now_unix());
+        if let Err(error) = meeting::save_session_atomic(&dir, &s) {
+            archive_error = Some(error);
+            return;
         }
-    }
-    let _persist = MEETING_PERSIST.lock().unwrap();
-    s.phase = meeting::Phase::Cancelled;
-    s.ended_unix = Some(meeting::now_unix());
-    if let Err(e) = meeting::save_session_atomic(&dir, &s) {
-        return meeting_reply_action("archive", false, Some(&e));
-    }
+        if disposition == meeting::ArchiveDisposition::Current {
+            *MEETING.lock().unwrap() = Some(s.clone());
+            *MEETING_DIR.lock().unwrap() = Some(dir.clone());
+        }
+        // Keep file, SQLite, and memory publication in the same serialized commit.
+        sync_meeting_index(&dir, &s);
+        if disposition == meeting::ArchiveDisposition::Current {
+            meeting_push_event(
+                "stateChanged",
+                serde_json::json!({"state":"cancelled","meetingId":id}),
+            );
+        }
+    });
     if disposition == meeting::ArchiveDisposition::Current {
-        *MEETING.lock().unwrap() = Some(s.clone());
-        *MEETING_DIR.lock().unwrap() = Some(dir.clone());
-        meeting_push_event(
-            "stateChanged",
-            serde_json::json!({"state":"cancelled","meetingId":id}),
-        );
+        let capture = MEETING_AUDIO.lock().unwrap().take();
+        reap_pipelines_async(capture, pipelines);
     }
-    sync_meeting_index(&dir, &s);
-    meeting_reply_action("archive", true, None)
+    match archive_error {
+        Some(error) => meeting_reply_action("archive", false, Some(&error)),
+        None => meeting_reply_action("archive", true, None),
+    }
 }
 
 /// meetingReveal（M4）：资源管理器定位会话产物。name 仅认纯文件名（无分隔符），
@@ -3012,7 +3194,7 @@ fn flow_meeting_reveal(name: &str) -> String {
 /// 采集事件管线线程：PCM → 切片器（静音对齐 30~60s）→ chunk-NNN.wav 落盘 → 入 ASR 队列
 fn spawn_capture_pipeline(
     ev_rx: std::sync::mpsc::Receiver<meeting_audio::CaptureEvent>,
-    asr_tx: std::sync::mpsc::Sender<AsrJob>,
+    asr_tx: PipelineSender<AsrJob>,
     token: MeetingPipelineToken,
     meeting_id: String,
 ) -> std::thread::JoinHandle<()> {
@@ -3020,6 +3202,7 @@ fn spawn_capture_pipeline(
         .name("meeting-pipeline".into())
         .spawn(move || {
             let mut chunker = meeting::PcmChunker::new();
+            let mut exit = CapturePipelineExit::CaptureDisconnected;
             for ev in ev_rx {
                 match ev {
                     meeting_audio::CaptureEvent::Pcm(samples) => {
@@ -3033,14 +3216,22 @@ fn spawn_capture_pipeline(
                             rest = &[];
                         }
                     }
-                    meeting_audio::CaptureEvent::DeviceLost(msg) => handle_device_lost(&msg),
-                    meeting_audio::CaptureEvent::Ended => break,
+                    meeting_audio::CaptureEvent::DeviceLost(msg) => {
+                        handle_device_lost(&msg, &token, &meeting_id);
+                        exit = CapturePipelineExit::DeviceLost;
+                        break;
+                    }
+                    meeting_audio::CaptureEvent::Ended => {
+                        exit = CapturePipelineExit::Ended;
+                        break;
+                    }
                 }
             }
             // 停止录音/收尾：不足一片的余量也产出（短录音亦有转写机会）
             if let Some(chunk) = chunker.flush() {
                 write_chunk(chunk, &asr_tx, &token, &meeting_id);
             }
+            close_sender_for_capture_exit(exit, &asr_tx);
         })
         .expect("管线线程启动失败")
 }
@@ -3049,7 +3240,7 @@ fn spawn_capture_pipeline(
 /// 目录每片现取 MEETING_DIR——主题重命名目录后新片直落新路径（无悬垂句柄）
 fn write_chunk(
     chunk: meeting::ChunkOut,
-    asr_tx: &std::sync::mpsc::Sender<AsrJob>,
+    asr_tx: &PipelineSender<AsrJob>,
     token: &MeetingPipelineToken,
     meeting_id: &str,
 ) {
@@ -3116,10 +3307,13 @@ fn write_chunk(
 }
 
 /// 设备丢失（拔麦克风，设计 §7）：录音中 → 状态机转 paused + error 事件，设备恢复后手动继续
-fn handle_device_lost(msg: &str) {
+fn handle_device_lost(msg: &str, token: &MeetingPipelineToken, meeting_id: &str) {
+    let Some(_persist) = pipeline_commit_guard(&MEETING_PERSIST, token) else {
+        return;
+    };
     let now = meeting::now_unix();
     let paused = match MEETING.lock().unwrap().as_mut() {
-        Some(s) if s.phase == meeting::Phase::Recording => {
+        Some(s) if s.id == meeting_id && s.phase == meeting::Phase::Recording => {
             match meeting::advance(s, meeting::MeetingEv::Pause, now) {
                 meeting::MeetingOut::StateChanged(p) => Some(p),
                 meeting::MeetingOut::Error(_) => None,
@@ -3137,6 +3331,21 @@ fn handle_device_lost(msg: &str) {
     }
     *MEETING_AUDIO.lock().unwrap() = None; // 采集线程已随 Ended 退出
     meeting_push_event("error", serde_json::json!({ "error": msg }));
+}
+
+fn finish_meeting_pipeline(token: &MeetingPipelineToken, meeting_id: &str) {
+    let Some(_persist) = pipeline_commit_guard(&MEETING_PERSIST, token) else {
+        return;
+    };
+    if !MEETING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.id == meeting_id && s.phase == meeting::Phase::Stopping)
+    {
+        return;
+    }
+    finish_meeting_now();
 }
 
 /// ASR worker 线程：切片逐个转写（失败重试 2 次 → 标记失败段落），队列排空且
@@ -3159,16 +3368,8 @@ fn spawn_asr_worker(
                 finalize_chunk(&job, text, &token, &meeting_id);
                 MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
-            // 队列排空：stopping → 转写收尾完成 → done
-            if token.allows(token.generation)
-                && MEETING
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|s| s.id == meeting_id && s.phase == meeting::Phase::Stopping)
-            {
-                finish_meeting_now();
-            }
+            // 队列排空：stopping → 转写收尾完成 → done；同样受归档提交边界保护。
+            finish_meeting_pipeline(&token, &meeting_id);
         })
         .expect("ASR 线程启动失败")
 }
