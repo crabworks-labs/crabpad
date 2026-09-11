@@ -300,6 +300,16 @@ export interface MeetingModeOffMessage { t: 'meetingModeOff' }
 export interface MeetingArchiveMessage { t: 'meetingArchive'; id: string }
 /** Retry migration of retained/default meeting storage roots into the active root. */
 export interface MeetingStorageMigrateMessage { t: 'meetingStorageMigrate' }
+/** 会议检索（Task 6）：mode=lexical 本轮实装；semantic/hybrid 前端明确降级
+ * lexical（能力未启用不伪造向量结果）。宿主检索命令未实现时回包缺位，前端
+ * 超时回退本地历史扫描。 */
+export interface MeetingSearchMessage {
+  t: 'meetingSearch'
+  query: string
+  mode: MeetingSearchMode
+  project?: string
+  limit?: number
+}
 export interface MeetingRevealMessage { t: 'meetingReveal'; name: string }
 /** 会话列表条目（全阶段；最新优先） */
 export interface MeetingSummary {
@@ -331,6 +341,32 @@ export interface MeetingStorageMigrateResultMessage {
   ok: boolean
   retryable: boolean
   sources: MeetingStorageMigrationSource[]
+}
+/** 检索模式（与未来宿主实现镜像）：仅 lexical 本轮启用 */
+export type MeetingSearchMode = 'lexical' | 'semantic' | 'hybrid'
+/** 检索命中条目：kind = 命中文档种类（宿主 FTS 文档 kind：notes/minutes/transcript；
+ * 'meeting' = 标题/项目元数据命中——本地回退扫描只产生该类）。t0/t1 为转写/笔记内
+ * 时间窗（秒；null = 元数据命中或宿主未提供）。 */
+export interface MeetingSearchItem {
+  meetingId: string
+  project: string
+  title: string
+  kind: string
+  snippet: string
+  createdAt: number
+  t0: number | null
+  t1: number | null
+  dir: string
+}
+/** 检索回包（统一形状）：degraded=true 表示宿主检索不可用/未启用已降级；
+ * error 携带降级原因或失败信息 */
+export interface MeetingSearchResultMessage {
+  t: 'meetingSearchResult'
+  query: string
+  mode: MeetingSearchMode
+  items: MeetingSearchItem[]
+  degraded: boolean
+  error?: string
 }
 export type MeetingOpenResultMessage = {
   t: 'meetingOpenResult'
@@ -468,6 +504,7 @@ export type ClientMessage =
   | MeetingListMessage | MeetingOpenMessage | MeetingRenameMessage
   | MeetingModeOnMessage | MeetingModeOffMessage
   | MeetingArchiveMessage | MeetingStorageMigrateMessage | MeetingRevealMessage
+  | MeetingSearchMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -661,6 +698,7 @@ export type HostMessage =
   | MeetingCreateResultMessage | MeetingStartResultMessage | MeetingActionResultMessage
   | MeetingStatusResultMessage | MeetingEventMessage | MeetingSummaryResultMessage
   | MeetingListResultMessage | MeetingOpenResultMessage | MeetingStorageMigrateResultMessage
+  | MeetingSearchResultMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
 
@@ -681,7 +719,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
   'memInfoResult', 'memReleaseResult',
   'meetingCreateResult', 'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
-  'meetingListResult', 'meetingOpenResult', 'meetingStorageMigrateResult',
+  'meetingListResult', 'meetingOpenResult', 'meetingStorageMigrateResult', 'meetingSearchResult',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -690,6 +728,9 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 export function isMeetingPhase(v: unknown): v is MeetingPhase {
   return typeof v === 'string' && ['idle', 'draft', 'recording', 'paused', 'stopping', 'done', 'cancelled'].includes(v)
+}
+export function isMeetingSearchMode(v: unknown): v is MeetingSearchMode {
+  return typeof v === 'string' && ['lexical', 'semantic', 'hybrid'].includes(v)
 }
 function isNonnegativeNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -1088,6 +1129,30 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         })
       }
       return { t: 'meetingStorageMigrateResult', ok: o.ok, retryable: o.retryable, sources }
+    }
+    case 'meetingSearchResult': {
+      if (typeof o.query !== 'string' || !isMeetingSearchMode(o.mode)
+        || typeof o.degraded !== 'boolean' || !Array.isArray(o.items)) return null
+      const items: MeetingSearchItem[] = []
+      for (const item of o.items) {
+        if (!isObject(item) || typeof item.meetingId !== 'string' || item.meetingId === ''
+          || typeof item.project !== 'string' || typeof item.title !== 'string'
+          || typeof item.kind !== 'string' || typeof item.snippet !== 'string'
+          || typeof item.createdAt !== 'number'
+          || (item.t0 !== null && typeof item.t0 !== 'number')
+          || (item.t1 !== null && typeof item.t1 !== 'number')
+          || typeof item.dir !== 'string') return null
+        items.push({
+          meetingId: item.meetingId, project: item.project, title: item.title,
+          kind: item.kind, snippet: item.snippet, createdAt: item.createdAt,
+          t0: item.t0, t1: item.t1, dir: item.dir,
+        })
+      }
+      return {
+        t: 'meetingSearchResult', query: o.query, mode: o.mode as MeetingSearchMode,
+        items, degraded: o.degraded,
+        ...(o.error !== undefined ? { error: o.error } : {}),
+      }
     }
     case 'meetingOpenResult': {
       if (typeof o.ok !== 'boolean') return null

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import MeetingCreateDialog from './MeetingCreateDialog.vue'
-import { groupMeetingsByProject, useMeeting } from '../meeting/store'
+import { formatMMSS, groupMeetingsByProject, useMeeting } from '../meeting/store'
+import type { MeetingSearchItem } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
 
@@ -9,6 +10,9 @@ const emit = defineEmits<{ close: [] }>()
 const meeting = useMeeting()
 const collapsed = ref(new Set<string>())
 const groups = computed(() => groupMeetingsByProject(meeting.history))
+/** 搜索输入框（Enter/按钮触发 store.searchMeetings；结果显示于列表上方） */
+const searchInput = ref('')
+const searchActive = computed(() => meeting.searchQuery !== '')
 
 function timeText(phase: string, unix: number, ended: number | null): string {
   // 草稿未开始计时：显示「尚未开始」而非建会时刻区间
@@ -19,6 +23,10 @@ function timeText(phase: string, unix: number, ended: number | null): string {
   if (ended === null) return `${start} ~`
   const e = new Date(ended * 1000)
   return `${start} ~ ${p(e.getHours())}:${p(e.getMinutes())}`
+}
+function resultTime(unix: number): string {
+  if (unix <= 0) return ''
+  return timeText('done', unix, null)
 }
 function durationText(unix: number, ended: number | null): string {
   if (ended === null || ended <= unix) return ''
@@ -42,13 +50,52 @@ function actionText(phase: string): string {
 async function archiveRow(id: string): Promise<void> {
   if (await confirmBox(t('meeting.recoveryArchiveConfirm'), { kind: 'warn', danger: true })) meeting.archive(id)
 }
+/** 检索命中种类文案（i18n 键 miss 时回退原始 kind） */
+function kindText(kind: string): string {
+  const key = `meeting.searchKind.${kind}`
+  const label = t(key)
+  return label === key ? kind : label
+}
+function runSearch(): void {
+  if (searchInput.value.trim() === '') return
+  meeting.searchMeetings(searchInput.value)
+}
+function clearSearch(): void {
+  searchInput.value = ''
+  meeting.clearSearch()
+}
+function resultKey(item: MeetingSearchItem): string {
+  return `${item.meetingId}:${item.kind}:${item.t0 ?? -1}`
+}
 </script>
 
 <template>
   <div class="meeting-home">
     <header class="mh-head"><span class="mh-title">{{ t('meeting.homeTitle') }}</span><span class="mh-flex"></span><span v-if="meeting.lastError" class="mh-error">{{ meeting.lastError }}</span><button class="btn" type="button" @click="meeting.refreshHistory()">{{ t('meeting.homeRefresh') }}</button><button class="btn primary" type="button" @click="meeting.openCreateDialog()">{{ t('meeting.homeNew') }}</button><button class="btn" type="button" @click="emit('close')">{{ t('meeting.homeExit') }}</button></header>
+    <div class="mh-search">
+      <input
+        v-model="searchInput"
+        class="mh-search-input"
+        type="text"
+        :placeholder="t('meeting.searchPlaceholder')"
+        spellcheck="false"
+        @keydown.enter="runSearch"
+      />
+      <button class="btn" type="button" :disabled="searchInput.trim() === ''" @click="runSearch">{{ t('meeting.searchGo') }}</button>
+      <button v-if="searchActive" class="btn" type="button" @click="clearSearch">{{ t('meeting.searchClear') }}</button>
+    </div>
     <div class="mh-list">
-      <div v-if="groups.length === 0" class="mh-empty"><p>{{ t('meeting.homeEmpty') }}</p><p class="mh-empty-hint">{{ t('meeting.homeEmptyHint') }}</p></div>
+      <div v-if="searchActive" class="mh-results">
+        <p v-if="meeting.searchBusy" class="mh-result-note">{{ t('meeting.searchBusy') }}</p>
+        <template v-else>
+          <p v-if="meeting.searchDegraded && meeting.searchError" class="mh-result-note degraded">{{ meeting.searchError }}</p>
+          <p v-if="meeting.searchItems.length === 0" class="mh-result-note">{{ t('meeting.searchNoResults') }}</p>
+          <div v-for="item in meeting.searchItems" :key="resultKey(item)" class="mh-row" :title="item.dir">
+            <span class="mh-kind">{{ kindText(item.kind) }}</span><span class="mh-name">{{ titleOf(item.meetingId, item.title, item.project) }}</span><span v-if="item.t0 !== null" class="mh-meta">{{ item.t1 !== null ? `${formatMMSS(item.t0)} – ${formatMMSS(item.t1)}` : formatMMSS(item.t0) }}</span><span class="mh-snippet">{{ item.snippet }}</span><span class="mh-meta">{{ resultTime(item.createdAt) }}</span><span class="mh-flex"></span><button class="btn primary" type="button" @click="meeting.openMeeting(item.meetingId)">{{ t('meeting.homeView') }}</button>
+          </div>
+        </template>
+      </div>
+      <div v-if="groups.length === 0 && !searchActive" class="mh-empty"><p>{{ t('meeting.homeEmpty') }}</p><p class="mh-empty-hint">{{ t('meeting.homeEmptyHint') }}</p></div>
       <section v-for="group in groups" :key="group.project" class="mh-project">
         <button class="mh-project-head" type="button" @click="toggleProject(group.project)"><span>{{ collapsed.has(group.project) ? '▸' : '▾' }}</span><strong>{{ group.project || t('meeting.defaultProject') }}</strong><span class="mh-count">{{ tf('meeting.projectCount', group.meetings.length) }}</span><span v-if="group.meetings.some((item) => item.phase === 'draft')" class="mh-badge">{{ t('meeting.hasDraft') }}</span><span v-if="group.meetings.some((item) => ['recording','paused','stopping'].includes(item.phase))" class="mh-badge active">{{ t('meeting.hasActive') }}</span></button>
         <div v-if="!collapsed.has(group.project)" class="mh-project-items">
@@ -63,5 +110,5 @@ async function archiveRow(id: string): Promise<void> {
 </template>
 
 <style scoped>
-.meeting-home{position:absolute;inset:0;z-index:30;background:var(--surface);display:flex;flex-direction:column;min-height:0}.mh-head{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--chrome);flex-shrink:0}.mh-title{font-size:16px;font-weight:600;color:var(--text)}.mh-flex{flex:1}.mh-error{color:#c46a6a;font-size:var(--fs-s)}.mh-list{flex:1;min-height:0;overflow:auto;padding:10px 14px}.mh-empty{height:100%;display:grid;place-content:center;text-align:center;color:var(--text2)}.mh-empty-hint{font-size:var(--fs-s)}.mh-project{border:1px solid var(--border);border-radius:7px;margin-bottom:8px;overflow:hidden}.mh-project-head{width:100%;display:flex;align-items:center;gap:8px;padding:8px 11px;border:0;background:var(--chrome);color:var(--text);cursor:pointer;text-align:left}.mh-project-head:hover{background:var(--hover)}.mh-count,.mh-meta{color:var(--text2);font-size:var(--fs-s)}.mh-project-items{border-top:1px solid var(--border)}.mh-row{display:flex;align-items:center;gap:10px;padding:7px 10px 7px 30px}.mh-row:hover{background:var(--hover)}.mh-phase,.mh-badge{font-size:var(--fs-s);padding:1px 7px;border-radius:999px;white-space:nowrap}.mh-phase{color:#fff}.mh-phase.draft{background:#6c7a89}.mh-phase.recording{background:#d5474a}.mh-phase.paused{background:#c9b13c}.mh-phase.stopping{background:#7a7ad0}.mh-phase.done{background:#4f9d58}.mh-phase.cancelled{background:#888}.mh-name{color:var(--text);font-weight:600;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mh-badge{border:1px solid var(--border);color:var(--text2)}.mh-badge.active{color:#c46a6a}
+.meeting-home{position:absolute;inset:0;z-index:30;background:var(--surface);display:flex;flex-direction:column;min-height:0}.mh-head{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--chrome);flex-shrink:0}.mh-title{font-size:16px;font-weight:600;color:var(--text)}.mh-flex{flex:1}.mh-error{color:#c46a6a;font-size:var(--fs-s)}.mh-search{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border);flex-shrink:0}.mh-search-input{flex:0 1 320px;min-height:26px;padding:2px 8px;border:1px solid var(--border);border-radius:5px;background:var(--surface);color:var(--text)}.mh-search-input:focus{outline:1px solid var(--border);border-color:var(--text2)}.mh-list{flex:1;min-height:0;overflow:auto;padding:10px 14px}.mh-results{border:1px solid var(--border);border-radius:7px;margin-bottom:8px;overflow:hidden;background:var(--chrome)}.mh-result-note{padding:7px 11px;color:var(--text2);font-size:var(--fs-s)}.mh-result-note.degraded{color:#c9b13c}.mh-kind{font-size:var(--fs-s);padding:1px 7px;border-radius:999px;border:1px solid var(--border);color:var(--text2);white-space:nowrap}.mh-snippet{color:var(--text2);font-size:var(--fs-s);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}.mh-empty{height:100%;display:grid;place-content:center;text-align:center;color:var(--text2)}.mh-empty-hint{font-size:var(--fs-s)}.mh-project{border:1px solid var(--border);border-radius:7px;margin-bottom:8px;overflow:hidden}.mh-project-head{width:100%;display:flex;align-items:center;gap:8px;padding:8px 11px;border:0;background:var(--chrome);color:var(--text);cursor:pointer;text-align:left}.mh-project-head:hover{background:var(--hover)}.mh-count,.mh-meta{color:var(--text2);font-size:var(--fs-s)}.mh-project-items{border-top:1px solid var(--border)}.mh-row{display:flex;align-items:center;gap:10px;padding:7px 10px 7px 30px}.mh-row:hover{background:var(--hover)}.mh-phase,.mh-badge{font-size:var(--fs-s);padding:1px 7px;border-radius:999px;white-space:nowrap}.mh-phase{color:#fff}.mh-phase.draft{background:#6c7a89}.mh-phase.recording{background:#d5474a}.mh-phase.paused{background:#c9b13c}.mh-phase.stopping{background:#7a7ad0}.mh-phase.done{background:#4f9d58}.mh-phase.cancelled{background:#888}.mh-name{color:var(--text);font-weight:600;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mh-badge{border:1px solid var(--border);color:var(--text2)}.mh-badge.active{color:#c46a6a}
 </style>

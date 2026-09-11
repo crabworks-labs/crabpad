@@ -403,6 +403,20 @@ export function sendMeetingStorageMigrate(): void {
   send({ t: 'meetingStorageMigrate' })
 }
 
+/** 会议检索（Task 6；mode=lexical 本轮实装，semantic/hybrid 由 store 降级不外发；
+ * 宿主检索命令实现前回包缺位，前端超时回退本地历史扫描） */
+export function sendMeetingSearch(
+  query: string,
+  mode: import('./protocol').MeetingSearchMode = 'lexical',
+  project?: string,
+  limit?: number,
+): void {
+  const msg: import('./protocol').MeetingSearchMessage = { t: 'meetingSearch', query, mode }
+  if (project !== undefined && project !== '') msg.project = project
+  if (limit !== undefined) msg.limit = limit
+  send(msg)
+}
+
 /** 资源管理器定位会话产物（name 限纯文件名，宿主二次校验目录内） */
 export function sendMeetingReveal(name: string): void {
   send({ t: 'meetingReveal', name })

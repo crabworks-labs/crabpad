@@ -9,6 +9,7 @@
  */
 
 import { defineStore } from 'pinia'
+import { t } from '../i18n'
 import { useSettings } from '../stores/settings'
 import {
   sendMeetingArchive,
@@ -25,6 +26,7 @@ import {
   sendMeetingRename,
   sendMeetingReveal,
   sendMeetingResume,
+  sendMeetingSearch,
   sendMeetingStartDraft,
   sendMeetingStorageMigrate,
   sendMeetingStatus,
@@ -39,6 +41,9 @@ import type {
   MeetingListResultMessage,
   MeetingOpenResultMessage,
   MeetingPhase,
+  MeetingSearchItem,
+  MeetingSearchMode,
+  MeetingSearchResultMessage,
   MeetingStartResultMessage,
   MeetingStatusResultMessage,
   MeetingStorageMigrateResultMessage,
@@ -104,11 +109,62 @@ const NOTES_THROTTLE_MS = 2000
 /** meetingStatus 兜底轮询间隔（设计：低频轮询对账） */
 export const STATUS_POLL_MS = 5000
 
+/** 宿主检索回包等待上限：超时未见 meetingSearchResult 即降级本地历史扫描
+ * （宿主检索命令未实现/白名单忽略时必然走到此回退；宿主实现后回包先到则取消） */
+export const SEARCH_FALLBACK_MS = 400
+/** 本地回退扫描/宿主缺省返回条数上限 */
+export const SEARCH_DEFAULT_LIMIT = 50
+
+/**
+ * 本地历史扫描（无数据库回退，Task 6）：对已加载的会议列表做标题/项目
+ * 大小写不敏感子串匹配，命中产出 kind='meeting' 的元数据条目（snippet = 命中
+ * 字段原文，t0/t1 = null——不读会议正文，不伪造转写命中）。
+ * createdAt 倒序；project 过滤（空串 = 不过滤）；limit 缺省 SEARCH_DEFAULT_LIMIT。
+ */
+export function searchMeetingHistory(
+  items: MeetingListItem[],
+  query: string,
+  project?: string,
+  limit: number = SEARCH_DEFAULT_LIMIT,
+): MeetingSearchItem[] {
+  const q = query.trim().toLocaleLowerCase()
+  if (q === '') return []
+  const hits: MeetingSearchItem[] = []
+  for (const item of [...items].sort((a, b) => b.createdAt - a.createdAt)) {
+    if (project !== undefined && project !== '' && item.project !== project) continue
+    const matched = [item.title, item.project].find((text) => text !== '' && text.toLocaleLowerCase().includes(q))
+    if (matched === undefined) continue
+    hits.push({
+      meetingId: item.id,
+      project: item.project,
+      title: item.title,
+      kind: 'meeting',
+      snippet: matched,
+      createdAt: item.createdAt,
+      t0: null,
+      t1: null,
+      dir: item.dir,
+    })
+    if (hits.length >= limit) break
+  }
+  return hits
+}
+
 /** notes 节流定时器（store 单例，模块级持有即可；不进 $reset 快照） */
 let notesTimer: number | undefined
 
 /** updateTranscript 受理回包 FIFO 队列（保存顺序 = 回包对应顺序；模块级不进快照） */
 const editAckQueue: number[] = []
+
+/** 检索回退定时器（模块级单例；宿主回包/新检索/复位时取消，不进 $reset 快照） */
+let searchFallbackTimer: number | undefined
+
+function clearSearchFallback(): void {
+  if (searchFallbackTimer !== undefined) {
+    window.clearTimeout(searchFallbackTimer)
+    searchFallbackTimer = undefined
+  }
+}
 
 export const useMeeting = defineStore('meeting', {
   state: () => ({
@@ -175,6 +231,14 @@ export const useMeeting = defineStore('meeting', {
     storageMigrationBusy: false,
     storageMigrationRetryable: false,
     storageMigrationSources: [] as MeetingStorageMigrationSource[],
+    /** 会议检索（Task 6）：searchQuery 空 = 未在检索视图；searchMode 记录实际执行
+     * 模式（semantic/hybrid 降级后为 lexical）；degraded/error 承载降级原因 */
+    searchBusy: false,
+    searchQuery: '',
+    searchMode: 'lexical' as MeetingSearchMode,
+    searchItems: [] as MeetingSearchItem[],
+    searchDegraded: false,
+    searchError: null as string | null,
   }),
 
   getters: {
@@ -432,6 +496,62 @@ export const useMeeting = defineStore('meeting', {
       this.storageMigrationSources = msg.sources.map((source) => ({ ...source }))
       if (!msg.ok) this.lastError = msg.sources.find((source) => source.error !== null)?.error ?? '会议存储迁移失败'
       this.refreshHistory()
+    },
+
+    /* ---------- 会议检索（Task 6） ---------- */
+
+    /**
+     * 会议检索入口：lexical 发宿主 meetingSearch 并挂回退定时器（超时未见回包 =
+     * 宿主检索不可用，降级本地历史扫描）；semantic/hybrid 能力未启用，不发送、
+     * 不伪造向量结果——明确报错并按 lexical 本地扫描执行。空查询返回 false。
+     */
+    searchMeetings(query: string, mode: MeetingSearchMode = 'lexical', project?: string, limit?: number): boolean {
+      const q = query.trim()
+      if (q === '') return false
+      clearSearchFallback()
+      this.searchQuery = q
+      this.searchBusy = true
+      this.searchDegraded = false
+      this.searchError = null
+      if (mode !== 'lexical') {
+        this.applySearchResult(q, searchMeetingHistory(this.history, q, project, limit), true, t('meeting.searchSemanticDisabled'))
+        return true
+      }
+      this.searchMode = 'lexical'
+      sendMeetingSearch(q, 'lexical', project, limit)
+      searchFallbackTimer = window.setTimeout(() => {
+        searchFallbackTimer = undefined
+        if (this.searchBusy && this.searchQuery === q) {
+          this.applySearchResult(q, searchMeetingHistory(this.history, q, project, limit), true, t('meeting.searchFallback'))
+        }
+      }, SEARCH_FALLBACK_MS)
+      return true
+    },
+
+    /** meetingSearchResult 回包（query 对账防旧包串扰）：先到即取消回退定时器 */
+    handleSearchResult(msg: MeetingSearchResultMessage): void {
+      if (msg.query !== this.searchQuery) return
+      clearSearchFallback()
+      this.applySearchResult(msg.query, msg.items.map((item) => ({ ...item })), msg.degraded, msg.error)
+    },
+
+    /** 回退扫描期间的实时匹配（输入即查；不影响在途宿主检索回包） */
+    clearSearch(): void {
+      clearSearchFallback()
+      this.searchQuery = ''
+      this.searchBusy = false
+      this.searchItems = []
+      this.searchDegraded = false
+      this.searchError = null
+    },
+
+    applySearchResult(query: string, items: MeetingSearchItem[], degraded: boolean, error?: string): void {
+      this.searchBusy = false
+      this.searchMode = 'lexical'
+      this.searchItems = items
+      this.searchDegraded = degraded
+      this.searchError = error ?? null
+      if (this.searchQuery !== query) this.searchQuery = query
     },
 
     /** 打开历史会话（查看纪要/回放/继续未完结）；标题/项目/参会人以列表条目预填 */
@@ -710,6 +830,7 @@ export const useMeeting = defineStore('meeting', {
         window.clearTimeout(notesTimer)
         notesTimer = undefined
       }
+      clearSearchFallback()
       editAckQueue.length = 0
       this.$reset()
     },

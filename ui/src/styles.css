@@ -523,6 +523,11 @@ button, input, select, textarea { font-family: inherit; }
 .cache-size { min-width: 72px; font-size: var(--ui-font-size); user-select: text; }
 .cache-restart-note { margin: 4px 0 0; color: var(--warn, #c2410c); font-size: var(--fs-s); }
 
+/* 会议存储迁移结果（Task 6 设置面板；复用 .field-row 布局，逐源一行：路径 + 状态/失败原因） */
+.mig-title { font-size: var(--fs-s); color: var(--text2); user-select: text; }
+.mig-path { min-width: 0; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-s); user-select: text; }
+.mig-fail { color: #e06c75; }
+
 /* 插件管理（P-A 设置面板；复用既有 --fs-s 次级字号，无 --danger 变量故用字面错误红） */
 .plugin-row { align-items: flex-start; }
 .plugin-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

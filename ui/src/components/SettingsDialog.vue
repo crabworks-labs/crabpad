@@ -10,11 +10,12 @@
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPickFolder, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
-import type { HostMessage, KeyAction, PluginSummaryWire } from '../bridge/protocol'
+import type { HostMessage, KeyAction, MeetingStorageMigrationSource, PluginSummaryWire } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier, wheelEventToBinding } from '../keys'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
+import { useMeeting } from '../meeting/store'
 import { usePlugins } from '../stores/plugins'
 import { useUi } from '../stores/ui'
 
@@ -23,6 +24,8 @@ const emit = defineEmits<{ close: [] }>()
 const settings = useSettings()
 const ui = useUi()
 const plugins = usePlugins()
+/** 会议存储迁移状态（宿主 settingsPut 自动迁移 / meetingStorageMigrate 重试共用） */
+const meeting = useMeeting()
 /** 启用开关/卸载在途（防连点） */
 const pluginBusy = ref(false)
 /** 待卸载插件 id（uninstallPlugin 记录，成功回包后 removeLocal） */
@@ -546,17 +549,41 @@ function handleMeetingPick(msg: HostMessage): void {
 
 /* ---- 关闭语义：取消 = 快照回滚（含 Esc / 遮罩点击）；保存 = 全量持久化 ---- */
 
-function cancel(): void {
-  settings.applyEditor(snapshot)
+/* ---- 会议存储迁移等待（Task 6）：保存时检测到会议目录变更 → 对话框保持打开，
+ * 等宿主 settingsPut 触发的迁移回包（storageMigrationSources 引用更替）后自动关闭；
+ * 期间「取消」= 直接关闭（保存已生效，不再回滚目录，防回滚与已迁移磁盘态错位），
+ * 宿主无回包（旧版本/目录未实际变更）时用户仍可手动关闭 ---- */
+const migrationPending = ref(false)
+let migrationGen: MeetingStorageMigrationSource[] | null = null
+
+watch(
+  () => meeting.storageMigrationSources,
+  (sources) => {
+    if (migrationPending.value && sources !== migrationGen) closeDialog()
+  },
+)
+
+function closeDialog(): void {
+  migrationPending.value = false
   ui.settingsOpen = false
   emit('close')
 }
 
+function cancel(): void {
+  if (!migrationPending.value) settings.applyEditor(snapshot)
+  closeDialog()
+}
+
 function save(): void {
   if (conflictBindings.value.size > 0) return
+  const dirChanged = draft.meetingStorageDir !== snapshot.meetingStorageDir
   settings.persistEditor()
-  ui.settingsOpen = false
-  emit('close')
+  if (dirChanged) {
+    migrationGen = meeting.storageMigrationSources
+    migrationPending.value = true
+    return
+  }
+  closeDialog()
 }
 
 onMounted(() => {
@@ -894,6 +921,26 @@ onBeforeUnmount(() => {
             <button type="button" class="btn" :disabled="draft.meetingStorageDir === ''" @click="resetMeetingDir">{{ t('st.meetingDirReset') }}</button>
             <span class="hint">{{ t('st.meetingDirHint') }}</span>
           </div>
+          <!-- Task 6：最近迁移结果（逐源状态/失败原因）+ 失败重试；数量 = 最近迁移报告的源目录数 -->
+          <template v-if="meeting.storageMigrationBusy || migrationPending || meeting.storageMigrationSources.length > 0">
+            <div class="field-row">
+              <label></label>
+              <span class="mig-title">{{ tf('st.migSources', meeting.storageMigrationSources.length) }}</span>
+              <span v-if="migrationPending" class="hint">{{ t('st.migPendingNote') }}</span>
+              <span v-else-if="meeting.storageMigrationBusy" class="hint">{{ t('st.migBusy') }}</span>
+              <button
+                v-if="meeting.storageMigrationRetryable && !meeting.storageMigrationBusy"
+                type="button"
+                class="btn"
+                @click="meeting.migrateStorage()"
+              >{{ t('st.migRetry') }}</button>
+            </div>
+            <div v-for="source in meeting.storageMigrationSources" :key="source.source" class="field-row">
+              <label></label>
+              <span class="mig-path" :title="source.source">{{ source.source }}</span>
+              <span class="hint" :class="{ 'mig-fail': source.error !== null }">{{ source.error ?? (source.deleted ? t('st.migSourceOk') : t('st.migSourceKept')) }}</span>
+            </div>
+          </template>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
         </section>
 

@@ -15,8 +15,8 @@ registerHooks({
   },
 })
 const { parseHostMessage } = await import('../src/bridge/protocol.ts')
-const { sendMeetingCreateDraft, sendMeetingStartDraft, sendMeetingStorageMigrate, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
-const { groupMeetingsByProject, participantTooltip, recordingForTranscript, useMeeting } = await import('../src/meeting/store.ts')
+const { sendMeetingCreateDraft, sendMeetingSearch, sendMeetingStartDraft, sendMeetingStorageMigrate, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
+const { SEARCH_FALLBACK_MS, groupMeetingsByProject, participantTooltip, recordingForTranscript, searchMeetingHistory, useMeeting } = await import('../src/meeting/store.ts')
 const { useSettings } = await import('../src/stores/settings.ts')
 const sent = []
 globalThis.window = { chrome: { webview: { postMessage: (msg) => sent.push(structuredClone(msg)) } }, setTimeout, clearTimeout }
@@ -342,4 +342,118 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   // 主题重命名命令
   store.renameByTitle()
   assert.deepEqual(sent.at(-1), { t: 'meetingRename', title: 'T' })
+})
+
+/* ---------- Task 6：会议检索 + 迁移结果展示 ---------- */
+
+function histItem(id, title, project, createdAt) {
+  return { id, phase: 'done', title, project, startedUnix: createdAt, endedUnix: createdAt + 60, chunksDone: 1, chunksTotal: 1, hasMinutes: true, dir: `D:\\${id}`, draft: false, createdAt, participants: [], recordings: [] }
+}
+const SEARCH_ITEM = { meetingId: 'm1', project: 'Alpha', title: '周会', kind: 'notes', snippet: '预算 决议', createdAt: 10, t0: 3, t1: 33, dir: 'D:\\m1' }
+
+test('Task 6 meeting search protocol validates result payloads and mirrors the request', () => {
+  sendMeetingSearch('预算', 'lexical', 'Alpha', 20)
+  assert.deepEqual(sent.at(-1), { t: 'meetingSearch', query: '预算', mode: 'lexical', project: 'Alpha', limit: 20 })
+  sendMeetingSearch('预算')
+  assert.deepEqual(sent.at(-1), { t: 'meetingSearch', query: '预算', mode: 'lexical' })
+  const result = {
+    t: 'meetingSearchResult', query: '预算', mode: 'lexical', degraded: false,
+    items: [SEARCH_ITEM],
+  }
+  assert.deepEqual(parseHostMessage(result), result)
+  assert.equal(parseHostMessage({ ...result, items: [{ ...SEARCH_ITEM, t0: null, t1: null }] }).items[0].t0, null)
+  for (const invalid of [
+    { ...result, query: 1 },
+    { ...result, mode: 'vector' },
+    { ...result, degraded: 'no' },
+    { ...result, items: {} },
+    { ...result, items: [{ ...SEARCH_ITEM, meetingId: '' }] },
+    { ...result, items: [{ ...SEARCH_ITEM, snippet: 3 }] },
+    { ...result, items: [{ ...SEARCH_ITEM, kind: 1 }] },
+    { ...result, items: [{ ...SEARCH_ITEM, createdAt: 'x' }] },
+    { ...result, items: [{ ...SEARCH_ITEM, t0: 'x' }] },
+    { ...result, items: [{ ...SEARCH_ITEM, dir: null }] },
+  ]) assert.equal(parseHostMessage(invalid), null)
+})
+
+test('Task 6 local fallback scans history by title/project with project filter, limit and newest-first', () => {
+  const items = [histItem('a', '预算评审', 'Alpha', 10), histItem('b', '周会', 'alpha', 30), histItem('c', '预算复盘', 'Beta', 20)]
+  const hits = searchMeetingHistory(items, '预算')
+  assert.deepEqual(hits.map((h) => h.meetingId), ['c', 'a'], 'createdAt 倒序')
+  assert.equal(hits[0].kind, 'meeting')
+  assert.equal(hits[0].t0, null)
+  assert.equal(hits[0].t1, null)
+  assert.equal(hits[0].dir, 'D:\\c')
+  // 大小写不敏感 + 标题/项目字段命中（'Alpha' 命中项目 'Alpha' 与 'alpha' 两场）
+  assert.deepEqual(searchMeetingHistory(items, 'ALPHA').map((h) => h.meetingId), ['b', 'a'])
+  // 项目过滤 + limit
+  assert.deepEqual(searchMeetingHistory(items, '预算', 'Alpha').map((h) => h.meetingId), ['a'])
+  assert.deepEqual(searchMeetingHistory(items, '预算', undefined, 1).map((h) => h.meetingId), ['c'])
+  assert.deepEqual(searchMeetingHistory(items, '  '), [])
+})
+
+test('Task 6 lexical search degrades to local scan when the host search stays silent', async () => {
+  const store = useMeeting()
+  store.handleListResult({ t: 'meetingListResult', sessions: [histItem('a', '预算评审', 'Alpha', 10)] })
+  assert.equal(store.searchMeetings(' 预算 '), true)
+  assert.deepEqual(sent.at(-1), { t: 'meetingSearch', query: '预算', mode: 'lexical' })
+  assert.equal(store.searchBusy, true)
+  assert.equal(store.searchQuery, '预算')
+  await new Promise((resolve) => setTimeout(resolve, SEARCH_FALLBACK_MS + 60))
+  assert.equal(store.searchBusy, false)
+  assert.equal(store.searchDegraded, true)
+  assert.ok(store.searchError)
+  assert.equal(store.searchItems.length, 1)
+  assert.equal(store.searchItems[0].meetingId, 'a')
+  assert.equal(store.searchItems[0].kind, 'meeting')
+  assert.equal(store.searchItems[0].t0, null)
+  // 空查询不发送
+  assert.equal(store.searchMeetings('   '), false)
+})
+
+test('Task 6 host search reply wins over fallback and stale replies are dropped', async () => {
+  const store = useMeeting()
+  store.handleListResult({ t: 'meetingListResult', sessions: [histItem('a', '预算评审', 'Alpha', 10)] })
+  store.searchMeetings('预算')
+  const reply = parseHostMessage({
+    t: 'meetingSearchResult', query: '预算', mode: 'lexical', degraded: false, items: [SEARCH_ITEM],
+  })
+  store.handleSearchResult(reply)
+  assert.equal(store.searchBusy, false)
+  assert.equal(store.searchDegraded, false)
+  assert.equal(store.searchError, null)
+  assert.deepEqual(store.searchItems, [SEARCH_ITEM])
+  // 迟到旧包（不同 query）不覆盖
+  store.handleSearchResult({ ...reply, query: 'other' })
+  assert.deepEqual(store.searchItems, [SEARCH_ITEM])
+  // 回包后回退定时器已取消：不再覆盖为本地扫描
+  await new Promise((resolve) => setTimeout(resolve, SEARCH_FALLBACK_MS + 60))
+  assert.deepEqual(store.searchItems, [SEARCH_ITEM])
+  assert.equal(store.searchDegraded, false)
+})
+
+test('Task 6 semantic and hybrid modes degrade explicitly without faking vector results', () => {
+  const store = useMeeting()
+  store.handleListResult({ t: 'meetingListResult', sessions: [histItem('a', '预算评审', 'Alpha', 10)] })
+  sent.length = 0
+  assert.equal(store.searchMeetings('预算', 'semantic'), true)
+  assert.equal(sent.length, 0, '未启用模式不向宿主发送检索请求')
+  assert.equal(store.searchBusy, false)
+  assert.equal(store.searchMode, 'lexical', '降级为 lexical 执行')
+  assert.equal(store.searchDegraded, true)
+  assert.ok(store.searchError)
+  assert.deepEqual(store.searchItems, searchMeetingHistory(store.history, '预算'))
+  assert.equal(store.searchMeetings('预算', 'hybrid'), true)
+  assert.equal(store.searchDegraded, true)
+  assert.equal(store.searchMode, 'lexical')
+  assert.equal(sent.length, 0)
+  // 迁移失败态保留逐源错误供设置界面展示与重试
+  const migration = {
+    t: 'meetingStorageMigrateResult', ok: false, retryable: true,
+    sources: [{ source: 'D:\\old', copied: true, verified: true, deleted: false, error: 'locked' }],
+  }
+  store.handleStorageMigrateResult(migration)
+  assert.equal(store.storageMigrationRetryable, true)
+  assert.equal(store.storageMigrationSources.length, 1)
+  assert.equal(store.storageMigrationSources[0].error, 'locked')
 })
