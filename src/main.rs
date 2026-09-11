@@ -883,19 +883,12 @@ fn main() {
         SetTimer(hwnd, SPLASH_TIMEOUT_TIMER_ID, 10_000, None);
         *SETTINGS.lock().unwrap() = Some(cfg); // WebHost 就绪后设置才生效（失败路径不落盘）
         // SQLite is a rebuildable acceleration layer; rebuild every retained root at startup.
+        // 打开失败且属损坏（malformed/not a database）→ 删库自动重建；其余失败退回文件扫描。
         let roots = meeting_storage_roots();
         if let Some(root) = roots.first() {
             let db_path = root.join("history.sqlite3");
-            match db::DbStore::open(&db_path) {
-                Ok(store) => match store.rebuild_from_roots(&roots) {
-                    Ok(_) => *MEETING_DB.lock().unwrap() = Some(store),
-                    Err(error) => webhost::diag(&format!(
-                        "meeting db rebuild failed; using file scan: {error}"
-                    )),
-                },
-                Err(error) => {
-                    webhost::diag(&format!("meeting db unavailable, using file scan: {error}"))
-                }
+            if let Some(store) = open_meeting_db(&db_path, &roots) {
+                *MEETING_DB.lock().unwrap() = Some(store);
             }
         }
 
@@ -1496,6 +1489,15 @@ fn main() {
                 }
                 bridge::HostAction::MeetingReveal { name } => {
                     let reply = flow_meeting_reveal(&name);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingSearch {
+                    query,
+                    mode,
+                    project,
+                    limit,
+                } => {
+                    let reply = flow_meeting_search(&query, mode, project, limit);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
             }
@@ -2316,6 +2318,91 @@ fn sync_meeting_index(dir: &std::path::Path, session: &meeting::MeetingSession) 
     }
 }
 
+/// SQLite 是可重建的派生加速层（事实源 = 会话文件）。损坏判定：仅限 SQLite
+/// 报「磁盘镜像损坏/非数据库文件」；版本高于当前（user_version 更高）视为
+/// 前瞻兼容场景，保留文件不销毁（与 DbStore::open 的迁移保护语义一致）。
+fn is_db_corruption_error(error: &str) -> bool {
+    error.contains("malformed") || error.contains("not a database")
+}
+
+/// 索引损坏自动重建兜底：删库文件（含 WAL/SHM 旁支）→ 重新打开 → 全量重建。
+/// 任何一步失败即放弃（返回 None），宿主退回文件扫描，不影响会话数据。
+fn reset_meeting_db(db_path: &std::path::Path, roots: &[std::path::PathBuf]) -> Option<db::DbStore> {
+    webhost::diag(&format!("meeting db reset: removing {}", db_path.display()));
+    for path in [
+        db_path.to_path_buf(),
+        db_path.with_extension("sqlite3-wal"),
+        db_path.with_extension("sqlite3-shm"),
+    ] {
+        let _ = std::fs::remove_file(&path);
+    }
+    match db::DbStore::open(db_path) {
+        Ok(store) => match store.rebuild_from_roots(roots) {
+            Ok(_) => Some(store),
+            Err(error) => {
+                webhost::diag(&format!("meeting db rebuild after reset failed: {error}"));
+                None
+            }
+        },
+        Err(error) => {
+            webhost::diag(&format!("meeting db reopen after reset failed: {error}"));
+            None
+        }
+    }
+}
+
+/// 打开会议索引库并保证可用：FTS 完整性校验失败 → 重建；打开即损坏（malformed/
+/// not a database）→ 删库重建；其余打开失败（版本前瞻/占用等）→ 保留现场放弃。
+/// 失败返回 None，宿主各路径退回原文件扫描（find_sessions_in_roots），零功能损失。
+fn open_meeting_db(
+    db_path: &std::path::Path,
+    roots: &[std::path::PathBuf],
+) -> Option<db::DbStore> {
+    match db::DbStore::open(db_path) {
+        Ok(store) => {
+            if let Err(error) = store.check_fts_integrity() {
+                webhost::diag(&format!("meeting db fts integrity failed; rebuilding: {error}"));
+                if store.rebuild_from_roots(roots).is_err() {
+                    return reset_meeting_db(db_path, roots);
+                }
+            }
+            match store.rebuild_from_roots(roots) {
+                Ok(_) => Some(store),
+                Err(error) => {
+                    webhost::diag(&format!("meeting db rebuild failed: {error}"));
+                    None
+                }
+            }
+        }
+        Err(error) => {
+            if is_db_corruption_error(&error) {
+                return reset_meeting_db(db_path, roots);
+            }
+            webhost::diag(&format!("meeting db unavailable, using file scan: {error}"));
+            None
+        }
+    }
+}
+
+/// 懒确保索引库可用（检索路径用；启动期已尝试一次，此处兜底打开失败/缺失场景）
+fn ensure_meeting_db() -> bool {
+    if MEETING_DB.lock().unwrap().is_some() {
+        return true;
+    }
+    let roots = meeting_storage_roots();
+    let Some(root) = roots.first() else {
+        return false;
+    };
+    let db_path = root.join("history.sqlite3");
+    match open_meeting_db(&db_path, &roots) {
+        Some(store) => {
+            *MEETING_DB.lock().unwrap() = Some(store);
+            true
+        }
+        None => false,
+    }
+}
+
 /// 创建草稿：文件为事实源；SQLite 仅作可降级派生索引。草稿不启动任何录音/ASR 管线。
 fn flow_meeting_create_draft(
     project: &str,
@@ -3047,6 +3134,99 @@ fn flow_meeting_storage_migrate() -> String {
         settings::save(settings);
     }
     bridge::outbound_meeting_storage_migrate_result(&report)
+}
+
+/// meetingSearch（Task 7）：lexical → 宿主 FTS 全文检索；semantic → 能力未启用
+/// 显式降级（不伪造向量结果）；hybrid → 按 lexical 执行并标 degraded（语义部分未启用）。
+/// 回包统一形状 meetingSearchResult；索引库缺失/损坏时先尝试自动重建，仍失败则
+/// degraded=true 交由前端既有本地扫描路径承接（400ms 回退与宿主回包由前端对账）。
+fn flow_meeting_search(
+    query: &str,
+    mode: bridge::MeetingSearchMode,
+    project: Option<String>,
+    limit: Option<u32>,
+) -> String {
+    if mode == bridge::MeetingSearchMode::Semantic {
+        return bridge::outbound_meeting_search_result(
+            query,
+            mode,
+            &serde_json::json!([]),
+            true,
+            Some("CapabilityUnavailable: 语义检索未启用（无向量索引）"),
+        );
+    }
+    let limit = limit.unwrap_or(50).clamp(1, 200) as usize;
+    let filters = db::SearchFilters {
+        project,
+        created_from: None,
+        created_to: None,
+    };
+    let degraded_note = if mode == bridge::MeetingSearchMode::Hybrid {
+        Some("hybrid 语义部分未启用，已按 lexical 执行")
+    } else {
+        None
+    };
+    let search = || -> Result<Vec<db::SearchItem>, String> {
+        MEETING_DB
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or_else(|| "会议索引库不可用".to_string())?
+            .search_lexical(query, &filters, limit)
+    };
+    let items = match search() {
+        Ok(items) => items,
+        Err(first) => {
+            // 检索失败 → 索引可能损坏：自动重建后重试一次；仍失败则显式降级
+            webhost::diag(&format!("meeting search failed, rebuilding index: {first}"));
+            if !ensure_meeting_db() {
+                return bridge::outbound_meeting_search_result(
+                    query,
+                    mode,
+                    &serde_json::json!([]),
+                    true,
+                    Some("会议索引库不可用，已降级本地检索"),
+                );
+            }
+            let roots = meeting_storage_roots();
+            if let Some(store) = MEETING_DB.lock().unwrap().as_ref() {
+                if let Err(error) = store.rebuild_from_roots(&roots) {
+                    webhost::diag(&format!("meeting db search-path rebuild failed: {error}"));
+                }
+            }
+            match search() {
+                Ok(items) => items,
+                Err(error) => {
+                    webhost::diag(&format!("meeting search failed after rebuild: {error}"));
+                    return bridge::outbound_meeting_search_result(
+                        query,
+                        mode,
+                        &serde_json::json!([]),
+                        true,
+                        Some("会议索引检索失败，已降级本地检索"),
+                    );
+                }
+            }
+        }
+    };
+    let items_json: Vec<serde_json::Value> = items
+        .iter()
+        .map(|item| {
+            serde_json::json!({
+                "meetingId": item.meeting_id, "project": item.project,
+                "title": item.title, "kind": item.kind, "snippet": item.snippet,
+                "createdAt": item.created_at, "t0": item.t0, "t1": item.t1,
+                "dir": item.dir,
+            })
+        })
+        .collect();
+    bridge::outbound_meeting_search_result(
+        query,
+        mode,
+        &serde_json::json!(items_json),
+        degraded_note.is_some(),
+        degraded_note,
+    )
 }
 
 /// 会议历史列表（M4 后迭代）：全阶段会话按最新优先（含 done/cancelled 供查看/回放）

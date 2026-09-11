@@ -286,6 +286,42 @@ pub(crate) enum Inbound {
     MeetingReveal {
         name: String,
     },
+    /// 会议检索（Task 7 宿主实装，补 Task 6 镜像欠账）：lexical → 宿主 FTS5 全文索引；
+    /// semantic → 能力未启用显式降级；hybrid → 按 lexical 执行 + degraded 标记。
+    /// 回包 meetingSearchResult{query,mode,items,degraded,error?}
+    MeetingSearch {
+        query: String,
+        mode: MeetingSearchMode,
+        project: Option<String>,
+        limit: Option<u32>,
+    },
+}
+
+/// 检索模式（与 ui/src/bridge/protocol.ts MeetingSearchMode 严格镜像）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeetingSearchMode {
+    Lexical,
+    Semantic,
+    Hybrid,
+}
+
+impl MeetingSearchMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            MeetingSearchMode::Lexical => "lexical",
+            MeetingSearchMode::Semantic => "semantic",
+            MeetingSearchMode::Hybrid => "hybrid",
+        }
+    }
+
+    fn from_str(v: &str) -> Option<MeetingSearchMode> {
+        match v {
+            "lexical" => Some(MeetingSearchMode::Lexical),
+            "semantic" => Some(MeetingSearchMode::Semantic),
+            "hybrid" => Some(MeetingSearchMode::Hybrid),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) enum HostAction {
@@ -442,6 +478,12 @@ pub(crate) enum HostAction {
     MeetingStorageMigrate,
     MeetingReveal {
         name: String,
+    },
+    MeetingSearch {
+        query: String,
+        mode: MeetingSearchMode,
+        project: Option<String>,
+        limit: Option<u32>,
     },
 }
 
@@ -1129,6 +1171,41 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 name: name.to_string(),
             })
         }
+        "meetingSearch" => {
+            let query = v
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingSearch 缺少 query".to_string())?
+                .trim();
+            if query.is_empty() {
+                return Err("meetingSearch query 不能为空".into());
+            }
+            if query.chars().count() > 256 {
+                return Err("meetingSearch query 过长".into());
+            }
+            let mode = v
+                .get("mode")
+                .and_then(Value::as_str)
+                .and_then(MeetingSearchMode::from_str)
+                .ok_or_else(|| "meetingSearch mode 非法".to_string())?;
+            let project = v
+                .get("project")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string);
+            let limit = v
+                .get("limit")
+                .and_then(Value::as_u64)
+                .filter(|n| *n > 0)
+                .map(|n| n.min(200) as u32);
+            Ok(Inbound::MeetingSearch {
+                query: query.to_string(),
+                mode,
+                project,
+                limit,
+            })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -1345,6 +1422,17 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::MeetingArchive { id } => HostAction::MeetingArchive { id },
         Inbound::MeetingStorageMigrate => HostAction::MeetingStorageMigrate,
         Inbound::MeetingReveal { name } => HostAction::MeetingReveal { name },
+        Inbound::MeetingSearch {
+            query,
+            mode,
+            project,
+            limit,
+        } => HostAction::MeetingSearch {
+            query,
+            mode,
+            project,
+            limit,
+        },
     }
 }
 
@@ -1871,6 +1959,29 @@ pub(crate) fn outbound_meeting_storage_migrate_result(
 /// 会议历史列表（M4 后迭代）：sessions 按最新优先全阶段数组
 pub(crate) fn outbound_meeting_list_result(sessions: &Value) -> String {
     serde_json::json!({ "t": "meetingListResult", "sessions": sessions }).to_string()
+}
+
+/// 会议检索回包（与前端 MeetingSearchResultMessage 镜像）：统一形状，
+/// degraded=true 表示宿主检索能力不可用已降级（前端回退本地扫描并提示）；
+/// items 条目形状见 ui/bridge/protocol.ts MeetingSearchItem。
+pub(crate) fn outbound_meeting_search_result(
+    query: &str,
+    mode: MeetingSearchMode,
+    items: &Value,
+    degraded: bool,
+    error: Option<&str>,
+) -> String {
+    let mut reply = serde_json::json!({
+        "t": "meetingSearchResult",
+        "query": query,
+        "mode": mode.as_str(),
+        "items": items,
+        "degraded": degraded,
+    });
+    if let Some(error) = error {
+        reply["error"] = serde_json::Value::String(error.to_string());
+    }
+    reply.to_string()
 }
 
 /// 打开会话结果（历史进入）：成功带会话快照（转写/笔记/纪要全文一次下发），
@@ -3235,6 +3346,58 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"meetingReveal"}"#).is_err());
         // M4 docx 导出仍留白名单外（M4 实施前前端不发送）
         assert!(parse_inbound(r#"{"t":"meetingExportDocx"}"#).is_err());
+        // Task 7：meetingSearch（query 必填非空、mode 枚举、project/limit 可选）
+        match parse_inbound(
+            r#"{"t":"meetingSearch","query":" 数据库方案 ","mode":"lexical","project":"项目","limit":20}"#,
+        )
+        .unwrap()
+        {
+            Inbound::MeetingSearch {
+                query,
+                mode,
+                project,
+                limit,
+            } => {
+                assert_eq!(query, "数据库方案", "query 应 trim");
+                assert_eq!(mode, MeetingSearchMode::Lexical);
+                assert_eq!(project.as_deref(), Some("项目"));
+                assert_eq!(limit, Some(20));
+            }
+            _ => panic!("meetingSearch 解析错误"),
+        }
+        // mode 枚举三值合法；空/非法 mode 拒绝
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingSearch","query":"x","mode":"semantic"}"#).unwrap(),
+            Inbound::MeetingSearch { mode: MeetingSearchMode::Semantic, .. }
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingSearch","query":"x","mode":"hybrid"}"#).unwrap(),
+            Inbound::MeetingSearch { mode: MeetingSearchMode::Hybrid, .. }
+        ));
+        assert!(parse_inbound(r#"{"t":"meetingSearch","query":"x","mode":"vector"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"meetingSearch","query":"  ","mode":"lexical"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"meetingSearch","mode":"lexical"}"#).is_err());
+        // limit=0 视为缺省（前端默认 50 由宿主流程补）；limit 上限钳到 200
+        match parse_inbound(r#"{"t":"meetingSearch","query":"x","mode":"lexical","limit":99999}"#)
+            .unwrap()
+        {
+            Inbound::MeetingSearch { limit, .. } => assert_eq!(limit, Some(200)),
+            _ => panic!("limit 钳制错误"),
+        }
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingSearch","query":"x","mode":"lexical"}"#).unwrap(),
+            Inbound::MeetingSearch { project: None, limit: None, .. }
+        ));
+        // handle 映射透传
+        assert!(matches!(
+            handle(Inbound::MeetingSearch {
+                query: "q".into(),
+                mode: MeetingSearchMode::Lexical,
+                project: None,
+                limit: None
+            }),
+            HostAction::MeetingSearch { mode: MeetingSearchMode::Lexical, .. }
+        ));
         // handle 映射透传
         assert!(matches!(
             handle(Inbound::MeetingStart {
@@ -3362,6 +3525,37 @@ mod tests {
         assert_eq!(v["t"], "meetingListResult");
         assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(v["sessions"][0]["phase"], "paused");
+
+        // meetingSearchResult：query/mode 回显 + items + degraded；error 仅失败时出现
+        let v: Value = serde_json::from_str(&outbound_meeting_search_result(
+            "数据库方案",
+            MeetingSearchMode::Lexical,
+            &serde_json::json!([{
+                "meetingId": "m1", "project": "项目", "title": "评审会", "kind": "transcript",
+                "snippet": "[数据库方案] 通过", "createdAt": 100, "t0": 0, "t1": 30, "dir": "D:\\m"
+            }]),
+            false,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(v["t"], "meetingSearchResult");
+        assert_eq!(v["query"], "数据库方案");
+        assert_eq!(v["mode"], "lexical");
+        assert_eq!(v["degraded"], false);
+        assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
+        assert_eq!(v["items"][0]["kind"], "transcript");
+        assert_eq!(v["items"][0]["t0"], 0);
+        let v: Value = serde_json::from_str(&outbound_meeting_search_result(
+            "q",
+            MeetingSearchMode::Semantic,
+            &serde_json::json!([]),
+            true,
+            Some("CapabilityUnavailable: semantic index not built"),
+        ))
+        .unwrap();
+        assert_eq!(v["mode"], "semantic");
+        assert_eq!(v["degraded"], true);
+        assert!(v["error"].as_str().unwrap().contains("CapabilityUnavailable"));
         // meetingOpenResult：成功全字段 / 失败 error
         let v: Value = serde_json::from_str(&outbound_meeting_open_result(
             "id1",
