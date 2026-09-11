@@ -1,27 +1,32 @@
 <script setup lang="ts">
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import type { Participant } from '../bridge/protocol'
 import { participantTooltip, useMeeting } from '../meeting/store'
 import { t } from '../i18n'
 
 const meeting = useMeeting()
 const editor = reactive<Participant>({ name: '', organization: '', title: '', contact: '' })
-let editingIndex = -1
+/** 正在编辑的芯片（按原姓名稳定标识，删除其他芯片不致索引错位；null = 新增模式） */
+const editingName = ref<string | null>(null)
 
 function resetEditor(): void {
-  editingIndex = -1
+  editingName.value = null
   Object.assign(editor, { name: '', organization: '', title: '', contact: '' })
 }
 function choose(profile: Participant): void {
   meeting.addParticipantProfile(profile)
 }
 function edit(index: number): void {
-  editingIndex = index
+  editingName.value = meeting.participants[index]?.name ?? null
   Object.assign(editor, meeting.participants[index])
 }
 function saveProfile(): void {
-  const ok = editingIndex >= 0
-    ? meeting.updateParticipant(editingIndex, editor)
+  // 以进入编辑时的原姓名定位行：编辑途中删除其他芯片（索引移位）不影响目标
+  const index = editingName.value !== null
+    ? meeting.participants.findIndex((p) => p.name === editingName.value)
+    : -1
+  const ok = index >= 0
+    ? meeting.updateParticipant(index, editor)
     : meeting.addParticipantProfile(editor)
   if (ok) resetEditor()
 }
@@ -43,7 +48,7 @@ function saveProfile(): void {
           <input v-model="editor.organization" :placeholder="t('meeting.participantOrganization')" />
           <input v-model="editor.title" :placeholder="t('meeting.participantTitle')" />
           <input v-model="editor.contact" :placeholder="t('meeting.participantContact')" @keydown.enter="saveProfile" />
-          <button class="btn" type="button" :disabled="editor.name.trim() === ''" @click="saveProfile">{{ editingIndex >= 0 ? t('common.save') : t('meeting.participantAdd') }}</button>
+          <button class="btn" type="button" :disabled="editor.name.trim() === ''" @click="saveProfile">{{ editingName !== null ? t('common.save') : t('meeting.participantAdd') }}</button>
         </div>
         <div class="mcd-history">
           <input v-model="meeting.participantSearch" :placeholder="t('meeting.participantSearch')" />

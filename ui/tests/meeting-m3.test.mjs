@@ -48,7 +48,7 @@ test('reject malformed meeting phases, sequences and transcript payloads', () =>
   assert.equal(parseHostMessage({ t: 'meetingEvent', seq: NaN, kind: 'llmDone', payload: {} }), null)
 })
 
-test('summary carries latest notes and metadata, blocks overlap/reset/new meeting', () => {
+test('summary carries latest notes and metadata, blocks overlap/reset/destructive commands', () => {
   const store = meeting()
   store.notes = 'Latest notes'
   store.title = ' Updated title '
@@ -77,7 +77,6 @@ test('summary carries latest notes and metadata, blocks overlap/reset/new meetin
   assert.equal(store.summarize(), false)
   const count = sent.length
   store.reset()
-  store.startMeeting()
   store.cancelMeeting()
   assert.equal(sent.length, count)
   assert.equal(store.meetingId, 'm1')

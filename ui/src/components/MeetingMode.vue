@@ -1,16 +1,17 @@
 <script setup lang="ts">
 /** 会议模式工作台（M1 起，M4 后迭代重排用户需求）。
  * 双视图：store.view = list（MeetingHome 首页）/ workbench（本组件主体）。
- * 进入工作台 = 新建（entryNew → meetingStart 全字段表单值）或历史打开
- * （meetingOpen 全量快照）。主题输入即重命名会话目录（防抖）；结束后
- * 工作台保留可生成纪要/回放，返回列表落盘复位。计时秒针与 5s 状态兜底
- * 轮询在 App.vue 常驻，最小化期间照常运转。 */
+ * 进入工作台 = 新建（MeetingCreateDialog 草稿 → createDraft/startDraft）
+ * 或历史打开（meetingOpen 全量快照）。主题输入即重命名会话目录（防抖）；
+ * 结束后工作台保留可生成纪要/回放，返回列表落盘复位。计时秒针与 5s 状态
+ * 兜底轮询在 App.vue 常驻，最小化期间照常运转。 */
 
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import NotesPane from '../meeting/NotesPane.vue'
 import TranscriptStream from '../meeting/TranscriptStream.vue'
 import MeetingHome from './MeetingHome.vue'
 import { participantTooltip, useMeeting } from '../meeting/store'
+import type { Participant } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
 
@@ -65,6 +66,25 @@ function onParticipantKeydown(e: KeyboardEvent): void {
     e.preventDefault()
     meeting.commitParticipantInput()
     meeting.saveParticipants()
+  }
+}
+
+/* ---- 参会人内联编辑（本地草稿副本；四字段 blur/change 统一经
+ * updateParticipant 校验写回 store，拒绝（空名/重名）即回滚显示，
+ * 不允许 v-model 直改 store） ---- */
+const profileDrafts = ref<Participant[]>([])
+watch(
+  () => meeting.participants,
+  (list) => { profileDrafts.value = list.map((p) => ({ ...p })) },
+  { immediate: true, deep: true },
+)
+
+/** 提交第 index 行草稿：校验失败时以 store 权威值回滚该行显示 */
+function commitProfile(index: number): void {
+  const draft = profileDrafts.value[index]
+  if (draft === undefined) return
+  if (!meeting.updateParticipant(index, draft)) {
+    profileDrafts.value[index] = { ...meeting.participants[index] }
   }
 }
 
@@ -215,11 +235,11 @@ onBeforeUnmount(() => {
               </button>
             </span>
           </span>
-          <span v-for="(p, index) in meeting.participants" :key="`${p.name}-profile`" class="mm-profile">
-            <input v-model="p.name" class="mm-input" :placeholder="t('meeting.participantName')" />
-            <input v-model="p.organization" class="mm-input" :placeholder="t('meeting.participantOrganization')" />
-            <input v-model="p.title" class="mm-input" :placeholder="t('meeting.participantTitle')" />
-            <input v-model="p.contact" class="mm-input" :placeholder="t('meeting.participantContact')" @change="meeting.updateParticipant(index, p)" />
+          <span v-for="(_, index) in meeting.participants" :key="`profile-${index}`" class="mm-profile">
+            <input v-model="profileDrafts[index].name" class="mm-input" :placeholder="t('meeting.participantName')" @change="commitProfile(index)" />
+            <input v-model="profileDrafts[index].organization" class="mm-input" :placeholder="t('meeting.participantOrganization')" @change="commitProfile(index)" />
+            <input v-model="profileDrafts[index].title" class="mm-input" :placeholder="t('meeting.participantTitle')" @change="commitProfile(index)" />
+            <input v-model="profileDrafts[index].contact" class="mm-input" :placeholder="t('meeting.participantContact')" @change="commitProfile(index)" />
           </span>
         </div>
       </header>

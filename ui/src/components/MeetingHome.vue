@@ -10,8 +10,9 @@ const meeting = useMeeting()
 const collapsed = ref(new Set<string>())
 const groups = computed(() => groupMeetingsByProject(meeting.history))
 
-function timeText(unix: number, ended: number | null): string {
-  if (unix <= 0) return t('meeting.notStarted')
+function timeText(phase: string, unix: number, ended: number | null): string {
+  // 草稿未开始计时：显示「尚未开始」而非建会时刻区间
+  if (phase === 'draft' || unix <= 0) return t('meeting.notStarted')
   const d = new Date(unix * 1000)
   const p = (n: number): string => String(n).padStart(2, '0')
   const start = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
@@ -22,7 +23,9 @@ function timeText(unix: number, ended: number | null): string {
 function durationText(unix: number, ended: number | null): string {
   if (ended === null || ended <= unix) return ''
   const mins = Math.max(1, Math.round((ended - unix) / 60))
-  return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`
+  return mins >= 60
+    ? `${tf('meeting.durationH', Math.floor(mins / 60))} ${tf('meeting.durationM', mins % 60)}`
+    : tf('meeting.durationM', mins)
 }
 function titleOf(id: string, title: string, project: string): string {
   return title || (project ? `${project} ${t('meeting.meetingNoun')}` : id)
@@ -50,7 +53,7 @@ async function archiveRow(id: string): Promise<void> {
         <button class="mh-project-head" type="button" @click="toggleProject(group.project)"><span>{{ collapsed.has(group.project) ? '▸' : '▾' }}</span><strong>{{ group.project || t('meeting.defaultProject') }}</strong><span class="mh-count">{{ tf('meeting.projectCount', group.meetings.length) }}</span><span v-if="group.meetings.some((item) => item.phase === 'draft')" class="mh-badge">{{ t('meeting.hasDraft') }}</span><span v-if="group.meetings.some((item) => ['recording','paused','stopping'].includes(item.phase))" class="mh-badge active">{{ t('meeting.hasActive') }}</span></button>
         <div v-if="!collapsed.has(group.project)" class="mh-project-items">
           <div v-for="s in group.meetings" :key="s.id" class="mh-row" :title="s.dir">
-            <span class="mh-phase" :class="s.phase">{{ t(`meeting.phase.${s.phase}`) }}</span><span class="mh-name">{{ titleOf(s.id,s.title,s.project) }}</span><span class="mh-meta">{{ timeText(s.startedUnix,s.endedUnix) }}</span><span class="mh-meta">{{ durationText(s.startedUnix,s.endedUnix) }}</span><span v-if="s.hasMinutes" class="mh-badge">{{ t('meeting.homeHasMinutes') }}</span><span v-if="s.recordings?.length || s.chunksTotal" class="mh-badge">{{ tf('meeting.homeChunks', s.recordings?.length || s.chunksTotal) }}</span><span class="mh-flex"></span><button class="btn primary" type="button" @click="meeting.openMeeting(s.id)">{{ actionText(s.phase) }}</button><button v-if="['recording','paused','stopping'].includes(s.phase)" class="btn" type="button" @click="archiveRow(s.id)">{{ t('meeting.recoveryArchive') }}</button>
+            <span class="mh-phase" :class="s.phase">{{ t(`meeting.phase.${s.phase}`) }}</span><span class="mh-name">{{ titleOf(s.id,s.title,s.project) }}</span><span class="mh-meta">{{ timeText(s.phase,s.startedUnix,s.endedUnix) }}</span><span class="mh-meta">{{ durationText(s.startedUnix,s.endedUnix) }}</span><span v-if="s.hasMinutes" class="mh-badge">{{ t('meeting.homeHasMinutes') }}</span><span v-if="s.recordings?.length || s.chunksTotal" class="mh-badge">{{ tf('meeting.homeChunks', s.recordings?.length || s.chunksTotal) }}</span><span class="mh-flex"></span><button class="btn primary" type="button" @click="meeting.openMeeting(s.id)">{{ actionText(s.phase) }}</button><button v-if="['recording','paused','stopping'].includes(s.phase)" class="btn" type="button" @click="archiveRow(s.id)">{{ t('meeting.recoveryArchive') }}</button>
           </div>
         </div>
       </section>

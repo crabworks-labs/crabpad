@@ -25,7 +25,6 @@ import {
   sendMeetingRename,
   sendMeetingReveal,
   sendMeetingResume,
-  sendMeetingStart,
   sendMeetingStartDraft,
   sendMeetingStorageMigrate,
   sendMeetingStatus,
@@ -120,7 +119,7 @@ export const useMeeting = defineStore('meeting', {
     /** 会议元信息（M1 前端侧持有；project 空 = 宿主落「默认会议」目录） */
     title: '',
     project: '',
-    /** 参会人（chips 添加模式；startMeeting/summarize 直接送数组） */
+    /** 参会人（chips 添加模式；summarize 送姓名数组） */
     participants: [] as Participant[],
     /** 参会人输入与历史档案搜索 */
     participantInput: '',
@@ -165,8 +164,6 @@ export const useMeeting = defineStore('meeting', {
     history: [] as MeetingListItem[],
     /** 视图：list = 会议列表首页，workbench = 工作台（新建/进行/查看） */
     view: 'list' as 'list' | 'workbench',
-    /** 本次进入工作台是否为「新建」（MeetingMode 挂载时据此 meetingStart） */
-    entryNew: false,
     /** 正在打开的会话 id（meetingOpen 回包对账） */
     openingId: null as string | null,
     /** 纪要全文（历史查看用；meetingOpen/summaryResult 双通道填充） */
@@ -265,12 +262,6 @@ export const useMeeting = defineStore('meeting', {
       this.saveParticipants()
       sendMeetingStartDraft(this.meetingId)
       return true
-    },
-
-    /** 进入工作台即建会（旧入口保留） */
-    startMeeting(): void {
-      if (this.summaryBusy) return // 纪要生成中：防建新会悬挂旧任务
-      sendMeetingStart(this.title.trim(), this.participants.map((p) => p.name), this.project.trim())
     },
 
     pauseMeeting(): void {
@@ -443,13 +434,6 @@ export const useMeeting = defineStore('meeting', {
       this.refreshHistory()
     },
 
-    /** 新建会议：进空白工作台（meetingStart 由 MeetingMode 挂载后触发） */
-    newMeeting(): void {
-      if (this.isActive || this.meetingId !== null) return
-      this.entryNew = true
-      this.view = 'workbench'
-    },
-
     /** 打开历史会话（查看纪要/回放/继续未完结）；标题/项目/参会人以列表条目预填 */
     openMeeting(id: string): void {
       if (this.isActive || this.openingId !== null) return
@@ -471,7 +455,6 @@ export const useMeeting = defineStore('meeting', {
         return
       }
       this.view = 'workbench'
-      this.entryNew = false
       this.meetingId = msg.meetingId ?? null
       this.dir = msg.dir ?? null
       this.phase = msg.phase ?? 'idle'
