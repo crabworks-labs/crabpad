@@ -8,3 +8,11 @@
 - Tests: `cargo test --bin crabpad --offline` — 217 passed, 0 failed. `cargo check --bin crabpad --offline` passed (existing warnings: unused doc comment and dead-code helper warnings).
 - Frontend Node test is blocked: `node --test ui/tests/meeting-m3.test.mjs` cannot resolve `pinia` (`ERR_MODULE_NOT_FOUND`). No package was installed, per constraint. `npx tsc` is likewise unavailable because TypeScript is not installed locally and npm install was prohibited.
 - Task 3 createDraft/new UI functionality was not implemented.
+
+## Review rework (2026-09-11)
+
+- Added persisted `createdAt`/`created_at` independent from `startedUnix`; starting a draft now preserves its creation timestamp. Legacy `meeting.json` files fall back to `startedUnix`, and list/open return the stored creation time.
+- Removed the exists-only `unique_session_dir`; production uses only exclusive `allocate_session_dir`. Added stable multi-collision, no-overwrite, and concurrent allocation tests.
+- Added explicit Draft rejection tests for Pause/Resume/Stop/Cancel and a production-used `can_start_recording_pipeline` helper proving only Recording can start WASAPI/ASR.
+- Kept participant profiles in the store and legacy name projections unchanged. Confirmed recordings as `string[]`; frontend parsing rejects object entries and defaults missing legacy fields.
+- Verification: `cargo test --bin crabpad --offline` — 220 passed, 0 failed; `cargo check --bin crabpad --offline` passed with the existing dead-code warning for Task 3 draft methods. Node protocol test remained blocked exactly by `ERR_MODULE_NOT_FOUND: Cannot find package 'pinia'`; no package installation was attempted.

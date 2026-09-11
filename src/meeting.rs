@@ -139,7 +139,9 @@ pub(crate) struct MeetingSession {
     pub title: String,
     pub participants: Vec<Participant>,
     pub phase: Phase,
-    /// 建会时刻（UNIX 秒；计时起点）
+    /// 会话创建时刻（UNIX 秒）；草稿启动后保持不变。
+    pub created_at: i64,
+    /// 会议实际开始时刻（UNIX 秒；计时起点）。旧文件缺 createdAt 时同时作为创建时刻。
     pub started_unix: i64,
     pub ended_unix: Option<i64>,
     /// 暂停累计秒（elapsed = now - started - paused_total - 当前暂停段）
@@ -172,6 +174,7 @@ impl MeetingSession {
             title,
             participants: participants.into_iter().map(|name| Participant { name, organization: String::new(), title: String::new(), contact: String::new() }).collect(),
             phase: Phase::Recording,
+            created_at: started_unix,
             started_unix,
             ended_unix: None,
             paused_total_secs: 0,
@@ -213,6 +216,7 @@ impl MeetingSession {
             "title": self.title,
             "participants": self.participants.iter().map(Participant::to_json).collect::<Vec<_>>(),
             "phase": self.phase.as_str(),
+            "createdAt": self.created_at,
             "startedUnix": self.started_unix,
             "endedUnix": self.ended_unix,
             "pausedTotalSecs": self.paused_total_secs,
@@ -241,6 +245,8 @@ impl MeetingSession {
                 .map(|a| a.iter().filter_map(Participant::from_json).collect())
                 .unwrap_or_default(),
             phase: Phase::from_str(str_at("phase").as_deref().unwrap_or("idle")),
+            created_at: v.get("createdAt").and_then(Value::as_i64)
+                .or_else(|| v.get("startedUnix").and_then(Value::as_i64))?,
             started_unix: v.get("startedUnix").and_then(Value::as_i64)?,
             ended_unix: v.get("endedUnix").and_then(Value::as_i64),
             paused_total_secs: v.get("pausedTotalSecs").and_then(Value::as_i64).unwrap_or(0),
@@ -269,6 +275,10 @@ impl MeetingSession {
             last_transcript: str_at("lastTranscript"),
         })
     }
+}
+
+pub(crate) fn can_start_recording_pipeline(phase: Phase) -> bool {
+    phase == Phase::Recording
 }
 
 /// 状态机转移（纯函数）：合法转移改写会话并回 StateChanged，否则 Error（会话不动）
@@ -372,18 +382,8 @@ pub(crate) fn session_dir(root: &Path, project: &str, date: &str, id: &str) -> P
     root.join(proj).join(date).join(id)
 }
 
-pub(crate) fn unique_session_dir(root: &Path, project: &str, date: &str, id: &str) -> PathBuf {
-    let base = session_dir(root, project, date, id);
-    if !base.exists() { return base; }
-    for n in 2..1000 {
-        let candidate = base.with_file_name(format!("{id}-{n}"));
-        if !candidate.exists() { return candidate; }
-    }
-    base.with_file_name(format!("{id}-{}", std::process::id()))
-}
-
-/// Allocate a session directory exclusively. The existence check is only an
-/// optimization; create_dir is the authoritative race-free allocation.
+/// Allocate a session directory exclusively. `create_dir` is the authoritative
+/// race-free allocation; collisions advance through stable numeric suffixes.
 pub(crate) fn allocate_session_dir(root: &Path, project: &str, date: &str, id: &str) -> Result<(PathBuf, String), String> {
     let parent = session_dir(root, project, date, "").parent().unwrap().to_path_buf();
     std::fs::create_dir_all(&parent).map_err(|e| format!("创建会议日期目录失败: {e}"))?;
@@ -897,26 +897,78 @@ mod tests {
     }
 
     #[test]
-    fn draft_can_start_but_does_not_count_time_before_start() {
+    fn draft_start_preserves_creation_time_and_sets_start_time() {
         let mut s = MeetingSession::create_draft("id".into(), "P".into(), "T".into(), vec![], 100);
         assert_eq!(s.phase, Phase::Draft);
+        assert_eq!(s.created_at, 100);
         assert_eq!(s.elapsed_secs(200), 0);
         assert!(s.start_draft(200));
         assert_eq!(s.phase, Phase::Recording);
+        assert_eq!(s.created_at, 100);
         assert_eq!(s.started_unix, 200);
         assert!(!s.start_draft(300));
     }
 
     #[test]
-    fn same_second_session_directory_gets_stable_suffix() {
+    fn legacy_session_creation_time_falls_back_to_started_time() {
+        let old = MeetingSession::from_json(&json!({ "id": "old", "startedUnix": 77 })).unwrap();
+        assert_eq!(old.created_at, 77);
+        let modern = MeetingSession::from_json(&json!({ "id": "new", "createdAt": 55, "startedUnix": 77 })).unwrap();
+        assert_eq!(modern.created_at, 55);
+        assert_eq!(modern.to_json()["createdAt"], 55);
+    }
+
+    #[test]
+    fn draft_rejects_non_start_transitions_and_recording_pipeline() {
+        for ev in [MeetingEv::Pause, MeetingEv::Resume, MeetingEv::Stop, MeetingEv::Cancel] {
+            let mut s = MeetingSession::create_draft("id".into(), "P".into(), "T".into(), vec![], 100);
+            assert!(matches!(advance(&mut s, ev, 200), MeetingOut::Error(_)));
+            assert_eq!(s.phase, Phase::Draft);
+        }
+        assert!(!can_start_recording_pipeline(Phase::Draft));
+        assert!(can_start_recording_pipeline(Phase::Recording));
+        for phase in [Phase::Idle, Phase::Paused, Phase::Stopping, Phase::Done, Phase::Cancelled] {
+            assert!(!can_start_recording_pipeline(phase));
+        }
+    }
+
+    #[test]
+    fn same_second_session_directory_gets_stable_suffix_without_overwrite() {
         let root = std::env::temp_dir().join(format!("crabpad_meeting_same_second_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (first, first_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        std::fs::write(first.join("owner"), "first").unwrap();
         let (second, second_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        let (third, third_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
         assert_eq!(first.file_name().unwrap().to_string_lossy(), first_id);
         assert_eq!(second.file_name().unwrap().to_string_lossy(), second_id);
-        assert_ne!(first, second);
+        assert_eq!(third.file_name().unwrap().to_string_lossy(), third_id);
         assert_eq!(second_id, "20260911-120000-2");
+        assert_eq!(third_id, "20260911-120000-3");
+        assert_eq!(std::fs::read_to_string(first.join("owner")).unwrap(), "first");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_session_directory_allocation_is_exclusive() {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Barrier};
+
+        let root = std::env::temp_dir().join(format!("crabpad_meeting_concurrent_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let barrier = Arc::new(Barrier::new(8));
+        let handles: Vec<_> = (0..8).map(|_| {
+            let root = root.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap()
+            })
+        }).collect();
+        let allocated: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let ids: HashSet<_> = allocated.iter().map(|(_, id)| id.clone()).collect();
+        assert_eq!(ids.len(), 8);
+        assert!(allocated.iter().all(|(dir, _)| dir.is_dir()));
         let _ = std::fs::remove_dir_all(root);
     }
 

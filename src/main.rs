@@ -1853,7 +1853,7 @@ fn meeting_asr_cfg() -> http::AsrConfig {
 /// meetingRecordOn：启动 WASAPI 采集 + 切片管线 + ASR worker（已在录 → 幂等 ok）
 fn flow_meeting_record_on() -> String {
     let phase = MEETING.lock().unwrap().as_ref().map(|s| s.phase).unwrap_or(meeting::Phase::Idle);
-    if phase != meeting::Phase::Recording {
+    if !meeting::can_start_recording_pipeline(phase) {
         return meeting_reply_action("recordOn", false, Some("仅进行中的会议可开录音"));
     }
     if MEETING_AUDIO.lock().unwrap().is_some() {
@@ -2003,7 +2003,7 @@ fn flow_meeting_list() -> String {
                         "chunksDone": s.chunks_done, "chunksTotal": s.chunks_total,
                         "hasMinutes": dir.join("minutes.md").is_file(),
                         "dir": dir.to_string_lossy(),
-                        "draft": s.phase == meeting::Phase::Draft, "createdAt": s.started_unix,
+                        "draft": s.phase == meeting::Phase::Draft, "createdAt": s.created_at,
                     })
                 })
                 .collect()
@@ -2105,7 +2105,7 @@ fn flow_meeting_open(id: &str) -> String {
         minutes.as_deref(),
         &serde_json::json!(transcripts),
         &serde_json::json!(MEETING.lock().unwrap().as_ref().map(|x| x.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>()).unwrap_or_default()),
-        MEETING.lock().unwrap().as_ref().map(|x| x.started_unix).unwrap_or(0),
+        MEETING.lock().unwrap().as_ref().map(|x| x.created_at).unwrap_or(0),
         &serde_json::json!(recordings),
         None,
     )

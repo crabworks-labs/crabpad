@@ -180,6 +180,9 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   const item = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, endedUnix: null, chunksDone: 1, chunksTotal: 2, hasMinutes: true, dir: 'D', draft: false, createdAt: 1 }
   const valid = { t: 'meetingListResult', sessions: [item] }
   assert.deepEqual(parseHostMessage(valid), valid)
+  const legacyList = parseHostMessage({ t: 'meetingListResult', sessions: [{ ...item, draft: undefined, createdAt: undefined }] })
+  assert.equal(legacyList.sessions[0].draft, false)
+  assert.equal(legacyList.sessions[0].createdAt, item.startedUnix)
   assert.equal(parseHostMessage({ t: 'meetingListResult', sessions: 'x' }), null)
   assert.equal(parseHostMessage({ ...valid, sessions: [{ ...item, hasMinutes: 1 }] }), null)
   const store = useMeeting()
@@ -192,6 +195,11 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   assert.equal(store.project, 'P')
   const open = { t: 'meetingOpenResult', ok: true, meetingId: 's1', dir: 'D', phase: 'paused', seconds: 9, notes: 'N', transcripts: [segment], participants: [{ name: 'A', organization: '', title: '', contact: '' }], createdAt: 1, recordings: [] }
   assert.deepEqual(parseHostMessage(open), open)
+  const legacyOpen = parseHostMessage({ ...open, participants: ['Legacy'], createdAt: undefined, recordings: undefined })
+  assert.deepEqual(legacyOpen.participants, [{ name: 'Legacy', organization: '', title: '', contact: '' }])
+  assert.equal(legacyOpen.createdAt, 0)
+  assert.deepEqual(legacyOpen.recordings, [])
+  assert.equal(parseHostMessage({ ...open, recordings: [{ name: 'chunk-001.wav' }] }), null)
   assert.equal(parseHostMessage({ ...open, meetingId: '' }), null)
   assert.equal(parseHostMessage({ ...open, transcripts: [null] }), null)
   store.handleOpenResult(parseHostMessage(open))

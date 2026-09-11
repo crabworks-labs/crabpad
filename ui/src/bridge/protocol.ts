@@ -1008,7 +1008,7 @@ export function parseHostMessage(v: unknown): HostMessage | null {
           || typeof c.chunksDone !== 'number' || typeof c.chunksTotal !== 'number'
           || typeof c.hasMinutes !== 'boolean' || typeof c.dir !== 'string') return null
         sessions.push({ ...c, draft: typeof c.draft === 'boolean' ? c.draft : false,
-          createdAt: typeof c.createdAt === 'number' ? c.createdAt : 0 } as MeetingSummary)
+          createdAt: typeof c.createdAt === 'number' ? c.createdAt : c.startedUnix } as MeetingSummary)
       }
       return { t: 'meetingListResult', sessions }
     }
