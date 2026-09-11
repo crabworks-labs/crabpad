@@ -120,10 +120,12 @@ export const useUi = defineStore('ui', {
     openAbout(): void {
       this.aboutOpen = true
     },
-    /** 工具菜单「会议纪要…」：进入全屏工作台（最小化状态复位） */
+    /** 工具菜单「会议纪要…」：进入会议模式（本地 ASR 子进程随模式拉起；
+     * 最小化状态复位） */
     openMeetingMode(): void {
-      this.meetingModeVisible = true
+      useMeeting().openMode()
       useMeeting().minimized = false
+      this.meetingModeVisible = true
     },
     /** 工作台隐藏（退出模式/最小化共用；会议状态由 meeting store 自持） */
     closeMeetingMode(): void {

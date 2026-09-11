@@ -148,6 +148,23 @@ pub(crate) fn asr_transcribe(cfg: &AsrConfig, wav: &[u8], file_name: &str) -> Re
                 .trim()
                 .to_string())
         }
+        "whisper-cpp" => {
+            // whisper.cpp server /inference（本地引擎）：multipart file + json 响应
+            let boundary = random_boundary();
+            let body = build_multipart(&boundary, &[], "file", file_name, wav);
+            let resp = post_multipart(
+                &format!("{}/inference", cfg.url.trim().trim_end_matches('/')),
+                &cfg.key,
+                &boundary,
+                body,
+            )?;
+            Ok(resp
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string())
+        }
         other => Err(format!("不支持的 asrFormat: {other}")),
     }
 }
@@ -191,6 +208,18 @@ fn extract_summary(resp: &Value) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_cpp_unconfigured_rejects_without_request() {
+        let cfg = AsrConfig {
+            url: String::new(),
+            key: String::new(),
+            format: "whisper-cpp".to_string(),
+            model: String::new(),
+        };
+        let err = asr_transcribe(&cfg, b"x", "a.wav").unwrap_err();
+        assert!(err.contains("ASR 未配置"), "空 url 走统一未配置拒绝");
+    }
 
     #[test]
     fn empty_summary_is_rejected() {

@@ -720,6 +720,12 @@ pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
 /// 目录名/文件名由宿主自己产出故不做模式校验；内容以 load_session 为准），
 /// 过滤 phase ∈ {recording, paused, stopping}，按 id 降序（最新优先），数量有界。
 pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
+    find_sessions(root, true)
+}
+
+/// 会话扫描（会议历史列表，M4 后迭代）：only_active=false 时返回全部阶段会话
+/// （done/cancelled 也在列，供「查看纪要/回放」），排序同为最新优先
+pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, MeetingSession)> {
     let mut out: Vec<(PathBuf, MeetingSession)> = Vec::new();
     let Ok(projects) = std::fs::read_dir(root) else {
         return out;
@@ -751,7 +757,7 @@ pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
                     break 'outer;
                 }
                 let Ok(s) = load_session(&session) else { continue };
-                if s.phase.is_active() {
+                if !only_active || s.phase.is_active() {
                     out.push((session, s));
                 }
             }
@@ -759,6 +765,34 @@ pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
     }
     out.sort_by(|a, b| b.1.id.cmp(&a.1.id));
     out
+}
+
+/// 会话目录重命名目标（M4 后迭代：主题 → 文件夹名，用户需求）。
+/// 标题消毒（复用 sanitize_component）；空/与现名相同 → None（无需重命名）；
+/// 目标已存在（同层冲突）→ 追加 -2/-3… 直到空闲（exists 回调注入便于测试）。
+/// 返回 (新目录名, 是否需要改名)。
+pub(crate) fn rename_target(
+    current_name: &str,
+    title: &str,
+    exists: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    if title.trim().is_empty() {
+        return None; // sanitize_component 对空串回退「默认会议」，重命名须先拦截
+    }
+    let clean = sanitize_component(title);
+    if clean == current_name {
+        return None;
+    }
+    if !exists(&clean) {
+        return Some(clean);
+    }
+    for n in 2..1000 {
+        let cand = format!("{clean}-{n}");
+        if !exists(&cand) {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 /// 目录且非符号链接/reparse point（Windows 目录 reparse 逐项遍历有环回与越界风险）
@@ -1184,6 +1218,45 @@ mod tests {
         assert!(md.contains("## 三、待办事项"));
         assert!(md.contains("## 附录 A：手工记录原文\n\n原文\n"));
         assert!(!md.contains("伪造原文"));
+    }
+
+    #[test]
+    fn find_sessions_lists_all_phases() {
+        let root = std::env::temp_dir().join(format!("crabpad-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mk = |date: &str, id: &str, phase: Phase| {
+            let dir = session_dir(&root, "P", date, id);
+            let mut s = session_at(100);
+            s.id = id.into();
+            s.phase = phase;
+            save_session_atomic(&dir, &s).unwrap();
+        };
+        mk("20260909", "20260909-090000", Phase::Done);
+        mk("20260910", "20260910-080000", Phase::Paused);
+        mk("20260908", "20260908-120000", Phase::Cancelled);
+        // 全量：3 个（含 done/cancelled）
+        assert_eq!(find_sessions(&root, false).len(), 3);
+        // 仅活跃：1 个
+        let act = find_sessions(&root, true);
+        assert_eq!(act.len(), 1);
+        assert_eq!(act[0].1.phase, Phase::Paused);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_target_sanitizes_dedupes_and_noops() {
+        let names = std::collections::HashSet::from(["周会".to_string(), "项目评审".to_string()]);
+        let exists = |n: &str| names.contains(n);
+        // 相同名 → None
+        assert_eq!(rename_target("周会", "周会", &exists), None);
+        // 空标题 → None
+        assert_eq!(rename_target("周会", "  ", &exists), None);
+        // 非法字符消毒
+        assert_eq!(rename_target("a", "周/会:1", &exists), Some("周_会_1".to_string()));
+        // 冲突追加序号
+        assert_eq!(rename_target("a", "周会", &exists), Some("周会-2".to_string()));
+        assert_eq!(rename_target("a", "项目评审", &exists), Some("项目评审-2".to_string()));
+        assert_eq!(rename_target("a", "项目评审-2", &exists), Some("项目评审-2".to_string()));
     }
 
     #[test]

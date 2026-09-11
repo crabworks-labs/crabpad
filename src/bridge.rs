@@ -163,10 +163,16 @@ pub(crate) enum Inbound {
     MeetingSummarize { text: String, title: Option<String>, participants: Option<Vec<String>> },
     /// 转写段确认整理（M3，设计 §1 Otter 对标）：改说话人/文本 → meetingActionResult
     MeetingUpdateTranscript { seq: u32, speaker: String, text: String },
-    /// 未完结会话发现（M4 崩溃恢复，设计 §7）→ meetingRecoveryResult
-    MeetingRecoveryStatus,
-    /// 恢复未完结会话（转入 paused + 重转未完成切片）→ meetingActionResult
-    MeetingRecover { id: String },
+    /// 会议历史列表（M4 后迭代：全部阶段会话）→ meetingListResult
+    MeetingList,
+    /// 打开会话（历史进入/恢复；载入 MEETING + 转写/笔记/纪要）→ meetingOpenResult
+    MeetingOpen { id: String },
+    /// 主题改会话目录名（消毒+冲突去重）→ meetingActionResult
+    MeetingRename { title: String },
+    /// 会议模式打开（本地 ASR 子进程自动拉起）→ meetingActionResult
+    MeetingModeOn,
+    /// 会议模式关闭（本地 ASR 子进程自动结束）→ meetingActionResult
+    MeetingModeOff,
     /// 归档未完结会话（不恢复，直接落 cancelled）→ meetingActionResult
     MeetingArchive { id: String },
     /// 资源管理器定位会话产物（minutes.md/notes.md；路径限会话目录内）→ meetingActionResult
@@ -251,8 +257,11 @@ pub(crate) enum HostAction {
     MeetingRecordOff,
     MeetingSummarize { text: String, title: Option<String>, participants: Option<Vec<String>> },
     MeetingUpdateTranscript { seq: u32, speaker: String, text: String },
-    MeetingRecoveryStatus,
-    MeetingRecover { id: String },
+    MeetingList,
+    MeetingOpen { id: String },
+    MeetingRename { title: String },
+    MeetingModeOn,
+    MeetingModeOff,
     MeetingArchive { id: String },
     MeetingReveal { name: String },
 }
@@ -758,11 +767,17 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 text: text.to_string(),
             })
         }
-        "meetingRecoveryStatus" => Ok(Inbound::MeetingRecoveryStatus),
-        "meetingRecover" => {
-            let id = v.get("id").and_then(Value::as_str).ok_or_else(|| "meetingRecover 缺少 id".to_string())?;
-            Ok(Inbound::MeetingRecover { id: id.to_string() })
+        "meetingList" => Ok(Inbound::MeetingList),
+        "meetingOpen" => {
+            let id = v.get("id").and_then(Value::as_str).ok_or_else(|| "meetingOpen 缺少 id".to_string())?;
+            Ok(Inbound::MeetingOpen { id: id.to_string() })
         }
+        "meetingRename" => {
+            let title = v.get("title").and_then(Value::as_str).ok_or_else(|| "meetingRename 缺少 title".to_string())?;
+            Ok(Inbound::MeetingRename { title: title.to_string() })
+        }
+        "meetingModeOn" => Ok(Inbound::MeetingModeOn),
+        "meetingModeOff" => Ok(Inbound::MeetingModeOff),
         "meetingArchive" => {
             let id = v.get("id").and_then(Value::as_str).ok_or_else(|| "meetingArchive 缺少 id".to_string())?;
             Ok(Inbound::MeetingArchive { id: id.to_string() })
@@ -878,8 +893,11 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::MeetingUpdateTranscript { seq, speaker, text } => {
             HostAction::MeetingUpdateTranscript { seq, speaker, text }
         }
-        Inbound::MeetingRecoveryStatus => HostAction::MeetingRecoveryStatus,
-        Inbound::MeetingRecover { id } => HostAction::MeetingRecover { id },
+        Inbound::MeetingList => HostAction::MeetingList,
+        Inbound::MeetingOpen { id } => HostAction::MeetingOpen { id },
+        Inbound::MeetingRename { title } => HostAction::MeetingRename { title },
+        Inbound::MeetingModeOn => HostAction::MeetingModeOn,
+        Inbound::MeetingModeOff => HostAction::MeetingModeOff,
         Inbound::MeetingArchive { id } => HostAction::MeetingArchive { id },
         Inbound::MeetingReveal { name } => HostAction::MeetingReveal { name },
     }
@@ -1331,9 +1349,32 @@ pub(crate) fn outbound_meeting_summary_result(
     .to_string()
 }
 
-/// 未完结会话发现结果（M4）：sessions = 按最新优先的候选数组；空数组 = 无待恢复
-pub(crate) fn outbound_meeting_recovery_result(sessions: &Value) -> String {
-    serde_json::json!({ "t": "meetingRecoveryResult", "sessions": sessions }).to_string()
+/// 会议历史列表（M4 后迭代）：sessions 按最新优先全阶段数组
+pub(crate) fn outbound_meeting_list_result(sessions: &Value) -> String {
+    serde_json::json!({ "t": "meetingListResult", "sessions": sessions }).to_string()
+}
+
+/// 打开会话结果（历史进入）：成功带会话快照（转写/笔记/纪要全文一次下发），
+/// 失败 error（前端回列表并提示）
+pub(crate) fn outbound_meeting_open_result(
+    meeting_id: &str,
+    dir: &str,
+    phase: &str,
+    seconds: i64,
+    notes: &str,
+    minutes: Option<&str>,
+    transcripts: &Value,
+    error: Option<&str>,
+) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "meetingOpenResult", "ok": false, "error": e }),
+        None => serde_json::json!({
+            "t": "meetingOpenResult", "ok": true,
+            "meetingId": meeting_id, "dir": dir, "phase": phase, "seconds": seconds,
+            "notes": notes, "minutes": minutes, "transcripts": transcripts,
+        }),
+    }
+    .to_string()
 }
 
 /// 宿主事件推送（单向）：seq 会话内单调递增防乱序；
@@ -2291,13 +2332,22 @@ mod tests {
             HostAction::MeetingUpdateTranscript { seq: 3, speaker: ref sp, text: ref t }
                 if sp == "a" && t == "b"
         ));
-        // M4：崩溃恢复三命令 + reveal（id/name 必填）
-        assert!(parse_inbound(r#"{"t":"meetingRecoveryStatus"}"#).is_ok());
-        match parse_inbound(r#"{"t":"meetingRecover","id":"20260910-080000"}"#).unwrap() {
-            Inbound::MeetingRecover { id } => assert_eq!(id, "20260910-080000"),
-            _ => panic!("meetingRecover 解析错误"),
+        // M4+列表迭代：meetingList/ModeOn/ModeOff 无参；Open/Rename 必填
+        assert!(parse_inbound(r#"{"t":"meetingList"}"#).is_ok());
+        assert!(parse_inbound(r#"{"t":"meetingModeOn"}"#).is_ok());
+        assert!(parse_inbound(r#"{"t":"meetingModeOff"}"#).is_ok());
+        assert!(parse_inbound(r#"{"t":"meetingOpen"}"#).is_err());
+        match parse_inbound(r#"{"t":"meetingOpen","id":"x"}"#).unwrap() {
+            Inbound::MeetingOpen { id } => assert_eq!(id, "x"),
+            _ => panic!("meetingOpen 解析错误"),
         }
-        assert!(parse_inbound(r#"{"t":"meetingRecover"}"#).is_err());
+        match parse_inbound(r#"{"t":"meetingRename","title":"周会"}"#).unwrap() {
+            Inbound::MeetingRename { title } => assert_eq!(title, "周会"),
+            _ => panic!("meetingRename 解析错误"),
+        }
+        assert!(parse_inbound(r#"{"t":"meetingRename"}"#).is_err());
+        // M4：崩溃恢复三命令 + reveal（id/name 必填）
+        assert!(parse_inbound(r#"{"t":"meetingRecover"}"#).is_err(), "recover 已退役：open 统一承载");
         assert!(parse_inbound(r#"{"t":"meetingArchive"}"#).is_err());
         match parse_inbound(r#"{"t":"meetingReveal","name":"minutes.md"}"#).unwrap() {
             Inbound::MeetingReveal { name } => assert_eq!(name, "minutes.md"),
@@ -2379,12 +2429,24 @@ mod tests {
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "LLM 未配置");
 
-        // meetingRecoveryResult：sessions 数组透传
-        let v: Value = serde_json::from_str(&outbound_meeting_recovery_result(
+        // meetingListResult：sessions 数组透传
+        let v: Value = serde_json::from_str(&outbound_meeting_list_result(
             &serde_json::json!([{ "id": "20260910-080000", "phase": "paused" }]),
         )).unwrap();
-        assert_eq!(v["t"], "meetingRecoveryResult");
+        assert_eq!(v["t"], "meetingListResult");
         assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(v["sessions"][0]["phase"], "paused");
+        // meetingOpenResult：成功全字段 / 失败 error
+        let v: Value = serde_json::from_str(&outbound_meeting_open_result(
+            "id1", "D:/m", "done", 60, "# 笔记", Some("# 纪要"), &serde_json::json!([]), None,
+        )).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["meetingId"], "id1");
+        assert_eq!(v["minutes"], "# 纪要");
+        let v: Value = serde_json::from_str(&outbound_meeting_open_result(
+            "", "", "", 0, "", None, &serde_json::json!([]), Some("缺目录"),
+        )).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "缺目录");
     }
 }

@@ -5,13 +5,54 @@
  * store.insertRequest 桥接进手工记录光标处）与「编辑」（M3 确认整理：纠错/改名，
  * 草稿在 store.transcriptEdits，宿主确认事件到达才落正式段）。 */
 
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useMeeting } from './store'
 import { formatMMSS } from './store'
 import { t } from '../i18n'
 
 const meeting = useMeeting()
 const listEl = ref<HTMLElement | null>(null)
+
+/* ---- 录音回放（M4 后迭代，用户需求：结束的会议可回放录音） ----
+ * 段 t0 落在哪片切片的时间窗内就播哪片（app.local/meeting-audio/chunk-NNN.wav，
+ * 宿主资源拦截按当前打开会话目录出文件）。全程一段一音源，切段即换。 */
+const playingSeq = ref<number | null>(null)
+const audioEl = ref<HTMLAudioElement | null>(null)
+
+function chunkNameFor(t0: number): string | null {
+  // 时间窗 = 每片 30~60s；以 30s 粒度估算片序（与 PcmChunker 满片节奏一致，
+  // 静音切导致的偏移以最近片兜底；宿主按文件名严格校验，越界 404 静默）
+  if (meeting.chunksTotal === 0) return null
+  const idx = Math.min(meeting.chunksTotal, Math.max(1, Math.floor(t0 / 30) + 1))
+  return `chunk-${String(idx).padStart(3, '0')}.wav`
+}
+
+function togglePlay(seg: { seq: number; t0: number }): void {
+  if (playingSeq.value === seg.seq) {
+    stopPlay()
+    return
+  }
+  const name = chunkNameFor(seg.t0)
+  if (name === null) return
+  stopPlay()
+  const audio = new Audio(`https://app.local/meeting-audio/${name}`)
+  audioEl.value = audio
+  playingSeq.value = seg.seq
+  audio.onended = () => stopPlay()
+  audio.onerror = () => stopPlay()
+  void audio.play().catch(() => stopPlay())
+}
+
+function stopPlay(): void {
+  if (audioEl.value !== null) {
+    audioEl.value.pause()
+    audioEl.value.src = ''
+    audioEl.value = null
+  }
+  playingSeq.value = null
+}
+
+onBeforeUnmount(stopPlay)
 /** 悬停即暂停跟随（Otter 语义：人工回看时不被自动滚动拉走） */
 const hovering = ref(false)
 
@@ -92,6 +133,13 @@ function cancelEdit(seq: number): void {
           <span class="ts-speaker" :class="speakerClass(seg.speaker)">{{ seg.speaker === '' ? '?' : seg.speaker }}</span>
           <span v-if="!seg.ok && !editing(seg.seq)" class="ts-failed">{{ t('meeting.segFailed') }}</span>
           <span class="ts-actions">
+            <button
+              v-if="meeting.recordings.length > 0 || meeting.chunksTotal > 0"
+              type="button"
+              class="ts-btn"
+              :title="playingSeq === seg.seq ? t('meeting.playStop') : t('meeting.playHint')"
+              @click="togglePlay(seg)"
+            >{{ playingSeq === seg.seq ? '⏹' : '▶' }}</button>
             <button type="button" class="ts-btn" :title="t('meeting.quoteHint')" @click="quote(seg)">
               {{ t('meeting.quote') }}
             </button>

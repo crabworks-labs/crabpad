@@ -6,7 +6,7 @@
 
 import { defineStore } from 'pinia'
 import { sendSettingsPut } from '../bridge/client'
-import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings, MeetingSettings, ThemeName } from '../bridge/protocol'
+import type { AutosaveSettings, EditorSettings, KeyAction, KeyBindings, LocalAsrSettings, MeetingSettings, ThemeName } from '../bridge/protocol'
 import { setLocale } from '../i18n'
 import { DEFAULT_KEYS, KEY_ACTIONS, normalizeBinding } from '../keys'
 
@@ -63,6 +63,8 @@ export const MEETING_DEFAULTS: Required<MeetingSettings> = {
   llmKey: '',
   llmModel: '',
   speaker: true,
+  participantHistory: [],
+  local: { enabled: false, exe: '', model: '', port: 18930 },
 }
 
 /** meeting 子树逐字段合并：字符串字段仅认 string（空串合法——清空即未配置），
@@ -71,6 +73,19 @@ function mergeMeeting(patch: unknown, base: Required<MeetingSettings>): Required
   if (typeof patch !== 'object' || patch === null) return base
   const p = patch as Record<string, unknown>
   const str = (v: unknown, cur: string): string => (typeof v === 'string' ? v : cur)
+  const history = Array.isArray(p.participantHistory)
+    ? p.participantHistory.filter((v): v is string => typeof v === 'string' && v.trim() !== '').slice(0, 50)
+    : base.participantHistory
+  const l = (p.local ?? {}) as Record<string, unknown>
+  const lp = base.local
+  const local = {
+    enabled: typeof l.enabled === 'boolean' ? l.enabled : lp.enabled,
+    exe: str(l.exe, lp.exe),
+    model: str(l.model, lp.model),
+    port: typeof l.port === 'number' && Number.isFinite(l.port) && l.port > 0 && l.port < 65536
+      ? Math.floor(l.port)
+      : lp.port,
+  } satisfies Required<LocalAsrSettings>
   return {
     asrUrl: str(p.asrUrl, base.asrUrl),
     asrKey: str(p.asrKey, base.asrKey),
@@ -80,6 +95,8 @@ function mergeMeeting(patch: unknown, base: Required<MeetingSettings>): Required
     llmKey: str(p.llmKey, base.llmKey),
     llmModel: str(p.llmModel, base.llmModel),
     speaker: typeof p.speaker === 'boolean' ? p.speaker : base.speaker,
+    participantHistory: history,
+    local,
   }
 }
 
@@ -100,6 +117,9 @@ function mergeKeys(patch: unknown, base: KeyBindings): KeyBindings {
   }
   return next
 }
+
+/** 编辑器状态（meeting 子树按 Required 语义持有——缺省由 MEETING_DEFAULTS 兜底） */
+type EditorState = Omit<Required<EditorSettings>, 'meeting'> & { meeting: Required<MeetingSettings> }
 
 export const useSettings = defineStore('settings', {
   state: () => ({
@@ -139,6 +159,10 @@ export const useSettings = defineStore('settings', {
     } as Required<EditorSettings>,
   }),
   getters: {
+    /** meeting 子树（Required 视图；state 缺字段以缺省兜底） */
+    meeting(state): Required<MeetingSettings> {
+      return { ...MEETING_DEFAULTS, ...state.editor.meeting, local: { ...MEETING_DEFAULTS.local, ...state.editor.meeting?.local } }
+    },
     fontFamily(state): string {
       return state.editor.fontFamily
     },
@@ -162,11 +186,15 @@ export const useSettings = defineStore('settings', {
   actions: {
     /** 合并宿主下发的 editor 子树（仅认已知字段，防脏数据；缺失字段保持现值） */
     applyEditor(patch: EditorSettings): void {
-      const next: Required<EditorSettings> = {
+      const next: EditorState = {
         ...this.editor,
         autosave: { ...this.editor.autosave },
         keys: { ...this.editor.keys },
-        meeting: { ...this.editor.meeting },
+        meeting: {
+          ...MEETING_DEFAULTS,
+          ...this.editor.meeting,
+          local: { ...MEETING_DEFAULTS.local, ...this.editor.meeting?.local },
+        },
       }
       if (typeof patch.fontFamily === 'string' && patch.fontFamily !== '') next.fontFamily = patch.fontFamily
       if (typeof patch.cjkFontFamily === 'string' && patch.cjkFontFamily !== '') {

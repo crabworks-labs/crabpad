@@ -356,14 +356,29 @@ export function sendMeetingUpdateTranscript(seq: number, speaker: string, text: 
   send({ t: 'meetingUpdateTranscript', seq, speaker, text })
 }
 
-/** 未完结会话发现（M4 崩溃恢复：宿主回 meetingRecoveryResult） */
-export function sendMeetingRecoveryStatus(): void {
-  send({ t: 'meetingRecoveryStatus' })
+/** 会议历史列表（全阶段；宿主回 meetingListResult） */
+export function sendMeetingList(): void {
+  send({ t: 'meetingList' })
 }
 
-/** 恢复未完结会话（phase 保持落盘值；未完成切片由宿主重转） */
-export function sendMeetingRecover(id: string): void {
-  send({ t: 'meetingRecover', id })
+/** 打开会话（历史进入/恢复；宿主回 meetingOpenResult 全量快照） */
+export function sendMeetingOpen(id: string): void {
+  send({ t: 'meetingOpen', id })
+}
+
+/** 主题改会话目录名（宿主消毒+去重后 rename，回 actionResult） */
+export function sendMeetingRename(title: string): void {
+  send({ t: 'meetingRename', title })
+}
+
+/** 会议模式打开（本地 ASR 子进程自动拉起） */
+export function sendMeetingModeOn(): void {
+  send({ t: 'meetingModeOn' })
+}
+
+/** 会议模式关闭（本地 ASR 子进程自动结束） */
+export function sendMeetingModeOff(): void {
+  send({ t: 'meetingModeOff' })
 }
 
 /** 归档未完结会话（直接落 cancelled，不载入） */

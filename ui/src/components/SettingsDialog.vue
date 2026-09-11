@@ -111,7 +111,8 @@ watch(
       diagLog: d.diagLog,
       crosshair: d.crosshair,
       meetingStorageDir: d.meetingStorageDir,
-      meeting: { ...d.meeting },
+      // 深拷贝 meeting（防 draft live 引用直写 store）；Partial 字段 applyEditor 逐项合并
+      meeting: JSON.parse(JSON.stringify(draft.meeting ?? {})),
     })
   },
   { deep: true },
@@ -511,6 +512,24 @@ function browseMeetingDir(): void {
   if (meetingPicking) return
   meetingPicking = true
   sendPickFolder()
+}
+
+/* ---- 本地语音转文字（whisper.cpp 子进程，随会议模式启停） ---- */
+
+function ensureLocal(): { enabled: boolean; exe: string; model: string; port: number } {
+  if (draft.meeting.local === undefined) {
+    draft.meeting.local = { enabled: false, exe: '', model: '', port: 18930 }
+  }
+  return draft.meeting.local
+}
+
+function toggleLocalAsr(): void {
+  ensureLocal().enabled = !ensureLocal().enabled
+}
+
+function setLocalAsrPort(v: string): void {
+  const n = Math.floor(Number(v))
+  ensureLocal().port = Number.isFinite(n) && n > 0 && n < 65536 ? n : 18930
 }
 
 /** 重置回默认（数据目录\meetings）：清空草稿字段 */
@@ -929,6 +948,39 @@ onBeforeUnmount(() => {
               <option value="volc">volc</option>
             </select>
             <span class="hint">{{ t('st.asrFormatHint') }}</span>
+          </div>
+          <h3 class="mm-sub">{{ t('st.localAsr') }}</h3>
+          <div class="field-row">
+            <label>{{ t('st.localAsrEnable') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.meeting.local?.enabled }"
+              :title="draft.meeting.local?.enabled ? t('st.on') : t('st.off')"
+              @click="toggleLocalAsr()"
+            ></button>
+            <span class="hint">{{ t('st.localAsrEnableHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.localAsrExe') }}</label>
+            <input v-model="draft.meeting.local!.exe" class="cache-path" type="text" placeholder="D:\whisper.cpp\server.exe" spellcheck="false" />
+            <span class="hint">{{ t('st.localAsrExeHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.localAsrModel') }}</label>
+            <input v-model="draft.meeting.local!.model" class="cache-path" type="text" placeholder="D:\whisper.cpp\ggml-tiny.q5_1.bin" spellcheck="false" />
+            <span class="hint">{{ t('st.localAsrModelHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.localAsrPort') }}</label>
+            <input
+              :value="draft.meeting.local?.port ?? 18930"
+              class="cache-path"
+              type="text"
+              spellcheck="false"
+              @change="setLocalAsrPort(($event.target as HTMLInputElement).value)"
+            />
+            <span class="hint">127.0.0.1</span>
           </div>
         </section>
 

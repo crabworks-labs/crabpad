@@ -9,14 +9,19 @@
  */
 
 import { defineStore } from 'pinia'
+import { useSettings } from '../stores/settings'
 import {
   sendMeetingArchive,
   sendMeetingCancel,
+  sendMeetingList,
+  sendMeetingModeOff,
+  sendMeetingModeOn,
   sendMeetingNotes,
+  sendMeetingOpen,
   sendMeetingPause,
-  sendMeetingRecover,
   sendMeetingRecordOff,
   sendMeetingRecordOn,
+  sendMeetingRename,
   sendMeetingReveal,
   sendMeetingResume,
   sendMeetingStart,
@@ -27,24 +32,17 @@ import {
 } from '../bridge/client'
 import type {
   MeetingEventMessage,
+  MeetingListResultMessage,
+  MeetingOpenResultMessage,
   MeetingPhase,
-  MeetingRecoveryResultMessage,
   MeetingStartResultMessage,
   MeetingStatusResultMessage,
+  MeetingSummary,
   MeetingSummaryResultMessage,
 } from '../bridge/protocol'
 
-/** 未完结会话候选（M4 崩溃恢复横幅消费） */
-export interface RecoveryCandidate {
-  id: string
-  phase: MeetingPhase
-  title: string
-  project: string
-  startedUnix: number
-  chunksDone: number
-  chunksTotal: number
-  dir: string
-}
+/** 会议历史列表条目（全阶段） */
+export type MeetingListItem = MeetingSummary
 
 /** 转写段（M1 占位：M2 由 transcript 事件填充；形状与 meeting.json 段落数组镜像） */
 export interface TranscriptSegment {
@@ -67,12 +65,6 @@ let notesTimer: number | undefined
 /** updateTranscript 受理回包 FIFO 队列（保存顺序 = 回包对应顺序；模块级不进快照） */
 const editAckQueue: number[] = []
 
-/** 在途归档 id（archive 回包对账用；模块级不进快照） */
-let pendingArchiveId: string | null = null
-
-/** 在途恢复 id/dir（recover 回包回填 meetingId/dir 用；模块级不进快照） */
-let pendingRecover: { id: string; dir: string } | null = null
-
 export const useMeeting = defineStore('meeting', {
   state: () => ({
     phase: 'idle' as MeetingPhase,
@@ -82,7 +74,10 @@ export const useMeeting = defineStore('meeting', {
     /** 会议元信息（M1 前端侧持有；project 空 = 宿主落「默认会议」目录） */
     title: '',
     project: '',
-    participantsText: '',
+    /** 参会人（chips 添加模式；startMeeting/summarize 直接送数组） */
+    participants: [] as string[],
+    /** 参会人输入框（添加模式：Enter/按钮/失焦提交为 chip 并入历史） */
+    participantInput: '',
     /** 手工记录全文（NotesPane 内容镜像；2s 节流经 meetingNotes 落盘） */
     notes: '',
     /** 宿主权威计时秒 + 本地秒针（recording 相位自增，回包重锚归零） */
@@ -115,8 +110,18 @@ export const useMeeting = defineStore('meeting', {
     summaryView: 'notes' as 'notes' | 'result',
     /** 转写段编辑草稿（seq → 草稿；pending = 已发宿主等确认事件） */
     transcriptEdits: {} as Record<number, { speaker: string; text: string; pending: boolean; error: string | null }>,
-    /** 未完结会话候选（M4：进入工作台时 host 扫描产出，恢复/归档后移除） */
-    recoveryCandidates: [] as RecoveryCandidate[],
+    /** 会议历史列表（进入模式/返回首页时刷新；含 done/cancelled 全阶段） */
+    history: [] as MeetingListItem[],
+    /** 视图：list = 会议列表首页，workbench = 工作台（新建/进行/查看） */
+    view: 'list' as 'list' | 'workbench',
+    /** 本次进入工作台是否为「新建」（MeetingMode 挂载时据此 meetingStart） */
+    entryNew: false,
+    /** 正在打开的会话 id（meetingOpen 回包对账） */
+    openingId: null as string | null,
+    /** 纪要全文（历史查看用；meetingOpen/summaryResult 双通道填充） */
+    minutes: null as string | null,
+    /** 回放音频（当前打开会话的 chunk-NNN.wav 文件名数组） */
+    recordings: [] as string[],
   }),
 
   getters: {
@@ -144,11 +149,7 @@ export const useMeeting = defineStore('meeting', {
     /** 进入工作台即建会（设计：meetingStart 不带录音开关，进入即建会话目录） */
     startMeeting(): void {
       if (this.summaryBusy) return // 纪要生成中：防建新会悬挂旧任务
-      const participants = this.participantsText
-        .split(/[,，、;；]/)
-        .map((s) => s.trim())
-        .filter((s) => s !== '')
-      sendMeetingStart(this.title.trim(), participants, this.project.trim())
+      sendMeetingStart(this.title.trim(), [...this.participants], this.project.trim())
     },
 
     pauseMeeting(): void {
@@ -188,11 +189,7 @@ export const useMeeting = defineStore('meeting', {
       this.summaryBusy = true
       this.summaryError = null
       this.summaryView = 'result'
-      const participants = this.participantsText
-        .split(/[,，、;；]/)
-        .map((s) => s.trim())
-        .filter((s) => s !== '')
-      sendMeetingSummarize(this.notes, this.title.trim(), participants)
+      sendMeetingSummarize(this.notes, this.title.trim(), [...this.participants])
       return true
     },
 
@@ -217,6 +214,7 @@ export const useMeeting = defineStore('meeting', {
         this.lastError = msg.error ?? '建会失败'
         return
       }
+      this.view = 'workbench'
       this.phase = 'recording'
       this.meetingId = msg.meetingId ?? null
       this.dir = msg.dir ?? null
@@ -254,20 +252,16 @@ export const useMeeting = defineStore('meeting', {
       if (msg.action === 'updateTranscript') {
         this.ackTranscriptEdit(msg.ok, msg.ok ? '' : msg.error ?? '保存失败')
       }
-      // M4 恢复/归档对账
-      if (msg.action === 'recover') {
-        if (msg.ok) {
-          // 回填会话身份（actionResult 不带 id/dir；从在途恢复记录取），
-          // 使生成纪要等依赖 meetingId 的入口立即可用
-          this.meetingId = pendingRecover?.id ?? this.meetingId
-          this.dir = pendingRecover?.dir ?? this.dir
-          this.recoveryCandidates = []
-        }
-        pendingRecover = null
-        // ok 的状态机转移经 stateChanged 事件 / applyState 到达
-      }
+      // M4 恢复/归档对账（meetingOpen 已统一承载恢复场景）
       if (msg.action === 'archive' && msg.ok) {
-        this.recoveryCandidates = this.recoveryCandidates.filter((c) => c.id !== pendingArchiveId)
+        this.refreshHistory() // 列表页归档：刷新历史
+      }
+      if (msg.action === 'rename' && msg.ok) {
+        // 主题 → 目录名已生效：对账 dir 尾段（宿主已更新 MEETING_DIR）
+        if (this.dir !== null) {
+          const renamed = this.history.find((h) => h.id === this.meetingId)
+          if (renamed !== undefined) this.dir = renamed.dir
+        }
       }
     },
 
@@ -284,24 +278,126 @@ export const useMeeting = defineStore('meeting', {
       }
     },
 
-    /** M4：未完结会话扫描结果（进入工作台时请求） */
-    handleRecoveryResult(msg: MeetingRecoveryResultMessage): void {
-      this.recoveryCandidates = msg.sessions.map((c) => ({ ...c }))
+    /** 会议历史列表（进入模式/返回首页时刷新） */
+    handleListResult(msg: MeetingListResultMessage): void {
+      this.history = msg.sessions.map((c) => ({ ...c }))
     },
 
-    /** 恢复未完结会话（无活动会话才可发；回包 ok 后回填 meetingId/dir） */
-    recover(id: string): boolean {
-      if (this.isActive || this.meetingId !== null) return false
-      const cand = this.recoveryCandidates.find((c) => c.id === id)
-      pendingRecover = cand !== undefined ? { id, dir: cand.dir } : null
-      sendMeetingRecover(id)
+    /** 会议模式打开（App.vue 进模式即调）：本地 ASR 子进程自动拉起 + 列表刷新 */
+    openMode(): void {
+      sendMeetingModeOn()
+      this.refreshHistory()
+    },
+
+    /** 会议模式关闭：本地 ASR 子进程自动结束 */
+    closeMode(): void {
+      sendMeetingModeOff()
+    },
+
+    refreshHistory(): void {
+      sendMeetingList()
+    },
+
+    /** 新建会议：进空白工作台（meetingStart 由 MeetingMode 挂载后触发） */
+    newMeeting(): void {
+      if (this.isActive || this.meetingId !== null) return
+      this.entryNew = true
+      this.view = 'workbench'
+    },
+
+    /** 打开历史会话（查看纪要/回放/继续未完结）；标题/项目/参会人以列表条目预填 */
+    openMeeting(id: string): void {
+      if (this.isActive || this.openingId !== null) return
+      const item = this.history.find((h) => h.id === id)
+      if (item !== undefined) {
+        this.title = item.title
+        this.project = item.project === '默认会议' ? '' : item.project
+      }
+      this.openingId = id
+      sendMeetingOpen(id)
+    },
+
+    /** meetingOpen 回包：全量快照入 store（含纪要/笔记/转写/计时） */
+    handleOpenResult(msg: MeetingOpenResultMessage): void {
+      if (this.openingId === null) return
+      this.openingId = null
+      if (!msg.ok) {
+        this.lastError = msg.error ?? '打开会话失败'
+        return
+      }
+      this.view = 'workbench'
+      this.entryNew = false
+      this.meetingId = msg.meetingId ?? null
+      this.dir = msg.dir ?? null
+      this.phase = msg.phase ?? 'idle'
+      this.seconds = msg.seconds ?? 0
+      this.localTick = 0
+      this.notes = msg.notes ?? ''
+      this.minutes = msg.minutes ?? null
+      this.transcripts = (msg.transcripts ?? []).map((p) => ({
+        seq: p.seq, speaker: p.speaker, text: p.text, t0: p.t0, ok: p.ok,
+      }))
+      this.summaryResult =
+        this.minutes !== null ? { markdown: this.minutes, path: null } : null
+      this.summaryView = this.minutes !== null ? 'result' : 'notes'
+      this.recordOn = false
+      this.chunksDone = this.transcripts.length
+      this.chunksTotal = this.transcripts.length
+      this.history = []
+      sendMeetingList() // 打开后回列表页仍需数据（懒刷新）
+    },
+
+    /** 归档未完结会话（列表页/工作台横幅均可；回包 ok 后刷新列表） */
+    archive(id: string): void {
+      sendMeetingArchive(id)
+    },
+
+    /** 主题改会话目录名（打开会话即可用；宿主消毒+去重） */
+    renameByTitle(): void {
+      if (this.meetingId === null || this.title.trim() === '') return
+      sendMeetingRename(this.title.trim())
+    },
+
+    /** 返回会议列表：活跃会话先最小化，已结束落盘复位 */
+    backToList(): void {
+      if (this.isActive) {
+        this.minimized = true
+        return
+      }
+      this.flushNotes()
+      this.reset()
+      this.view = 'list'
+      this.refreshHistory()
+    },
+
+    /* ---------- 参会人添加模式（用户需求：chips + 历史可选 + 手输入历史） ---------- */
+
+    /** 添加参会人：非空去重入列，并沉淀进设置历史（跨会话可选） */
+    addParticipant(name: string): boolean {
+      const n = name.trim()
+      if (n === '' || this.participants.includes(n)) return false
+      this.participants.push(n)
+      const settings = useSettings()
+      const history = settings.meeting.participantHistory.filter((h) => h !== n)
+      history.unshift(n)
+      settings.applyEditor({ meeting: { participantHistory: history.slice(0, 50) } })
+      settings.persistEditorSoon()
       return true
     },
 
-    /** 归档未完结会话（回包 ok 后移除候选） */
-    archive(id: string): void {
-      pendingArchiveId = id
-      sendMeetingArchive(id)
+    /** 输入框提交（添加按钮/Enter/失焦共用）：清空输入 */
+    commitParticipantInput(): void {
+      // 顿号/逗号分隔批量：整段粘贴也按多行处理
+      const names = this.participantInput
+        .split(/[,，、;；\n]/)
+        .map((x) => x.trim())
+        .filter((x) => x !== '')
+      for (const n of names) this.addParticipant(n)
+      this.participantInput = ''
+    },
+
+    removeParticipant(name: string): void {
+      this.participants = this.participants.filter((p) => p !== name)
     },
 
     /** 资源管理器定位会话产物（纯文件名；目录逃逸由宿主二次校验，前端先挡） */

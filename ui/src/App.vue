@@ -125,6 +125,12 @@ function meetingTick(): void {
   }
 }
 
+/** 会议模式关闭：本地 ASR 子进程随模式关闭（打开时经 ui.openMeetingMode 拉） */
+function onMeetingClose(): void {
+  meeting.closeMode()
+  ui.closeMeetingMode()
+}
+
 function restartMeetingTick(): void {
   if (meetingTickTimer === undefined) {
     meetingTickTimer = window.setInterval(meetingTick, 1000)
@@ -446,8 +452,11 @@ onHostMessage((msg) => {
     case 'meetingSummaryResult':
       meeting.handleSummaryResult(msg)
       break
-    case 'meetingRecoveryResult':
-      meeting.handleRecoveryResult(msg)
+    case 'meetingListResult':
+      meeting.handleListResult(msg)
+      break
+    case 'meetingOpenResult':
+      meeting.handleOpenResult(msg)
       break
     default:
       break // init/echoReply：P0 兼容消息，暂不处理
@@ -547,7 +556,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <!-- M1 会议模式全屏工作台（覆盖编辑区，退出回原标签；关闭经 exitMode 确认流） -->
-        <MeetingMode v-if="ui.meetingModeVisible" @close="ui.closeMeetingMode()" />
+        <MeetingMode v-if="ui.meetingModeVisible" @close="onMeetingClose()" />
       </div>
     </div>
 

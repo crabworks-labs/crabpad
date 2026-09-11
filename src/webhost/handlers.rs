@@ -439,6 +439,19 @@ unsafe extern "system" fn wrr_invoke(_: *mut c_void, _: *mut c_void, args: *mut 
                 ((*env_vtbl).create_web_resource_response)(
                     env, stream, 200, ok.as_ptr(), headers.as_ptr(), &mut resp,
                 );
+            } else if let Some((bytes, mime)) = meeting_audio_asset(&path) {
+                // 会议录音切片（回放通道 app.local/meeting-audio/chunk-NNN.wav →
+                // 当前会话目录）：no-store + 动态取 MEETING_DIR（重命名后即时生效）
+                let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
+                let headers = wstr(&format!("Content-Type: {mime}
+
+Cache-Control: no-store
+
+"));
+                let ok = wstr("OK");
+                ((*env_vtbl).create_web_resource_response)(
+                    env, stream, 200, ok.as_ptr(), headers.as_ptr(), &mut resp,
+                );
             } else if let Some((bytes, mime)) = plugin_asset(&path) {
                 // 插件磁盘资源（Vec<u8>）：no-store 同内嵌——用户随时可能覆写磁盘文件
                 let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
@@ -544,6 +557,13 @@ fn plugin_asset_at(plugins_root: Option<&std::path::Path>, path: &str) -> Option
         return None;
     }
     Some((bytes, plugin_asset_mime(path)))
+}
+
+/// 会议录音切片查找（wrr_invoke 消费）：app.local/meeting-audio/<chunk-NNN.wav>
+/// → 当前打开会话目录；文件名严格校验 + 大小上限在 crate::meeting_audio_asset
+fn meeting_audio_asset(path: &str) -> Option<(Vec<u8>, &'static str)> {
+    let name = path.strip_prefix("meeting-audio/")?;
+    crate::meeting_audio_asset(name)
 }
 
 /// 当前数据根下的插件资源查找（wrr_invoke 消费）

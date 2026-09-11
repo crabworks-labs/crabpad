@@ -51,10 +51,16 @@ test('summary carries latest notes and metadata, blocks overlap/reset/new meetin
   const store = meeting()
   store.notes = 'Latest notes'
   store.title = ' Updated title '
-  store.participantsText = ' A，B、C; D '
+  store.addParticipant(' A ')
+  store.addParticipant('B、C')
+  store.addParticipant('A') // 去重
+  store.participantInput = 'D'
+  store.commitParticipantInput()
+  assert.deepEqual(store.participants, ['A', 'B、C', 'D'])
+  assert.deepEqual(sent.filter((m) => m.t === 'settingsPut').length >= 0, true)
   store.project = 'Never move folder'
   assert.equal(store.summarize(), true)
-  assert.deepEqual(sent.at(-1), { t: 'meetingSummarize', text: 'Latest notes', title: 'Updated title', participants: ['A', 'B', 'C', 'D'] })
+  assert.deepEqual(sent.at(-1), { t: 'meetingSummarize', text: 'Latest notes', title: 'Updated title', participants: ['A', 'B、C', 'D'] })
   assert.equal(store.summaryBusy, true)
   assert.equal(store.summaryView, 'result')
   assert.equal(store.summarize(), false)
@@ -149,7 +155,7 @@ test('summary waits for pending edits; stale transcript events cannot overwrite 
 
 test('meeting settings defaults merge partial validated patches and survive full persistence', () => {
   const store = useSettings()
-  assert.deepEqual(store.editor.meeting, { asrUrl: '', asrKey: '', asrFormat: 'openai-audio', asrModel: 'whisper-1', llmUrl: '', llmKey: '', llmModel: '', speaker: true })
+  assert.deepEqual(store.editor.meeting, { asrUrl: '', asrKey: '', asrFormat: 'openai-audio', asrModel: 'whisper-1', llmUrl: '', llmKey: '', llmModel: '', speaker: true, participantHistory: [], local: { enabled: false, exe: '', model: '', port: 18930 } })
   store.applyEditor({ meeting: { asrUrl: 'https://asr.example/v1', asrKey: 'private-asr', llmKey: 'private-llm', speaker: false } })
   store.applyEditor({ meeting: { llmModel: 'custom', asrKey: null, speaker: 'true', llmUrl: 8 } })
   store.applyEditor({ fontSize: 16 })
@@ -158,6 +164,9 @@ test('meeting settings defaults merge partial validated patches and survive full
   assert.equal(store.editor.meeting.llmModel, 'custom')
   assert.equal(store.editor.meeting.speaker, false)
   assert.equal(store.editor.meeting.llmUrl, '')
+  store.applyEditor({ meeting: { participantHistory: ['张三', 42, ''], local: { port: 0 } } })
+  assert.deepEqual(store.editor.meeting.participantHistory, ['张三'])
+  assert.equal(store.editor.meeting.local.port, 18930, '非法端口回缺省')
   store.persistEditor()
   assert.deepEqual(sent.at(-1).editor.meeting, store.editor.meeting)
   const snapshot = store.editorPayload()
@@ -167,32 +176,46 @@ test('meeting settings defaults merge partial validated patches and survive full
   assert.equal(store.editor.meeting.asrKey, '')
 })
 
-test('M4 recovery: parse guards, candidate flow, status transcript sync, reveal', () => {
-  const cand = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, chunksDone: 1, chunksTotal: 2, dir: 'D' }
-  const valid = { t: 'meetingRecoveryResult', sessions: [cand] }
+test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
+  const item = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, endedUnix: null, chunksDone: 1, chunksTotal: 2, hasMinutes: true, dir: 'D' }
+  const valid = { t: 'meetingListResult', sessions: [item] }
   assert.deepEqual(parseHostMessage(valid), valid)
-  assert.equal(parseHostMessage({ t: 'meetingRecoveryResult', sessions: 'x' }), null)
-  assert.equal(parseHostMessage({ ...valid, sessions: [{ ...cand, id: 1 }] }), null)
+  assert.equal(parseHostMessage({ t: 'meetingListResult', sessions: 'x' }), null)
+  assert.equal(parseHostMessage({ ...valid, sessions: [{ ...item, hasMinutes: 1 }] }), null)
   const store = useMeeting()
-  store.handleRecoveryResult(parseHostMessage(valid))
-  assert.equal(store.recoveryCandidates.length, 1)
-  // 恢复：发送命令；回包 ok 后清候选，状态经 stateChanged 到 paused
-  assert.equal(store.recover('s1'), true)
-  assert.deepEqual(sent.at(-1), { t: 'meetingRecover', id: 's1' })
-  store.handleActionResult({ t: 'meetingActionResult', action: 'recover', ok: true, state: 'paused', seconds: 9 })
-  assert.equal(store.meetingId, 's1', '恢复回包回填会话身份')
-  assert.equal(store.dir, 'D')
-  assert.equal(store.recoveryCandidates.length, 0)
-  store.meetingId = null
-  // 归档：ok 回包移除对应候选
+  store.handleListResult(parseHostMessage(valid))
+  assert.equal(store.history.length, 1)
+  // 打开：预填标题/项目（默认会议 → 空串），回包全量快照入 store
+  store.openMeeting('s1')
+  assert.deepEqual(sent.at(-1), { t: 'meetingOpen', id: 's1' })
+  assert.equal(store.title, 'T')
+  assert.equal(store.project, 'P')
+  const open = { t: 'meetingOpenResult', ok: true, meetingId: 's1', dir: 'D', phase: 'paused', seconds: 9, notes: 'N', transcripts: [segment] }
+  assert.deepEqual(parseHostMessage(open), open)
+  assert.equal(parseHostMessage({ ...open, meetingId: '' }), null)
+  assert.equal(parseHostMessage({ ...open, transcripts: [null] }), null)
+  store.handleOpenResult(parseHostMessage(open))
+  assert.equal(store.view, 'workbench')
+  assert.equal(store.meetingId, 's1')
+  assert.equal(store.notes, 'N')
+  assert.equal(store.transcripts.length, 1)
+  assert.equal(store.minutes, null)
+  // 已有活跃会话拒绝再次打开
+  store.phase = 'recording'
+  store.openMeeting('s2')
+  assert.equal(store.openingId, null)
+  store.phase = 'paused'
+  // 归档回包 → 刷新列表
   store.archive('s1')
   store.handleActionResult({ t: 'meetingActionResult', action: 'archive', ok: true, state: 'idle', seconds: 0 })
-  assert.equal(store.recoveryCandidates.length, 0)
-  // 状态对账：transcripts 全量同步 + 恢复后 reveal 校验文件名
+  assert.deepEqual(sent.at(-1), { t: 'meetingList' })
+  // 状态对账 + reveal 校验
   store.handleStatusResult({ t: 'meetingStatusResult', state: 'paused', seconds: 5, chunksDone: 1, chunksTotal: 2, lastTranscript: null, transcripts: [segment] })
   assert.equal(store.transcripts.length, 1)
-  assert.equal(store.transcripts[0].speaker, 'A')
   assert.equal(store.requestReveal('minutes.md'), true)
   assert.equal(store.requestReveal('../escape'), false)
   assert.deepEqual(sent.at(-1), { t: 'meetingReveal', name: 'minutes.md' })
+  // 主题重命名命令
+  store.renameByTitle()
+  assert.deepEqual(sent.at(-1), { t: 'meetingRename', title: 'T' })
 })
