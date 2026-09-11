@@ -121,7 +121,7 @@ function close(): void {
         <span class="mh-chips">
           <span v-for="p in meeting.participants" :key="p.name" class="mh-chip">
             {{ p.name }}
-            <button type="button" class="mh-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p)">×</button>
+            <button type="button" class="mh-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p.name)">×</button>
           </span>
         </span>
       </div>

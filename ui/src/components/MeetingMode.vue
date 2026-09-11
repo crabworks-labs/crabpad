@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
           <span class="mm-chips">
             <span v-for="p in meeting.participants" :key="p.name" class="mm-chip">
               {{ p.name }}
-              <button type="button" class="mm-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p)">×</button>
+              <button type="button" class="mm-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p.name)">×</button>
             </span>
           </span>
         </div>

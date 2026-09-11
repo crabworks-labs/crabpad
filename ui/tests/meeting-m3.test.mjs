@@ -56,7 +56,17 @@ test('summary carries latest notes and metadata, blocks overlap/reset/new meetin
   store.addParticipant('A') // 去重
   store.participantInput = 'D'
   store.commitParticipantInput()
-  assert.deepEqual(store.participants, ['A', 'B、C', 'D'])
+  assert.deepEqual(store.participants, [
+    { name: 'A', organization: '', title: '', contact: '' },
+    { name: 'B、C', organization: '', title: '', contact: '' },
+    { name: 'D', organization: '', title: '', contact: '' },
+  ])
+  store.removeParticipant('D')
+  assert.deepEqual(store.participants, [
+    { name: 'A', organization: '', title: '', contact: '' },
+    { name: 'B、C', organization: '', title: '', contact: '' },
+  ])
+  store.addParticipant('D')
   assert.deepEqual(sent.filter((m) => m.t === 'settingsPut').length >= 0, true)
   store.project = 'Never move folder'
   assert.equal(store.summarize(), true)

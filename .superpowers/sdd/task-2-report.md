@@ -16,3 +16,9 @@
 - Added explicit Draft rejection tests for Pause/Resume/Stop/Cancel and a production-used `can_start_recording_pipeline` helper proving only Recording can start WASAPI/ASR.
 - Kept participant profiles in the store and legacy name projections unchanged. Confirmed recordings as `string[]`; frontend parsing rejects object entries and defaults missing legacy fields.
 - Verification: `cargo test --bin crabpad --offline` — 220 passed, 0 failed; `cargo check --bin crabpad --offline` passed with the existing dead-code warning for Task 3 draft methods. Node protocol test remained blocked exactly by `ERR_MODULE_NOT_FOUND: Cannot find package 'pinia'`; no package installation was attempted.
+
+## Final narrow rework (2026-09-11)
+
+- Fixed both meeting participant chip removal handlers to pass `participant.name`, matching the store action's string signature and restoring runtime deletion.
+- Updated the M3 participant assertion to the typed `Participant[]` shape and added a remove-then-restore regression assertion without changing summary expectations.
+- Verification: `cargo check --bin crabpad --offline` passed (existing Task 3 dead-code warning; `ui/dist` fallback warning). `cargo test --bin crabpad --offline` passed — 220 passed, 0 failed (existing unused doc-comment warning; `ui/dist` fallback warning). `node --test ui/tests/meeting-m3.test.mjs` remained blocked by `ERR_MODULE_NOT_FOUND: Cannot find package 'pinia'`; no package installation was attempted.
