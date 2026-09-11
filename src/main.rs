@@ -65,6 +65,8 @@ const SPLASH_TIMEOUT_TIMER_ID: usize = 2;
 static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// 会议会话（M1 单活动会话；UI 线程独占，meeting.rs 状态机驱动）
 static MEETING: std::sync::Mutex<Option<meeting::MeetingSession>> = std::sync::Mutex::new(None);
+/// Serializes file-authoritative meeting mutations while leaving MEETING free during I/O.
+static MEETING_PERSIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// SQLite meeting history index; unavailable means file-backed scanning remains authoritative.
 static MEETING_DB: std::sync::Mutex<Option<db::DbStore>> = std::sync::Mutex::new(None);
 /// 当前会话目录（meetingNotes 落盘与状态查询定位；None = 无会话）
@@ -1947,26 +1949,28 @@ fn flow_meeting_create_draft(
 }
 
 fn flow_meeting_start_draft(meeting_id: &str) -> String {
-    let dir = MEETING_DIR.lock().unwrap().clone();
-    let result = (|| {
-        let dir = dir.ok_or_else(|| "会话目录缺失".to_string())?;
-        let mut guard = MEETING.lock().unwrap();
-        let current = guard.as_mut().ok_or_else(|| "无打开的会议".to_string())?;
-        if current.id != meeting_id {
-            return Err("会议标识不匹配".to_string());
+    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
+        return meeting_reply_action("start", false, Some("会话目录缺失"));
+    };
+    let updated = {
+        let guard = MEETING.lock().unwrap();
+        match meeting::prepare_start_draft(guard.as_ref(), meeting_id, meeting::now_unix()) {
+            Ok(updated) => updated,
+            Err(error) => return meeting_reply_action("start", false, Some(&error)),
         }
-        let mut updated = current.clone();
-        if !updated.start_draft(meeting::now_unix()) {
-            return Err("仅草稿会议可启动".to_string());
-        }
-        meeting::save_session_atomic(&dir, &updated)?;
-        sync_meeting_index(&dir, &updated);
-        *current = updated;
-        Ok::<_, String>(())
-    })();
-    if let Err(error) = result {
+    };
+    // File is authoritative: persist before publishing the in-memory transition.
+    if let Err(error) = meeting::save_session_atomic(&dir, &updated) {
         return meeting_reply_action("start", false, Some(&error));
     }
+    {
+        let mut guard = MEETING.lock().unwrap();
+        if guard.as_ref().map(|s| s.id.as_str()) != Some(meeting_id) {
+            return meeting_reply_action("start", false, Some("打开的会议已变化"));
+        }
+        *guard = Some(updated.clone());
+    }
+    sync_meeting_index(&dir, &updated);
     meeting_push_event(
         "stateChanged",
         serde_json::json!({"state":"recording","meetingId":meeting_id}),
@@ -1975,12 +1979,13 @@ fn flow_meeting_start_draft(meeting_id: &str) -> String {
     let record = flow_meeting_record_on();
     let record_value: serde_json::Value = serde_json::from_str(&record).unwrap_or_default();
     if record_value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
-        webhost::diag(
-            record_value
-                .get("error")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("meeting recording start failed"),
-        );
+        let error = record_value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("录音启动失败");
+        webhost::diag(error);
+        meeting_push_event("error", serde_json::json!({ "error": error }));
+        return meeting_reply_action("start", true, Some(error));
     }
     meeting_reply_action("start", true, None)
 }
@@ -1989,26 +1994,33 @@ fn flow_meeting_update_participants(
     meeting_id: &str,
     participants: Vec<meeting::Participant>,
 ) -> String {
-    let dir = MEETING_DIR.lock().unwrap().clone();
-    let result = (|| {
-        let dir = dir.ok_or_else(|| "会话目录缺失".to_string())?;
-        let mut guard = MEETING.lock().unwrap();
-        let current = guard.as_mut().ok_or_else(|| "无打开的会议".to_string())?;
+    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
+        return meeting_reply_action("updateParticipants", false, Some("会话目录缺失"));
+    };
+    let updated = {
+        let guard = MEETING.lock().unwrap();
+        let Some(current) = guard.as_ref() else {
+            return meeting_reply_action("updateParticipants", false, Some("无打开的会议"));
+        };
         if current.id != meeting_id {
-            return Err("会议标识不匹配".to_string());
+            return meeting_reply_action("updateParticipants", false, Some("会议标识不匹配"));
         }
         let mut updated = current.clone();
         updated.participants = participants;
-        meeting::save_session_atomic(&dir, &updated)?;
-        sync_meeting_index(&dir, &updated);
-        *current = updated;
-        Ok::<_, String>(())
-    })();
-    meeting_reply_action(
-        "updateParticipants",
-        result.is_ok(),
-        result.err().as_deref(),
-    )
+        updated
+    };
+    if let Err(error) = meeting::save_session_atomic(&dir, &updated) {
+        return meeting_reply_action("updateParticipants", false, Some(&error));
+    }
+    {
+        let mut guard = MEETING.lock().unwrap();
+        if guard.as_ref().map(|s| s.id.as_str()) != Some(meeting_id) {
+            return meeting_reply_action("updateParticipants", false, Some("打开的会议已变化"));
+        }
+        *guard = Some(updated.clone());
+    }
+    sync_meeting_index(&dir, &updated);
+    meeting_reply_action("updateParticipants", true, None)
 }
 
 /// meetingStart：建会话目录（<存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\）
@@ -2757,38 +2769,35 @@ fn flow_meeting_archive(id: &str) -> String {
     let Some(root) = meeting_storage_root() else {
         return meeting_reply_action("archive", false, Some("存储根不可用"));
     };
-    let found = meeting::find_recoverable(&root)
-        .into_iter()
-        .find(|(_, s)| s.id == id)
-        .or_else(|| {
-            meeting::find_sessions(&root, false)
-                .into_iter()
-                .find(|(_, s)| s.id == id && s.phase == meeting::Phase::Draft)
-        });
-    let Some((dir, mut s)) = found else {
+    let Some((dir, mut s)) = meeting::find_session_by_id(&root, id) else {
         return meeting_reply_action("archive", false, Some("会话不存在或已结束"));
     };
+    let disposition = {
+        let guard = MEETING.lock().unwrap();
+        match meeting::archive_disposition(guard.as_ref(), &s) {
+            Ok(value) => value,
+            Err(error) => return meeting_reply_action("archive", false, Some(&error)),
+        }
+    };
+    // The current meeting may own capture/ASR. Stop it before publishing the
+    // cancelled file state so no orphan pipeline can append afterward.
+    if disposition == meeting::ArchiveDisposition::Current {
+        stop_meeting_audio();
+    }
     s.phase = meeting::Phase::Cancelled;
     s.ended_unix = Some(meeting::now_unix());
     if let Err(e) = meeting::save_session_atomic(&dir, &s) {
         return meeting_reply_action("archive", false, Some(&e));
     }
-    sync_meeting_index(&dir, &s);
-    let is_open = MEETING
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|current| current.id == id)
-        .unwrap_or(false);
-    if is_open {
-        stop_meeting_audio();
+    if disposition == meeting::ArchiveDisposition::Current {
         *MEETING.lock().unwrap() = Some(s.clone());
-        *MEETING_DIR.lock().unwrap() = Some(dir);
+        *MEETING_DIR.lock().unwrap() = Some(dir.clone());
         meeting_push_event(
             "stateChanged",
             serde_json::json!({"state":"cancelled","meetingId":id}),
         );
     }
+    sync_meeting_index(&dir, &s);
     meeting_reply_action("archive", true, None)
 }
 
@@ -2854,15 +2863,15 @@ fn spawn_capture_pipeline(
 /// 切片落盘 + 会话账目（chunks_total/chunk_seq）+ chunkDone 事件 + 入 ASR 队列。
 /// 目录每片现取 MEETING_DIR——主题重命名目录后新片直落新路径（无悬垂句柄）
 fn write_chunk(chunk: meeting::ChunkOut, asr_tx: &std::sync::mpsc::Sender<AsrJob>) {
-    let (idx, session, t0, t1) = {
-        let mut g = MEETING.lock().unwrap();
-        let Some(s) = g.as_mut() else { return };
-        s.chunk_seq += 1;
-        s.chunks_total += 1;
-        (s.chunk_seq, s.clone(), chunk.t0, chunk.t1)
-    };
-    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
-        return;
+    let _persist = MEETING_PERSIST.lock().unwrap();
+    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else { return };
+    let (idx, updated, t0, t1) = {
+        let g = MEETING.lock().unwrap();
+        let Some(current) = g.as_ref() else { return };
+        let mut updated = current.clone();
+        updated.chunk_seq += 1;
+        updated.chunks_total += 1;
+        (updated.chunk_seq, updated, chunk.t0, chunk.t1)
     };
     let name = meeting::chunk_name(idx);
     let pcm: Vec<u8> = chunk.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -2874,14 +2883,25 @@ fn write_chunk(chunk: meeting::ChunkOut, asr_tx: &std::sync::mpsc::Sender<AsrJob
         );
         return;
     }
-    let session_err = meeting::save_session_atomic(&dir, &session).err();
+    if let Err(e) = meeting::save_session_atomic(&dir, &updated) {
+        meeting_push_event("error", serde_json::json!({ "error": e }));
+        return;
+    }
+    {
+        let mut g = MEETING.lock().unwrap();
+        let Some(current) = g.as_ref() else { return };
+        if current.id != updated.id || current.chunk_seq + 1 != updated.chunk_seq {
+            meeting_push_event("error", serde_json::json!({ "error": "切片状态已变化，停止提交" }));
+            return;
+        }
+        *g = Some(updated.clone());
+    }
+    // meeting.json is authoritative; index failure is diagnostic-only.
+    sync_meeting_index(&dir, &updated);
     meeting_push_event(
         "chunkDone",
         serde_json::json!({ "seq": idx, "name": name, "t0": t0, "t1": t1 }),
     );
-    if let Some(e) = session_err {
-        meeting_push_event("error", serde_json::json!({ "error": e }));
-    }
     MEETING_ASR_PENDING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let job = AsrJob {
         path: path.to_string_lossy().into_owned(),
@@ -2962,6 +2982,7 @@ fn transcribe_with_retry(cfg: &http::AsrConfig, path: &str) -> Result<String, St
 /// 转写结果落会话（transcripts 追加 + chunks_done + lastTranscript + transcript 事件；
 /// 失败段落 ok=false 保留占位，M3 确认整理可手动重转）
 fn finalize_chunk(job: &AsrJob, result: Result<String, String>) {
+    let _persist = MEETING_PERSIST.lock().unwrap();
     // 目录现取 MEETING_DIR（主题重命名后落新路径）
     let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
         return;
@@ -2976,26 +2997,37 @@ fn finalize_chunk(job: &AsrJob, result: Result<String, String>) {
     } else {
         format!("识别失败：{text}")
     };
-    let session_err = {
-        let mut g = MEETING.lock().unwrap();
-        if let Some(s) = g.as_mut() {
-            s.chunks_done += 1;
-            s.transcripts.push(meeting::TranscriptPara {
-                seq,
-                speaker: speaker.clone(),
-                text: display.clone(),
-                t0,
-                t1,
-                ok,
-            });
-            if ok {
-                s.last_transcript = Some(display.clone());
-            }
-            meeting::save_session_atomic(&dir, s).err()
-        } else {
-            None
+    let updated = {
+        let g = MEETING.lock().unwrap();
+        let Some(current) = g.as_ref() else { return };
+        let mut updated = current.clone();
+        updated.chunks_done += 1;
+        updated.transcripts.push(meeting::TranscriptPara {
+            seq,
+            speaker: speaker.clone(),
+            text: display.clone(),
+            t0,
+            t1,
+            ok,
+        });
+        if ok {
+            updated.last_transcript = Some(display.clone());
         }
+        updated
     };
+    if let Err(e) = meeting::save_session_atomic(&dir, &updated) {
+        meeting_push_event("error", serde_json::json!({ "error": e }));
+        return;
+    }
+    {
+        let mut g = MEETING.lock().unwrap();
+        if g.as_ref().map(|s| s.id.as_str()) != Some(updated.id.as_str()) {
+            return;
+        }
+        *g = Some(updated.clone());
+    }
+    // meeting.json is authoritative; index failure is diagnostic-only.
+    sync_meeting_index(&dir, &updated);
     meeting_push_event(
         "transcript",
         serde_json::json!({
@@ -3003,9 +3035,6 @@ fn finalize_chunk(job: &AsrJob, result: Result<String, String>) {
             "t0": t0, "t1": t1, "ok": ok,
         }),
     );
-    if let Some(e) = session_err {
-        meeting_push_event("error", serde_json::json!({ "error": e }));
-    }
 }
 
 /// 关闭时保存窗口几何（还原态矩形 + 最大化标志）与设置

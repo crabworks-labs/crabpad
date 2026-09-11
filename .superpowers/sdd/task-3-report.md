@@ -42,3 +42,19 @@ Initial focused bridge test run failed at compile time because the three new var
 - `cargo test --bin crabpad meeting::tests::find_recoverable_filters_active_and_sorts_latest_first --offline`: 1 passed, 0 failed; the test target emitted the pre-existing `unused_doc_comments` warning in `src/host.rs` and the expected build-script `ui/dist` fallback notice.
 - `cargo test --bin crabpad tests::meeting_ --offline`: 2 passed, 0 failed; the same pre-existing test-target warning and build-script fallback notice were emitted.
 - `cargo check --bin crabpad --offline`: passed (`Finished dev profile`); no Rust compiler warnings, only the expected build-script `ui/dist` fallback notice.
+
+## Review Rework (2026-09-11)
+
+- PCM chunk accounting and ASR finalization now persist `meeting.json` first, publish the cloned in-memory snapshot second, then synchronize SQLite outside `MEETING`; SQLite failure remains diagnostic-only.
+- SQLite schema v3 indexes `chunks_done`, `chunks_total`, and `chunk_seq`; the sync test verifies both chunk counters and transcript rows.
+- Archive now uses an exact unbounded `meetingId` filesystem lookup. A pure disposition helper distinguishes the current pipeline owner from detached crash residue; current archive stops capture/ASR before cancellation and updates global state, while ended meetings are rejected.
+- Draft start uses a pure identity/phase validation helper, persists before committing memory, and reports recording-start degradation through both `meetingEvent(kind=error)` and the successful start result error field.
+- Participant updates likewise clone under `MEETING`, persist outside it, then commit and index. PCM/ASR mutations are serialized by a dedicated persistence mutex without holding `MEETING` across filesystem or SQLite I/O.
+- Added helper tests for exact lookup beyond 16 sessions, draft no-audio/start validation, current versus detached archive semantics, and SQLite transcript/count synchronization. Existing rename/index test continues to assert the new directory path and archive state.
+
+### Rework Verification
+
+- `cargo test --bin crabpad --offline`: 231 passed, 0 failed (one pre-existing `unused_doc_comments` test warning in `src/host.rs`).
+- `node --test ui/tests/meeting-m3.test.mjs`: 11 passed, 0 failed.
+- `cargo check --bin crabpad --offline`: passed with no Rust compiler warnings; expected build-script fallback notice because `ui/dist/index.html` is absent.
+- `git diff --check`: passed.

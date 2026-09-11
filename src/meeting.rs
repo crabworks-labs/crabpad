@@ -790,8 +790,66 @@ pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
 /// 遍历 `<根>\<项目>\<日期>\<场次>\meeting.json`（严格三层，不跟随符号链接/reparse，
 /// 目录名/文件名由宿主自己产出故不做模式校验；内容以 load_session 为准），
 /// 过滤 phase ∈ {recording, paused, stopping}，按 id 降序（最新优先），数量有界。
+#[allow(dead_code)]
 pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
     find_sessions(root, true)
+}
+
+/// Exact authoritative-file lookup used by commands that address one meeting.
+/// Unlike recovery discovery, this deliberately has no 16-session result cap.
+pub(crate) fn find_session_by_id(root: &Path, id: &str) -> Option<(PathBuf, MeetingSession)> {
+    let projects = std::fs::read_dir(root).ok()?;
+    for project in projects.flatten().filter(dir_without_reparse) {
+        let Ok(dates) = std::fs::read_dir(project.path()) else { continue };
+        for date in dates.flatten().filter(dir_without_reparse) {
+            let Ok(sessions) = std::fs::read_dir(date.path()) else { continue };
+            for dir in sessions.flatten().filter(dir_without_reparse) {
+                let Ok(session) = load_session(&dir.path()) else { continue };
+                if session.id == id {
+                    return Some((dir.path(), session));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn prepare_start_draft(
+    current: Option<&MeetingSession>,
+    meeting_id: &str,
+    now_unix: i64,
+) -> Result<MeetingSession, String> {
+    let current = current.ok_or_else(|| "无打开的会议".to_string())?;
+    if current.id != meeting_id {
+        return Err("会议标识不匹配".to_string());
+    }
+    let mut updated = current.clone();
+    if !updated.start_draft(now_unix) {
+        return Err("仅草稿会议可启动".to_string());
+    }
+    Ok(updated)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArchiveDisposition {
+    Current,
+    Detached,
+}
+
+/// A different opened meeting proves the target cannot own this process's
+/// single capture/ASR pipeline; no opened meeting means it is crash residue.
+pub(crate) fn archive_disposition(
+    current: Option<&MeetingSession>,
+    target: &MeetingSession,
+) -> Result<ArchiveDisposition, String> {
+    if target.phase != Phase::Draft && !target.phase.is_active() {
+        return Err("会话不存在或已结束".to_string());
+    }
+    Ok(if current.map(|s| s.id.as_str()) == Some(target.id.as_str()) {
+        ArchiveDisposition::Current
+    } else {
+        ArchiveDisposition::Detached
+    })
 }
 
 /// 会话扫描（会议历史列表，M4 后迭代）：only_active=false 时返回全部阶段会话
@@ -1377,6 +1435,49 @@ mod tests {
         assert!(md.contains("## 三、待办事项"));
         assert!(md.contains("## 附录 A：手工记录原文\n\n原文\n"));
         assert!(!md.contains("伪造原文"));
+    }
+
+    #[test]
+    fn find_session_by_id_is_not_limited_to_recovery_window() {
+        let root = std::env::temp_dir().join(format!("crabpad-find-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for n in 0..20 {
+            let id = format!("20260911-{n:06}");
+            let dir = session_dir(&root, "P", "20260911", &id);
+            let mut s = session_at(100);
+            s.id = id;
+            s.phase = Phase::Recording;
+            save_session_atomic(&dir, &s).unwrap();
+        }
+        let (dir, found) = find_session_by_id(&root, "20260911-000000").expect("oldest active session must remain exactly addressable");
+        assert_eq!(found.id, "20260911-000000");
+        assert_eq!(dir.file_name().unwrap().to_string_lossy(), found.id);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn draft_host_decisions_do_not_activate_audio_and_validate_start_identity() {
+        let draft = MeetingSession::create_draft("draft-1".into(), "P".into(), "T".into(), vec![], 100);
+        assert!(!can_start_recording_pipeline(draft.phase));
+        assert!(prepare_start_draft(Some(&draft), "other", 200).is_err());
+        let mut recording = draft.clone();
+        recording.phase = Phase::Recording;
+        assert!(prepare_start_draft(Some(&recording), "draft-1", 200).is_err());
+        let started = prepare_start_draft(Some(&draft), "draft-1", 200).unwrap();
+        assert_eq!(started.phase, Phase::Recording);
+        assert_eq!(started.started_unix, 200);
+    }
+
+    #[test]
+    fn archive_decision_distinguishes_current_and_detached_sessions() {
+        let draft = MeetingSession::create_draft("draft".into(), "P".into(), "T".into(), vec![], 1);
+        let active = session_at(1);
+        assert_eq!(archive_disposition(Some(&active), &active), Ok(ArchiveDisposition::Current));
+        assert_eq!(archive_disposition(None, &active), Ok(ArchiveDisposition::Detached));
+        assert_eq!(archive_disposition(Some(&draft), &active), Ok(ArchiveDisposition::Detached));
+        let mut done = active.clone();
+        done.phase = Phase::Done;
+        assert!(archive_disposition(None, &done).is_err());
     }
 
     #[test]

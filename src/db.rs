@@ -56,7 +56,7 @@ fn is_real_dir(entry: &std::fs::DirEntry) -> Result<bool, String> {
     Ok(kind.is_dir() && !kind.is_symlink())
 }
 
-pub(crate) const SCHEMA_VERSION: i32 = 2;
+pub(crate) const SCHEMA_VERSION: i32 = 3;
 
 pub(crate) struct DbStore {
     path: PathBuf,
@@ -171,9 +171,9 @@ fn upsert_session(
     session: &crate::meeting::MeetingSession,
 ) -> Result<(), String> {
     connection.execute(
-        "INSERT INTO meetings (id,project,title,phase,created_at,started_unix,ended_unix,source_path) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-         ON CONFLICT(id) DO UPDATE SET project=excluded.project,title=excluded.title,phase=excluded.phase,created_at=excluded.created_at,started_unix=excluded.started_unix,ended_unix=excluded.ended_unix,source_path=excluded.source_path",
-        params![session.id,session.project,session.title,session.phase.as_str(),session.created_at,session.started_unix,session.ended_unix,dir.to_string_lossy()],
+        "INSERT INTO meetings (id,project,title,phase,created_at,started_unix,ended_unix,source_path,chunks_done,chunks_total,chunk_seq) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(id) DO UPDATE SET project=excluded.project,title=excluded.title,phase=excluded.phase,created_at=excluded.created_at,started_unix=excluded.started_unix,ended_unix=excluded.ended_unix,source_path=excluded.source_path,chunks_done=excluded.chunks_done,chunks_total=excluded.chunks_total,chunk_seq=excluded.chunk_seq",
+        params![session.id,session.project,session.title,session.phase.as_str(),session.created_at,session.started_unix,session.ended_unix,dir.to_string_lossy(),session.chunks_done,session.chunks_total,session.chunk_seq],
     ).map_err(|e| format!("写入会议索引失败: {e}"))?;
     connection
         .execute(
@@ -271,6 +271,22 @@ fn migrate(connection: &Connection) -> Result<(), String> {
             .commit()
             .map_err(|e| format!("提交数据库迁移失败: {e}"))?;
     }
+    if version < 3 {
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|e| format!("开启数据库迁移失败: {e}"))?;
+        transaction
+            .execute_batch(
+                "ALTER TABLE meetings ADD COLUMN chunks_done INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE meetings ADD COLUMN chunks_total INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE meetings ADD COLUMN chunk_seq INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 3;",
+            )
+            .map_err(|e| format!("数据库迁移失败: {e}"))?;
+        transaction
+            .commit()
+            .map_err(|e| format!("提交数据库迁移失败: {e}"))?;
+    }
     Ok(())
 }
 
@@ -309,6 +325,17 @@ mod tests {
             title: "总监".into(),
             contact: "139".into(),
         }];
+        s.chunks_done = 1;
+        s.chunks_total = 2;
+        s.chunk_seq = 2;
+        s.transcripts.push(TranscriptPara {
+            seq: 1,
+            speaker: "李四".into(),
+            text: "已确认".into(),
+            t0: 0,
+            t1: 30,
+            ok: true,
+        });
         db.sync_session(&dir, &s).unwrap();
         let row = db
             .with_write(|c| {
@@ -329,6 +356,15 @@ mod tests {
         assert_eq!(row.0, "新周会");
         assert_eq!(row.1, 10);
         assert_eq!(row.2, dir.to_string_lossy());
+        let counts = db
+            .with_write(|c| {
+                Ok((
+                    c.query_row("SELECT chunks_done FROM meetings WHERE id='m1'", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?,
+                    c.query_row("SELECT COUNT(*) FROM transcript_paragraphs WHERE meeting_id='m1'", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(counts, (s.chunks_done as i64, s.transcripts.len() as i64));
         let participant=db.with_write(|c| c.query_row("SELECT name,organization,title,contact,ordinal FROM meeting_participants WHERE meeting_id='m1'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).map_err(|e|e.to_string())).unwrap();
         assert_eq!(
             participant,
@@ -414,7 +450,8 @@ mod tests {
             })
             .unwrap();
         assert!(meeting_columns.contains(&"created_at".into()));
-        assert_eq!(SCHEMA_VERSION, 2);
+        assert!(meeting_columns.contains(&"chunks_done".into()));
+        assert_eq!(SCHEMA_VERSION, 3);
         drop(db);
         let _ = fs::remove_dir_all(root);
     }
