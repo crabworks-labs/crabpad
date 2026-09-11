@@ -34,3 +34,11 @@ Initial focused bridge test run failed at compile time because the three new var
 ## Commit
 
 - `4ad0faa301258f9adcbf1365ca8d67459d5de975` — `feat: wire draft meeting host flows`
+
+## Final Follow-up
+
+- `5c4f3b0bea7ccf96f974a101b0df4ca11cdddf31` — `fix: include drafts in bounded archive lookup`
+- The final `src/main.rs` adjustment reuses the bounded `find_recoverable` scan for active meetings, then performs a draft-only fallback so drafts remain archivable while the normal binary no longer reports `find_recoverable` as dead code.
+- `cargo test --bin crabpad meeting::tests::find_recoverable_filters_active_and_sorts_latest_first --offline`: 1 passed, 0 failed; the test target emitted the pre-existing `unused_doc_comments` warning in `src/host.rs` and the expected build-script `ui/dist` fallback notice.
+- `cargo test --bin crabpad tests::meeting_ --offline`: 2 passed, 0 failed; the same pre-existing test-target warning and build-script fallback notice were emitted.
+- `cargo check --bin crabpad --offline`: passed (`Finished dev profile`); no Rust compiler warnings, only the expected build-script `ui/dist` fallback notice.
