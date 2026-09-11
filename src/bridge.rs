@@ -21,6 +21,13 @@
 use serde_json::Value;
 
 use crate::find::{Condition, Connector, Rule};
+use crate::meeting::Participant;
+
+const MEETING_ID_MAX: usize = 128;
+const MEETING_TITLE_MAX: usize = 256;
+const MEETING_PROJECT_MAX: usize = 128;
+const MEETING_PARTICIPANTS_MAX: usize = 128;
+const PARTICIPANT_FIELD_MAX: usize = 256;
 
 /// backupSave 单标签载荷（仅脏且有路径的标签；text = 当前编辑器内容）
 pub(crate) struct BackupTab {
@@ -34,38 +41,76 @@ pub(crate) enum Inbound {
     WindowMax,
     WindowClose,
     WindowDrag,
-    ShellOpen { url: String },
-    Echo { text: String },
+    ShellOpen {
+        url: String,
+    },
+    Echo {
+        text: String,
+    },
     /// 打开文件；None = 宿主弹系统对话框
-    FileOpen { path: Option<String> },
+    FileOpen {
+        path: Option<String>,
+    },
     /// 保存到既有路径（encoding 省略 = UTF-8 无 BOM）
-    FileSave { path: String, text: String, encoding: Option<String>, force: bool },
+    FileSave {
+        path: String,
+        text: String,
+        encoding: Option<String>,
+        force: bool,
+    },
     /// 另存为（弹对话框）
-    FileSaveAs { text: String, encoding: Option<String> },
+    FileSaveAs {
+        text: String,
+        encoding: Option<String>,
+    },
     /// 请求 editor 设置子树
     SettingsGet,
     /// 更新 editor 设置子树（合并落盘）
-    SettingsPut { editor: Value },
+    SettingsPut {
+        editor: Value,
+    },
     /// 请求最近文件列表
     RecentFiles,
     /// 会话快照落盘（tabs 数组原样持久化，宿主侧再规整/限幅）
-    SessionSave { tabs: Value, active: i64 },
+    SessionSave {
+        tabs: Value,
+        active: i64,
+    },
     /// 格式化请求（reqId 关联回包）：format ∈ {json, sql, markdown, xml}；
     /// action ∈ {format, minify, escape, unescape}（后三者仅 json——escape/unescape
     /// 为 JSON 字符串字面量互转，P4 右键菜单）
-    FormatTextReq { req_id: i64, format: String, action: String, text: String },
+    FormatTextReq {
+        req_id: i64,
+        format: String,
+        action: String,
+        text: String,
+    },
     /// 读取本地图片（P3 预览）：拒绝 `..` 路径穿越（与资源拦截同策略）
-    ReadImage { path: String },
+    ReadImage {
+        path: String,
+    },
     /// 截图粘贴落盘（P3）：base64 图片数据 + md 文件路径（None = 未保存标签，上层回错提示先保存）
-    ImagePaste { data_base64: String, md_path: Option<String> },
+    ImagePaste {
+        data_base64: String,
+        md_path: Option<String>,
+    },
     /// 定时备份（P3 Task 5）：自动保存 tick 附带，仅脏且有路径的标签；无回包
-    BackupSave { tabs: Vec<BackupTab> },
+    BackupSave {
+        tabs: Vec<BackupTab>,
+    },
     /// 读取某文件的备份文本（P3 Task 5 恢复流程用）→ backupContent 回包
-    ReadBackup { path: String },
+    ReadBackup {
+        path: String,
+    },
     /// 清空全部备份（P3 Task 5 横幅「忽略并清除」）；无回包
     ClearBackups,
     /// 大文件行窗口读取（P3 Task 6）：encoding 来自 fileLarge 嗅探 → linesRead 回包
-    ReadLines { path: String, encoding: Option<String>, start_line: i64, count: i64 },
+    ReadLines {
+        path: String,
+        encoding: Option<String>,
+        start_line: i64,
+        count: i64,
+    },
     /// 大文件切片写回（P3 Task 6）：替换原文件 [startLine, endLine] → sliceSaved / fileIOError
     WriteSlice {
         path: String,
@@ -78,32 +123,50 @@ pub(crate) enum Inbound {
     /// 大文件流式全文查找（P3 Task 6，P4 后台化）：条件语义与前端 engine.ts 镜像；
     /// seq = 前端查询序号（失效判定：宿主全局活动序号 ≠ seq 即停扫）。
     /// 后台线程执行 → searchProgress（进度）/ searchResult（增量批次 + 终包）回包
-    SearchFile { seq: i64, path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    SearchFile {
+        seq: i64,
+        path: String,
+        encoding: Option<String>,
+        conditions: Vec<Condition>,
+    },
     /// 取消在途大文件查找（P4 后台化；面板关闭/切标签等「不再有新查询」场景）；
     /// 使宿主活动序号失效，扫描线程下个检查点退出；无回包
     SearchCancel,
     /// 缓存信息查询（P3 Task 7）→ cacheInfoResult 回包
     CacheInfo,
     /// 设置缓存位置（P3 Task 7，绝对路径）→ cacheSetDone 回包（重启生效）
-    CacheSetUdf { path: String },
+    CacheSetUdf {
+        path: String,
+    },
     /// 浏览缓存目录（P3 Task 7，弹系统对话框）→ cachePicked 回包（null = 取消）
     CacheBrowse,
     /// 计划下次启动清理缓存（P3 Task 7；运行期 Runtime 锁目录无法即清）→ cacheCleanScheduled 回包
     CacheClean,
     /// 便携模式切换（P3 Task 7：迁移设置/会话/备份到 exe\Data\ 或迁回）→ portableSetDone 回包
-    PortableSet { enabled: bool },
+    PortableSet {
+        enabled: bool,
+    },
     /// 打开工作区（P4：弹目录选择对话框）→ workspaceRoot 回包（null = 取消）
     WorkspaceOpen,
     /// 列目录一层（P4 工作区侧栏懒加载展开）→ workspaceEntries 回包
-    WorkspaceList { path: String },
+    WorkspaceList {
+        path: String,
+    },
     /// 查询最近工作区列表（P4 后迭代）→ recentWorkspacesList 回包
     RecentWorkspaces,
     /// 打开指定工作区（P4 后迭代；宿主校验目录存在）→ workspaceRoot 回包（null = 目录不存在）
-    WorkspaceOpenPath { path: String },
+    WorkspaceOpenPath {
+        path: String,
+    },
     /// 从最近工作区列表移除记录（P4 后迭代；仅删记录）→ recentWorkspacesList 回包
-    WorkspaceRemove { path: String },
+    WorkspaceRemove {
+        path: String,
+    },
     /// 设置/清除工作区别名（P4 后迭代；alias trim 空串 = 清除）→ recentWorkspacesList 回包
-    WorkspaceAliasSet { path: String, alias: String },
+    WorkspaceAliasSet {
+        path: String,
+        alias: String,
+    },
     /// 通用目录选择（P4 跨文件查找面板浏览按钮）→ folderPicked 回包（null = 取消）
     PickFolder,
     /// 跨文件查找（P4）：filters = 分号通配模式拆分列表（空 = 全部）→ searchInFilesResult 回包
@@ -124,15 +187,22 @@ pub(crate) enum Inbound {
         filters: Vec<String>,
     },
     /// 运行外部命令（P4 运行菜单；宏替换由前端完成，宿主只负责分离启动）→ runCommandResult 回包
-    RunCommand { command: String },
+    RunCommand {
+        command: String,
+    },
     /// 选择对比目标文件（P4 文件对比：弹文件对话框）→ diffLoaded / diffCancelled 回包
     DiffPick,
     /// 插件列表查询（P-A 插件体系）→ pluginListResult 回包
     PluginList,
     /// 插件启用/禁用（P-A；写 settings.json plugins.enabled，重启生效）→ pluginSetEnabledResult 回包
-    PluginSetEnabled { id: String, enabled: bool },
+    PluginSetEnabled {
+        id: String,
+        enabled: bool,
+    },
     /// 插件卸载（P-A；删除插件目录，重启生效）→ pluginUninstallResult 回包
-    PluginUninstall { id: String },
+    PluginUninstall {
+        id: String,
+    },
     /// 内存占用查询（关于对话框实时监控）→ memInfoResult 回包
     MemInfo,
     /// 修剪工作集释放内存（主进程 + webhost 子进程）→ memReleaseResult 回包
@@ -141,7 +211,26 @@ pub(crate) enum Inbound {
     /// 进入会议模式建会（无载荷字段必填：title/participants/project 全可省）；
     /// 宿主建会话目录 <存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\
     /// → meetingStartResult 回包
-    MeetingStart { title: Option<String>, participants: Vec<String>, project: Option<String> },
+    MeetingStart {
+        title: Option<String>,
+        participants: Vec<String>,
+        project: Option<String>,
+    },
+    /// 创建仅落盘的草稿，不启动计时、录音或 ASR。
+    MeetingCreateDraft {
+        project: String,
+        title: String,
+        participants: Vec<Participant>,
+    },
+    /// 将指定已打开草稿切换为 recording；宿主随后启动录音管线。
+    MeetingStartDraft {
+        meeting_id: String,
+    },
+    /// 更新指定已打开会议的完整参会人档案。
+    MeetingUpdateParticipants {
+        meeting_id: String,
+        participants: Vec<Participant>,
+    },
     /// 暂停（计时冻结）→ meetingActionResult
     MeetingPause,
     /// 继续 → meetingActionResult
@@ -153,30 +242,48 @@ pub(crate) enum Inbound {
     /// 状态查询（事件丢失兜底轮询）→ meetingStatusResult
     MeetingStatus,
     /// 手工记录节流落盘（前端 2s 节流）→ meetingActionResult(action="notes")
-    MeetingNotes { text: String },
+    MeetingNotes {
+        text: String,
+    },
     /// 录音开（M1 预留，M2 接 WASAPI 采集线程）→ meetingActionResult
     MeetingRecordOn,
     /// 录音关（M1 预留）→ meetingActionResult
     MeetingRecordOff,
     /// 生成纪要（M3，设计 §6）：LLM 双源合并（手工记录 + 转写原文）→ minutes.md
     /// 落会话目录 → meetingSummaryResult 回包 + llmDone 事件；后台线程执行
-    MeetingSummarize { text: String, title: Option<String>, participants: Option<Vec<String>> },
+    MeetingSummarize {
+        text: String,
+        title: Option<String>,
+        participants: Option<Vec<String>>,
+    },
     /// 转写段确认整理（M3，设计 §1 Otter 对标）：改说话人/文本 → meetingActionResult
-    MeetingUpdateTranscript { seq: u32, speaker: String, text: String },
+    MeetingUpdateTranscript {
+        seq: u32,
+        speaker: String,
+        text: String,
+    },
     /// 会议历史列表（M4 后迭代：全部阶段会话）→ meetingListResult
     MeetingList,
     /// 打开会话（历史进入/恢复；载入 MEETING + 转写/笔记/纪要）→ meetingOpenResult
-    MeetingOpen { id: String },
+    MeetingOpen {
+        id: String,
+    },
     /// 主题改会话目录名（消毒+冲突去重）→ meetingActionResult
-    MeetingRename { title: String },
+    MeetingRename {
+        title: String,
+    },
     /// 会议模式打开（本地 ASR 子进程自动拉起）→ meetingActionResult
     MeetingModeOn,
     /// 会议模式关闭（本地 ASR 子进程自动结束）→ meetingActionResult
     MeetingModeOff,
     /// 归档未完结会话（不恢复，直接落 cancelled）→ meetingActionResult
-    MeetingArchive { id: String },
+    MeetingArchive {
+        id: String,
+    },
     /// 资源管理器定位会话产物（minutes.md/notes.md；路径限会话目录内）→ meetingActionResult
-    MeetingReveal { name: String },
+    MeetingReveal {
+        name: String,
+    },
 }
 
 pub(crate) enum HostAction {
@@ -189,23 +296,50 @@ pub(crate) enum HostAction {
     ShellOpen(String),
     EchoReply(String),
     FileOpen(Option<String>),
-    FileSave { path: String, text: String, encoding: Option<String>, force: bool },
-    FileSaveAs { text: String, encoding: Option<String> },
+    FileSave {
+        path: String,
+        text: String,
+        encoding: Option<String>,
+        force: bool,
+    },
+    FileSaveAs {
+        text: String,
+        encoding: Option<String>,
+    },
     SettingsGet,
     SettingsPut(Value),
     RecentFiles,
     RecentWorkspaces,
     WorkspaceOpenPath(String),
     WorkspaceRemove(String),
-    WorkspaceAliasSet { path: String, alias: String },
-    SessionSave { tabs: Value, active: i64 },
-    FormatTextReq { req_id: i64, format: String, action: String, text: String },
+    WorkspaceAliasSet {
+        path: String,
+        alias: String,
+    },
+    SessionSave {
+        tabs: Value,
+        active: i64,
+    },
+    FormatTextReq {
+        req_id: i64,
+        format: String,
+        action: String,
+        text: String,
+    },
     ReadImage(String),
-    ImagePaste { data_base64: String, md_path: Option<String> },
+    ImagePaste {
+        data_base64: String,
+        md_path: Option<String>,
+    },
     BackupSave(Vec<BackupTab>),
     ReadBackup(String),
     ClearBackups,
-    ReadLines { path: String, encoding: Option<String>, start_line: i64, count: i64 },
+    ReadLines {
+        path: String,
+        encoding: Option<String>,
+        start_line: i64,
+        count: i64,
+    },
     WriteSlice {
         path: String,
         encoding: Option<String>,
@@ -214,7 +348,12 @@ pub(crate) enum HostAction {
         total_lines_before: i64,
         text: String,
     },
-    SearchFile { seq: i64, path: String, encoding: Option<String>, conditions: Vec<Condition> },
+    SearchFile {
+        seq: i64,
+        path: String,
+        encoding: Option<String>,
+        conditions: Vec<Condition>,
+    },
     SearchCancel,
     CacheInfo,
     CacheSetUdf(String),
@@ -242,28 +381,65 @@ pub(crate) enum HostAction {
     RunCommand(String),
     DiffPick,
     PluginList,
-    PluginSetEnabled { id: String, enabled: bool },
+    PluginSetEnabled {
+        id: String,
+        enabled: bool,
+    },
     PluginUninstall(String),
     MemInfo,
     MemRelease,
-    MeetingStart { title: Option<String>, participants: Vec<String>, project: Option<String> },
+    MeetingStart {
+        title: Option<String>,
+        participants: Vec<String>,
+        project: Option<String>,
+    },
+    MeetingCreateDraft {
+        project: String,
+        title: String,
+        participants: Vec<Participant>,
+    },
+    MeetingStartDraft {
+        meeting_id: String,
+    },
+    MeetingUpdateParticipants {
+        meeting_id: String,
+        participants: Vec<Participant>,
+    },
     MeetingPause,
     MeetingResume,
     MeetingStop,
     MeetingCancel,
     MeetingStatus,
-    MeetingNotes { text: String },
+    MeetingNotes {
+        text: String,
+    },
     MeetingRecordOn,
     MeetingRecordOff,
-    MeetingSummarize { text: String, title: Option<String>, participants: Option<Vec<String>> },
-    MeetingUpdateTranscript { seq: u32, speaker: String, text: String },
+    MeetingSummarize {
+        text: String,
+        title: Option<String>,
+        participants: Option<Vec<String>>,
+    },
+    MeetingUpdateTranscript {
+        seq: u32,
+        speaker: String,
+        text: String,
+    },
     MeetingList,
-    MeetingOpen { id: String },
-    MeetingRename { title: String },
+    MeetingOpen {
+        id: String,
+    },
+    MeetingRename {
+        title: String,
+    },
     MeetingModeOn,
     MeetingModeOff,
-    MeetingArchive { id: String },
-    MeetingReveal { name: String },
+    MeetingArchive {
+        id: String,
+    },
+    MeetingReveal {
+        name: String,
+    },
 }
 
 /// 仅 http/https（防 md 注入/脚本协议跳转）
@@ -278,7 +454,63 @@ fn is_valid_base64(s: &str) -> bool {
     !s.is_empty()
         && s.len() % 4 == 0
         && s.len() - body.len() <= 2
-        && body.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/'))
+        && body
+            .bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/'))
+}
+
+fn parse_meeting_id(v: &Value, command: &str) -> Result<String, String> {
+    let id = v
+        .get("meetingId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{command} 缺少 meetingId"))?;
+    let id = id.trim();
+    if id.is_empty()
+        || id.chars().count() > MEETING_ID_MAX
+        || id.contains(['/', '\\'])
+        || id.contains("..")
+    {
+        return Err(format!("{command} meetingId 非法"));
+    }
+    Ok(id.to_string())
+}
+
+fn parse_participants(v: Option<&Value>, command: &str) -> Result<Vec<Participant>, String> {
+    let Some(array) = v.and_then(Value::as_array) else {
+        return Err(format!("{command} participants 须为数组"));
+    };
+    if array.len() > MEETING_PARTICIPANTS_MAX {
+        return Err(format!("{command} participants 过多"));
+    }
+    array
+        .iter()
+        .map(|item| {
+            let object = item
+                .as_object()
+                .ok_or_else(|| format!("{command} participant 须为对象"))?;
+            let field = |name: &str| -> Result<String, String> {
+                let value = object
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if value.chars().count() > PARTICIPANT_FIELD_MAX {
+                    return Err(format!("{command} participant.{name} 过长"));
+                }
+                Ok(value.to_string())
+            };
+            let name = field("name")?;
+            if name.is_empty() {
+                return Err(format!("{command} participant.name 不能为空"));
+            }
+            Ok(Participant {
+                name,
+                organization: field("organization")?,
+                title: field("title")?,
+                contact: field("contact")?,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
@@ -301,14 +533,18 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if !is_safe_url(url) {
                 return Err(format!("不安全的 url: {url}"));
             }
-            Ok(Inbound::ShellOpen { url: url.to_string() })
+            Ok(Inbound::ShellOpen {
+                url: url.to_string(),
+            })
         }
         "echo" => {
             let text = v
                 .get("text")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "echo 缺少 text".to_string())?;
-            Ok(Inbound::Echo { text: text.to_string() })
+            Ok(Inbound::Echo {
+                text: text.to_string(),
+            })
         }
         "fileOpen" => Ok(Inbound::FileOpen {
             path: v.get("path").and_then(Value::as_str).map(str::to_string),
@@ -325,7 +561,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             Ok(Inbound::FileSave {
                 path: path.to_string(),
                 text: text.to_string(),
-                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                encoding: v
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 force: v.get("force").and_then(Value::as_bool).unwrap_or(false),
             })
         }
@@ -336,7 +575,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .ok_or_else(|| "fileSaveAs 缺少 text".to_string())?;
             Ok(Inbound::FileSaveAs {
                 text: text.to_string(),
-                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                encoding: v
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             })
         }
         "settingsGet" => Ok(Inbound::SettingsGet),
@@ -402,7 +644,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if path.contains("..") {
                 return Err(format!("非法图片路径: {path}"));
             }
-            Ok(Inbound::ReadImage { path: path.to_string() })
+            Ok(Inbound::ReadImage {
+                path: path.to_string(),
+            })
         }
         "imagePaste" => {
             let data = v
@@ -432,7 +676,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "backupSave 条目缺少 text".to_string())?;
-                tabs.push(BackupTab { path: path.to_string(), text: text.to_string() });
+                tabs.push(BackupTab {
+                    path: path.to_string(),
+                    text: text.to_string(),
+                });
             }
             Ok(Inbound::BackupSave { tabs })
         }
@@ -441,7 +688,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "readBackup 缺少 path".to_string())?;
-            Ok(Inbound::ReadBackup { path: path.to_string() })
+            Ok(Inbound::ReadBackup {
+                path: path.to_string(),
+            })
         }
         "clearBackups" => Ok(Inbound::ClearBackups),
         "readLines" => {
@@ -465,7 +714,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             }
             Ok(Inbound::ReadLines {
                 path: path.to_string(),
-                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                encoding: v
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 start_line,
                 count,
             })
@@ -495,7 +747,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .ok_or_else(|| "writeSlice 缺少 text".to_string())?;
             Ok(Inbound::WriteSlice {
                 path: path.to_string(),
-                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                encoding: v
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 start_line,
                 end_line,
                 total_lines_before,
@@ -544,13 +799,19 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                     connector,
                     rule,
                     text: text.to_string(),
-                    case_sensitive: c.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false),
+                    case_sensitive: c
+                        .get("caseSensitive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 });
             }
             Ok(Inbound::SearchFile {
                 seq,
                 path: path.to_string(),
-                encoding: v.get("encoding").and_then(Value::as_str).map(str::to_string),
+                encoding: v
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 conditions,
             })
         }
@@ -564,7 +825,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if path.trim().is_empty() {
                 return Err("cacheSetUdf path 不能为空".to_string());
             }
-            Ok(Inbound::CacheSetUdf { path: path.to_string() })
+            Ok(Inbound::CacheSetUdf {
+                path: path.to_string(),
+            })
         }
         "cacheBrowse" => Ok(Inbound::CacheBrowse),
         "cacheClean" => Ok(Inbound::CacheClean),
@@ -585,7 +848,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if path.trim().is_empty() {
                 return Err("workspaceOpenPath path 不能为空".to_string());
             }
-            Ok(Inbound::WorkspaceOpenPath { path: path.to_string() })
+            Ok(Inbound::WorkspaceOpenPath {
+                path: path.to_string(),
+            })
         }
         "workspaceRemove" => {
             let path = v
@@ -595,7 +860,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if path.trim().is_empty() {
                 return Err("workspaceRemove path 不能为空".to_string());
             }
-            Ok(Inbound::WorkspaceRemove { path: path.to_string() })
+            Ok(Inbound::WorkspaceRemove {
+                path: path.to_string(),
+            })
         }
         "workspaceAliasSet" => {
             let path = v
@@ -609,7 +876,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .get("alias")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "workspaceAliasSet 缺少 alias".to_string())?;
-            Ok(Inbound::WorkspaceAliasSet { path: path.to_string(), alias: alias.to_string() })
+            Ok(Inbound::WorkspaceAliasSet {
+                path: path.to_string(),
+                alias: alias.to_string(),
+            })
         }
         "workspaceList" => {
             let path = v
@@ -619,7 +889,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if path.trim().is_empty() {
                 return Err("workspaceList path 不能为空".to_string());
             }
-            Ok(Inbound::WorkspaceList { path: path.to_string() })
+            Ok(Inbound::WorkspaceList {
+                path: path.to_string(),
+            })
         }
         "pickFolder" => Ok(Inbound::PickFolder),
         "searchInFiles" | "replaceInFiles" => {
@@ -646,7 +918,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             } else {
                 String::new()
             };
-            let case_sensitive = v.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false);
+            let case_sensitive = v
+                .get("caseSensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let whole_word = v.get("wholeWord").and_then(Value::as_bool).unwrap_or(false);
             let filters = parse_filters(v.get("filters"))?;
             if is_replace {
@@ -676,7 +951,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if command.trim().is_empty() {
                 return Err("runCommand command 不能为空".to_string());
             }
-            Ok(Inbound::RunCommand { command: command.to_string() })
+            Ok(Inbound::RunCommand {
+                command: command.to_string(),
+            })
         }
         "diffPick" => Ok(Inbound::DiffPick),
         "pluginList" => Ok(Inbound::PluginList),
@@ -692,7 +969,10 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| "pluginSetEnabled 缺少 enabled 布尔值".to_string())?;
-            Ok(Inbound::PluginSetEnabled { id: id.to_string(), enabled })
+            Ok(Inbound::PluginSetEnabled {
+                id: id.to_string(),
+                enabled,
+            })
         }
         "pluginUninstall" => {
             let id = v
@@ -721,6 +1001,39 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .unwrap_or_default(),
             project: v.get("project").and_then(Value::as_str).map(str::to_string),
         }),
+        "meetingCreateDraft" => {
+            let project = v
+                .get("project")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if project.chars().count() > MEETING_PROJECT_MAX {
+                return Err("meetingCreateDraft project 过长".into());
+            }
+            let title = v
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingCreateDraft 缺少 title".to_string())?
+                .trim();
+            if title.is_empty() {
+                return Err("meetingCreateDraft title 不能为空".into());
+            }
+            if title.chars().count() > MEETING_TITLE_MAX {
+                return Err("meetingCreateDraft title 过长".into());
+            }
+            Ok(Inbound::MeetingCreateDraft {
+                project: project.to_string(),
+                title: title.to_string(),
+                participants: parse_participants(v.get("participants"), "meetingCreateDraft")?,
+            })
+        }
+        "meetingStartDraft" => Ok(Inbound::MeetingStartDraft {
+            meeting_id: parse_meeting_id(&v, "meetingStartDraft")?,
+        }),
+        "meetingUpdateParticipants" => Ok(Inbound::MeetingUpdateParticipants {
+            meeting_id: parse_meeting_id(&v, "meetingUpdateParticipants")?,
+            participants: parse_participants(v.get("participants"), "meetingUpdateParticipants")?,
+        }),
         "meetingPause" => Ok(Inbound::MeetingPause),
         "meetingResume" => Ok(Inbound::MeetingResume),
         "meetingStop" => Ok(Inbound::MeetingStop),
@@ -731,7 +1044,9 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .get("text")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "meetingNotes 缺少 text".to_string())?;
-            Ok(Inbound::MeetingNotes { text: text.to_string() })
+            Ok(Inbound::MeetingNotes {
+                text: text.to_string(),
+            })
         }
         "meetingRecordOn" => Ok(Inbound::MeetingRecordOn),
         "meetingRecordOff" => Ok(Inbound::MeetingRecordOff),
@@ -741,9 +1056,17 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| "meetingSummarize 缺少 text".to_string())?;
             let title = v.get("title").and_then(Value::as_str).map(str::to_string);
-            let participants = v.get("participants").and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
-            Ok(Inbound::MeetingSummarize { text: text.to_string(), title, participants })
+            let participants = v.get("participants").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            });
+            Ok(Inbound::MeetingSummarize {
+                text: text.to_string(),
+                title,
+                participants,
+            })
         }
         "meetingUpdateTranscript" => {
             let seq = v
@@ -769,22 +1092,38 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
         }
         "meetingList" => Ok(Inbound::MeetingList),
         "meetingOpen" => {
-            let id = v.get("id").and_then(Value::as_str).ok_or_else(|| "meetingOpen 缺少 id".to_string())?;
+            let id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingOpen 缺少 id".to_string())?;
             Ok(Inbound::MeetingOpen { id: id.to_string() })
         }
         "meetingRename" => {
-            let title = v.get("title").and_then(Value::as_str).ok_or_else(|| "meetingRename 缺少 title".to_string())?;
-            Ok(Inbound::MeetingRename { title: title.to_string() })
+            let title = v
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingRename 缺少 title".to_string())?;
+            Ok(Inbound::MeetingRename {
+                title: title.to_string(),
+            })
         }
         "meetingModeOn" => Ok(Inbound::MeetingModeOn),
         "meetingModeOff" => Ok(Inbound::MeetingModeOff),
         "meetingArchive" => {
-            let id = v.get("id").and_then(Value::as_str).ok_or_else(|| "meetingArchive 缺少 id".to_string())?;
+            let id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingArchive 缺少 id".to_string())?;
             Ok(Inbound::MeetingArchive { id: id.to_string() })
         }
         "meetingReveal" => {
-            let name = v.get("name").and_then(Value::as_str).ok_or_else(|| "meetingReveal 缺少 name".to_string())?;
-            Ok(Inbound::MeetingReveal { name: name.to_string() })
+            let name = v
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingReveal 缺少 name".to_string())?;
+            Ok(Inbound::MeetingReveal {
+                name: name.to_string(),
+            })
         }
         other => Err(format!("未知消息类型: {other}")),
     }
@@ -825,9 +1164,17 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         }
         Inbound::Echo { text } => HostAction::EchoReply(text),
         Inbound::FileOpen { path } => HostAction::FileOpen(path),
-        Inbound::FileSave { path, text, encoding, force } => {
-            HostAction::FileSave { path, text, encoding, force }
-        }
+        Inbound::FileSave {
+            path,
+            text,
+            encoding,
+            force,
+        } => HostAction::FileSave {
+            path,
+            text,
+            encoding,
+            force,
+        },
         Inbound::FileSaveAs { text, encoding } => HostAction::FileSaveAs { text, encoding },
         Inbound::SettingsGet => HostAction::SettingsGet,
         Inbound::SettingsPut { editor } => HostAction::SettingsPut(editor),
@@ -837,25 +1184,65 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::WorkspaceRemove { path } => HostAction::WorkspaceRemove(path),
         Inbound::WorkspaceAliasSet { path, alias } => HostAction::WorkspaceAliasSet { path, alias },
         Inbound::SessionSave { tabs, active } => HostAction::SessionSave { tabs, active },
-        Inbound::FormatTextReq { req_id, format, action, text } => {
-            HostAction::FormatTextReq { req_id, format, action, text }
-        }
+        Inbound::FormatTextReq {
+            req_id,
+            format,
+            action,
+            text,
+        } => HostAction::FormatTextReq {
+            req_id,
+            format,
+            action,
+            text,
+        },
         Inbound::ReadImage { path } => HostAction::ReadImage(path),
-        Inbound::ImagePaste { data_base64, md_path } => {
-            HostAction::ImagePaste { data_base64, md_path }
-        }
+        Inbound::ImagePaste {
+            data_base64,
+            md_path,
+        } => HostAction::ImagePaste {
+            data_base64,
+            md_path,
+        },
         Inbound::BackupSave { tabs } => HostAction::BackupSave(tabs),
         Inbound::ReadBackup { path } => HostAction::ReadBackup(path),
         Inbound::ClearBackups => HostAction::ClearBackups,
-        Inbound::ReadLines { path, encoding, start_line, count } => {
-            HostAction::ReadLines { path, encoding, start_line, count }
-        }
-        Inbound::WriteSlice { path, encoding, start_line, end_line, total_lines_before, text } => {
-            HostAction::WriteSlice { path, encoding, start_line, end_line, total_lines_before, text }
-        }
-        Inbound::SearchFile { seq, path, encoding, conditions } => {
-            HostAction::SearchFile { seq, path, encoding, conditions }
-        }
+        Inbound::ReadLines {
+            path,
+            encoding,
+            start_line,
+            count,
+        } => HostAction::ReadLines {
+            path,
+            encoding,
+            start_line,
+            count,
+        },
+        Inbound::WriteSlice {
+            path,
+            encoding,
+            start_line,
+            end_line,
+            total_lines_before,
+            text,
+        } => HostAction::WriteSlice {
+            path,
+            encoding,
+            start_line,
+            end_line,
+            total_lines_before,
+            text,
+        },
+        Inbound::SearchFile {
+            seq,
+            path,
+            encoding,
+            conditions,
+        } => HostAction::SearchFile {
+            seq,
+            path,
+            encoding,
+            conditions,
+        },
         Inbound::SearchCancel => HostAction::SearchCancel,
         Inbound::CacheInfo => HostAction::CacheInfo,
         Inbound::CacheSetUdf { path } => HostAction::CacheSetUdf(path),
@@ -865,12 +1252,34 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::WorkspaceOpen => HostAction::WorkspaceOpen,
         Inbound::WorkspaceList { path } => HostAction::WorkspaceList(path),
         Inbound::PickFolder => HostAction::PickFolder,
-        Inbound::SearchInFiles { root, pattern, case_sensitive, whole_word, filters } => {
-            HostAction::SearchInFiles { root, pattern, case_sensitive, whole_word, filters }
-        }
-        Inbound::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters } => {
-            HostAction::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters }
-        }
+        Inbound::SearchInFiles {
+            root,
+            pattern,
+            case_sensitive,
+            whole_word,
+            filters,
+        } => HostAction::SearchInFiles {
+            root,
+            pattern,
+            case_sensitive,
+            whole_word,
+            filters,
+        },
+        Inbound::ReplaceInFiles {
+            root,
+            pattern,
+            replacement,
+            case_sensitive,
+            whole_word,
+            filters,
+        } => HostAction::ReplaceInFiles {
+            root,
+            pattern,
+            replacement,
+            case_sensitive,
+            whole_word,
+            filters,
+        },
         Inbound::RunCommand { command } => HostAction::RunCommand(command),
         Inbound::DiffPick => HostAction::DiffPick,
         Inbound::PluginList => HostAction::PluginList,
@@ -878,9 +1287,32 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::PluginUninstall { id } => HostAction::PluginUninstall(id),
         Inbound::MemInfo => HostAction::MemInfo,
         Inbound::MemRelease => HostAction::MemRelease,
-        Inbound::MeetingStart { title, participants, project } => {
-            HostAction::MeetingStart { title, participants, project }
-        }
+        Inbound::MeetingStart {
+            title,
+            participants,
+            project,
+        } => HostAction::MeetingStart {
+            title,
+            participants,
+            project,
+        },
+        Inbound::MeetingCreateDraft {
+            project,
+            title,
+            participants,
+        } => HostAction::MeetingCreateDraft {
+            project,
+            title,
+            participants,
+        },
+        Inbound::MeetingStartDraft { meeting_id } => HostAction::MeetingStartDraft { meeting_id },
+        Inbound::MeetingUpdateParticipants {
+            meeting_id,
+            participants,
+        } => HostAction::MeetingUpdateParticipants {
+            meeting_id,
+            participants,
+        },
         Inbound::MeetingPause => HostAction::MeetingPause,
         Inbound::MeetingResume => HostAction::MeetingResume,
         Inbound::MeetingStop => HostAction::MeetingStop,
@@ -889,7 +1321,15 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::MeetingNotes { text } => HostAction::MeetingNotes { text },
         Inbound::MeetingRecordOn => HostAction::MeetingRecordOn,
         Inbound::MeetingRecordOff => HostAction::MeetingRecordOff,
-        Inbound::MeetingSummarize { text, title, participants } => HostAction::MeetingSummarize { text, title, participants },
+        Inbound::MeetingSummarize {
+            text,
+            title,
+            participants,
+        } => HostAction::MeetingSummarize {
+            text,
+            title,
+            participants,
+        },
         Inbound::MeetingUpdateTranscript { seq, speaker, text } => {
             HostAction::MeetingUpdateTranscript { seq, speaker, text }
         }
@@ -961,7 +1401,11 @@ pub(crate) fn outbound_recent_workspaces(records: &[crate::settings::WorkspaceRe
     let paths: Vec<&str> = records.iter().map(|r| r.path.as_str()).collect();
     let aliases: serde_json::Map<String, Value> = records
         .iter()
-        .filter_map(|r| r.alias.as_ref().map(|a| (r.path.clone(), Value::String(a.clone()))))
+        .filter_map(|r| {
+            r.alias
+                .as_ref()
+                .map(|a| (r.path.clone(), Value::String(a.clone())))
+        })
         .collect();
     let mut obj = serde_json::json!({ "t": "recentWorkspacesList", "paths": paths });
     if !aliases.is_empty() {
@@ -978,7 +1422,9 @@ pub(crate) fn outbound_session_restore(session: Option<&Value>) -> String {
 /// 格式化结果回包（reqId 关联）：成功无 error 字段；失败 text 为空串、error 为错误信息
 pub(crate) fn outbound_format_resp(req_id: i64, text: &str, error: Option<&str>) -> String {
     match error {
-        Some(e) => serde_json::json!({ "t": "formatTextResp", "reqId": req_id, "text": text, "error": e }),
+        Some(e) => {
+            serde_json::json!({ "t": "formatTextResp", "reqId": req_id, "text": text, "error": e })
+        }
         None => serde_json::json!({ "t": "formatTextResp", "reqId": req_id, "text": text }),
     }
     .to_string()
@@ -988,7 +1434,9 @@ pub(crate) fn outbound_format_resp(req_id: i64, text: &str, error: Option<&str>)
 /// 失败 dataUrl 为空串、error 为错误信息
 pub(crate) fn outbound_image_data(path: &str, data_url: &str, error: Option<&str>) -> String {
     match error {
-        Some(e) => serde_json::json!({ "t": "imageData", "path": path, "dataUrl": data_url, "error": e }),
+        Some(e) => {
+            serde_json::json!({ "t": "imageData", "path": path, "dataUrl": data_url, "error": e })
+        }
         None => serde_json::json!({ "t": "imageData", "path": path, "dataUrl": data_url }),
     }
     .to_string()
@@ -1017,7 +1465,9 @@ pub(crate) fn outbound_recovery_candidates(files: &[(String, String)]) -> String
 /// 备份文本回包（P3 Task 5）：成功无 error 字段；失败 text 为空串、error 为错误信息
 pub(crate) fn outbound_backup_content(path: &str, text: &str, error: Option<&str>) -> String {
     match error {
-        Some(e) => serde_json::json!({ "t": "backupContent", "path": path, "text": text, "error": e }),
+        Some(e) => {
+            serde_json::json!({ "t": "backupContent", "path": path, "text": text, "error": e })
+        }
         None => serde_json::json!({ "t": "backupContent", "path": path, "text": text }),
     }
     .to_string()
@@ -1025,7 +1475,12 @@ pub(crate) fn outbound_backup_content(path: &str, text: &str, error: Option<&str
 
 /// 大文件通知（P3 Task 6）：fileOpen 遇超阈值文件时以此代替 fileOpened——
 /// 前端进入只读窗口模式，按需 readLines 分窗加载（sizeBytes/encoding/format 来自 64KB 嗅探）
-pub(crate) fn outbound_file_large(path: &str, size_bytes: u64, encoding: &str, format: &str) -> String {
+pub(crate) fn outbound_file_large(
+    path: &str,
+    size_bytes: u64,
+    encoding: &str,
+    format: &str,
+) -> String {
     serde_json::json!({
         "t": "fileLarge", "path": path, "sizeBytes": size_bytes,
         "encoding": encoding, "format": format,
@@ -1049,7 +1504,12 @@ pub(crate) fn outbound_lines_read(
 }
 
 /// 流式查找进度回包（P4 后台化）：scannedLines = 已扫行数；hits = 累计命中数
-pub(crate) fn outbound_search_progress(path: &str, seq: i64, scanned_lines: u64, hits: usize) -> String {
+pub(crate) fn outbound_search_progress(
+    path: &str,
+    seq: i64,
+    scanned_lines: u64,
+    hits: usize,
+) -> String {
     serde_json::json!({
         "t": "searchProgress", "path": path, "seq": seq,
         "scannedLines": scanned_lines, "hits": hits,
@@ -1117,7 +1577,9 @@ pub(crate) fn outbound_cache_clean_scheduled() -> String {
 /// 便携模式切换结果（P3 Task 7）：成功 restartNeeded=true（重启生效）；失败附 error
 pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
     match error {
-        Some(e) => serde_json::json!({ "t": "portableSetDone", "restartNeeded": false, "error": e }),
+        Some(e) => {
+            serde_json::json!({ "t": "portableSetDone", "restartNeeded": false, "error": e })
+        }
         None => serde_json::json!({ "t": "portableSetDone", "restartNeeded": true }),
     }
     .to_string()
@@ -1176,7 +1638,9 @@ pub(crate) fn outbound_workspace_entries(
         .map(|e| serde_json::json!({ "name": e.name, "dir": e.dir, "size": e.size }))
         .collect();
     match error {
-        Some(e) => serde_json::json!({ "t": "workspaceEntries", "path": path, "entries": arr, "error": e }),
+        Some(e) => {
+            serde_json::json!({ "t": "workspaceEntries", "path": path, "entries": arr, "error": e })
+        }
         None => serde_json::json!({ "t": "workspaceEntries", "path": path, "entries": arr }),
     }
     .to_string()
@@ -1251,7 +1715,8 @@ pub(crate) fn outbound_run_command(ok: bool, error: Option<&str>) -> String {
 /// 插件列表回包（P-A）：items 为 plugins::list_payload 产出的摘要数组；
 /// pluginsDir = 安装目录（管理面板空态指引；None = 数据根不可定位）
 pub(crate) fn outbound_plugin_list(items: Vec<Value>, plugins_dir: Option<&str>) -> String {
-    serde_json::json!({ "t": "pluginListResult", "plugins": items, "pluginsDir": plugins_dir }).to_string()
+    serde_json::json!({ "t": "pluginListResult", "plugins": items, "pluginsDir": plugins_dir })
+        .to_string()
 }
 
 /// 插件启用/禁用结果（P-A）：成功无 error 字段
@@ -1273,6 +1738,22 @@ pub(crate) fn outbound_plugin_uninstall(ok: bool, error: Option<&str>) -> String
 }
 
 /* ---------- 会议纪要（M1：4 出站） ---------- */
+
+pub(crate) fn outbound_meeting_create_result(
+    meeting_id: Option<&str>,
+    dir: Option<&str>,
+    phase: Option<&str>,
+    error: Option<&str>,
+) -> String {
+    match error {
+        Some(e) => serde_json::json!({ "t": "meetingCreateResult", "ok": false, "error": e }),
+        None => serde_json::json!({
+            "t": "meetingCreateResult", "ok": true,
+            "meetingId": meeting_id, "dir": dir, "phase": phase,
+        }),
+    }
+    .to_string()
+}
 
 /// 建会结果（meetingStart 回包）：成功携带 meetingId/会话目录/计时起点（UNIX 秒，
 /// 前端本地计时锚点）；失败 ok=false + error
@@ -1321,12 +1802,16 @@ pub(crate) fn outbound_meeting_status_result(
     chunks_total: u32,
     last_transcript: Option<&str>,
     transcripts: &Value,
+    participants: &Value,
+    created_at: i64,
+    recordings: &Value,
 ) -> String {
     serde_json::json!({
         "t": "meetingStatusResult", "state": state, "seconds": seconds,
         "chunksDone": chunks_done, "chunksTotal": chunks_total,
         "lastTranscript": last_transcript,
         "transcripts": transcripts,
+        "participants": participants, "createdAt": created_at, "recordings": recordings,
     })
     .to_string()
 }
@@ -1393,10 +1878,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_draft_meeting_commands_and_profiles() {
+        let raw = r#"{"t":"meetingCreateDraft","project":"项目","title":"周会","participants":[{"name":"张三","organization":"研发部","title":"经理","contact":"138"}]}"#;
+        assert!(matches!(
+            parse_inbound(raw).unwrap(),
+            Inbound::MeetingCreateDraft { ref project, ref title, ref participants }
+                if project == "项目" && title == "周会" && participants.len() == 1
+                    && participants[0].name == "张三" && participants[0].organization == "研发部"
+        ));
+        assert!(matches!(
+            handle(parse_inbound(r#"{"t":"meetingStartDraft","meetingId":"m1"}"#).unwrap()),
+            HostAction::MeetingStartDraft { ref meeting_id } if meeting_id == "m1"
+        ));
+        assert!(matches!(
+            handle(parse_inbound(r#"{"t":"meetingUpdateParticipants","meetingId":"m1","participants":[]}"#).unwrap()),
+            HostAction::MeetingUpdateParticipants { ref meeting_id, ref participants }
+                if meeting_id == "m1" && participants.is_empty()
+        ));
+    }
+
+    #[test]
+    fn draft_meeting_commands_reject_invalid_or_oversized_fields() {
+        assert!(
+            parse_inbound(
+                r#"{"t":"meetingCreateDraft","project":"p","title":"   ","participants":[]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_inbound(
+                r#"{"t":"meetingCreateDraft","project":"p","title":"x","participants":["legacy"]}"#
+            )
+            .is_err()
+        );
+        assert!(parse_inbound(r#"{"t":"meetingCreateDraft","project":"p","title":"x","participants":[{"name":""}]}"#).is_err());
+        assert!(
+            parse_inbound(&format!(
+                r#"{{"t":"meetingCreateDraft","project":"p","title":"{}","participants":[]}}"#,
+                "x".repeat(257)
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_inbound(&format!(
+                r#"{{"t":"meetingStartDraft","meetingId":"{}"}}"#,
+                "x".repeat(129)
+            ))
+            .is_err()
+        );
+        assert!(parse_inbound(&format!(r#"{{"t":"meetingUpdateParticipants","meetingId":"m1","participants":[{{"name":"n","contact":"{}"}}]}}"#, "x".repeat(257))).is_err());
+        let too_many = (0..129)
+            .map(|n| serde_json::json!({"name": format!("p{n}")}))
+            .collect::<Vec<_>>();
+        assert!(parse_inbound(&serde_json::json!({"t":"meetingCreateDraft","project":"p","title":"x","participants":too_many}).to_string()).is_err());
+    }
+
+    #[test]
+    fn meeting_create_result_shape() {
+        let value: Value = serde_json::from_str(&outbound_meeting_create_result(
+            Some("m1"),
+            Some("C:/m1"),
+            Some("draft"),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"t":"meetingCreateResult","ok":true,"meetingId":"m1","dir":"C:/m1","phase":"draft"})
+        );
+    }
+
+    #[test]
     fn parses_all_p0_types() {
-        assert!(matches!(parse_inbound(r#"{"t":"ready"}"#).unwrap(), Inbound::Ready));
-        assert!(matches!(parse_inbound(r#"{"t":"windowMin"}"#).unwrap(), Inbound::WindowMin));
-        assert!(matches!(parse_inbound(r#"{"t":"windowDrag"}"#).unwrap(), Inbound::WindowDrag));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"ready"}"#).unwrap(),
+            Inbound::Ready
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"windowMin"}"#).unwrap(),
+            Inbound::WindowMin
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"windowDrag"}"#).unwrap(),
+            Inbound::WindowDrag
+        ));
         match parse_inbound(r#"{"t":"echo","text":"你好"}"#).unwrap() {
             Inbound::Echo { text } => assert_eq!(text, "你好"),
             _ => panic!("echo 解析错误"),
@@ -1425,8 +1990,13 @@ mod tests {
     #[test]
     fn handle_maps_to_actions() {
         assert!(matches!(handle(Inbound::Ready), HostAction::Init));
-        assert!(matches!(handle(Inbound::WindowClose), HostAction::WindowClose));
-        assert!(matches!(handle(Inbound::Echo { text: "x".into() }), HostAction::EchoReply(t) if t == "x"));
+        assert!(matches!(
+            handle(Inbound::WindowClose),
+            HostAction::WindowClose
+        ));
+        assert!(
+            matches!(handle(Inbound::Echo { text: "x".into() }), HostAction::EchoReply(t) if t == "x")
+        );
     }
 
     #[test]
@@ -1441,7 +2011,10 @@ mod tests {
     #[test]
     fn parses_p1_file_messages() {
         // fileOpen 无 path（宿主弹对话框）
-        assert!(matches!(parse_inbound(r#"{"t":"fileOpen"}"#).unwrap(), Inbound::FileOpen { path: None }));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"fileOpen"}"#).unwrap(),
+            Inbound::FileOpen { path: None }
+        ));
         // fileOpen 带 path
         match parse_inbound(r#"{"t":"fileOpen","path":"C:/a.md"}"#).unwrap() {
             Inbound::FileOpen { path: Some(p) } => assert_eq!(p, "C:/a.md"),
@@ -1449,7 +2022,12 @@ mod tests {
         }
         // fileSave 完整 + 可选 encoding（force 缺省 false）
         match parse_inbound(r#"{"t":"fileSave","path":"C:/a.md","text":"x"}"#).unwrap() {
-            Inbound::FileSave { path, text, encoding, force } => {
+            Inbound::FileSave {
+                path,
+                text,
+                encoding,
+                force,
+            } => {
                 assert_eq!(path, "C:/a.md");
                 assert_eq!(text, "x");
                 assert!(encoding.is_none());
@@ -1473,13 +2051,19 @@ mod tests {
 
     #[test]
     fn parses_p1_settings_and_recent() {
-        assert!(matches!(parse_inbound(r#"{"t":"settingsGet"}"#).unwrap(), Inbound::SettingsGet));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"settingsGet"}"#).unwrap(),
+            Inbound::SettingsGet
+        ));
         match parse_inbound(r#"{"t":"settingsPut","editor":{"fontSize":14}}"#).unwrap() {
             Inbound::SettingsPut { editor } => assert_eq!(editor["fontSize"], 14),
             _ => panic!("settingsPut 解析错误"),
         }
         assert!(parse_inbound(r#"{"t":"settingsPut"}"#).is_err());
-        assert!(matches!(parse_inbound(r#"{"t":"recentFiles"}"#).unwrap(), Inbound::RecentFiles));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"recentFiles"}"#).unwrap(),
+            Inbound::RecentFiles
+        ));
     }
 
     #[test]
@@ -1529,8 +2113,15 @@ mod tests {
         // 合法：reqId 正整数 + 白名单组合
         match parse_inbound(
             r#"{"t":"formatTextReq","reqId":1,"format":"sql","action":"format","text":"select 1"}"#,
-        ).unwrap() {
-            Inbound::FormatTextReq { req_id, format: ref f, action: ref a, text: ref t } => {
+        )
+        .unwrap()
+        {
+            Inbound::FormatTextReq {
+                req_id,
+                format: ref f,
+                action: ref a,
+                text: ref t,
+            } => {
                 assert_eq!(req_id, 1);
                 assert_eq!(f, "sql");
                 assert_eq!(a, "format");
@@ -1552,17 +2143,48 @@ mod tests {
             Inbound::FormatTextReq { action: ref a, .. } if a == "minify"
         ));
         // reqId 缺失 / 非正数拒绝
-        assert!(parse_inbound(r#"{"t":"formatTextReq","format":"json","action":"format","text":"{}"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":0,"format":"json","action":"format","text":"{}"}"#).is_err());
+        assert!(
+            parse_inbound(r#"{"t":"formatTextReq","format":"json","action":"format","text":"{}"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_inbound(
+                r#"{"t":"formatTextReq","reqId":0,"format":"json","action":"format","text":"{}"}"#
+            )
+            .is_err()
+        );
         // 旧消息名不再受理
-        assert!(parse_inbound(r#"{"t":"formatText","format":"json","action":"format","text":"{}"}"#).is_err());
+        assert!(
+            parse_inbound(r#"{"t":"formatText","format":"json","action":"format","text":"{}"}"#)
+                .is_err()
+        );
         // 未知 format / action 拒绝
-        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":5,"format":"yaml","action":"format","text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":6,"format":"json","action":"pretty","text":"{}"}"#).is_err());
+        assert!(
+            parse_inbound(
+                r#"{"t":"formatTextReq","reqId":5,"format":"yaml","action":"format","text":"x"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_inbound(
+                r#"{"t":"formatTextReq","reqId":6,"format":"json","action":"pretty","text":"{}"}"#
+            )
+            .is_err()
+        );
         // minify 仅 json：sql/markdown/xml 拒绝
-        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":7,"format":"sql","action":"minify","text":"x"}"#).is_err());
+        assert!(
+            parse_inbound(
+                r#"{"t":"formatTextReq","reqId":7,"format":"sql","action":"minify","text":"x"}"#
+            )
+            .is_err()
+        );
         assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":8,"format":"markdown","action":"minify","text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":9,"format":"xml","action":"minify","text":"x"}"#).is_err());
+        assert!(
+            parse_inbound(
+                r#"{"t":"formatTextReq","reqId":9,"format":"xml","action":"minify","text":"x"}"#
+            )
+            .is_err()
+        );
         // escape/unescape（P4 右键菜单 JSON 组）：json 合法，非 json 拒绝
         assert!(matches!(
             parse_inbound(r#"{"t":"formatTextReq","reqId":10,"format":"json","action":"escape","text":"{}"}"#).unwrap(),
@@ -1572,8 +2194,18 @@ mod tests {
             parse_inbound(r#"{"t":"formatTextReq","reqId":11,"format":"json","action":"unescape","text":"\"{}\""}"#).unwrap(),
             Inbound::FormatTextReq { action: ref a, .. } if a == "unescape"
         ));
-        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":12,"format":"sql","action":"escape","text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"formatTextReq","reqId":13,"format":"xml","action":"unescape","text":"x"}"#).is_err());
+        assert!(
+            parse_inbound(
+                r#"{"t":"formatTextReq","reqId":12,"format":"sql","action":"escape","text":"x"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_inbound(
+                r#"{"t":"formatTextReq","reqId":13,"format":"xml","action":"unescape","text":"x"}"#
+            )
+            .is_err()
+        );
         // handle 映射透传
         assert!(matches!(
             handle(Inbound::FormatTextReq { req_id: 14, format: "sql".into(), action: "format".into(), text: "select 1".into() }),
@@ -1585,7 +2217,8 @@ mod tests {
     #[test]
     fn outbound_format_resp_shape() {
         // 成功：无 error 字段
-        let v: Value = serde_json::from_str(&outbound_format_resp(7, "{\n  \"a\": 1\n}", None)).unwrap();
+        let v: Value =
+            serde_json::from_str(&outbound_format_resp(7, "{\n  \"a\": 1\n}", None)).unwrap();
         assert_eq!(v["t"], "formatTextResp");
         assert_eq!(v["reqId"], 7);
         assert_eq!(v["text"], "{\n  \"a\": 1\n}");
@@ -1631,8 +2264,12 @@ mod tests {
         assert_eq!(v["dataUrl"], "data:image/png;base64,aGVsbG8=");
         assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
         // 失败：error 非空、dataUrl 为空串
-        let v: Value =
-            serde_json::from_str(&outbound_image_data("C:/i.png", "", Some("不支持的图片格式"))).unwrap();
+        let v: Value = serde_json::from_str(&outbound_image_data(
+            "C:/i.png",
+            "",
+            Some("不支持的图片格式"),
+        ))
+        .unwrap();
         assert_eq!(v["error"], "不支持的图片格式");
         assert_eq!(v["dataUrl"], "");
     }
@@ -1640,12 +2277,13 @@ mod tests {
     #[test]
     fn parses_p3_image_paste() {
         // 完整载荷；mdPath 为 null = 未保存标签（宿主回 imagePasteFailed 提示先保存）
-        match parse_inbound(
-            r#"{"t":"imagePaste","dataBase64":"aGVsbG8=","mdPath":"C:/dir/a.md"}"#,
-        )
-        .unwrap()
+        match parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVsbG8=","mdPath":"C:/dir/a.md"}"#)
+            .unwrap()
         {
-            Inbound::ImagePaste { data_base64, md_path } => {
+            Inbound::ImagePaste {
+                data_base64,
+                md_path,
+            } => {
                 assert_eq!(data_base64, "aGVsbG8=");
                 assert_eq!(md_path.as_deref(), Some("C:/dir/a.md"));
             }
@@ -1670,15 +2308,25 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"imagePaste","mdPath":"C:/a.md"}"#).is_err());
         // base64 校验失败拒绝：空串 / 非法字符 / 未补齐 / 填充超限
         assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"","mdPath":"C:/a.md"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVs!G8=","mdPath":"C:/a.md"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVsbG8","mdPath":"C:/a.md"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"imagePaste","dataBase64":"AAAA====","mdPath":"C:/a.md"}"#).is_err());
+        assert!(
+            parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVs!G8=","mdPath":"C:/a.md"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_inbound(r#"{"t":"imagePaste","dataBase64":"aGVsbG8","mdPath":"C:/a.md"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_inbound(r#"{"t":"imagePaste","dataBase64":"AAAA====","mdPath":"C:/a.md"}"#)
+                .is_err()
+        );
     }
 
     #[test]
     fn outbound_p3_image_paste_shapes() {
         let v: Value =
-            serde_json::from_str(&outbound_image_pasted("assets/截图-20260830-153042.png")).unwrap();
+            serde_json::from_str(&outbound_image_pasted("assets/截图-20260830-153042.png"))
+                .unwrap();
         assert_eq!(v["t"], "imagePasted");
         assert_eq!(v["path"], "assets/截图-20260830-153042.png");
         assert!(v.get("error").is_none());
@@ -1718,7 +2366,10 @@ mod tests {
         }
         assert!(parse_inbound(r#"{"t":"readBackup"}"#).is_err());
         // clearBackups 无载荷
-        assert!(matches!(parse_inbound(r#"{"t":"clearBackups"}"#).unwrap(), Inbound::ClearBackups));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"clearBackups"}"#).unwrap(),
+            Inbound::ClearBackups
+        ));
         // handle 映射透传
         assert!(matches!(
             handle(Inbound::ReadBackup { path: "C:/a.md".into() }),
@@ -1729,9 +2380,10 @@ mod tests {
     #[test]
     fn outbound_p3_task5_backup_shapes() {
         // recoveryCandidates：files 数组携带 path + bak
-        let v: Value = serde_json::from_str(&outbound_recovery_candidates(&[
-            ("C:/a.md".into(), "C__a.md-0123abcd.bak".into()),
-        ]))
+        let v: Value = serde_json::from_str(&outbound_recovery_candidates(&[(
+            "C:/a.md".into(),
+            "C__a.md-0123abcd.bak".into(),
+        )]))
         .unwrap();
         assert_eq!(v["t"], "recoveryCandidates");
         assert_eq!(v["files"][0]["path"], "C:/a.md");
@@ -1742,9 +2394,12 @@ mod tests {
         assert_eq!(v["t"], "backupContent");
         assert_eq!(v["text"], "恢复文本");
         assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
-        let v: Value =
-            serde_json::from_str(&outbound_backup_content("C:/a.md", "", Some("未找到该文件的备份")))
-                .unwrap();
+        let v: Value = serde_json::from_str(&outbound_backup_content(
+            "C:/a.md",
+            "",
+            Some("未找到该文件的备份"),
+        ))
+        .unwrap();
         assert_eq!(v["error"], "未找到该文件的备份");
         assert_eq!(v["text"], "");
     }
@@ -1754,8 +2409,15 @@ mod tests {
         // readLines：完整载荷（encoding 可选）
         match parse_inbound(
             r#"{"t":"readLines","path":"C:/big.log","encoding":"GBK","startLine":101,"count":500}"#,
-        ).unwrap() {
-            Inbound::ReadLines { path, encoding, start_line, count } => {
+        )
+        .unwrap()
+        {
+            Inbound::ReadLines {
+                path,
+                encoding,
+                start_line,
+                count,
+            } => {
                 assert_eq!(path, "C:/big.log");
                 assert_eq!(encoding.as_deref(), Some("GBK"));
                 assert_eq!(start_line, 101);
@@ -1764,8 +2426,18 @@ mod tests {
             _ => panic!("readLines 解析错误"),
         }
         // startLine/count < 1 拒绝；缺字段拒绝
-        assert!(parse_inbound(r#"{"t":"readLines","path":"a","encoding":"UTF-8","startLine":0,"count":10}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"readLines","path":"a","encoding":"UTF-8","startLine":1,"count":0}"#).is_err());
+        assert!(
+            parse_inbound(
+                r#"{"t":"readLines","path":"a","encoding":"UTF-8","startLine":0,"count":10}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_inbound(
+                r#"{"t":"readLines","path":"a","encoding":"UTF-8","startLine":1,"count":0}"#
+            )
+            .is_err()
+        );
         assert!(parse_inbound(r#"{"t":"readLines","path":"a"}"#).is_err());
 
         // writeSlice：完整载荷；区间倒置 / 缺字段拒绝
@@ -1780,7 +2452,10 @@ mod tests {
             _ => panic!("writeSlice 解析错误"),
         }
         assert!(parse_inbound(r#"{"t":"writeSlice","path":"a","startLine":5,"endLine":1,"totalLinesBefore":10,"text":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"writeSlice","path":"a","startLine":1,"endLine":2,"text":"x"}"#).is_err());
+        assert!(
+            parse_inbound(r#"{"t":"writeSlice","path":"a","startLine":1,"endLine":2,"text":"x"}"#)
+                .is_err()
+        );
 
         // searchFile：seq + 条件链（connector null / 合法串；caseSensitive 缺省 false）
         match parse_inbound(
@@ -1799,40 +2474,64 @@ mod tests {
             _ => panic!("searchFile 解析错误"),
         }
         // 空条件 / 非法 rule / 非法 connector / 缺 text / 缺 seq / seq<1 拒绝
-        assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[]}"#).is_err());
+        assert!(
+            parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[]}"#)
+                .is_err()
+        );
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"regex","text":"x"}]}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains","text":"x","connector":"xor"}]}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains"}]}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchFile","path":"a","encoding":"UTF-8","conditions":[{"rule":"contains","text":"x"}]}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchFile","seq":0,"path":"a","encoding":"UTF-8","conditions":[{"rule":"contains","text":"x"}]}"#).is_err());
         // searchCancel：无载荷
-        assert!(matches!(parse_inbound(r#"{"t":"searchCancel"}"#).unwrap(), Inbound::SearchCancel));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"searchCancel"}"#).unwrap(),
+            Inbound::SearchCancel
+        ));
         // handle 映射透传
         assert!(matches!(
-            handle(Inbound::ReadLines { path: "C:/b".into(), encoding: None, start_line: 1, count: 10 }),
-            HostAction::ReadLines { start_line: 1, count: 10, .. }
+            handle(Inbound::ReadLines {
+                path: "C:/b".into(),
+                encoding: None,
+                start_line: 1,
+                count: 10
+            }),
+            HostAction::ReadLines {
+                start_line: 1,
+                count: 10,
+                ..
+            }
         ));
     }
 
     #[test]
     fn outbound_p3_task6_large_file_shapes() {
         let v: Value =
-            serde_json::from_str(&outbound_file_large("C:/big.log", 104857600, "GBK", "Log")).unwrap();
+            serde_json::from_str(&outbound_file_large("C:/big.log", 104857600, "GBK", "Log"))
+                .unwrap();
         assert_eq!(v["t"], "fileLarge");
         assert_eq!(v["path"], "C:/big.log");
         assert_eq!(v["sizeBytes"], 104857600u64);
         assert_eq!(v["encoding"], "GBK");
         assert_eq!(v["format"], "Log");
 
-        let v: Value = serde_json::from_str(&outbound_lines_read("C:/big.log", 101, 500, 50000, "a\nb")).unwrap();
+        let v: Value =
+            serde_json::from_str(&outbound_lines_read("C:/big.log", 101, 500, 50000, "a\nb"))
+                .unwrap();
         assert_eq!(v["t"], "linesRead");
         assert_eq!(v["startLine"], 101);
         assert_eq!(v["count"], 500);
         assert_eq!(v["totalLines"], 50000);
         assert_eq!(v["text"], "a\nb");
 
-        let v: Value =
-            serde_json::from_str(&outbound_search_result("C:/big.log", 7, &[2, 4, 9], false, true)).unwrap();
+        let v: Value = serde_json::from_str(&outbound_search_result(
+            "C:/big.log",
+            7,
+            &[2, 4, 9],
+            false,
+            true,
+        ))
+        .unwrap();
         assert_eq!(v["t"], "searchResult");
         assert_eq!(v["seq"], 7);
         assert_eq!(v["lines"].as_array().map(Vec::len), Some(3));
@@ -1856,9 +2555,18 @@ mod tests {
     #[test]
     fn parses_p3_task7_cache_messages() {
         // cacheInfo / cacheBrowse / cacheClean 无载荷
-        assert!(matches!(parse_inbound(r#"{"t":"cacheInfo"}"#).unwrap(), Inbound::CacheInfo));
-        assert!(matches!(parse_inbound(r#"{"t":"cacheBrowse"}"#).unwrap(), Inbound::CacheBrowse));
-        assert!(matches!(parse_inbound(r#"{"t":"cacheClean"}"#).unwrap(), Inbound::CacheClean));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"cacheInfo"}"#).unwrap(),
+            Inbound::CacheInfo
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"cacheBrowse"}"#).unwrap(),
+            Inbound::CacheBrowse
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"cacheClean"}"#).unwrap(),
+            Inbound::CacheClean
+        ));
         // cacheSetUdf：完整 / 空白拒绝 / 缺 path 拒绝
         match parse_inbound(r#"{"t":"cacheSetUdf","path":"D:\\CrabPadCache"}"#).unwrap() {
             Inbound::CacheSetUdf { path } => assert_eq!(path, "D:\\CrabPadCache"),
@@ -1879,14 +2587,16 @@ mod tests {
             handle(Inbound::CacheSetUdf { path: "D:\\c".into() }),
             HostAction::CacheSetUdf(p) if p == "D:\\c"
         ));
-        assert!(matches!(handle(Inbound::PortableSet { enabled: false }), HostAction::PortableSet(false)));
+        assert!(matches!(
+            handle(Inbound::PortableSet { enabled: false }),
+            HostAction::PortableSet(false)
+        ));
     }
 
     #[test]
     fn outbound_p3_task7_cache_shapes() {
         // cacheInfoResult：四字段齐全，udfPath null = 默认
-        let v: Value =
-            serde_json::from_str(&outbound_cache_info(None, -1, true, false)).unwrap();
+        let v: Value = serde_json::from_str(&outbound_cache_info(None, -1, true, false)).unwrap();
         assert_eq!(v["t"], "cacheInfoResult");
         assert!(v["udfPath"].is_null());
         assert_eq!(v["sizeBytes"], -1);
@@ -1954,10 +2664,15 @@ mod tests {
         assert_eq!(v["op"], "save");
         assert_eq!(v["error"], "拒绝访问");
 
-        let v: Value = serde_json::from_str(&outbound_recent_files(&["a.md".into(), "b.json".into()])).unwrap();
+        let v: Value =
+            serde_json::from_str(&outbound_recent_files(&["a.md".into(), "b.json".into()]))
+                .unwrap();
         assert_eq!(v["files"].as_array().map(Vec::len), Some(2));
 
-        let v: Value = serde_json::from_str(&outbound_settings_loaded(&serde_json::json!({"fontSize": 14}))).unwrap();
+        let v: Value = serde_json::from_str(&outbound_settings_loaded(
+            &serde_json::json!({"fontSize": 14}),
+        ))
+        .unwrap();
         assert_eq!(v["editor"]["fontSize"], 14);
     }
 
@@ -1966,8 +2681,14 @@ mod tests {
     #[test]
     fn parses_p4_workspace_messages() {
         // workspaceOpen / pickFolder 无载荷
-        assert!(matches!(parse_inbound(r#"{"t":"workspaceOpen"}"#).unwrap(), Inbound::WorkspaceOpen));
-        assert!(matches!(parse_inbound(r#"{"t":"pickFolder"}"#).unwrap(), Inbound::PickFolder));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"workspaceOpen"}"#).unwrap(),
+            Inbound::WorkspaceOpen
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"pickFolder"}"#).unwrap(),
+            Inbound::PickFolder
+        ));
         // workspaceList：完整 / 空 path 拒绝 / 缺 path 拒绝
         match parse_inbound(r#"{"t":"workspaceList","path":"D:\\proj"}"#).unwrap() {
             Inbound::WorkspaceList { path } => assert_eq!(path, "D:\\proj"),
@@ -1976,7 +2697,10 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"workspaceList","path":" "}"#).is_err());
         assert!(parse_inbound(r#"{"t":"workspaceList"}"#).is_err());
         // handle 映射透传
-        assert!(matches!(handle(Inbound::WorkspaceOpen), HostAction::WorkspaceOpen));
+        assert!(matches!(
+            handle(Inbound::WorkspaceOpen),
+            HostAction::WorkspaceOpen
+        ));
         assert!(matches!(
             handle(Inbound::WorkspaceList { path: "D:\\p".into() }),
             HostAction::WorkspaceList(p) if p == "D:\\p"
@@ -1986,7 +2710,10 @@ mod tests {
     #[test]
     fn parses_recent_workspace_messages() {
         // recentWorkspaces 无载荷
-        assert!(matches!(parse_inbound(r#"{"t":"recentWorkspaces"}"#).unwrap(), Inbound::RecentWorkspaces));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"recentWorkspaces"}"#).unwrap(),
+            Inbound::RecentWorkspaces
+        ));
         // workspaceOpenPath：完整 / 空 path 拒绝 / 缺 path 拒绝
         match parse_inbound(r#"{"t":"workspaceOpenPath","path":"D:\\proj"}"#).unwrap() {
             Inbound::WorkspaceOpenPath { path } => assert_eq!(path, "D:\\proj"),
@@ -2002,7 +2729,10 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"workspaceRemove","path":" "}"#).is_err());
         assert!(parse_inbound(r#"{"t":"workspaceRemove"}"#).is_err());
         // handle 映射透传
-        assert!(matches!(handle(Inbound::RecentWorkspaces), HostAction::RecentWorkspaces));
+        assert!(matches!(
+            handle(Inbound::RecentWorkspaces),
+            HostAction::RecentWorkspaces
+        ));
         assert!(matches!(
             handle(Inbound::WorkspaceOpenPath { path: "D:\\p".into() }),
             HostAction::WorkspaceOpenPath(p) if p == "D:\\p"
@@ -2012,7 +2742,9 @@ mod tests {
             HostAction::WorkspaceRemove(p) if p == "D:\\p"
         ));
         // workspaceAliasSet：完整（alias trim 语义在 settings 层）/ 空 alias = 清除 / 非法载荷拒绝
-        match parse_inbound(r#"{"t":"workspaceAliasSet","path":"D:\\proj","alias":" 甲 "}"#).unwrap() {
+        match parse_inbound(r#"{"t":"workspaceAliasSet","path":"D:\\proj","alias":" 甲 "}"#)
+            .unwrap()
+        {
             Inbound::WorkspaceAliasSet { path, alias } => {
                 assert_eq!(path, "D:\\proj");
                 assert_eq!(alias, " 甲 ");
@@ -2035,8 +2767,14 @@ mod tests {
     #[test]
     fn outbound_recent_workspaces_shape() {
         let records = vec![
-            crate::settings::WorkspaceRecord { path: "D:\\a".into(), alias: Some("甲".into()) },
-            crate::settings::WorkspaceRecord { path: "D:\\b".into(), alias: None },
+            crate::settings::WorkspaceRecord {
+                path: "D:\\a".into(),
+                alias: Some("甲".into()),
+            },
+            crate::settings::WorkspaceRecord {
+                path: "D:\\b".into(),
+                alias: None,
+            },
         ];
         let v: Value = serde_json::from_str(&outbound_recent_workspaces(&records)).unwrap();
         assert_eq!(v["t"], "recentWorkspacesList");
@@ -2076,8 +2814,14 @@ mod tests {
         // 空 pattern / 空 root / 非字符串数组 filters 拒绝
         assert!(parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":""}"#).is_err());
         assert!(parse_inbound(r#"{"t":"searchInFiles","root":"","pattern":"x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x","filters":"*.md"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x","filters":[1]}"#).is_err());
+        assert!(
+            parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x","filters":"*.md"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_inbound(r#"{"t":"searchInFiles","root":"D:\\p","pattern":"x","filters":[1]}"#)
+                .is_err()
+        );
         // replaceInFiles：replacement 必填
         match parse_inbound(
             r#"{"t":"replaceInFiles","root":"D:\\p","pattern":"a","replacement":"b","caseSensitive":false,"wholeWord":true}"#,
@@ -2095,7 +2839,9 @@ mod tests {
 
     #[test]
     fn parses_p4_run_command() {
-        match parse_inbound(r#"{"t":"runCommand","command":"notepad.exe $(FULL_CURRENT_PATH)"}"#).unwrap() {
+        match parse_inbound(r#"{"t":"runCommand","command":"notepad.exe $(FULL_CURRENT_PATH)"}"#)
+            .unwrap()
+        {
             Inbound::RunCommand { command } => {
                 assert_eq!(command, "notepad.exe $(FULL_CURRENT_PATH)")
             }
@@ -2124,17 +2870,30 @@ mod tests {
 
         // workspaceEntries：条目数组（dir 优先）+ 失败形态
         let entries = vec![
-            crate::host::DirEntryInfo { name: "src".into(), dir: true, size: 0 },
-            crate::host::DirEntryInfo { name: "a.md".into(), dir: false, size: 12 },
+            crate::host::DirEntryInfo {
+                name: "src".into(),
+                dir: true,
+                size: 0,
+            },
+            crate::host::DirEntryInfo {
+                name: "a.md".into(),
+                dir: false,
+                size: 12,
+            },
         ];
-        let v: Value = serde_json::from_str(&outbound_workspace_entries("D:\\p", &entries, None)).unwrap();
+        let v: Value =
+            serde_json::from_str(&outbound_workspace_entries("D:\\p", &entries, None)).unwrap();
         assert_eq!(v["t"], "workspaceEntries");
         assert_eq!(v["entries"][0]["name"], "src");
         assert_eq!(v["entries"][0]["dir"], true);
         assert_eq!(v["entries"][1]["size"], 12);
         assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
-        let v: Value =
-            serde_json::from_str(&outbound_workspace_entries("D:\\p", &[], Some("无法读取目录"))).unwrap();
+        let v: Value = serde_json::from_str(&outbound_workspace_entries(
+            "D:\\p",
+            &[],
+            Some("无法读取目录"),
+        ))
+        .unwrap();
         assert_eq!(v["error"], "无法读取目录");
 
         // searchInFilesResult：results 树 + 统计字段
@@ -2153,8 +2912,7 @@ mod tests {
         assert_eq!(v["skipped"], 1);
 
         // replaceInFilesResult：files/replacements/errors
-        let v: Value =
-            serde_json::from_str(&outbound_replace_in_files(3, 9, &[], None)).unwrap();
+        let v: Value = serde_json::from_str(&outbound_replace_in_files(3, 9, &[], None)).unwrap();
         assert_eq!(v["t"], "replaceInFilesResult");
         assert_eq!(v["files"], 3);
         assert_eq!(v["replacements"], 9);
@@ -2165,7 +2923,8 @@ mod tests {
         assert_eq!(v["t"], "runCommandResult");
         assert_eq!(v["ok"], true);
         assert!(v.get("error").is_none());
-        let v: Value = serde_json::from_str(&outbound_run_command(false, Some("错误码 2"))).unwrap();
+        let v: Value =
+            serde_json::from_str(&outbound_run_command(false, Some("错误码 2"))).unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "错误码 2");
     }
@@ -2174,15 +2933,23 @@ mod tests {
 
     #[test]
     fn parses_p4_diff_pick() {
-        assert!(matches!(parse_inbound(r#"{"t":"diffPick"}"#).unwrap(), Inbound::DiffPick));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"diffPick"}"#).unwrap(),
+            Inbound::DiffPick
+        ));
         assert!(matches!(handle(Inbound::DiffPick), HostAction::DiffPick));
     }
 
     #[test]
     fn outbound_p4_diff_shapes() {
         // diffLoaded：形状同 fileOpened（前端挂 diffTarget，不建标签）
-        let v: Value =
-            serde_json::from_str(&outbound_diff_loaded("C:/b.md", "对比内容", "UTF-8", "Markdown")).unwrap();
+        let v: Value = serde_json::from_str(&outbound_diff_loaded(
+            "C:/b.md",
+            "对比内容",
+            "UTF-8",
+            "Markdown",
+        ))
+        .unwrap();
         assert_eq!(v["t"], "diffLoaded");
         assert_eq!(v["path"], "C:/b.md");
         assert_eq!(v["text"], "对比内容");
@@ -2199,11 +2966,14 @@ mod tests {
     #[test]
     fn parses_plugin_commands() {
         // pluginList 无载荷
-        assert!(matches!(parse_inbound(r#"{"t":"pluginList"}"#).unwrap(), Inbound::PluginList));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"pluginList"}"#).unwrap(),
+            Inbound::PluginList
+        ));
         // pluginSetEnabled 完整
-        match parse_inbound(
-            r#"{"t":"pluginSetEnabled","id":"crabpad-lang-toml","enabled":false}"#,
-        ).unwrap() {
+        match parse_inbound(r#"{"t":"pluginSetEnabled","id":"crabpad-lang-toml","enabled":false}"#)
+            .unwrap()
+        {
             Inbound::PluginSetEnabled { id, enabled } => {
                 assert_eq!(id, "crabpad-lang-toml");
                 assert!(!enabled);
@@ -2211,7 +2981,9 @@ mod tests {
             _ => panic!("pluginSetEnabled 解析错误"),
         }
         // 非法 id / 缺字段 / enabled 非布尔拒绝
-        assert!(parse_inbound(r#"{"t":"pluginSetEnabled","id":"../hack","enabled":true}"#).is_err());
+        assert!(
+            parse_inbound(r#"{"t":"pluginSetEnabled","id":"../hack","enabled":true}"#).is_err()
+        );
         assert!(parse_inbound(r#"{"t":"pluginSetEnabled","id":"p"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"pluginSetEnabled","id":"p","enabled":"yes"}"#).is_err());
         // pluginUninstall
@@ -2225,13 +2997,18 @@ mod tests {
             handle(Inbound::PluginSetEnabled { id: "p".into(), enabled: true }),
             HostAction::PluginSetEnabled { id: ref i, enabled: true } if i == "p"
         ));
-        assert!(matches!(handle(Inbound::PluginUninstall { id: "p".into() }), HostAction::PluginUninstall(i) if i == "p"));
+        assert!(
+            matches!(handle(Inbound::PluginUninstall { id: "p".into() }), HostAction::PluginUninstall(i) if i == "p")
+        );
     }
 
     #[test]
     fn outbound_plugin_shapes() {
-        let items = vec![serde_json::json!({ "id": "p", "name": "P", "version": "1.0.0", "description": "", "error": null, "enabled": true, "manifest": {} })];
-        let v: Value = serde_json::from_str(&outbound_plugin_list(items, Some(r"D:\plugins"))).unwrap();
+        let items = vec![
+            serde_json::json!({ "id": "p", "name": "P", "version": "1.0.0", "description": "", "error": null, "enabled": true, "manifest": {} }),
+        ];
+        let v: Value =
+            serde_json::from_str(&outbound_plugin_list(items, Some(r"D:\plugins"))).unwrap();
         assert_eq!(v["t"], "pluginListResult");
         assert_eq!(v["plugins"][0]["id"], "p");
         assert_eq!(v["pluginsDir"], r"D:\plugins");
@@ -2243,7 +3020,8 @@ mod tests {
         assert_eq!(v["t"], "pluginSetEnabledResult");
         assert_eq!(v["ok"], true);
         assert!(v.get("error").is_none());
-        let v: Value = serde_json::from_str(&outbound_plugin_uninstall(false, Some("目录被占用"))).unwrap();
+        let v: Value =
+            serde_json::from_str(&outbound_plugin_uninstall(false, Some("目录被占用"))).unwrap();
         assert_eq!(v["t"], "pluginUninstallResult");
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "目录被占用");
@@ -2252,11 +3030,20 @@ mod tests {
     #[test]
     fn outbound_meminfo_shapes() {
         // memInfo / memRelease 无载荷；未知 t 拒绝
-        assert!(matches!(parse_inbound(r#"{"t":"memInfo"}"#).unwrap(), Inbound::MemInfo));
-        assert!(matches!(parse_inbound(r#"{"t":"memRelease"}"#).unwrap(), Inbound::MemRelease));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"memInfo"}"#).unwrap(),
+            Inbound::MemInfo
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"memRelease"}"#).unwrap(),
+            Inbound::MemRelease
+        ));
         assert!(parse_inbound(r#"{"t":"memInfoX"}"#).is_err());
         assert!(matches!(handle(Inbound::MemInfo), HostAction::MemInfo));
-        assert!(matches!(handle(Inbound::MemRelease), HostAction::MemRelease));
+        assert!(matches!(
+            handle(Inbound::MemRelease),
+            HostAction::MemRelease
+        ));
         // memInfoResult：数值载荷与 error 分支
         let v: Value = serde_json::from_str(&outbound_mem_info(1, 2, 3, 4, 5, None)).unwrap();
         assert_eq!(v["t"], "memInfoResult");
@@ -2265,7 +3052,8 @@ mod tests {
         assert_eq!(v["webWS"], 3);
         assert_eq!(v["webPriv"], 4);
         assert_eq!(v["webProcCount"], 5);
-        let v: Value = serde_json::from_str(&outbound_mem_info(0, 0, 0, 0, 0, Some("boom"))).unwrap();
+        let v: Value =
+            serde_json::from_str(&outbound_mem_info(0, 0, 0, 0, 0, Some("boom"))).unwrap();
         assert_eq!(v["error"], "boom");
         // memReleaseResult：计数载荷
         let v: Value = serde_json::from_str(&outbound_mem_release(3, 1, None)).unwrap();
@@ -2298,13 +3086,34 @@ mod tests {
             Inbound::MeetingStart { title: None, participants, project: None } if participants.is_empty()
         ));
         // 无载荷六命令 + 录音开关两命令
-        assert!(matches!(parse_inbound(r#"{"t":"meetingPause"}"#).unwrap(), Inbound::MeetingPause));
-        assert!(matches!(parse_inbound(r#"{"t":"meetingResume"}"#).unwrap(), Inbound::MeetingResume));
-        assert!(matches!(parse_inbound(r#"{"t":"meetingStop"}"#).unwrap(), Inbound::MeetingStop));
-        assert!(matches!(parse_inbound(r#"{"t":"meetingCancel"}"#).unwrap(), Inbound::MeetingCancel));
-        assert!(matches!(parse_inbound(r#"{"t":"meetingStatus"}"#).unwrap(), Inbound::MeetingStatus));
-        assert!(matches!(parse_inbound(r#"{"t":"meetingRecordOn"}"#).unwrap(), Inbound::MeetingRecordOn));
-        assert!(matches!(parse_inbound(r#"{"t":"meetingRecordOff"}"#).unwrap(), Inbound::MeetingRecordOff));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingPause"}"#).unwrap(),
+            Inbound::MeetingPause
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingResume"}"#).unwrap(),
+            Inbound::MeetingResume
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingStop"}"#).unwrap(),
+            Inbound::MeetingStop
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingCancel"}"#).unwrap(),
+            Inbound::MeetingCancel
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingStatus"}"#).unwrap(),
+            Inbound::MeetingStatus
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingRecordOn"}"#).unwrap(),
+            Inbound::MeetingRecordOn
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingRecordOff"}"#).unwrap(),
+            Inbound::MeetingRecordOff
+        ));
         // meetingNotes：缺 text 拒绝
         match parse_inbound(r##"{"t":"meetingNotes","text":"# 笔记"}"##).unwrap() {
             Inbound::MeetingNotes { text } => assert_eq!(text, "# 笔记"),
@@ -2319,7 +3128,9 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"meetingSummarize"}"#).is_err());
         match parse_inbound(
             r##"{"t":"meetingUpdateTranscript","seq":7,"speaker":"王五","text":"修正"}"##,
-        ).unwrap() {
+        )
+        .unwrap()
+        {
             Inbound::MeetingUpdateTranscript { seq, speaker, text } => {
                 assert_eq!((seq, speaker.as_str(), text.as_str()), (7, "王五", "修正"));
             }
@@ -2351,7 +3162,10 @@ mod tests {
         }
         assert!(parse_inbound(r#"{"t":"meetingRename"}"#).is_err());
         // M4：崩溃恢复三命令 + reveal（id/name 必填）
-        assert!(parse_inbound(r#"{"t":"meetingRecover"}"#).is_err(), "recover 已退役：open 统一承载");
+        assert!(
+            parse_inbound(r#"{"t":"meetingRecover"}"#).is_err(),
+            "recover 已退役：open 统一承载"
+        );
         assert!(parse_inbound(r#"{"t":"meetingArchive"}"#).is_err());
         match parse_inbound(r#"{"t":"meetingReveal","name":"minutes.md"}"#).unwrap() {
             Inbound::MeetingReveal { name } => assert_eq!(name, "minutes.md"),
@@ -2362,10 +3176,17 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"meetingExportDocx"}"#).is_err());
         // handle 映射透传
         assert!(matches!(
-            handle(Inbound::MeetingStart { title: None, participants: vec![], project: None }),
+            handle(Inbound::MeetingStart {
+                title: None,
+                participants: vec![],
+                project: None
+            }),
             HostAction::MeetingStart { .. }
         ));
-        assert!(matches!(handle(Inbound::MeetingStatus), HostAction::MeetingStatus));
+        assert!(matches!(
+            handle(Inbound::MeetingStatus),
+            HostAction::MeetingStatus
+        ));
         assert!(matches!(
             handle(Inbound::MeetingNotes { text: "x".into() }),
             HostAction::MeetingNotes { text: ref t } if t == "x"
@@ -2376,45 +3197,75 @@ mod tests {
     fn outbound_meeting_shapes() {
         // meetingStartResult：成功携带 id/目录/起点；失败 ok=false + error
         let v: Value = serde_json::from_str(&outbound_meeting_start_result(
-            Some("20260909-101000"), Some(r"D:\m\默认会议\20260909\20260909-101000"), Some(1_000), None,
-        )).unwrap();
+            Some("20260909-101000"),
+            Some(r"D:\m\默认会议\20260909\20260909-101000"),
+            Some(1_000),
+            None,
+        ))
+        .unwrap();
         assert_eq!(v["t"], "meetingStartResult");
         assert_eq!(v["ok"], true);
         assert_eq!(v["meetingId"], "20260909-101000");
         assert_eq!(v["startedUnix"], 1_000);
-        let v: Value =
-            serde_json::from_str(&outbound_meeting_start_result(None, None, None, Some("已在会议中"))).unwrap();
+        let v: Value = serde_json::from_str(&outbound_meeting_start_result(
+            None,
+            None,
+            None,
+            Some("已在会议中"),
+        ))
+        .unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "已在会议中");
 
         // meetingActionResult：action/state/seconds 齐全；错误分支
         let v: Value =
-            serde_json::from_str(&outbound_meeting_action_result("pause", "paused", 95, None)).unwrap();
+            serde_json::from_str(&outbound_meeting_action_result("pause", "paused", 95, None))
+                .unwrap();
         assert_eq!(v["t"], "meetingActionResult");
         assert_eq!(v["action"], "pause");
         assert_eq!(v["state"], "paused");
         assert_eq!(v["seconds"], 95);
         assert!(v.get("error").is_none(), "成功回包不应有 error 字段");
-        let v: Value =
-            serde_json::from_str(&outbound_meeting_action_result("stop", "recording", 10, Some("非法转移"))).unwrap();
+        let v: Value = serde_json::from_str(&outbound_meeting_action_result(
+            "stop",
+            "recording",
+            10,
+            Some("非法转移"),
+        ))
+        .unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "非法转移");
 
-        // meetingStatusResult：五字段齐全（lastTranscript null = 无转写）
+        // meetingStatusResult：完整状态、参会人和录音元数据
         let v: Value = serde_json::from_str(&outbound_meeting_status_result(
-            "recording", 120, 3, 4, None, &serde_json::json!([]),
-        )).unwrap();
+            "recording",
+            120,
+            3,
+            4,
+            None,
+            &serde_json::json!([]),
+            &serde_json::json!([{"name":"A","organization":"O","title":"T","contact":"C"}]),
+            100,
+            &serde_json::json!(["chunk-001.wav"]),
+        ))
+        .unwrap();
         assert_eq!(v["t"], "meetingStatusResult");
         assert_eq!(v["state"], "recording");
         assert_eq!(v["seconds"], 120);
         assert_eq!(v["chunksDone"], 3);
         assert_eq!(v["chunksTotal"], 4);
         assert!(v["lastTranscript"].is_null());
+        assert_eq!(v["participants"][0]["organization"], "O");
+        assert_eq!(v["createdAt"], 100);
+        assert_eq!(v["recordings"][0], "chunk-001.wav");
 
         // meetingEvent：seq/kind/payload 三段
         let v: Value = serde_json::from_str(&outbound_meeting_event(
-            7, "stateChanged", serde_json::json!({ "state": "paused" }),
-        )).unwrap();
+            7,
+            "stateChanged",
+            serde_json::json!({ "state": "paused" }),
+        ))
+        .unwrap();
         assert_eq!(v["t"], "meetingEvent");
         assert_eq!(v["seq"], 7);
         assert_eq!(v["kind"], "stateChanged");
@@ -2422,39 +3273,82 @@ mod tests {
 
         // meetingSummaryResult：成功 markdown/path；失败 error
         let v: Value = serde_json::from_str(&outbound_meeting_summary_result(
-            "test", Some("# 纪要"), Some(r"D:\m\minutes.md"), None,
-        )).unwrap();
+            "test",
+            Some("# 纪要"),
+            Some(r"D:\m\minutes.md"),
+            None,
+        ))
+        .unwrap();
         assert_eq!(v["t"], "meetingSummaryResult");
         assert_eq!(v["ok"], true);
         assert_eq!(v["markdown"], "# 纪要");
         assert_eq!(v["path"], r"D:\m\minutes.md");
-        let v: Value =
-            serde_json::from_str(&outbound_meeting_summary_result("test", None, None, Some("LLM 未配置"))).unwrap();
+        let v: Value = serde_json::from_str(&outbound_meeting_summary_result(
+            "test",
+            None,
+            None,
+            Some("LLM 未配置"),
+        ))
+        .unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "LLM 未配置");
 
         // meetingListResult：sessions 数组透传
         let v: Value = serde_json::from_str(&outbound_meeting_list_result(
             &serde_json::json!([{ "id": "20260910-080000", "phase": "paused" }]),
-        )).unwrap();
+        ))
+        .unwrap();
         assert_eq!(v["t"], "meetingListResult");
         assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(v["sessions"][0]["phase"], "paused");
         // meetingOpenResult：成功全字段 / 失败 error
         let v: Value = serde_json::from_str(&outbound_meeting_open_result(
-            "id1", "D:/m", "done", 60, "# 笔记", Some("# 纪要"), &serde_json::json!([]), &serde_json::json!([]), 1, &serde_json::json!([]), None,
-        )).unwrap();
+            "id1",
+            "D:/m",
+            "done",
+            60,
+            "# 笔记",
+            Some("# 纪要"),
+            &serde_json::json!([]),
+            &serde_json::json!([]),
+            1,
+            &serde_json::json!([]),
+            None,
+        ))
+        .unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["meetingId"], "id1");
         let v: Value = serde_json::from_str(&outbound_meeting_open_result(
-            "id1", "D:/m", "done", 60, "# 笔记", Some("# 纪要"), &serde_json::json!([]), &serde_json::json!([{ "name": "A" }]), 123, &serde_json::json!(["chunk-001.wav"]), None,
-        )).unwrap();
+            "id1",
+            "D:/m",
+            "done",
+            60,
+            "# 笔记",
+            Some("# 纪要"),
+            &serde_json::json!([]),
+            &serde_json::json!([{ "name": "A" }]),
+            123,
+            &serde_json::json!(["chunk-001.wav"]),
+            None,
+        ))
+        .unwrap();
         assert_eq!(v["participants"][0]["name"], "A");
         assert_eq!(v["createdAt"], 123);
         assert_eq!(v["recordings"][0], "chunk-001.wav");
         let v: Value = serde_json::from_str(&outbound_meeting_open_result(
-            "", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]), Some("缺目录"),
-        )).unwrap();
+            "",
+            "",
+            "",
+            0,
+            "",
+            None,
+            &serde_json::json!([]),
+            &serde_json::json!([]),
+            0,
+            &serde_json::json!([]),
+            Some("缺目录"),
+        ))
+        .unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "缺目录");
     }

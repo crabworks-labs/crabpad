@@ -302,6 +302,18 @@ export function sendMeetingStart(title?: string, participants?: string[], projec
   send(msg)
 }
 
+export function sendMeetingCreateDraft(project: string, title: string, participants: import('./protocol').Participant[]): void {
+  send({ t: 'meetingCreateDraft', project, title, participants })
+}
+
+export function sendMeetingStartDraft(meetingId: string): void {
+  send({ t: 'meetingStartDraft', meetingId })
+}
+
+export function sendMeetingUpdateParticipants(meetingId: string, participants: import('./protocol').Participant[]): void {
+  send({ t: 'meetingUpdateParticipants', meetingId, participants })
+}
+
 /** 暂停（计时冻结；宿主回 meetingActionResult） */
 export function sendMeetingPause(): void {
   send({ t: 'meetingPause' })

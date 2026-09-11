@@ -259,8 +259,11 @@ export interface Participant { name: string; organization: string; title: string
 /** 会话阶段（与宿主 meeting.rs Phase 字符串镜像） */
 export type MeetingPhase = 'idle' | 'draft' | 'recording' | 'paused' | 'stopping' | 'done' | 'cancelled'
 
-/** 进入会议模式建会（进入即建会话目录；三字段全可省——空项目落「默认会议」目录） */
+/** 进入会议模式建会（旧兼容入口） */
 export interface MeetingStartMessage { t: 'meetingStart'; title?: string; participants?: string[]; project?: string }
+export interface MeetingCreateDraftMessage { t: 'meetingCreateDraft'; project: string; title: string; participants: Participant[] }
+export interface MeetingStartDraftMessage { t: 'meetingStartDraft'; meetingId: string }
+export interface MeetingUpdateParticipantsMessage { t: 'meetingUpdateParticipants'; meetingId: string; participants: Participant[] }
 /** 暂停（计时冻结） */
 export interface MeetingPauseMessage { t: 'meetingPause' }
 /** 继续 */
@@ -310,21 +313,26 @@ export interface MeetingSummary {
   dir: string
   draft: boolean
   createdAt: number
+  participants?: Participant[]
+  recordings?: string[]
 }
 export interface MeetingListResultMessage { t: 'meetingListResult'; sessions: MeetingSummary[] }
-export interface MeetingOpenResultMessage {
+export type MeetingOpenResultMessage = {
   t: 'meetingOpenResult'
-  ok: boolean
-  meetingId?: string
-  dir?: string
-  phase?: MeetingPhase
-  seconds?: number
-  notes?: string
+  ok: true
+  meetingId: string
+  dir: string
+  phase: MeetingPhase
+  seconds: number
+  notes: string
   minutes?: string
-  transcripts?: MeetingTranscriptPayload[]
+  transcripts: MeetingTranscriptPayload[]
   participants: Participant[]
   createdAt: number
   recordings: string[]
+} | {
+  t: 'meetingOpenResult'
+  ok: false
   error?: string
 }
 export interface MeetingTranscriptPayload {
@@ -368,6 +376,14 @@ export interface PluginUninstallResultMessage { t: 'pluginUninstallResult'; ok: 
 
 /* ---------- 会议纪要（M1：4 出站） ---------- */
 
+export interface MeetingCreateResultMessage {
+  t: 'meetingCreateResult'
+  ok: boolean
+  meetingId?: string | null
+  dir?: string | null
+  phase?: MeetingPhase | null
+  error?: string
+}
 /** 建会结果：成功携带 meetingId/会话目录/计时起点（UNIX 秒）；失败 ok=false + error */
 export interface MeetingStartResultMessage {
   t: 'meetingStartResult'
@@ -398,6 +414,9 @@ export interface MeetingStatusResultMessage {
   lastTranscript: string | null
   /** M4：转写段全量对账（恢复/重连后前端权威同步；无会话 = 空数组） */
   transcripts?: MeetingTranscriptPayload[]
+  participants?: Participant[]
+  createdAt?: number
+  recordings?: string[]
 }
 /** 宿主事件推送（单向）：seq 会话内单调递增防乱序；
  * kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+） */
@@ -426,7 +445,8 @@ export type ClientMessage =
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage | DiffPickMessage
   | PluginListMessage | PluginSetEnabledMessage | PluginUninstallMessage
   | MemInfoMessage | MemReleaseMessage
-  | MeetingStartMessage | MeetingPauseMessage | MeetingResumeMessage | MeetingStopMessage
+  | MeetingStartMessage | MeetingCreateDraftMessage | MeetingStartDraftMessage | MeetingUpdateParticipantsMessage
+  | MeetingPauseMessage | MeetingResumeMessage | MeetingStopMessage
   | MeetingCancelMessage | MeetingStatusMessage | MeetingNotesMessage
   | MeetingRecordOnMessage | MeetingRecordOffMessage
   | MeetingSummarizeMessage | MeetingUpdateTranscriptMessage
@@ -623,7 +643,7 @@ export type HostMessage =
   | DiffLoadedMessage | DiffCancelledMessage
   | PluginListResultMessage | PluginSetEnabledResultMessage | PluginUninstallResultMessage
   | MemInfoResultMessage | MemReleaseResultMessage
-  | MeetingStartResultMessage | MeetingActionResultMessage
+  | MeetingCreateResultMessage | MeetingStartResultMessage | MeetingActionResultMessage
   | MeetingStatusResultMessage | MeetingEventMessage | MeetingSummaryResultMessage
   | MeetingListResultMessage | MeetingOpenResultMessage
 
@@ -645,7 +665,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'diffLoaded', 'diffCancelled',
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
   'memInfoResult', 'memReleaseResult',
-  'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
+  'meetingCreateResult', 'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
   'meetingListResult', 'meetingOpenResult',
 ])
 
@@ -670,11 +690,16 @@ function isParticipant(v: unknown): v is Participant {
     && typeof v.title === 'string' && typeof v.contact === 'string'
 }
 
-function normalizeParticipants(v: unknown): Participant[] {
-  if (!Array.isArray(v)) return []
-  return v.flatMap((p) => typeof p === 'string'
-    ? [{ name: p, organization: '', title: '', contact: '' }]
-    : isParticipant(p) ? [p] : [])
+function normalizeParticipants(v: unknown): Participant[] | null {
+  if (v === undefined) return []
+  if (!Array.isArray(v)) return null
+  const participants: Participant[] = []
+  for (const participant of v) {
+    if (typeof participant === 'string') participants.push({ name: participant, organization: '', title: '', contact: '' })
+    else if (isParticipant(participant)) participants.push(participant)
+    else return null
+  }
+  return participants
 }
 
 /** t 白名单粗校验（不校验字段；字段级校验见 parseHostMessage） */
@@ -949,6 +974,15 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
         ? { t: o.t, ok: o.ok, error: o.error } as PluginSetEnabledResultMessage | PluginUninstallResultMessage
         : null
+    case 'meetingCreateResult':
+      return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
+        && (o.meetingId === undefined || o.meetingId === null || typeof o.meetingId === 'string')
+        && (o.dir === undefined || o.dir === null || typeof o.dir === 'string')
+        && (o.phase === undefined || o.phase === null || isMeetingPhase(o.phase))
+        ? { t: 'meetingCreateResult', ok: o.ok, meetingId: o.meetingId ?? null,
+          dir: o.dir ?? null, phase: (o.phase as MeetingPhase | null | undefined) ?? null,
+          ...(o.error !== undefined ? { error: o.error } : {}) }
+        : null
     case 'meetingStartResult':
       return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
         && (o.meetingId === undefined || o.meetingId === null || typeof o.meetingId === 'string')
@@ -980,10 +1014,16 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         }
         transcripts = o.transcripts as MeetingTranscriptPayload[]
       }
+      const participants = normalizeParticipants(o.participants)
+      if (participants === null) return null
+      const createdAt = typeof o.createdAt === 'number' ? o.createdAt : 0
+      const recordings = o.recordings === undefined ? []
+        : Array.isArray(o.recordings) && o.recordings.every((r) => typeof r === 'string') ? o.recordings as string[] : null
+      if (recordings === null) return null
       return {
         t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
         chunksDone: o.chunksDone, chunksTotal: o.chunksTotal, lastTranscript: o.lastTranscript,
-        ...(transcripts !== undefined ? { transcripts } : {}),
+        ...(transcripts !== undefined ? { transcripts } : {}), participants, createdAt, recordings,
       }
     }
     case 'meetingSummaryResult':
@@ -1007,8 +1047,12 @@ export function parseHostMessage(v: unknown): HostMessage | null {
           || (c.endedUnix !== null && typeof c.endedUnix !== 'number')
           || typeof c.chunksDone !== 'number' || typeof c.chunksTotal !== 'number'
           || typeof c.hasMinutes !== 'boolean' || typeof c.dir !== 'string') return null
+        const participants = normalizeParticipants(c.participants)
+        if (participants === null) return null
+        const recordings = Array.isArray(c.recordings) && c.recordings.every((r) => typeof r === 'string') ? c.recordings as string[] : []
         sessions.push({ ...c, draft: typeof c.draft === 'boolean' ? c.draft : false,
-          createdAt: typeof c.createdAt === 'number' ? c.createdAt : c.startedUnix } as MeetingSummary)
+          createdAt: typeof c.createdAt === 'number' ? c.createdAt : c.startedUnix,
+          participants, recordings } as MeetingSummary)
       }
       return { t: 'meetingListResult', sessions }
     }
@@ -1023,8 +1067,11 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         || (o.minutes !== undefined && typeof o.minutes !== 'string')
         || !Array.isArray(o.transcripts)) return null
       const participants = normalizeParticipants(o.participants)
+      if (participants === null) return null
       const createdAt = typeof o.createdAt === 'number' ? o.createdAt : 0
-      const recordings = Array.isArray(o.recordings) && o.recordings.every((r) => typeof r === 'string') ? o.recordings as string[] : []
+      const recordings = o.recordings === undefined ? []
+        : Array.isArray(o.recordings) && o.recordings.every((r) => typeof r === 'string') ? o.recordings as string[] : null
+      if (recordings === null) return null
       for (const seg of o.transcripts) {
         if (!isMeetingTranscript(seg)) return null
       }

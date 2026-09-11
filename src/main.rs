@@ -4,32 +4,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(unsafe_op_in_unsafe_fn)]
 
-mod ffi;
-mod lang;
 mod assets;
-mod webhost;
-mod bridge;
-mod host;
-mod settings;
-mod session;
 mod backup;
+mod bridge;
 mod cache;
-mod find;
-mod plugins;
-mod meminfo;
-mod meeting;
 mod db;
-mod meeting_audio;
+mod ffi;
+mod find;
+mod host;
 mod http;
+mod lang;
+mod meeting;
+mod meeting_audio;
+mod meminfo;
+mod plugins;
+mod session;
+mod settings;
+mod webhost;
 
 use std::ffi::c_void;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
 use ffi::*;
@@ -64,13 +64,11 @@ const SPLASH_TIMEOUT_TIMER_ID: usize = 2;
 /// searchCancel 置 0 失效一切；扫描线程各检查点比对，不等即停（迟到回包静默丢弃）
 static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// 会议会话（M1 单活动会话；UI 线程独占，meeting.rs 状态机驱动）
-static MEETING: std::sync::Mutex<Option<meeting::MeetingSession>> =
-    std::sync::Mutex::new(None);
+static MEETING: std::sync::Mutex<Option<meeting::MeetingSession>> = std::sync::Mutex::new(None);
 /// SQLite meeting history index; unavailable means file-backed scanning remains authoritative.
 static MEETING_DB: std::sync::Mutex<Option<db::DbStore>> = std::sync::Mutex::new(None);
 /// 当前会话目录（meetingNotes 落盘与状态查询定位；None = 无会话）
-static MEETING_DIR: std::sync::Mutex<Option<std::path::PathBuf>> =
-    std::sync::Mutex::new(None);
+static MEETING_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 /// 会议事件序号（meetingEvent seq，会话内单调递增防乱序；meetingStart 归零）
 static MEETING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 会议录音采集句柄（None = 未开录音；M2 meetingRecordOn/Off 驱动）
@@ -234,9 +232,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_TIMER => {
             // 孵化期进度条动画：整窗失效触发重绘（就绪后 KillTimer + WEBHOST_READY 双保险）
-            if wp == SPLASH_TIMER_ID
-                && !WEBHOST_READY.load(std::sync::atomic::Ordering::Acquire)
-            {
+            if wp == SPLASH_TIMER_ID && !WEBHOST_READY.load(std::sync::atomic::Ordering::Acquire) {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             // 兜底超时：前端 ready 未达（JS 异常等）也强制显示 WebHost，避免永久启动画面
@@ -283,9 +279,13 @@ unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
 unsafe fn splash_font(h: i32, weight: i32, face: windows_sys::core::PCWSTR) -> HFONT {
     CreateFontW(
         -h,
-        0, 0, 0,
+        0,
+        0,
+        0,
         weight,
-        0, 0, 0,
+        0,
+        0,
+        0,
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
@@ -298,7 +298,12 @@ unsafe fn splash_font(h: i32, weight: i32, face: windows_sys::core::PCWSTR) -> H
 /// 单行 DT_CALCRECT 尺寸测量（s 须以 NUL 结尾）
 unsafe fn dt_measure(hdc: HDC, font: HFONT, s: &[u16]) -> (i32, i32) {
     let old = SelectObject(hdc, font as _);
-    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     DrawTextW(hdc, s.as_ptr(), -1, &mut rc, DT_CALCRECT);
     SelectObject(hdc, old);
     (rc.right - rc.left, rc.bottom - rc.top)
@@ -347,23 +352,24 @@ unsafe fn paint_splash(hwnd: HWND) {
     let (w, h) = client_size(hwnd);
     let dpi = GetDpiForWindow(hwnd).max(96) as i32;
     let px = |v: i32| v * dpi / 96;
-    let theme = webhost::ThemeKind::from_u8(SPLASH_THEME.load(std::sync::atomic::Ordering::Acquire));
+    let theme =
+        webhost::ThemeKind::from_u8(SPLASH_THEME.load(std::sync::atomic::Ordering::Acquire));
     let (bg, text, text2, accent, bar_track) = match theme {
         // 深色组：--chrome #1e1e20 / --text #e8e8ea / --text2 #98989d
         // / --accent #e8e8ea（曜石黑主题：深色 accent 为白）/ --border #3a3a3d
-        webhost::ThemeKind::Dark => {
-            (0x00201E1Eu32, 0x00EAE8E8, 0x009D9898, 0x00EAE8E8, 0x003D3A3A)
-        }
+        webhost::ThemeKind::Dark => (
+            0x00201E1Eu32,
+            0x00EAE8E8,
+            0x009D9898,
+            0x00EAE8E8,
+            0x003D3A3A,
+        ),
         // 护眼组：--chrome #cfedd4 / --text #1d1d1f / --text2 #5f6b61
         // / --accent #1d1d1f / --border #b5d6bc
-        webhost::ThemeKind::Green => {
-            (0x00D4EDCF, 0x001F1D1D, 0x00616B5F, 0x001F1D1D, 0x00BCD6B5)
-        }
+        webhost::ThemeKind::Green => (0x00D4EDCF, 0x001F1D1D, 0x00616B5F, 0x001F1D1D, 0x00BCD6B5),
         // 浅色组：--chrome #f5f5f7 / --text #1d1d1f / --text2 #86868b
         // / --accent #1d1d1f（曜石黑主题：浅色 accent 为黑）/ --border #e8e8ed
-        webhost::ThemeKind::Light => {
-            (0x00F7F5F5, 0x001F1D1D, 0x008B8686, 0x001F1D1D, 0x00EDE8E8)
-        }
+        webhost::ThemeKind::Light => (0x00F7F5F5, 0x001F1D1D, 0x008B8686, 0x001F1D1D, 0x00EDE8E8),
     };
 
     // 双缓冲画布：与窗口 DC 同尺寸兼容位图
@@ -372,7 +378,12 @@ unsafe fn paint_splash(hwnd: HWND) {
     let old_bmp = SelectObject(mem, bmp as _);
 
     let brush = CreateSolidBrush(bg);
-    let rc_bg = RECT { left: 0, top: 0, right: w, bottom: h };
+    let rc_bg = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
     FillRect(mem, &rc_bg, brush);
     DeleteObject(brush as _);
 
@@ -413,8 +424,19 @@ unsafe fn paint_splash(hwnd: HWND) {
     let old_text = SetTextColor(mem, text);
     let old_font = SelectObject(mem, font_word);
     let w_left = bx + logo_size + px(10);
-    let mut rc_w = RECT { left: w_left, top: top, right: w_left + word_w, bottom: top + brand_h };
-    DrawTextW(mem, word.as_ptr(), -1, &mut rc_w, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    let mut rc_w = RECT {
+        left: w_left,
+        top: top,
+        right: w_left + word_w,
+        bottom: top + brand_h,
+    };
+    DrawTextW(
+        mem,
+        word.as_ptr(),
+        -1,
+        &mut rc_w,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
 
     // 进度条：胶囊底（border 色）+ 40% 宽 accent 填充自左滑出至右；
     // 相位取开机毫秒，1.1s ease-in-out 循环（与 CSS boot-slide 同参数，
@@ -453,8 +475,19 @@ unsafe fn paint_splash(hwnd: HWND) {
     SetTextColor(mem, text2);
     SelectObject(mem, font_hint);
     let h_top = bar_b + px(14);
-    let mut rc_h = RECT { left: 0, top: h_top, right: w, bottom: h_top + hint_h };
-    DrawTextW(mem, hint.as_ptr(), -1, &mut rc_h, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    let mut rc_h = RECT {
+        left: 0,
+        top: h_top,
+        right: w,
+        bottom: h_top + hint_h,
+    };
+    DrawTextW(
+        mem,
+        hint.as_ptr(),
+        -1,
+        &mut rc_h,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
 
     // 还原 GDI 状态并清理自建对象
     SelectObject(mem, old_brush);
@@ -541,7 +574,10 @@ unsafe fn collect_screens() -> Vec<(RECT, RECT)> {
 /// 规则：与所有显示器都无交集（整体在屏外）→ None（调用方回默认位置）；
 /// 有交集 → 取交集面积最大的屏为目标屏，尺寸压入其工作区、左上角平移进工作区。
 /// screens 为空（枚举失败）保守原样放行。
-fn sanitize_window_geom(g: &settings::WindowGeom, screens: &[(RECT, RECT)]) -> Option<settings::WindowGeom> {
+fn sanitize_window_geom(
+    g: &settings::WindowGeom,
+    screens: &[(RECT, RECT)],
+) -> Option<settings::WindowGeom> {
     if screens.is_empty() {
         return Some(*g);
     }
@@ -568,7 +604,13 @@ fn sanitize_window_geom(g: &settings::WindowGeom, screens: &[(RECT, RECT)]) -> O
     let h = g.h.min(work.bottom - work.top);
     let x = g.x.clamp(work.left, (work.right - w).max(work.left));
     let y = g.y.clamp(work.top, (work.bottom - h).max(work.top));
-    Some(settings::WindowGeom { x, y, w, h, maximized: g.maximized })
+    Some(settings::WindowGeom {
+        x,
+        y,
+        w,
+        h,
+        maximized: g.maximized,
+    })
 }
 
 fn main() {
@@ -589,14 +631,23 @@ fn main() {
         let mut cfg = settings::load();
         // 诊断日志开关（editor.diagLog 持久化；须在 WebHost 创建前注入，create 期即有 diag 留痕）
         webhost::set_diag_enabled(
-            cfg.editor.get("diagLog").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            cfg.editor
+                .get("diagLog")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         );
-        let theme = webhost::ThemeKind::from_setting(cfg.editor.get("theme").and_then(serde_json::Value::as_str));
+        let theme = webhost::ThemeKind::from_setting(
+            cfg.editor.get("theme").and_then(serde_json::Value::as_str),
+        );
         SPLASH_THEME.store(theme.to_u8(), std::sync::atomic::Ordering::Release);
         // 内存上限（editor.jsHeapMB，默认 1024 MB，0 = 不限）：经 WebHost 环境选项注入
         // --js-flags=--max-old-space-size=N 限制前端 JS 堆增长，超限时 V8 更积极 GC；
         // 同时启动守护线程周期修剪工作集（物理占用回落，账面不变）
-        let js_heap_mb = cfg.editor.get("jsHeapMB").and_then(serde_json::Value::as_u64).unwrap_or(1024);
+        let js_heap_mb = cfg
+            .editor
+            .get("jsHeapMB")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1024);
         let mut args = String::new();
         if js_heap_mb > 0 {
             args.push_str(&format!("--js-flags=--max-old-space-size={js_heap_mb}"));
@@ -718,13 +769,15 @@ fn main() {
         if let Some(root) = meeting_storage_root() {
             let db_path = root.join("history.sqlite3");
             match db::DbStore::open(&db_path) {
-                Ok(store) => {
-                    match store.rebuild_from_files(&root) {
-                        Ok(_) => *MEETING_DB.lock().unwrap() = Some(store),
-                        Err(error) => webhost::diag(&format!("meeting db rebuild failed; using file scan: {error}")),
-                    }
+                Ok(store) => match store.rebuild_from_files(&root) {
+                    Ok(_) => *MEETING_DB.lock().unwrap() = Some(store),
+                    Err(error) => webhost::diag(&format!(
+                        "meeting db rebuild failed; using file scan: {error}"
+                    )),
+                },
+                Err(error) => {
+                    webhost::diag(&format!("meeting db unavailable, using file scan: {error}"))
                 }
-                Err(error) => webhost::diag(&format!("meeting db unavailable, using file scan: {error}")),
             }
         }
 
@@ -735,7 +788,9 @@ fn main() {
             if raw.contains("\"readLines\"") {
                 webhost::diag(&format!("bridge: <- {raw}"));
             }
-            let Ok(msg) = bridge::parse_inbound(raw) else { return }; // 白名单外忽略
+            let Ok(msg) = bridge::parse_inbound(raw) else {
+                return;
+            }; // 白名单外忽略
             match bridge::handle(msg) {
                 bridge::HostAction::Init => {
                     // 前端 ready（Vue 已挂载、Splash 在屏）：隐藏孵化结束，无缝显示 WebHost
@@ -796,7 +851,12 @@ fn main() {
                     let reply = flow_open(path.as_deref());
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::FileSave { path, text, encoding, force } => {
+                bridge::HostAction::FileSave {
+                    path,
+                    text,
+                    encoding,
+                    force,
+                } => {
                     let reply = flow_save(&path, &text, encoding.as_deref(), force);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
@@ -818,7 +878,10 @@ fn main() {
                 bridge::HostAction::SettingsPut(editor) => {
                     // 诊断日志开关即时生效（保存即翻转写盘门控，无需重启）
                     webhost::set_diag_enabled(
-                        editor.get("diagLog").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                        editor
+                            .get("diagLog")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
                     );
                     if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
                         s.editor = editor;
@@ -848,7 +911,11 @@ fn main() {
                             settings::save(s);
                         }
                     }
-                    let reply = bridge::outbound_workspace_root(if ok { Some(path.as_str()) } else { None });
+                    let reply = bridge::outbound_workspace_root(if ok {
+                        Some(path.as_str())
+                    } else {
+                        None
+                    });
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::WorkspaceRemove(path) => {
@@ -886,7 +953,12 @@ fn main() {
                     // 前端定时 tick / 退出前触发；落盘失败静默（下一 tick 重试，退出路径不阻断）
                     session::save(&serde_json::json!({ "tabs": tabs, "active": active }));
                 }
-                bridge::HostAction::FormatTextReq { req_id, format, action, text } => {
+                bridge::HostAction::FormatTextReq {
+                    req_id,
+                    format,
+                    action,
+                    text,
+                } => {
                     let reply = flow_format(req_id, &format, &action, &text);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
@@ -894,7 +966,10 @@ fn main() {
                     let reply = flow_read_image(&path);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::ImagePaste { data_base64, md_path } => {
+                bridge::HostAction::ImagePaste {
+                    data_base64,
+                    md_path,
+                } => {
                     let reply = flow_image_paste(&data_base64, md_path.as_deref());
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
@@ -914,9 +989,16 @@ fn main() {
                 bridge::HostAction::ClearBackups => {
                     backup::clear_all();
                 }
-                bridge::HostAction::ReadLines { path, encoding, start_line, count } => {
+                bridge::HostAction::ReadLines {
+                    path,
+                    encoding,
+                    start_line,
+                    count,
+                } => {
                     // 诊断（CRABPAD_DIAG）：分支进入 + 读取结果 + 回包投递三段留痕
-                    webhost::diag(&format!("readLines: recv path={path} start={start_line} count={count}"));
+                    webhost::diag(&format!(
+                        "readLines: recv path={path} start={start_line} count={count}"
+                    ));
                     let reply = match host::read_lines(
                         &path,
                         encoding.as_deref(),
@@ -929,7 +1011,11 @@ fn main() {
                                 w.start_line, w.count, w.total_lines
                             ));
                             bridge::outbound_lines_read(
-                                &path, w.start_line, w.count, w.total_lines, &w.text,
+                                &path,
+                                w.start_line,
+                                w.count,
+                                w.total_lines,
+                                &w.text,
                             )
                         }
                         Err(e) => {
@@ -961,7 +1047,12 @@ fn main() {
                     };
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::SearchFile { seq, path, encoding, conditions } => {
+                bridge::HostAction::SearchFile {
+                    seq,
+                    path,
+                    encoding,
+                    conditions,
+                } => {
                     // P4 后台化：登记活动序号（在途旧查询随即失效），扫描移后台线程；
                     // 进度/增量批次/终包一律经 post_to_ui（WM_APP → UI 线程投递）
                     SEARCH_SEQ.store(seq, std::sync::atomic::Ordering::Release);
@@ -985,8 +1076,12 @@ fn main() {
                             }
                             true
                         };
-                        let outcome =
-                            host::search_file(&path, encoding.as_deref(), &conditions, &mut on_event);
+                        let outcome = host::search_file(
+                            &path,
+                            encoding.as_deref(),
+                            &conditions,
+                            &mut on_event,
+                        );
                         // 终包/错误仅在仍为活动查询时回送（取消路径静默退出）
                         if SEARCH_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
                             return;
@@ -1070,24 +1165,53 @@ fn main() {
                     let reply = bridge::outbound_folder_picked(picked.as_deref());
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::SearchInFiles { root, pattern, case_sensitive, whole_word, filters } => {
+                bridge::HostAction::SearchInFiles {
+                    root,
+                    pattern,
+                    case_sensitive,
+                    whole_word,
+                    filters,
+                } => {
                     let reply = match host::search_in_files(
-                        &root, &pattern, case_sensitive, whole_word, &filters,
+                        &root,
+                        &pattern,
+                        case_sensitive,
+                        whole_word,
+                        &filters,
                     ) {
                         Ok(r) => bridge::outbound_search_in_files(
-                            &r.results, r.truncated, r.scanned, r.skipped, None,
+                            &r.results,
+                            r.truncated,
+                            r.scanned,
+                            r.skipped,
+                            None,
                         ),
                         Err(e) => bridge::outbound_search_in_files(&[], false, 0, 0, Some(&e)),
                     };
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::ReplaceInFiles { root, pattern, replacement, case_sensitive, whole_word, filters } => {
+                bridge::HostAction::ReplaceInFiles {
+                    root,
+                    pattern,
+                    replacement,
+                    case_sensitive,
+                    whole_word,
+                    filters,
+                } => {
                     let reply = match host::replace_in_files(
-                        &root, &pattern, &replacement, case_sensitive, whole_word, &filters,
+                        &root,
+                        &pattern,
+                        &replacement,
+                        case_sensitive,
+                        whole_word,
+                        &filters,
                         &backup::write_backup, // 替换前文本留底（崩溃恢复目录可找回）
                     ) {
                         Ok(stats) => bridge::outbound_replace_in_files(
-                            stats.files, stats.replacements, &stats.errors, None,
+                            stats.files,
+                            stats.replacements,
+                            &stats.errors,
+                            None,
                         ),
                         Err(e) => bridge::outbound_replace_in_files(0, 0, &[], Some(&e)),
                     };
@@ -1125,7 +1249,8 @@ fn main() {
                         }
                         None => Some("设置未就绪".to_string()),
                     };
-                    let reply = bridge::outbound_plugin_set_enabled(error.is_none(), error.as_deref());
+                    let reply =
+                        bridge::outbound_plugin_set_enabled(error.is_none(), error.as_deref());
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PluginUninstall(id) => {
@@ -1149,8 +1274,31 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 /* ---------- 会议纪要（M1） ---------- */
-                bridge::HostAction::MeetingStart { title, participants, project } => {
+                bridge::HostAction::MeetingStart {
+                    title,
+                    participants,
+                    project,
+                } => {
                     let reply = flow_meeting_start(title, participants, project);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingCreateDraft {
+                    project,
+                    title,
+                    participants,
+                } => {
+                    let reply = flow_meeting_create_draft(&project, &title, participants);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingStartDraft { meeting_id } => {
+                    let reply = flow_meeting_start_draft(&meeting_id);
+                    webhost::with_instance(|wv| wv.post_json(&reply));
+                }
+                bridge::HostAction::MeetingUpdateParticipants {
+                    meeting_id,
+                    participants,
+                } => {
+                    let reply = flow_meeting_update_participants(&meeting_id, participants);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::MeetingPause => {
@@ -1189,7 +1337,11 @@ fn main() {
                     let reply = flow_meeting_update_transcript(seq, &speaker, &text);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::MeetingSummarize { text, title, participants } => {
+                bridge::HostAction::MeetingSummarize {
+                    text,
+                    title,
+                    participants,
+                } => {
                     let reply = flow_meeting_summarize(&text, title, participants);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
@@ -1229,15 +1381,19 @@ fn main() {
         // 并落 diag 留痕。低频轻量：Toolhelp 快照 + PSAPI 读数均为毫秒级。
         if js_heap_mb > 0 {
             let limit = js_heap_mb * 1024 * 1024;
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(60));
-                let Some(s) = meminfo::collect() else { continue };
-                if s.web.ws > limit {
-                    let (ok, fail) = meminfo::release_working_sets();
-                    webhost::diag(&format!(
-                        "mem-guard: web ws={ws}B 超限({limit}B)，修剪 ok={ok} fail={fail}",
-                        ws = s.web.ws
-                    ));
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    let Some(s) = meminfo::collect() else {
+                        continue;
+                    };
+                    if s.web.ws > limit {
+                        let (ok, fail) = meminfo::release_working_sets();
+                        webhost::diag(&format!(
+                            "mem-guard: web ws={ws}B 超限({limit}B)，修剪 ok={ok} fail={fail}",
+                            ws = s.web.ws
+                        ));
+                    }
                 }
             });
         }
@@ -1269,7 +1425,10 @@ fn shot_target() -> Option<String> {
             .filter(|s| !s.starts_with("--"))
             .cloned()
             .unwrap_or_else(|| {
-                std::env::temp_dir().join("crabpad-shot.png").to_string_lossy().into_owned()
+                std::env::temp_dir()
+                    .join("crabpad-shot.png")
+                    .to_string_lossy()
+                    .into_owned()
             }),
     )
 }
@@ -1298,10 +1457,21 @@ mod tests {
     use windows_sys::Win32::Foundation::RECT;
 
     fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
-        RECT { left: l, top: t, right: r, bottom: b }
+        RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
     }
     fn geom(x: i32, y: i32, w: i32, h: i32) -> WindowGeom {
-        WindowGeom { x, y, w, h, maximized: false }
+        WindowGeom {
+            x,
+            y,
+            w,
+            h,
+            maximized: false,
+        }
     }
 
     fn args(v: &[&str]) -> Vec<String> {
@@ -1309,6 +1479,31 @@ mod tests {
             .chain(v.iter().copied())
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn draft_only_does_not_allow_recording_pipeline() {
+        assert!(!crate::meeting::can_start_recording_pipeline(
+            crate::meeting::Phase::Draft
+        ));
+        assert!(crate::meeting::can_start_recording_pipeline(
+            crate::meeting::Phase::Recording
+        ));
+    }
+
+    #[test]
+    fn meeting_recordings_are_sorted_and_ignore_unrelated_files() {
+        let dir = std::env::temp_dir().join(format!("crabpad_recordings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("chunk-010.wav"), b"x").unwrap();
+        std::fs::write(dir.join("chunk-002.wav"), b"x").unwrap();
+        std::fs::write(dir.join("notes.md"), b"x").unwrap();
+        assert_eq!(
+            super::meeting_recordings(&dir),
+            vec!["chunk-002.wav", "chunk-010.wav"]
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1338,20 +1533,35 @@ mod tests {
         let g = sanitize_window_geom(&geom(200, 200, 2400, 1600), &screens).unwrap();
         assert_eq!((g.x, g.y, g.w, g.h), (0, 0, 1440, 928));
         // 整体在屏外（原屏已拔）→ None 回默认
-        assert_eq!(sanitize_window_geom(&geom(3000, 2000, 800, 600), &screens), None);
-        assert_eq!(sanitize_window_geom(&geom(-3000, -2000, 800, 600), &screens), None);
+        assert_eq!(
+            sanitize_window_geom(&geom(3000, 2000, 800, 600), &screens),
+            None
+        );
+        assert_eq!(
+            sanitize_window_geom(&geom(-3000, -2000, 800, 600), &screens),
+            None
+        );
     }
 
     /// 窗口几何校验：合法几何原样放行（含跨屏、maximized 标志保留）
     #[test]
     fn sanitize_geom_valid_passthrough() {
         let screens = [(rect(0, 0, 1440, 960), rect(0, 0, 1440, 928))];
-        assert_eq!(sanitize_window_geom(&geom(100, 100, 1100, 640), &screens), Some(geom(100, 100, 1100, 640)));
+        assert_eq!(
+            sanitize_window_geom(&geom(100, 100, 1100, 640), &screens),
+            Some(geom(100, 100, 1100, 640))
+        );
         let mut g = geom(100, 100, 1100, 640);
         g.maximized = true;
-        assert_eq!(sanitize_window_geom(&g, &screens).map(|r| r.maximized), Some(true));
+        assert_eq!(
+            sanitize_window_geom(&g, &screens).map(|r| r.maximized),
+            Some(true)
+        );
         // screens 空（枚举失败）→ 保守放行任意几何
-        assert_eq!(sanitize_window_geom(&geom(5000, 5000, 800, 600), &[]), Some(geom(5000, 5000, 800, 600)));
+        assert_eq!(
+            sanitize_window_geom(&geom(5000, 5000, 800, 600), &[]),
+            Some(geom(5000, 5000, 800, 600))
+        );
     }
 
     /// 窗口几何校验：多屏时取交集面积最大的屏 clamp
@@ -1378,7 +1588,10 @@ mod tests {
             Some(r"D:\b.sql".to_string())
         );
         // --shot 缺省路径：紧随的非 flag 参数是截图目标（与 shot_target 同语义被消费），非待打开文件
-        assert_eq!(startup_open(&args(&["--dev-ui", "--shot", r"D:\c.md"])), None);
+        assert_eq!(
+            startup_open(&args(&["--dev-ui", "--shot", r"D:\c.md"])),
+            None
+        );
         // 纯 flag / 空：无待打开文件
         assert_eq!(startup_open(&args(&["--dev-ui"])), None);
         assert_eq!(startup_open(&args(&[])), None);
@@ -1422,7 +1635,11 @@ fn large_file_threshold_mb() -> u64 {
         .lock()
         .unwrap()
         .as_ref()
-        .and_then(|s| s.editor.get("largeFileMB").and_then(serde_json::Value::as_f64))
+        .and_then(|s| {
+            s.editor
+                .get("largeFileMB")
+                .and_then(serde_json::Value::as_f64)
+        })
         .map(|f| (f.round().max(1.0).min(2048.0)) as u64)
         .unwrap_or(default_mb)
 }
@@ -1438,7 +1655,9 @@ fn flow_open(path: Option<&str>) -> String {
         },
     };
     let max_bytes = large_file_threshold_mb() * 1024 * 1024;
-    let is_large = std::fs::metadata(&path).map(|m| m.len() > max_bytes).unwrap_or(false);
+    let is_large = std::fs::metadata(&path)
+        .map(|m| m.len() > max_bytes)
+        .unwrap_or(false);
     if is_large {
         // 大文件：64KB 嗅探（编码 + 格式），不整体读入；UTF-16 不支持（多字节切行不安全）
         return match host::sniff_large(&path) {
@@ -1569,13 +1788,20 @@ fn flow_cache_info() -> String {
         .map(|n| n as i64)
         .unwrap_or(-1);
     let restart = *STARTUP_UDF.lock().unwrap() != active;
-    bridge::outbound_cache_info(s.cache.udf_path.as_deref(), size, settings::is_portable(), restart)
+    bridge::outbound_cache_info(
+        s.cache.udf_path.as_deref(),
+        size,
+        settings::is_portable(),
+        restart,
+    )
 }
 
 /// cacheSetUdf（P3 Task 7）：绝对路径 + 可写探测 → 存 settings.cache.udfPath（重启生效）
 fn flow_cache_set_udf(path: &str) -> String {
     if settings::is_portable() {
-        return bridge::outbound_cache_set_done(Some("便携模式下缓存位置固定为程序目录 Data\\Cache"));
+        return bridge::outbound_cache_set_done(Some(
+            "便携模式下缓存位置固定为程序目录 Data\\Cache",
+        ));
     }
     let p = std::path::Path::new(path);
     if !p.is_absolute() {
@@ -1595,7 +1821,12 @@ fn flow_cache_set_udf(path: &str) -> String {
 fn flow_mem_info() -> String {
     match meminfo::collect() {
         Some(s) => bridge::outbound_mem_info(
-            s.host.ws, s.host.priv_commit, s.web.ws, s.web.priv_commit, s.web_proc_count, None,
+            s.host.ws,
+            s.host.priv_commit,
+            s.web.ws,
+            s.web.priv_commit,
+            s.web_proc_count,
+            None,
         ),
         None => bridge::outbound_mem_info(0, 0, 0, 0, 0, Some("无法枚举系统进程快照")),
     }
@@ -1616,7 +1847,11 @@ fn meeting_storage_root() -> Option<std::path::PathBuf> {
         .lock()
         .unwrap()
         .as_ref()
-        .and_then(|s| s.editor.get("meetingStorageDir").and_then(serde_json::Value::as_str))
+        .and_then(|s| {
+            s.editor
+                .get("meetingStorageDir")
+                .and_then(serde_json::Value::as_str)
+        })
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from);
@@ -1638,10 +1873,142 @@ fn meeting_reply_action(action: &str, ok: bool, error: Option<&str>) -> String {
             action,
             s.phase.as_str(),
             s.elapsed_secs(meeting::now_unix()),
-            if ok { error } else { error.or(Some("操作失败")) },
+            if ok {
+                error
+            } else {
+                error.or(Some("操作失败"))
+            },
         ),
         None => bridge::outbound_meeting_action_result(action, "idle", 0, error),
     }
+}
+
+fn sync_meeting_index(dir: &std::path::Path, session: &meeting::MeetingSession) {
+    if let Some(store) = MEETING_DB.lock().unwrap().as_ref() {
+        if let Err(error) = store.sync_session(dir, session) {
+            webhost::diag(&format!("meeting db incremental sync failed: {error}"));
+        }
+    }
+}
+
+/// 创建草稿：文件为事实源；SQLite 仅作可降级派生索引。草稿不启动任何录音/ASR 管线。
+fn flow_meeting_create_draft(
+    project: &str,
+    title: &str,
+    participants: Vec<meeting::Participant>,
+) -> String {
+    if MEETING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.phase.is_active())
+        .unwrap_or(false)
+    {
+        return bridge::outbound_meeting_create_result(
+            None,
+            None,
+            None,
+            Some("已有进行中的会议，请先结束或取消"),
+        );
+    }
+    let Some(root) = meeting_storage_root() else {
+        return bridge::outbound_meeting_create_result(None, None, None, Some("存储根不可用"));
+    };
+    let (y, m, d, hh, mm, ss) = meeting::local_now_parts();
+    let base_id = meeting::stamp_str(y, m, d, hh, mm, ss);
+    let date = meeting::date_str(y, m, d);
+    let (dir, id) = match meeting::allocate_session_dir(&root, project, &date, &base_id) {
+        Ok(value) => value,
+        Err(error) => {
+            return bridge::outbound_meeting_create_result(None, None, None, Some(&error));
+        }
+    };
+    let session = meeting::MeetingSession::create_draft(
+        id.clone(),
+        meeting::sanitize_component(project),
+        title.to_string(),
+        participants,
+        meeting::now_unix(),
+    );
+    if let Err(error) = meeting::save_session_atomic(&dir, &session) {
+        let _ = std::fs::remove_dir(&dir);
+        return bridge::outbound_meeting_create_result(None, None, None, Some(&error));
+    }
+    sync_meeting_index(&dir, &session);
+    MEETING_SEQ.store(0, std::sync::atomic::Ordering::Release);
+    *MEETING.lock().unwrap() = Some(session);
+    *MEETING_DIR.lock().unwrap() = Some(dir.clone());
+    bridge::outbound_meeting_create_result(
+        Some(&id),
+        Some(dir.to_string_lossy().as_ref()),
+        Some("draft"),
+        None,
+    )
+}
+
+fn flow_meeting_start_draft(meeting_id: &str) -> String {
+    let dir = MEETING_DIR.lock().unwrap().clone();
+    let result = (|| {
+        let dir = dir.ok_or_else(|| "会话目录缺失".to_string())?;
+        let mut guard = MEETING.lock().unwrap();
+        let current = guard.as_mut().ok_or_else(|| "无打开的会议".to_string())?;
+        if current.id != meeting_id {
+            return Err("会议标识不匹配".to_string());
+        }
+        let mut updated = current.clone();
+        if !updated.start_draft(meeting::now_unix()) {
+            return Err("仅草稿会议可启动".to_string());
+        }
+        meeting::save_session_atomic(&dir, &updated)?;
+        sync_meeting_index(&dir, &updated);
+        *current = updated;
+        Ok::<_, String>(())
+    })();
+    if let Err(error) = result {
+        return meeting_reply_action("start", false, Some(&error));
+    }
+    meeting_push_event(
+        "stateChanged",
+        serde_json::json!({"state":"recording","meetingId":meeting_id}),
+    );
+    // 只有 draft -> recording 成功后才允许进入现有采集/ASR 管线。
+    let record = flow_meeting_record_on();
+    let record_value: serde_json::Value = serde_json::from_str(&record).unwrap_or_default();
+    if record_value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        webhost::diag(
+            record_value
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("meeting recording start failed"),
+        );
+    }
+    meeting_reply_action("start", true, None)
+}
+
+fn flow_meeting_update_participants(
+    meeting_id: &str,
+    participants: Vec<meeting::Participant>,
+) -> String {
+    let dir = MEETING_DIR.lock().unwrap().clone();
+    let result = (|| {
+        let dir = dir.ok_or_else(|| "会话目录缺失".to_string())?;
+        let mut guard = MEETING.lock().unwrap();
+        let current = guard.as_mut().ok_or_else(|| "无打开的会议".to_string())?;
+        if current.id != meeting_id {
+            return Err("会议标识不匹配".to_string());
+        }
+        let mut updated = current.clone();
+        updated.participants = participants;
+        meeting::save_session_atomic(&dir, &updated)?;
+        sync_meeting_index(&dir, &updated);
+        *current = updated;
+        Ok::<_, String>(())
+    })();
+    meeting_reply_action(
+        "updateParticipants",
+        result.is_ok(),
+        result.err().as_deref(),
+    )
 }
 
 /// meetingStart：建会话目录（<存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\）
@@ -1659,22 +2026,29 @@ fn flow_meeting_start(
         .unwrap_or(false);
     if active {
         return bridge::outbound_meeting_start_result(
-            None, None, None, Some("已有进行中的会议，请先结束或取消"),
+            None,
+            None,
+            None,
+            Some("已有进行中的会议，请先结束或取消"),
         );
     }
     let Some(root) = meeting_storage_root() else {
         return bridge::outbound_meeting_start_result(
-            None, None, None, Some("无法定位会议存储目录（LOCALAPPDATA 环境缺失）"),
+            None,
+            None,
+            None,
+            Some("无法定位会议存储目录（LOCALAPPDATA 环境缺失）"),
         );
     };
     let (y, m, d, hh, mm, ss) = meeting::local_now_parts();
     let id = meeting::stamp_str(y, m, d, hh, mm, ss);
     let date = meeting::date_str(y, m, d);
     let project_clean = meeting::sanitize_component(project.as_deref().unwrap_or(""));
-    let (dir, id) = match meeting::allocate_session_dir(&root, project.as_deref().unwrap_or(""), &date, &id) {
-        Ok(value) => value,
-        Err(e) => return bridge::outbound_meeting_start_result(None, None, None, Some(&e)),
-    };
+    let (dir, id) =
+        match meeting::allocate_session_dir(&root, project.as_deref().unwrap_or(""), &date, &id) {
+            Ok(value) => value,
+            Err(e) => return bridge::outbound_meeting_start_result(None, None, None, Some(&e)),
+        };
     let s = meeting::MeetingSession::new(
         id.clone(),
         project_clean,
@@ -1717,8 +2091,12 @@ fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
                 if let Err(e) = meeting::save_session_atomic(dir, s) {
                     return meeting_reply_action(action, false, Some(&e));
                 }
+                sync_meeting_index(dir, s);
             }
-            meeting_push_event("stateChanged", serde_json::json!({ "state": phase.as_str() }));
+            meeting_push_event(
+                "stateChanged",
+                serde_json::json!({ "state": phase.as_str() }),
+            );
             // 同步采集线程暂停/恢复（切片时间轴按样本计，暂停期无 PCM 自然停摆）
             let audio = MEETING_AUDIO.lock().unwrap();
             if let Some(h) = audio.as_ref() {
@@ -1776,6 +2154,21 @@ fn finish_meeting_now() {
     }
 }
 
+fn meeting_recordings(dir: &std::path::Path) -> Vec<String> {
+    let mut recordings: Vec<(u32, String)> = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            meeting::parse_chunk_seq(&name).map(|seq| (seq, name))
+        })
+        .collect();
+    recordings.sort_unstable_by_key(|(seq, _)| *seq);
+    recordings.into_iter().map(|(_, name)| name).collect()
+}
+
 /// meetingStatus：事件丢失兜底轮询的对账源（state/seconds/切片进度/转写段全量——
 /// 恢复/重连后前端以本回包为权威同步 transcripts）
 fn flow_meeting_status() -> String {
@@ -1793,6 +2186,13 @@ fn flow_meeting_status() -> String {
                     })
                 })
                 .collect();
+            let participants=serde_json::json!(s.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>());
+            let recordings = MEETING_DIR
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|dir| meeting_recordings(dir))
+                .unwrap_or_default();
             bridge::outbound_meeting_status_result(
                 s.phase.as_str(),
                 s.elapsed_secs(meeting::now_unix()),
@@ -1800,9 +2200,22 @@ fn flow_meeting_status() -> String {
                 s.chunks_total,
                 s.last_transcript.as_deref(),
                 &serde_json::json!(transcripts),
+                &participants,
+                s.created_at,
+                &serde_json::json!(recordings),
             )
         }
-        None => bridge::outbound_meeting_status_result("idle", 0, 0, 0, None, &serde_json::json!([])),
+        None => bridge::outbound_meeting_status_result(
+            "idle",
+            0,
+            0,
+            0,
+            None,
+            &serde_json::json!([]),
+            &serde_json::json!([]),
+            0,
+            &serde_json::json!([]),
+        ),
     }
 }
 
@@ -1839,20 +2252,37 @@ fn meeting_asr_cfg() -> http::AsrConfig {
         .cloned()
         .unwrap_or(serde_json::json!({}));
     http::AsrConfig {
-        url: m.get("asrUrl").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
-        key: m.get("asrKey").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+        url: m
+            .get("asrUrl")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        key: m
+            .get("asrKey")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
         format: m
             .get("asrFormat")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("openai-audio")
             .to_string(),
-        model: m.get("asrModel").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+        model: m
+            .get("asrModel")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
     }
 }
 
 /// meetingRecordOn：启动 WASAPI 采集 + 切片管线 + ASR worker（已在录 → 幂等 ok）
 fn flow_meeting_record_on() -> String {
-    let phase = MEETING.lock().unwrap().as_ref().map(|s| s.phase).unwrap_or(meeting::Phase::Idle);
+    let phase = MEETING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.phase)
+        .unwrap_or(meeting::Phase::Idle);
     if !meeting::can_start_recording_pipeline(phase) {
         return meeting_reply_action("recordOn", false, Some("仅进行中的会议可开录音"));
     }
@@ -1907,10 +2337,13 @@ fn flow_meeting_update_transcript(seq: u32, speaker: &str, text: &str) -> String
                 meeting::save_session_atomic(d, &updated).map(|()| {
                     *s = updated;
                     if let Some(p) = s.transcripts.iter().find(|p| p.seq == seq) {
-                        meeting_push_event("transcript", serde_json::json!({
-                            "seq": p.seq, "speaker": p.speaker, "text": p.text,
-                            "t0": p.t0, "t1": p.t1, "ok": p.ok,
-                        }));
+                        meeting_push_event(
+                            "transcript",
+                            serde_json::json!({
+                                "seq": p.seq, "speaker": p.speaker, "text": p.text,
+                                "t0": p.t0, "t1": p.t1, "ok": p.ok,
+                            }),
+                        );
                     }
                 })
             }
@@ -1929,15 +2362,32 @@ fn meeting_llm_cfg() -> http::LlmConfig {
         .cloned()
         .unwrap_or(serde_json::json!({}));
     http::LlmConfig {
-        url: m.get("llmUrl").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
-        key: m.get("llmKey").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
-        model: m.get("llmModel").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+        url: m
+            .get("llmUrl")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        key: m
+            .get("llmKey")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        model: m
+            .get("llmModel")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
     }
 }
 
-static MEETING_SUMMARY_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MEETING_SUMMARY_BUSY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
-fn flow_meeting_summarize(notes: &str, title: Option<String>, participants: Option<Vec<String>>) -> String {
+fn flow_meeting_summarize(
+    notes: &str,
+    title: Option<String>,
+    participants: Option<Vec<String>>,
+) -> String {
     use std::sync::atomic::Ordering;
     if MEETING_SUMMARY_BUSY.swap(true, Ordering::AcqRel) {
         return meeting_reply_action("summarize", false, Some("纪要正在生成，请等待完成"));
@@ -1948,7 +2398,9 @@ fn flow_meeting_summarize(notes: &str, title: Option<String>, participants: Opti
         let mut guard = MEETING.lock().unwrap();
         let current = guard.as_mut().ok_or("无进行中的会议")?;
         let mut snapshot = current.clone();
-        if let Some(title) = title { snapshot.title = title; }
+        if let Some(title) = title {
+            snapshot.title = title;
+        }
         if let Some(participants) = participants {
             snapshot.participants = participants.into_iter().map(meeting::participant).collect();
         }
@@ -1967,20 +2419,29 @@ fn flow_meeting_summarize(notes: &str, title: Option<String>, participants: Opti
     let prompt = meeting::minutes_prompt(&session, notes);
     let notes = notes.to_string();
     let cfg = meeting_llm_cfg();
-    let spawned = std::thread::Builder::new().name("meeting-llm".into()).spawn(move || {
-        let result = http::llm_summarize(&cfg, &prompt).and_then(|body| {
-            let markdown = meeting::complete_minutes(&session, &notes, &body);
-            meeting::save_minutes(&dir, &markdown)?;
-            Ok(markdown)
+    let spawned = std::thread::Builder::new()
+        .name("meeting-llm".into())
+        .spawn(move || {
+            let result = http::llm_summarize(&cfg, &prompt).and_then(|body| {
+                let markdown = meeting::complete_minutes(&session, &notes, &body);
+                meeting::save_minutes(&dir, &markdown)?;
+                Ok(markdown)
+            });
+            let path = dir.join("minutes.md").to_string_lossy().into_owned();
+            let reply = match result {
+                Ok(markdown) => bridge::outbound_meeting_summary_result(
+                    &session.id,
+                    Some(&markdown),
+                    Some(&path),
+                    None,
+                ),
+                Err(e) => {
+                    bridge::outbound_meeting_summary_result(&session.id, None, None, Some(&e))
+                }
+            };
+            post_to_ui(reply);
+            MEETING_SUMMARY_BUSY.store(false, Ordering::Release);
         });
-        let path = dir.join("minutes.md").to_string_lossy().into_owned();
-        let reply = match result {
-            Ok(markdown) => bridge::outbound_meeting_summary_result(&session.id, Some(&markdown), Some(&path), None),
-            Err(e) => bridge::outbound_meeting_summary_result(&session.id, None, None, Some(&e)),
-        };
-        post_to_ui(reply);
-        MEETING_SUMMARY_BUSY.store(false, Ordering::Release);
-    });
     if let Err(e) = spawned {
         MEETING_SUMMARY_BUSY.store(false, Ordering::Release);
         return meeting_reply_action("summarize", false, Some(&format!("无法启动纪要任务: {e}")));
@@ -1993,14 +2454,21 @@ fn flow_meeting_list() -> String {
     use serde_json::Value;
     let sessions: Vec<Value> = meeting_storage_root()
         .map(|root| {
-            meeting::find_sessions(&root, false)
-                .iter()
+            let found=meeting::find_sessions(&root, false);
+            if let Some(store)=MEETING_DB.lock().unwrap().as_ref() {
+                if let Err(error)=store.rebuild_from_files(&root) {
+                    webhost::diag(&format!("meeting db list refresh failed; using file scan: {error}"));
+                }
+            }
+            found.iter()
                 .map(|(dir, s)| {
                     serde_json::json!({
                         "id": s.id, "phase": s.phase.as_str(), "title": s.title,
                         "project": s.project, "startedUnix": s.started_unix,
                         "endedUnix": s.ended_unix,
                         "chunksDone": s.chunks_done, "chunksTotal": s.chunks_total,
+                        "participants": s.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>(),
+                        "recordings": meeting_recordings(dir),
                         "hasMinutes": dir.join("minutes.md").is_file(),
                         "dir": dir.to_string_lossy(),
                         "draft": s.phase == meeting::Phase::Draft, "createdAt": s.created_at,
@@ -2016,35 +2484,74 @@ fn flow_meeting_list() -> String {
 /// 已有活跃会话时拒绝（防列表误入第二会话挂起管线）；done/cancelled 可随时重进
 fn flow_meeting_open(id: &str) -> String {
     use serde_json::Value;
-    if MEETING.lock().unwrap().as_ref().map(|s| s.phase.is_active()).unwrap_or(false) {
-        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]),
-            Some("已有进行中的会议，请先结束或退出"));
+    if MEETING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.phase.is_active())
+        .unwrap_or(false)
+    {
+        return bridge::outbound_meeting_open_result(
+            "",
+            "",
+            "",
+            0,
+            "",
+            None,
+            &serde_json::json!([]),
+            &serde_json::json!([]),
+            0,
+            &serde_json::json!([]),
+            Some("已有进行中的会议，请先结束或退出"),
+        );
     }
     let Some(root) = meeting_storage_root() else {
-        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]),
-            Some("存储根不可用"));
+        return bridge::outbound_meeting_open_result(
+            "",
+            "",
+            "",
+            0,
+            "",
+            None,
+            &serde_json::json!([]),
+            &serde_json::json!([]),
+            0,
+            &serde_json::json!([]),
+            Some("存储根不可用"),
+        );
     };
-    let found = meeting::find_sessions(&root, false).into_iter().find(|(_, s)| s.id == id);
+    let found = meeting::find_sessions(&root, false)
+        .into_iter()
+        .find(|(_, s)| s.id == id);
     let Some((dir, mut s)) = found else {
-        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]),
-            Some("会话不存在"));
+        return bridge::outbound_meeting_open_result(
+            "",
+            "",
+            "",
+            0,
+            "",
+            None,
+            &serde_json::json!([]),
+            &serde_json::json!([]),
+            0,
+            &serde_json::json!([]),
+            Some("会话不存在"),
+        );
     };
     let seconds = s.elapsed_secs(s.ended_unix.unwrap_or_else(meeting::now_unix));
     let transcripts: Vec<Value> = s
         .transcripts
         .iter()
-        .map(|p| serde_json::json!({
-            "seq": p.seq, "speaker": p.speaker, "text": p.text,
-            "t0": p.t0, "t1": p.t1, "ok": p.ok,
-        }))
+        .map(|p| {
+            serde_json::json!({
+                "seq": p.seq, "speaker": p.speaker, "text": p.text,
+                "t0": p.t0, "t1": p.t1, "ok": p.ok,
+            })
+        })
         .collect();
     let notes = std::fs::read_to_string(dir.join("notes.md")).unwrap_or_default();
     let minutes = std::fs::read_to_string(dir.join("minutes.md")).ok();
-    let recordings: Vec<String> = std::fs::read_dir(&dir).ok().into_iter().flatten()
-        .flatten().filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            meeting::parse_chunk_seq(&name).map(|_| name)
-        }).collect();
+    let recordings = meeting_recordings(&dir);
     // 未完结会话：未完成切片（chunk-NNN.wav 无对应 transcript 段）按 WAV 时长
     // 累计秒级时间窗重转入队；已结束会话不重转（历史查看语义）
     let mut jobs: Vec<AsrJob> = Vec::new();
@@ -2071,7 +2578,9 @@ fn flow_meeting_open(id: &str) -> String {
                 if !done {
                     jobs.push(AsrJob {
                         path: path.to_string_lossy().into_owned(),
-                        seq, t0, t1: t0 + dur_secs,
+                        seq,
+                        t0,
+                        t1: t0 + dur_secs,
                     });
                 }
                 t0 += dur_secs;
@@ -2123,20 +2632,36 @@ fn flow_meeting_rename(title: &str) -> String {
         Some(p) => p.to_path_buf(),
         None => return meeting_reply_action("rename", false, Some("会话目录异常")),
     };
-    let current = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let Some(target) = meeting::rename_target(&current, title, &|n: &str| parent.join(n).exists()) else {
+    let current = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Some(target) = meeting::rename_target(&current, title, &|n: &str| parent.join(n).exists())
+    else {
         return meeting_reply_action("rename", true, None); // 空标题/同名：无需改名，幂等 ok
     };
     match std::fs::rename(&dir, parent.join(&target)) {
         Ok(()) => {
             let new_dir = parent.join(&target);
             *MEETING_DIR.lock().unwrap() = Some(new_dir.clone());
-            let mut guard = MEETING.lock().unwrap();
-            if let Some(s) = guard.as_mut() {
-                meeting::save_session_atomic(&dir, s).err();
+            let persist_error = {
+                let guard = MEETING.lock().unwrap();
+                guard.as_ref().and_then(|s| {
+                    let result = meeting::save_session_atomic(&new_dir, s).err();
+                    if result.is_none() {
+                        if let Some(store) = MEETING_DB.lock().unwrap().as_ref() {
+                            if let Err(error) = store.update_session_path(&s.id, &new_dir) {
+                                webhost::diag(&format!("meeting db rename sync failed: {error}"));
+                            }
+                        }
+                    }
+                    result
+                })
+            };
+            match persist_error {
+                Some(error) => meeting_reply_action("rename", false, Some(&error)),
+                None => meeting_reply_action("rename", true, None),
             }
-            drop(guard);
-            meeting_reply_action("rename", true, None)
         }
         Err(e) => meeting_reply_action("rename", false, Some(&format!("重命名失败: {e}"))),
     }
@@ -2152,10 +2677,25 @@ fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
         .cloned()
         .unwrap_or(serde_json::json!({}));
     let local = m.get("local").cloned().unwrap_or(serde_json::json!({}));
-    let enabled = local.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    let exe = local.get("exe").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-    let model = local.get("model").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-    let port = local.get("port").and_then(serde_json::Value::as_u64).unwrap_or(18930).min(65535) as u16;
+    let enabled = local
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let exe = local
+        .get("exe")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let model = local
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let port = local
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(18930)
+        .min(65535) as u16;
     (enabled, exe, model, port)
 }
 
@@ -2170,14 +2710,23 @@ fn flow_meeting_mode_on() -> String {
         if g.is_some() {
             return meeting_reply_action("modeOn", true, None); // 幂等
         }
-        if exe.is_empty() || model.is_empty() || !std::path::Path::new(&exe).is_file()
+        if exe.is_empty()
+            || model.is_empty()
+            || !std::path::Path::new(&exe).is_file()
             || !std::path::Path::new(&model).is_file()
         {
             return meeting_reply_action("modeOn", true, None); // 配置不完整：走云端/未配置语义
         }
         use std::os::windows::process::CommandExt;
         let child = std::process::Command::new(&exe)
-            .args(["-m", &model, "--host", "127.0.0.1", "--port", &port.to_string()])
+            .args([
+                "-m",
+                &model,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：后台驻留不弹控制台
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -2187,7 +2736,9 @@ fn flow_meeting_mode_on() -> String {
                 *g = Some(c);
                 meeting_reply_action("modeOn", true, None)
             }
-            Err(e) => meeting_reply_action("modeOn", false, Some(&format!("本地转写进程启动失败: {e}"))),
+            Err(e) => {
+                meeting_reply_action("modeOn", false, Some(&format!("本地转写进程启动失败: {e}")))
+            }
         }
     }
 }
@@ -2206,7 +2757,11 @@ fn flow_meeting_archive(id: &str) -> String {
     let Some(root) = meeting_storage_root() else {
         return meeting_reply_action("archive", false, Some("存储根不可用"));
     };
-    let found = meeting::find_recoverable(&root).into_iter().find(|(_, s)| s.id == id);
+    let found = meeting::find_sessions(&root, false)
+        .into_iter()
+        .find(|(_, s)| {
+            s.id == id && !matches!(s.phase, meeting::Phase::Done | meeting::Phase::Cancelled)
+        });
     let Some((dir, mut s)) = found else {
         return meeting_reply_action("archive", false, Some("会话不存在或已结束"));
     };
@@ -2214,6 +2769,22 @@ fn flow_meeting_archive(id: &str) -> String {
     s.ended_unix = Some(meeting::now_unix());
     if let Err(e) = meeting::save_session_atomic(&dir, &s) {
         return meeting_reply_action("archive", false, Some(&e));
+    }
+    sync_meeting_index(&dir, &s);
+    let is_open = MEETING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|current| current.id == id)
+        .unwrap_or(false);
+    if is_open {
+        stop_meeting_audio();
+        *MEETING.lock().unwrap() = Some(s.clone());
+        *MEETING_DIR.lock().unwrap() = Some(dir);
+        meeting_push_event(
+            "stateChanged",
+            serde_json::json!({"state":"cancelled","meetingId":id}),
+        );
     }
     meeting_reply_action("archive", true, None)
 }
@@ -2229,7 +2800,9 @@ fn flow_meeting_reveal(name: &str) -> String {
     };
     let dir_canon = match std::fs::canonicalize(&dir) {
         Ok(p) => p,
-        Err(e) => return meeting_reply_action("reveal", false, Some(&format!("会话目录不可解析: {e}"))),
+        Err(e) => {
+            return meeting_reply_action("reveal", false, Some(&format!("会话目录不可解析: {e}")));
+        }
     };
     let path = dir_canon.join(name);
     match std::fs::canonicalize(&path) {
@@ -2277,10 +2850,7 @@ fn spawn_capture_pipeline(
 
 /// 切片落盘 + 会话账目（chunks_total/chunk_seq）+ chunkDone 事件 + 入 ASR 队列。
 /// 目录每片现取 MEETING_DIR——主题重命名目录后新片直落新路径（无悬垂句柄）
-fn write_chunk(
-    chunk: meeting::ChunkOut,
-    asr_tx: &std::sync::mpsc::Sender<AsrJob>,
-) {
+fn write_chunk(chunk: meeting::ChunkOut, asr_tx: &std::sync::mpsc::Sender<AsrJob>) {
     let (idx, session, t0, t1) = {
         let mut g = MEETING.lock().unwrap();
         let Some(s) = g.as_mut() else { return };
@@ -2288,12 +2858,17 @@ fn write_chunk(
         s.chunks_total += 1;
         (s.chunk_seq, s.clone(), chunk.t0, chunk.t1)
     };
-    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else { return };
+    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
+        return;
+    };
     let name = meeting::chunk_name(idx);
     let pcm: Vec<u8> = chunk.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     let path = dir.join(&name);
     if let Err(e) = std::fs::write(&path, meeting::build_wav(&pcm)) {
-        meeting_push_event("error", serde_json::json!({ "error": format!("切片写盘失败: {e}") }));
+        meeting_push_event(
+            "error",
+            serde_json::json!({ "error": format!("切片写盘失败: {e}") }),
+        );
         return;
     }
     let session_err = meeting::save_session_atomic(&dir, &session).err();
@@ -2305,7 +2880,12 @@ fn write_chunk(
         meeting_push_event("error", serde_json::json!({ "error": e }));
     }
     MEETING_ASR_PENDING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    let job = AsrJob { path: path.to_string_lossy().into_owned(), seq: idx, t0, t1 };
+    let job = AsrJob {
+        path: path.to_string_lossy().into_owned(),
+        seq: idx,
+        t0,
+        t1,
+    };
     if asr_tx.send(job).is_err() {
         // 队列已关（停止会议竞态）：账目回退，避免 Stopping 判定悬挂
         MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
@@ -2380,13 +2960,19 @@ fn transcribe_with_retry(cfg: &http::AsrConfig, path: &str) -> Result<String, St
 /// 失败段落 ok=false 保留占位，M3 确认整理可手动重转）
 fn finalize_chunk(job: &AsrJob, result: Result<String, String>) {
     // 目录现取 MEETING_DIR（主题重命名后落新路径）
-    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else { return };
+    let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
+        return;
+    };
     let (seq, t0, t1) = (job.seq, job.t0, job.t1);
     let (speaker, text, ok) = match result {
         Ok(t) => (String::new(), t, true),
         Err(e) => (String::new(), e, false),
     };
-    let display = if ok { text.clone() } else { format!("识别失败：{text}") };
+    let display = if ok {
+        text.clone()
+    } else {
+        format!("识别失败：{text}")
+    };
     let session_err = {
         let mut g = MEETING.lock().unwrap();
         if let Some(s) = g.as_mut() {
@@ -2418,8 +3004,6 @@ fn finalize_chunk(job: &AsrJob, result: Result<String, String>) {
         meeting_push_event("error", serde_json::json!({ "error": e }));
     }
 }
-
-
 
 /// 关闭时保存窗口几何（还原态矩形 + 最大化标志）与设置
 unsafe fn save_settings_on_close(hwnd: HWND) {

@@ -15,6 +15,7 @@ registerHooks({
   },
 })
 const { parseHostMessage } = await import('../src/bridge/protocol.ts')
+const { sendMeetingCreateDraft, sendMeetingStartDraft, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
 const { useMeeting } = await import('../src/meeting/store.ts')
 const { useSettings } = await import('../src/stores/settings.ts')
 const sent = []
@@ -186,8 +187,24 @@ test('meeting settings defaults merge partial validated patches and survive full
   assert.equal(store.editor.meeting.asrKey, '')
 })
 
+test('draft meeting bridge commands and metadata remain mirrored', () => {
+  const participants = [{ name: '张三', organization: '研发', title: '经理', contact: '138' }]
+  sendMeetingCreateDraft('项目', '周会', participants)
+  sendMeetingStartDraft('m1')
+  sendMeetingUpdateParticipants('m1', participants)
+  assert.deepEqual(sent, [
+    { t: 'meetingCreateDraft', project: '项目', title: '周会', participants },
+    { t: 'meetingStartDraft', meetingId: 'm1' },
+    { t: 'meetingUpdateParticipants', meetingId: 'm1', participants },
+  ])
+  const created = { t: 'meetingCreateResult', ok: true, meetingId: 'm1', dir: 'D', phase: 'draft' }
+  assert.deepEqual(parseHostMessage(created), created)
+  const status = { t: 'meetingStatusResult', state: 'draft', seconds: 0, chunksDone: 0, chunksTotal: 0, lastTranscript: null, transcripts: [], participants, createdAt: 10, recordings: ['chunk-001.wav'] }
+  assert.deepEqual(parseHostMessage(status), status)
+})
+
 test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
-  const item = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, endedUnix: null, chunksDone: 1, chunksTotal: 2, hasMinutes: true, dir: 'D', draft: false, createdAt: 1 }
+  const item = { id: 's1', phase: 'paused', title: 'T', project: 'P', startedUnix: 1, endedUnix: null, chunksDone: 1, chunksTotal: 2, hasMinutes: true, dir: 'D', draft: false, createdAt: 1, participants: [], recordings: [] }
   const valid = { t: 'meetingListResult', sessions: [item] }
   assert.deepEqual(parseHostMessage(valid), valid)
   const legacyList = parseHostMessage({ t: 'meetingListResult', sessions: [{ ...item, draft: undefined, createdAt: undefined }] })
