@@ -2327,7 +2327,14 @@ fn is_db_corruption_error(error: &str) -> bool {
 
 /// 索引损坏自动重建兜底：删库文件（含 WAL/SHM 旁支）→ 重新打开 → 全量重建。
 /// 任何一步失败即放弃（返回 None），宿主退回文件扫描，不影响会话数据。
-fn reset_meeting_db(db_path: &std::path::Path, roots: &[std::path::PathBuf]) -> Option<db::DbStore> {
+/// `stale` 为仍持旧连接的 store（如有）——先释放再删文件（Windows 句柄占用
+/// 会阻止/延迟删除）。
+fn reset_meeting_db(
+    db_path: &std::path::Path,
+    roots: &[std::path::PathBuf],
+    stale: Option<db::DbStore>,
+) -> Option<db::DbStore> {
+    drop(stale);
     webhost::diag(&format!("meeting db reset: removing {}", db_path.display()));
     for path in [
         db_path.to_path_buf(),
@@ -2363,8 +2370,10 @@ fn open_meeting_db(
             if let Err(error) = store.check_fts_integrity() {
                 webhost::diag(&format!("meeting db fts integrity failed; rebuilding: {error}"));
                 if store.rebuild_from_roots(roots).is_err() {
-                    return reset_meeting_db(db_path, roots);
+                    return reset_meeting_db(db_path, roots, Some(store));
                 }
+                // 内层 rebuild_from_roots 即全量重建，启动语义已满足，无需再重建一次
+                return Some(store);
             }
             match store.rebuild_from_roots(roots) {
                 Ok(_) => Some(store),
@@ -2376,7 +2385,7 @@ fn open_meeting_db(
         }
         Err(error) => {
             if is_db_corruption_error(&error) {
-                return reset_meeting_db(db_path, roots);
+                return reset_meeting_db(db_path, roots, None);
             }
             webhost::diag(&format!("meeting db unavailable, using file scan: {error}"));
             None

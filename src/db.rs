@@ -313,7 +313,10 @@ impl DbStore {
         filters: &SearchFilters,
         limit: i64,
     ) -> Result<Vec<SearchItem>, String> {
-        // 首尾引号包裹成短语（trigram = 原文精确子串）；内嵌引号翻倍转义
+        // 首尾引号包裹成短语（trigram = 原文精确子串）；内嵌引号翻倍转义。
+        // MATCH 限定 body 列（kind/source_path/meeting_id 不参与匹配），
+        // bm25 权重按列序 (kind, meeting_id, source_path, body) 只计 body——
+        // 元数据列即便意外命中也不得影响排序。
         let phrase = format!("\"{}\"", query.replace('"', "\"\""));
         self.connection
             .lock()
@@ -324,8 +327,8 @@ impl DbStore {
                  FROM search_documents_fts \
                  JOIN search_documents s ON s.id = search_documents_fts.rowid \
                  JOIN meetings m ON m.id = s.meeting_id \
-                 WHERE search_documents_fts MATCH ?1{} \
-                 ORDER BY bm25(search_documents_fts), m.created_at DESC LIMIT ?5",
+                 WHERE search_documents_fts.body MATCH ?1{} \
+                 ORDER BY bm25(search_documents_fts, 0.0, 0.0, 0.0, 1.0), m.created_at DESC LIMIT ?5",
                 FILTERS_SQL
             ))
             .map_err(|e| format!("准备全文检索失败: {e}"))?
@@ -1214,6 +1217,106 @@ mod tests {
         assert_eq!(hits.len(), 0, "% 不应作为通配符命中（正文无字面 5%）");
         // 空查询直接空结果
         assert!(db.search_lexical("   ", &SearchFilters::default(), 10).unwrap().is_empty());
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_fts_matches_body_column_only() {
+        // Important#1 回归：MATCH 限定 body 列 + bm25 只按 body 权重。
+        // ① 查询词出现在 kind/source_path（notes.md）时不得命中；
+        // ② source_path 额外命中不得抬升 bm25 排名（排序只看 body 词频）。
+        let root = temp_path("fts_body_only");
+        let _ = fs::remove_dir_all(&root);
+        let mut frequent = MeetingSession::new("mf".into(), "项目".into(), "评审".into(), vec![], 100);
+        frequent.phase = crate::meeting::Phase::Done;
+        let mut rare = MeetingSession::new("mr".into(), "项目".into(), "周会".into(), vec![], 200);
+        rare.phase = crate::meeting::Phase::Done;
+        // rare 的会话目录名含查询词（source_path 命中面），body 只命中一次；
+        // frequent 的 body 命中两次，source_path 不含查询词
+        let rare_dir = root.join("数据库方案/20260911/20260911-100000");
+        let frequent_dir = root.join("普通目录/20260911/20260911-200000");
+        save_session_atomic(&rare_dir, &rare).unwrap();
+        save_session_atomic(&frequent_dir, &frequent).unwrap();
+        fs::write(rare_dir.join("notes.md"), "数据库方案 已确认").unwrap();
+        fs::write(frequent_dir.join("notes.md"), "数据库方案 数据库方案 通过").unwrap();
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        db.rebuild_from_files(&root).unwrap();
+        // kind 列含 'notes' 且 source_path 含 'notes.md'——body 不含即不得命中
+        let hits = db.search_lexical("notes.md", &SearchFilters::default(), 10).unwrap();
+        assert!(hits.is_empty(), "kind/source_path 命中必须被排除: {hits:?}");
+        // bm25 只按 body 权重：body 词频高的 mf 排前（mr 的 source_path 命中不得反超）
+        let hits = db
+            .search_lexical("数据库方案", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(
+            hits.iter().map(|h| h.meeting_id.as_str()).collect::<Vec<_>>(),
+            vec!["mf", "mr"],
+            "bm25 排序必须只按 body 词频: {hits:?}"
+        );
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_fts_phrase_escapes_embedded_quotes() {
+        // FTS 短语包裹：内嵌双引号按 FTS5 语法翻倍转义，查询词带引号仍能精确子串命中
+        let root = temp_path("fts_quote");
+        let _ = fs::remove_dir_all(&root);
+        let mut s = MeetingSession::new("m1".into(), "项目".into(), "评审".into(), vec![], 100);
+        s.phase = crate::meeting::Phase::Done;
+        let dir = root.join("项目/20260911/20260911-100000");
+        save_session_atomic(&dir, &s).unwrap();
+        fs::write(dir.join("notes.md"), "他说\"好的\"然后确认发布").unwrap();
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        db.rebuild_from_files(&root).unwrap();
+        let hits = db
+            .search_lexical("他说\"好的", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1, "内嵌引号查询应命中: {hits:?}");
+        assert!(hits[0].snippet.contains('['));
+        // 首尾均为引号的短语同样转义命中（转义破坏会直接报 FTS 语法错误）
+        let hits = db
+            .search_lexical("\"好的\"然后确认", &SearchFilters::default(), 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1, "首尾引号短语应命中: {hits:?}");
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_like_escapes_underscore_and_backslash() {
+        // LIKE 兜底转义：`_` 不作单字符通配、`\` 不作转义前缀/模式尾错误
+        let root = temp_path("search_like_escape");
+        let _ = fs::remove_dir_all(&root);
+        let mut a = MeetingSession::new("ma".into(), "项目".into(), "会A".into(), vec![], 100);
+        a.phase = crate::meeting::Phase::Done;
+        let mut b = MeetingSession::new("mb".into(), "项目".into(), "会B".into(), vec![], 200);
+        b.phase = crate::meeting::Phase::Done;
+        let da = root.join("项目/20260911/20260911-100000");
+        let db_dir = root.join("项目/20260911/20260911-200000");
+        save_session_atomic(&da, &a).unwrap();
+        save_session_atomic(&db_dir, &b).unwrap();
+        fs::write(da.join("notes.md"), "预算 ABC_50 元").unwrap();
+        fs::write(db_dir.join("notes.md"), "目录 C:\\docs 文件").unwrap();
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        db.rebuild_from_files(&root).unwrap();
+        // `_` 转义后按字面匹配：只命中含下划线的正文（未转义则 `%_%` 匹配任意非空正文）
+        let hits = db.search_lexical("_", &SearchFilters::default(), 10).unwrap();
+        assert_eq!(
+            hits.iter().map(|h| h.meeting_id.as_str()).collect::<Vec<_>>(),
+            vec!["ma"],
+            "`_` 必须按字面匹配: {hits:?}"
+        );
+        // `\` 转义后按字面匹配：只命中含反斜杠的正文（未转义则模式尾转义符直接报错）
+        let hits = db.search_lexical("\\", &SearchFilters::default(), 10).unwrap();
+        assert_eq!(
+            hits.iter().map(|h| h.meeting_id.as_str()).collect::<Vec<_>>(),
+            vec!["mb"],
+            "`\\` 必须按字面匹配: {hits:?}"
+        );
+        // 两个正文均无字面 %，查询 % 不得命中
+        assert!(db.search_lexical("%", &SearchFilters::default(), 10).unwrap().is_empty());
         drop(db);
         let _ = fs::remove_dir_all(root);
     }

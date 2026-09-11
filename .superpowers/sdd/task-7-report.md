@@ -78,8 +78,13 @@ Done. 宿主检索链路补齐 Task 6 欠账（`meetingSearch` 白名单镜像 +
 - `node --experimental-strip-types --test tests/*.test.mjs` — 21 passed, 0 failed。
 - `npm run build`（vue-tsc + Vite）— 通过（前端零改动，跑通以确认协议类型一致）。
 - 降级验证（测试覆盖）：semantic 回包 degraded=true + CapabilityUnavailable（bridge 测试）；
-  hybrid 执行 lexical 且 degraded（main 逻辑）；索引库不可用/检索失败两次 → degraded=true
+  索引库不可用/检索失败两次 → degraded=true
   （前端 400ms 回退路径承接，回退扫描为 Task 6 既有实现）。
+- **措辞更正（审查后补记）**：main.rs 的编排逻辑（`flow_meeting_search` 的
+  semantic/hybrid/lexical 分支降级、`open_meeting_db` 的完整性校验/重建/reset 链）
+  **未做单元测试**——单测覆盖限于 db.rs 与 bridge.rs（解析/校验/回包形状/检索/重建），
+  main.rs 侧仅经 `cargo check`/`cargo test` 编译验证与设计走查，上文初稿
+  「hybrid 执行 lexical 且 degraded（main 逻辑）」列在测试覆盖条目下属措辞不当，予以更正。
 - 数据库重建验证：`rebuild_resets_corrupt_fts_index_automatically`（旁路摘 FTS 行 →
   integrity 失败 → 重建 → integrity 通过 → 检索恢复）；`rebuild_skips_corrupt_meeting_json_
   and_reports_it`（损坏跳过 skipped=1，其余照常入索引）。
@@ -96,3 +101,34 @@ Done. 宿主检索链路补齐 Task 6 欠账（`meetingSearch` 白名单镜像 +
 - `SearchFilters.created_from/created_to` 宿主 API 已支持时间过滤，桥暂不透传（前端无
   该输入；MeetingHome 检索未传 project，宿主 project 过滤为已测能力预留）。
 - `src/meeting.rs` 本轮未触及（brief 列为可能修改，实际无需改动）。
+
+## Review Fixes（Task 7 审查 Important #1 及顺手项）
+
+- **`search_fts` MATCH 限定 body 列**（Important #1）：`WHERE search_documents_fts.body
+  MATCH ?1`——查询词出现在 kind/source_path/meeting_id 列不再命中；
+  `bm25(search_documents_fts, 0.0, 0.0, 0.0, 1.0)` 按列序 (kind, meeting_id,
+  source_path, body) 显式只计 body 权重。回归测试
+  `search_fts_matches_body_column_only`：① 查询 `notes.md`（仅存在于 kind/source_path）
+  零命中；② 两个会话 body 词频 1 vs 2、词频低者 source_path 含查询词——排序仍按 body
+  词频。已实证判别力：回退旧 SQL 单跑该测试 FAILED，恢复修复后通过。
+- **FTS 短语引号转义用例**：`search_fts_phrase_escapes_embedded_quotes`——内嵌引号
+  （`他说"好的`）与首尾引号短语（`"好的"然后确认`）均精确子串命中且 snippet 带高亮
+  （转义破坏会直接报 FTS 语法错误）。
+- **LIKE `_`/`\` 转义用例**：`search_like_escapes_underscore_and_backslash`——短查询
+  `_` 只按字面命中含下划线正文（未转义 `%_%` 将匹配任意非空正文）、`\` 只命中含反斜杠
+  正文（未转义模式尾转义符直接报错）、无字面 `%` 的正文查 `%` 零命中（补齐既有
+  `%` 用例）。
+- **`open_meeting_db` 消除重复 rebuild**：完整性校验失败路径的内层
+  `rebuild_from_roots` 即全量重建，成功后直接返回 store，不再落到外层第二次重建
+  （启动语义不变——打开仍保证一次全量重建）。
+- **`reset_meeting_db` 删除前释放旧连接**：新增 `stale: Option<db::DbStore>` 参数，
+  删库文件前先 drop（Windows 句柄占用会阻止/延迟删除）；完整性失败 → 内层重建失败
+  路径传 `Some(store)`，打开即损坏路径传 `None`。
+
+### Verification（本轮）
+
+- `cargo test --bin crabpad --offline` — **265 passed, 0 failed**（262 + 新增 3）。
+- `cargo check --bin crabpad --offline` — 零代码警告（仅 build.rs 对 ui/dist 缺失的
+  既有环境提示）。
+- 回归判别实证：旧 SQL 下 `search_fts_matches_body_column_only` FAILED（命中
+  notes.md 且排序受 source_path 干扰），修复后通过。
