@@ -719,10 +719,10 @@ fn main() {
             let db_path = root.join("history.sqlite3");
             match db::DbStore::open(&db_path) {
                 Ok(store) => {
-                    if let Err(error) = store.rebuild_from_files(&root) {
-                        webhost::diag(&format!("meeting db rebuild failed: {error}"));
+                    match store.rebuild_from_files(&root) {
+                        Ok(_) => *MEETING_DB.lock().unwrap() = Some(store),
+                        Err(error) => webhost::diag(&format!("meeting db rebuild failed; using file scan: {error}")),
                     }
-                    *MEETING_DB.lock().unwrap() = Some(store);
                 }
                 Err(error) => webhost::diag(&format!("meeting db unavailable, using file scan: {error}")),
             }
