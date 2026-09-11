@@ -18,6 +18,7 @@ mod find;
 mod plugins;
 mod meminfo;
 mod meeting;
+mod db;
 mod meeting_audio;
 mod http;
 
@@ -65,6 +66,8 @@ static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::
 /// 会议会话（M1 单活动会话；UI 线程独占，meeting.rs 状态机驱动）
 static MEETING: std::sync::Mutex<Option<meeting::MeetingSession>> =
     std::sync::Mutex::new(None);
+/// SQLite meeting history index; unavailable means file-backed scanning remains authoritative.
+static MEETING_DB: std::sync::Mutex<Option<db::DbStore>> = std::sync::Mutex::new(None);
 /// 当前会话目录（meetingNotes 落盘与状态查询定位；None = 无会话）
 static MEETING_DIR: std::sync::Mutex<Option<std::path::PathBuf>> =
     std::sync::Mutex::new(None);
@@ -711,6 +714,19 @@ fn main() {
         // 10s 兜底定时器防前端异常导致永久启动画面。
         SetTimer(hwnd, SPLASH_TIMEOUT_TIMER_ID, 10_000, None);
         *SETTINGS.lock().unwrap() = Some(cfg); // WebHost 就绪后设置才生效（失败路径不落盘）
+        // SQLite is a rebuildable acceleration layer; failures never block editor startup.
+        if let Some(root) = meeting_storage_root() {
+            let db_path = root.join("history.sqlite3");
+            match db::DbStore::open(&db_path) {
+                Ok(store) => {
+                    if let Err(error) = store.rebuild_from_files(&root) {
+                        webhost::diag(&format!("meeting db rebuild failed: {error}"));
+                    }
+                    *MEETING_DB.lock().unwrap() = Some(store);
+                }
+                Err(error) => webhost::diag(&format!("meeting db unavailable, using file scan: {error}")),
+            }
+        }
 
         // 桥消息分发（UI 线程回调）
         webhost::set_message_sink(|raw| {

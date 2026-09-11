@@ -1,0 +1,122 @@
+//! Rebuildable SQLite index for meeting history.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection};
+
+pub(crate) const SCHEMA_VERSION: i32 = 1;
+
+pub(crate) struct DbStore {
+    path: PathBuf,
+    connection: Mutex<Connection>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RebuildReport {
+    pub meetings: usize,
+    pub transcript_paragraphs: usize,
+}
+
+impl DbStore {
+    pub(crate) fn open(path: &Path) -> Result<DbStore, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建数据库目录失败: {e}"))?;
+        }
+        let connection = Connection::open(path).map_err(|e| format!("打开数据库失败: {e}"))?;
+        if let Err(error) = migrate(&connection) {
+            drop(connection);
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+        Ok(DbStore { path: path.to_path_buf(), connection: Mutex::new(connection) })
+    }
+
+    pub(crate) fn with_write<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let connection = self.connection.lock().map_err(|_| "数据库锁已损坏".to_string())?;
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
+            .map_err(|e| format!("设置数据库参数失败: {e}"))?;
+        let transaction = connection.unchecked_transaction().map_err(|e| format!("开启数据库事务失败: {e}"))?;
+        let result = f(&transaction)?;
+        transaction.commit().map_err(|e| format!("提交数据库事务失败: {e}"))?;
+        Ok(result)
+    }
+
+    pub(crate) fn rebuild_from_files(&self, root: &Path) -> Result<RebuildReport, String> {
+        let sessions = crate::meeting::find_sessions(root, false);
+        self.with_write(|connection| {
+            connection.execute_batch(
+                "DELETE FROM meeting_participants;
+                 DELETE FROM transcript_paragraphs;
+                 DELETE FROM search_documents;
+                 DELETE FROM meetings;",
+            ).map_err(|e| format!("清空数据库索引失败: {e}"))?;
+            let mut paragraphs = 0;
+            for (dir, session) in &sessions {
+                connection.execute(
+                    "INSERT INTO meetings (id, project, title, phase, started_unix, ended_unix, source_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![session.id, session.project, session.title, session.phase.as_str(), session.started_unix, session.ended_unix, dir.to_string_lossy()],
+                ).map_err(|e| format!("写入会议索引失败: {e}"))?;
+                for participant in &session.participants {
+                    connection.execute("INSERT INTO meeting_participants (meeting_id, name) VALUES (?1, ?2)", params![session.id, participant])
+                        .map_err(|e| format!("写入参会人索引失败: {e}"))?;
+                }
+                let notes = std::fs::read_to_string(dir.join("notes.md")).unwrap_or_default();
+                connection.execute("INSERT INTO search_documents (kind, meeting_id, source_path, body) VALUES ('notes', ?1, ?2, ?3)", params![session.id, session.id, notes])
+                    .map_err(|e| format!("写入全文索引失败: {e}"))?;
+                for para in &session.transcripts {
+                    connection.execute("INSERT INTO transcript_paragraphs (meeting_id, seq, speaker, text, t0, t1, ok) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![session.id, para.seq, para.speaker, para.text, para.t0, para.t1, para.ok])
+                        .map_err(|e| format!("写入转写索引失败: {e}"))?;
+                    paragraphs += 1;
+                }
+            }
+            Ok(RebuildReport { meetings: sessions.len(), transcript_paragraphs: paragraphs })
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn path(&self) -> &Path { &self.path }
+}
+
+fn migrate(connection: &Connection) -> Result<(), String> {
+    let version: i32 = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0)).map_err(|e| e.to_string())?;
+    if version > SCHEMA_VERSION { return Err(format!("数据库版本 {version} 高于当前版本 {SCHEMA_VERSION}")); }
+    if version < 1 {
+        let transaction = connection.unchecked_transaction().map_err(|e| format!("开启数据库迁移失败: {e}"))?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meetings (id TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT NOT NULL, phase TEXT NOT NULL, started_unix INTEGER NOT NULL, ended_unix INTEGER, source_path TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS meeting_participants (meeting_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (meeting_id, name));
+             CREATE TABLE IF NOT EXISTS transcript_paragraphs (meeting_id TEXT NOT NULL, seq INTEGER NOT NULL, speaker TEXT NOT NULL, text TEXT NOT NULL, t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, ok INTEGER NOT NULL, PRIMARY KEY (meeting_id, seq));
+             CREATE TABLE IF NOT EXISTS search_documents (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, meeting_id TEXT NOT NULL, source_path TEXT NOT NULL, body TEXT NOT NULL);
+             CREATE VIRTUAL TABLE IF NOT EXISTS search_documents_fts USING fts5(kind, meeting_id, source_path, body, content='search_documents', content_rowid='id');
+             CREATE TRIGGER IF NOT EXISTS search_documents_ai AFTER INSERT ON search_documents BEGIN INSERT INTO search_documents_fts(rowid, kind, meeting_id, source_path, body) VALUES (new.id, new.kind, new.meeting_id, new.source_path, new.body); END;
+             CREATE TRIGGER IF NOT EXISTS search_documents_ad AFTER DELETE ON search_documents BEGIN INSERT INTO search_documents_fts(search_documents_fts, rowid, kind, meeting_id, source_path, body) VALUES ('delete', old.id, old.kind, old.meeting_id, old.source_path, old.body); END;
+             CREATE TRIGGER IF NOT EXISTS search_documents_au AFTER UPDATE ON search_documents BEGIN INSERT INTO search_documents_fts(search_documents_fts, rowid, kind, meeting_id, source_path, body) VALUES ('delete', old.id, old.kind, old.meeting_id, old.source_path, old.body); INSERT INTO search_documents_fts(rowid, kind, meeting_id, source_path, body) VALUES (new.id, new.kind, new.meeting_id, new.source_path, new.body); END;
+             CREATE TABLE IF NOT EXISTS embedding_items (meeting_id TEXT NOT NULL, item_key TEXT NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (meeting_id, item_key));
+             CREATE TABLE IF NOT EXISTS memory_items (id TEXT PRIMARY KEY, meeting_id TEXT, kind TEXT NOT NULL, content TEXT NOT NULL, created_unix INTEGER NOT NULL);
+             PRAGMA user_version = 1;",
+        ).map_err(|e| format!("数据库迁移失败: {e}"))?;
+        transaction.commit().map_err(|e| format!("提交数据库迁移失败: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meeting::{save_session_atomic, MeetingSession, TranscriptPara};
+    use std::fs;
+    use std::path::PathBuf;
+    fn temp_path(name: &str) -> PathBuf { std::env::temp_dir().join(format!("crabpad_db_{name}_{}", std::process::id())) }
+    #[test]
+    fn open_creates_parent_and_migrates_schema_version() { let root=temp_path("open"); let db_path=root.join("nested/history.sqlite3"); let _=fs::remove_dir_all(&root); let db=DbStore::open(&db_path).unwrap(); assert!(db_path.is_file()); let version=db.with_write(|c| c.query_row("PRAGMA user_version",[],|r|r.get::<_,i32>(0)).map_err(|e|e.to_string())).unwrap(); assert_eq!(version,SCHEMA_VERSION); drop(db); let _=fs::remove_dir_all(root); }
+    #[test]
+    fn fts5_supports_match_and_bm25_ranking() { let root=temp_path("fts"); let _=fs::remove_dir_all(&root); let db=DbStore::open(&root.join("history.sqlite3")).unwrap(); let hit=db.with_write(|c| { c.execute("INSERT INTO search_documents (kind,meeting_id,source_path,body) VALUES ('notes','m1','one','会议 决议')",[]).map_err(|e|e.to_string())?; c.query_row("SELECT source_path FROM search_documents_fts WHERE search_documents_fts MATCH '决议' ORDER BY bm25(search_documents_fts) LIMIT 1",[],|r|r.get::<_,String>(0)).map_err(|e|e.to_string()) }).unwrap(); assert_eq!(hit,"one"); drop(db); let _=fs::remove_dir_all(root); }
+    #[test]
+    fn open_failure_leaves_no_database_product() { let root=temp_path("failed_open"); let _=fs::remove_dir_all(&root); fs::create_dir_all(&root).unwrap(); let parent=root.join("not-a-directory"); fs::write(&parent,"x").unwrap(); let path=parent.join("history.sqlite3"); assert!(DbStore::open(&path).is_err()); assert!(!path.exists()); let _=fs::remove_dir_all(root); }
+    #[test]
+    fn rebuild_from_files_is_idempotent() { let root=temp_path("rebuild"); let _=fs::remove_dir_all(&root); let dir=root.join("项目/20260911/20260911-100000"); let mut s=MeetingSession::new("20260911-100000".into(),"项目".into(),"周会".into(),vec!["张三".into()],1); s.transcripts.push(TranscriptPara{seq:1,speaker:"张三".into(),text:"确认发布计划".into(),t0:0,t1:10,ok:true}); save_session_atomic(&dir,&s).unwrap(); let db=DbStore::open(&root.join("history.sqlite3")).unwrap(); let a=db.rebuild_from_files(&root).unwrap(); let b=db.rebuild_from_files(&root).unwrap(); assert_eq!(a,RebuildReport{meetings:1,transcript_paragraphs:1}); assert_eq!(a,b); let count=db.with_write(|c|c.query_row("SELECT COUNT(*) FROM meetings",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())).unwrap(); assert_eq!(count,1); drop(db); let _=fs::remove_dir_all(root); }
+}

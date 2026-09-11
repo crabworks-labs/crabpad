@@ -22,6 +22,8 @@ rfd = "0.17.2"
 # 同步 HTTP（P7-M2：ASR/LLM 桥接，设计规格已确认新增；rustls 免系统证书依赖）
 ureq = { version = "2.10", default-features = false, features = ["tls", "gzip", "json"] }
 serde_json = "1.0.151"
+# SQLite 索引层（会议历史；bundled 确保 Windows MSVC 离线构建并启用 FTS5）
+rusqlite = { version = "0.32.1", default-features = false, features = ["bundled"] }
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
