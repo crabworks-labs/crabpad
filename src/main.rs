@@ -1659,6 +1659,46 @@ mod tests {
     }
 
     #[test]
+    fn meeting_migration_deletes_source_root_despite_globally_open_db_connection() {
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-migrate-db-release-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let source = base.join("source");
+        let target = base.join("target");
+        let dir = source.join("P/20260911/20260911-101000");
+        let session = crate::meeting::MeetingSession::new(
+            "20260911-101000".into(),
+            "P".into(),
+            "周会".into(),
+            vec!["张三".into()],
+            1,
+        );
+        crate::meeting::save_session_atomic(&dir, &session).unwrap();
+        std::fs::write(dir.join("notes.md"), "要点").unwrap();
+
+        // 模拟启动期：全局 MEETING_DB 持有指向源根内 history.sqlite3 的打开连接。
+        // 回归点：迁移入口必须先置空 MEETING_DB 释放连接——Windows 下未关闭句柄
+        // 会阻止源目录重命名/删除，漏释放则源根残留、迁移报错。
+        let store = crate::db::DbStore::open(&source.join("history.sqlite3")).unwrap();
+        *super::MEETING_DB.lock().unwrap() = Some(store);
+        let report = super::migrate_meeting_roots_releasing_db(&[source.clone()], &target);
+        assert_eq!(report.sources.len(), 1);
+        assert_eq!(report.sources[0].error, None, "迁移不应因打开连接失败");
+        assert!(report.sources[0].copied);
+        assert!(report.sources[0].deleted);
+        assert!(!source.exists(), "持打开连接时源根仍必须被删除");
+        assert!(super::MEETING_DB.lock().unwrap().is_none(), "迁移后连接保持释放");
+        *super::MEETING_DB.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn archive_boundary_blocks_waiting_chunk_and_finalize_commits() {
         #[derive(Default)]
         struct State {
@@ -2215,7 +2255,7 @@ fn flow_portable_set(enabled: bool) -> String {
         prepare_portable_meeting_settings(settings, enabled, &target_meetings, &roots);
         settings::save(settings);
     }
-    let report = meeting::migrate_meeting_roots(&sources, &target_meetings);
+    let report = migrate_meeting_roots_releasing_db(&sources, &target_meetings);
     let failed: Vec<_> = report
         .sources
         .iter()
@@ -2233,6 +2273,15 @@ fn flow_portable_set(enabled: bool) -> String {
             .find_map(|source| source.error.as_deref())
             .unwrap_or("会议存储迁移未完成；旧目录已保留，可重试");
         return bridge::outbound_portable_set_done(Some(error));
+    }
+    // 迁移成功：在新目标根重开索引并替换 MEETING_DB（参照 flow_meeting_storage_migrate）。
+    // 索引属可重建加速层，重开/重建失败仅留痕降级，不否定已完成的文件迁移。
+    match db::DbStore::open(&target_meetings.join("history.sqlite3")) {
+        Ok(store) => match store.rebuild_from_roots(&meeting_storage_roots()) {
+            Ok(_) => *MEETING_DB.lock().unwrap() = Some(store),
+            Err(error) => webhost::diag(&format!("SQLite 索引重建失败: {error}")),
+        },
+        Err(error) => webhost::diag(&format!("SQLite 索引打开失败: {error}")),
     }
     bridge::outbound_portable_set_done(None)
 }
@@ -3076,6 +3125,17 @@ fn flow_meeting_summarize(
     meeting_reply_action("summarize", true, None)
 }
 
+/// 会议存储根迁移统一入口（存储迁移/便携切换共用）：先置空 MEETING_DB 释放
+/// 源根 history.sqlite3 打开连接——Windows 下未关闭句柄会阻止源目录重命名/删除——
+/// 再执行迁移。迁移后 MEETING_DB 保持 None，由调用方决定重开时机。
+fn migrate_meeting_roots_releasing_db(
+    sources: &[std::path::PathBuf],
+    target: &std::path::Path,
+) -> meeting::MigrationReport {
+    *MEETING_DB.lock().unwrap() = None;
+    meeting::migrate_meeting_roots(sources, target)
+}
+
 fn flow_meeting_storage_migrate() -> String {
     let Some(target) = meeting_storage_root() else {
         return bridge::outbound_meeting_storage_migrate_result(&meeting::MigrationReport {
@@ -3110,7 +3170,7 @@ fn flow_meeting_storage_migrate() -> String {
             })
             .collect::<Vec<_>>()
     };
-    let report = meeting::migrate_meeting_roots(&sources, &target);
+    let report = migrate_meeting_roots_releasing_db(&sources, &target);
     let mut rebuild_error = None;
     match db::DbStore::open(&target.join("history.sqlite3")) {
         Ok(store) => match store.rebuild_from_roots(&meeting_storage_roots()) {

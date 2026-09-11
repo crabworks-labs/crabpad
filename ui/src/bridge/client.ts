@@ -293,15 +293,6 @@ export function sendMemRelease(): void {
 
 /* ---------- 会议纪要（M1） ---------- */
 
-/** 进入会议模式建会（进入即建会话目录；三字段全可省） */
-export function sendMeetingStart(title?: string, participants?: string[], project?: string): void {
-  const msg: { t: 'meetingStart'; title?: string; participants?: string[]; project?: string } = { t: 'meetingStart' }
-  if (title !== undefined && title !== '') msg.title = title
-  if (participants !== undefined && participants.length > 0) msg.participants = participants
-  if (project !== undefined && project !== '') msg.project = project
-  send(msg)
-}
-
 export function sendMeetingCreateDraft(project: string, title: string, participants: import('./protocol').Participant[]): void {
   send({ t: 'meetingCreateDraft', project, title, participants })
 }

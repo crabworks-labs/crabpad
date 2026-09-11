@@ -226,7 +226,11 @@ test('Task 5 draft creation supports save and save-and-start while errors retain
   assert.equal(store.title, ' Weekly ')
   assert.equal(store.lastError, 'Disk full')
   assert.equal(store.createDraft(true), true)
+  store.seqLast = 9 // 模拟上一会话残留的事件水位
   store.handleCreateResult({ t: 'meetingCreateResult', ok: true, meetingId: 'draft-1', dir: 'D', phase: 'draft' })
+  assert.equal(store.seqLast, 0, '新会话事件水位归零，防旧 seq 丢弃新会话早期事件')
+  store.handleEvent({ t: 'meetingEvent', seq: 1, kind: 'transcript', payload: { ...segment, seq: 1 } })
+  assert.equal(store.transcripts.length, 1)
   assert.deepEqual(sent.at(-1), { t: 'meetingStartDraft', meetingId: 'draft-1' })
   assert.equal(store.createDialogOpen, false)
   assert.equal(store.view, 'workbench')

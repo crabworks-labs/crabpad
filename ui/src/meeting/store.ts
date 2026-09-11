@@ -309,6 +309,9 @@ export const useMeeting = defineStore('meeting', {
       this.meetingId = msg.meetingId
       this.dir = msg.dir ?? null
       this.phase = msg.phase ?? 'draft'
+      // 新会话事件水位归零：防止上一会话残留的 seq 水位丢弃新会话早期事件
+      // （与 handleStartResult 对齐；草稿事件晚于回包到达时不丢）
+      this.seqLast = 0
       this.createdAt = Math.floor(Date.now() / 1000)
       this.createDialogOpen = false
       if (this.createStartAfterSave) {

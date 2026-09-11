@@ -86,3 +86,48 @@
 2. 设置面板改存储目录后，多源迁移横幅→确认→旧目录清空→新目录就位的端到端交互；
 3. 真实 ASR/LLM 配置下的录音→转写→FTS 搜索中文/英文片段召回质量与性能（规格 §7.6 要求的真实语料测量）；
 4. 单文件 EXE 在无开发环境机器上的安装运行（Inno Setup 安装包未在本任务重建）。
+
+---
+
+# 最终审查收口修复（追加）
+
+**日期：** 2026-09-11　**范围：** 仅三项审查意见，无其他改动
+
+## 修复 1（P1）：迁移前释放 MEETING_DB 连接 + portable 迁移成功后重开索引
+
+- `src/main.rs`：新增 `migrate_meeting_roots_releasing_db(sources, target)`——统一入口先置空
+  `MEETING_DB`（释放源根 `history.sqlite3` 打开连接；Windows 下未关闭句柄阻止源目录
+  重命名/删除），再调 `meeting::migrate_meeting_roots`。两个迁移入口改走此函数：
+  - `flow_meeting_storage_migrate`：目标重开逻辑**维持原样**（open → rebuild_from_roots →
+    替换 MEETING_DB，失败追加进 report）；
+  - `flow_portable_set`：迁移成功（无 failed 源）后在新目标根 `target_meetings\history.sqlite3`
+    重开索引并替换 MEETING_DB（参照 3115-3117 既有写法）；重开/重建失败仅 `webhost::diag`
+    留痕降级不否定已完成的文件迁移（索引属可重建加速层，`ensure_meeting_db` 兜底）。
+- 回归测试 `tests::meeting_migration_deletes_source_root_despite_globally_open_db_connection`：
+  源根内建会话文件 + `DbStore::open` 指向源根 `history.sqlite3` 并置入 `MEETING_DB`
+  （模拟启动期持连接），调 `migrate_meeting_roots_releasing_db`，断言源根被删除且连接保持释放。
+  **有效性实证**：临时注释放发行后该测试 FAILED（源根残留），恢复后通过。
+
+## 修复 2（P2.3）：handleCreateResult 归零事件 seq 水位
+
+- `ui/src/meeting/store.ts` `handleCreateResult` 成功分支加 `this.seqLast = 0`（与
+  `handleStartResult` 对齐）：防止上一会话残留的高 seq 水位丢弃新会话早期事件（如草稿
+  stateChanged/transcript 晚于建会回包到达）。带注释说明动机。
+- 测试：`ui/tests/meeting-m3.test.mjs`「Task 5 draft creation」用例扩展——置 `seqLast = 9`
+  模拟残留水位 → `handleCreateResult` 后断言归零，且 seq:1 的新会话事件不被丢弃（transcripts
+  落 1 段）。
+
+## 修复 3（P3.4）：删除无调用方的 sendMeetingStart
+
+- `ui/src/bridge/client.ts`：删除唯一无调用方的 `sendMeetingStart` 导出（建会语义已由
+  `sendMeetingCreateDraft`/`sendMeetingStartDraft` 承接）。`protocol.ts` 的
+  `MeetingStartMessage` 入站类型与 Rust 桥镜像**不动**（协议镜像完整性保持）。
+
+## 验证（全部离线本机）
+
+| 检查 | 结果 |
+|---|---|
+| `cargo test --bin crabpad --offline` | **266 passed; 0 failed**（265 基线 + 1 新回归） |
+| `cargo check --bin crabpad --offline` | 通过，代码零警告 |
+| `cd ui && npm test`（node --test） | **21 passed; 0 failed** |
+| `cd ui && npm run build`（vue-tsc + vite） | 通过（89 modules，dist 已重建） |
