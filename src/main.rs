@@ -1001,51 +1001,21 @@ fn main() {
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false),
                     );
-                    if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
-                        let old = s
-                            .editor
-                            .get("meetingStorageDir")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::trim)
-                            .filter(|p| !p.is_empty())
-                            .map(str::to_string)
-                            .or_else(|| {
-                                settings::data_root().map(|root| {
-                                    root.join("meetings").to_string_lossy().into_owned()
-                                })
-                            });
-                        let new = editor
-                            .get("meetingStorageDir")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::trim)
-                            .filter(|p| !p.is_empty())
-                            .map(str::to_string)
-                            .or_else(|| {
-                                settings::data_root().map(|root| {
-                                    root.join("meetings").to_string_lossy().into_owned()
-                                })
-                            });
-                        if old
-                            .as_deref()
-                            .zip(new.as_deref())
-                            .map(|(a, b)| {
-                                let a = settings::normalize_storage_path(a);
-                                let b = settings::normalize_storage_path(b);
-                                a.zip(b)
-                                    .map(|(a, b)| {
-                                        settings::storage_path_key(&a)
-                                            != settings::storage_path_key(&b)
-                                    })
-                                    .unwrap_or(true)
-                            })
-                            .unwrap_or(false)
-                        {
-                            if let Some(old) = old.as_deref() {
-                                settings::record_meeting_storage_paths(s, [old]);
-                            }
-                        }
-                        s.editor = editor;
-                        settings::save(s);
+                    let changed = {
+                        let mut guard = SETTINGS.lock().unwrap();
+                        guard.as_mut().is_some_and(|settings| {
+                            let changed = apply_editor_settings(
+                                settings,
+                                editor,
+                                settings::data_root().as_deref(),
+                            );
+                            settings::save(settings);
+                            changed
+                        })
+                    };
+                    if changed {
+                        let reply = flow_meeting_storage_migrate();
+                        webhost::with_instance(|wv| wv.post_json(&reply));
                     }
                 }
                 bridge::HostAction::RecentFiles => {
@@ -1607,8 +1577,8 @@ fn startup_open(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{flow_save, sanitize_window_geom, startup_open};
-    use crate::settings::WindowGeom;
+    use super::{apply_editor_settings, flow_save, sanitize_window_geom, startup_open};
+    use crate::settings::{Settings, WindowGeom};
     use windows_sys::Win32::Foundation::RECT;
 
     fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
@@ -1634,6 +1604,56 @@ mod tests {
             .chain(v.iter().copied())
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn settings_put_records_old_root_and_requests_migration_only_on_change() {
+        let data = std::path::Path::new("D:/data");
+        let mut settings = Settings::default();
+        settings.editor = serde_json::json!({"meetingStorageDir":"D:/old"});
+        assert!(apply_editor_settings(
+            &mut settings,
+            serde_json::json!({"meetingStorageDir":"D:/new"}),
+            Some(data),
+        ));
+        assert_eq!(settings.meeting_storage_history, vec![r"D:\old"]);
+        assert_eq!(settings.editor["meetingStorageDir"], "D:/new");
+        assert!(!apply_editor_settings(
+            &mut settings,
+            serde_json::json!({"meetingStorageDir":"d:\\NEW\\."}),
+            Some(data),
+        ));
+        assert_eq!(settings.meeting_storage_history, vec![r"D:\old"]);
+    }
+
+    #[test]
+    fn settings_put_default_root_change_remains_retryable_from_history() {
+        let data = std::path::Path::new("D:/data");
+        let mut settings = Settings::default();
+        assert!(apply_editor_settings(
+            &mut settings,
+            serde_json::json!({"meetingStorageDir":"D:/custom"}),
+            Some(data),
+        ));
+        assert_eq!(settings.meeting_storage_history, vec![r"D:\data\meetings"]);
+    }
+
+    #[test]
+    fn portable_switch_preserves_old_roots_until_meeting_migration_succeeds() {
+        let mut settings = Settings::default();
+        settings.editor = serde_json::json!({"meetingStorageDir":"D:/old-custom"});
+        let old_roots = vec![
+            std::path::PathBuf::from("D:/old-custom"),
+            std::path::PathBuf::from("D:/old-default/meetings"),
+        ];
+        let target = std::path::Path::new("E:/CrabPad/Data/meetings");
+        super::prepare_portable_meeting_settings(&mut settings, true, target, &old_roots);
+        assert_eq!(settings.editor["meetingStorageDir"], target.to_string_lossy().as_ref());
+        assert_eq!(settings.meeting_storage_history.len(), 2);
+        super::finish_portable_meeting_settings(&mut settings, &[]);
+        assert!(settings.meeting_storage_history.is_empty());
+        super::prepare_portable_meeting_settings(&mut settings, true, target, &old_roots);
+        assert_eq!(settings.meeting_storage_history.len(), 2, "same-value retry is idempotent");
     }
 
     #[test]
@@ -2111,6 +2131,67 @@ fn flow_mem_release() -> String {
     bridge::outbound_mem_release(ok, fail, None)
 }
 
+fn effective_meeting_root(editor: &serde_json::Value, data_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    editor
+        .get("meetingStorageDir")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| data_root.map(|root| root.join("meetings")))
+}
+
+fn apply_editor_settings(
+    settings: &mut settings::Settings,
+    editor: serde_json::Value,
+    data_root: Option<&std::path::Path>,
+) -> bool {
+    let old = effective_meeting_root(&settings.editor, data_root);
+    let new = effective_meeting_root(&editor, data_root);
+    let changed = old
+        .as_ref()
+        .zip(new.as_ref())
+        .is_some_and(|(old, new)| {
+            settings::storage_path_key(old) != settings::storage_path_key(new)
+        });
+    if changed {
+        if let Some(old) = old.as_ref() {
+            settings::record_meeting_storage_paths(
+                settings,
+                [old.to_string_lossy().as_ref()],
+            );
+        }
+    }
+    settings.editor = editor;
+    changed
+}
+
+fn prepare_portable_meeting_settings(
+    settings: &mut settings::Settings,
+    enabled: bool,
+    target: &std::path::Path,
+    old_roots: &[std::path::PathBuf],
+) {
+    settings.cache.portable = enabled;
+    settings.editor["meetingStorageDir"] =
+        serde_json::Value::String(target.to_string_lossy().into_owned());
+    for root in old_roots {
+        let path = root.to_string_lossy();
+        settings::record_meeting_storage_paths(settings, [path.as_ref()]);
+    }
+}
+
+fn finish_portable_meeting_settings(
+    settings: &mut settings::Settings,
+    failed: &[std::path::PathBuf],
+) {
+    settings.meeting_storage_history.clear();
+    for root in failed {
+        let path = root.to_string_lossy();
+        settings::record_meeting_storage_paths(settings, [path.as_ref()]);
+    }
+}
+
 fn flow_portable_set(enabled: bool) -> String {
     let target_data = match settings::portable_destination(enabled) {
         Ok(path) => path,
@@ -2118,28 +2199,38 @@ fn flow_portable_set(enabled: bool) -> String {
     };
     let target_meetings = target_data.join("meetings");
     let roots = meeting_storage_roots();
-    let report = meeting::migrate_meeting_roots(&roots, &target_meetings);
-    if report
-        .sources
+    let sources: Vec<_> = roots
         .iter()
-        .any(|source| source.error.is_some() || !source.deleted)
-    {
-        let error = report
-            .sources
-            .iter()
-            .find_map(|source| source.error.as_deref())
-            .unwrap_or("会议存储迁移未完成");
-        return bridge::outbound_portable_set_done(Some(error));
-    }
+        .filter(|root| {
+            settings::storage_path_key(root) != settings::storage_path_key(&target_meetings)
+        })
+        .cloned()
+        .collect();
     if let Err(error) = settings::set_portable(enabled) {
         return bridge::outbound_portable_set_done(Some(&error));
     }
     if let Some(settings) = SETTINGS.lock().unwrap().as_mut() {
-        settings.cache.portable = enabled;
-        settings.editor["meetingStorageDir"] =
-            serde_json::Value::String(target_meetings.to_string_lossy().into_owned());
-        settings.meeting_storage_history.clear();
+        prepare_portable_meeting_settings(settings, enabled, &target_meetings, &roots);
         settings::save(settings);
+    }
+    let report = meeting::migrate_meeting_roots(&sources, &target_meetings);
+    let failed: Vec<_> = report
+        .sources
+        .iter()
+        .filter(|source| source.error.is_some() || !source.deleted)
+        .map(|source| source.source.clone())
+        .collect();
+    if let Some(settings) = SETTINGS.lock().unwrap().as_mut() {
+        finish_portable_meeting_settings(settings, &failed);
+        settings::save(settings);
+    }
+    if !failed.is_empty() {
+        let error = report
+            .sources
+            .iter()
+            .find_map(|source| source.error.as_deref())
+            .unwrap_or("会议存储迁移未完成；旧目录已保留，可重试");
+        return bridge::outbound_portable_set_done(Some(error));
     }
     bridge::outbound_portable_set_done(None)
 }
@@ -2917,6 +3008,11 @@ fn flow_meeting_storage_migrate() -> String {
             paths.insert(0, path);
         }
         paths
+            .into_iter()
+            .filter(|path| {
+                settings::storage_path_key(path) != settings::storage_path_key(&target)
+            })
+            .collect::<Vec<_>>()
     };
     let report = meeting::migrate_meeting_roots(&sources, &target);
     let mut rebuild_error = None;

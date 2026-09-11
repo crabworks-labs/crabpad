@@ -123,10 +123,27 @@ impl DbStore {
     }
 
     pub(crate) fn rebuild_from_roots(&self, roots: &[PathBuf]) -> Result<RebuildReport, String> {
-        let mut by_id = std::collections::BTreeMap::new();
-        for root in roots {
-            for item in scan_all_sessions(root)? {
-                by_id.entry(item.1.id.clone()).or_insert(item);
+        let mut ordered = roots.to_vec();
+        ordered.sort_by_key(|root| crate::settings::storage_path_key(root));
+        ordered.dedup_by(|a, b| {
+            crate::settings::storage_path_key(a) == crate::settings::storage_path_key(b)
+        });
+        let mut by_id: std::collections::BTreeMap<
+            String,
+            (PathBuf, crate::meeting::MeetingSession),
+        > = std::collections::BTreeMap::new();
+        for root in ordered {
+            for item in scan_all_sessions(&root)? {
+                if let Some(existing) = by_id.get(&item.1.id) {
+                    if !crate::meeting::sessions_have_same_manifest(&existing.0, &item.0)? {
+                        return Err(format!(
+                            "多存储根存在冲突的 meetingId: {}",
+                            item.1.id
+                        ));
+                    }
+                } else {
+                    by_id.insert(item.1.id.clone(), item);
+                }
             }
         }
         let sessions: Vec<_> = by_id.into_values().collect();
@@ -691,6 +708,50 @@ mod tests {
         assert_eq!(db.rebuild_from_files(&root).unwrap().meetings, 20);
         drop(db);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rebuild_rejects_conflicting_duplicate_ids_across_roots() {
+        let base = temp_path("multi_root_conflict");
+        let _ = fs::remove_dir_all(&base);
+        let one = base.join("one");
+        let two = base.join("two");
+        let mut first = MeetingSession::new("same".into(), "P".into(), "one".into(), vec![], 1);
+        first.phase = crate::meeting::Phase::Done;
+        let mut second = first.clone();
+        second.title = "two".into();
+        save_session_atomic(&one.join("P/20260911/a"), &first).unwrap();
+        save_session_atomic(&two.join("Q/20260910/b"), &second).unwrap();
+        let db = DbStore::open(&base.join("history.sqlite3")).unwrap();
+        let error = db.rebuild_from_roots(&[one, two]).unwrap_err();
+        assert!(error.contains("same"));
+        drop(db);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn rebuild_deduplicates_identical_duplicate_ids_deterministically() {
+        let base = temp_path("multi_root_identical");
+        let _ = fs::remove_dir_all(&base);
+        let one = base.join("one");
+        let two = base.join("two");
+        let session = MeetingSession::new("same".into(), "P".into(), "same".into(), vec![], 1);
+        let one_dir = one.join("P/20260911/a");
+        let two_dir = two.join("P/20260911/a");
+        save_session_atomic(&one_dir, &session).unwrap();
+        save_session_atomic(&two_dir, &session).unwrap();
+        let db = DbStore::open(&base.join("history.sqlite3")).unwrap();
+        assert_eq!(db.rebuild_from_roots(&[two.clone(), one.clone()]).unwrap().meetings, 1);
+        let source = db.with_write(|c| {
+            c.query_row("SELECT source_path FROM meetings WHERE id='same'", [], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())
+        }).unwrap();
+        assert_eq!(
+            crate::settings::storage_path_key(Path::new(&source)),
+            crate::settings::storage_path_key(&one_dir)
+        );
+        drop(db);
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

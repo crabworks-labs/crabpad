@@ -875,9 +875,7 @@ pub(crate) fn format_mmss(total: i64) -> String {
 
 /* ---------- 崩溃恢复（P7-M4，设计 §7） ---------- */
 
-/// 扫描上限（项目目录数）：防异常巨树拖慢启动（正常个位数）
-const RECOVERY_SCAN_MAX_PROJECTS: usize = 64;
-/// 扫描上限（未完结会话数）：达到即停（取最新若干足够）
+/// 扫描上限（未完结会话数）：多根聚合排序后统一截断。
 const RECOVERY_SCAN_MAX_SESSIONS: usize = 16;
 
 /// WAV 时长毫秒（崩溃恢复重转用）：仅认本宿主 build_wav 产物的规范 44 字节头
@@ -899,13 +897,13 @@ pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
 /// 过滤 phase ∈ {recording, paused, stopping}，按 id 降序（最新优先），数量有界。
 #[allow(dead_code)]
 pub(crate) fn find_recoverable(root: &Path) -> Vec<(PathBuf, MeetingSession)> {
-    find_sessions(root, true)
+    let mut found = find_sessions(root, true);
+    found.truncate(RECOVERY_SCAN_MAX_SESSIONS);
+    found
 }
 
 /// Exact authoritative-file lookup used by commands that address one meeting.
 /// Unlike recovery discovery, this deliberately has no 16-session result cap.
-#[allow(dead_code)]
-#[allow(dead_code)]
 pub(crate) fn find_session_by_id(root: &Path, id: &str) -> Option<(PathBuf, MeetingSession)> {
     let projects = std::fs::read_dir(root).ok()?;
     for project in projects.flatten().filter(dir_without_reparse) {
@@ -982,7 +980,7 @@ pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, Mee
         .map(|e| e.path())
         .collect();
     projects.sort_unstable();
-    'outer: for project in projects.into_iter().take(RECOVERY_SCAN_MAX_PROJECTS) {
+    for project in projects {
         let Ok(dates) = std::fs::read_dir(&project) else {
             continue;
         };
@@ -1003,9 +1001,6 @@ pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, Mee
                 .collect();
             sessions.sort_unstable();
             for session in sessions.into_iter().rev() {
-                if out.len() >= RECOVERY_SCAN_MAX_SESSIONS {
-                    break 'outer;
-                }
                 let Ok(s) = load_session(&session) else {
                     continue;
                 };
@@ -1049,6 +1044,9 @@ pub(crate) fn find_sessions_in_roots(
             .cmp(&a.1.created_at)
             .then_with(|| b.1.id.cmp(&a.1.id))
     });
+    if only_active {
+        out.truncate(RECOVERY_SCAN_MAX_SESSIONS);
+    }
     Ok(out)
 }
 
@@ -1056,9 +1054,24 @@ pub(crate) fn find_session_by_id_in_roots(
     roots: &[PathBuf],
     id: &str,
 ) -> Result<Option<(PathBuf, MeetingSession)>, String> {
-    Ok(find_sessions_in_roots(roots, false)?
-        .into_iter()
-        .find(|(_, session)| session.id == id))
+    let mut ordered = roots.to_vec();
+    ordered.sort_by_key(|root| normalized_path_key(root));
+    ordered.dedup_by(|a, b| normalized_path_key(a) == normalized_path_key(b));
+    let mut found: Option<(PathBuf, MeetingSession, Vec<MigrationFile>)> = None;
+    for root in ordered {
+        let Some((dir, session)) = find_session_by_id(&root, id) else {
+            continue;
+        };
+        let files = collect_session_files(&dir, &root)?;
+        if let Some((prior_dir, _, prior_files)) = &found {
+            if !same_manifest(prior_dir, prior_files, &dir, &files)? {
+                return Err(format!("多存储根存在冲突的 meetingId: {id}"));
+            }
+        } else {
+            found = Some((dir, session, files));
+        }
+    }
+    Ok(found.map(|(dir, session, _)| (dir, session)))
 }
 
 /// 会话目录重命名目标（M4 后迭代：主题 → 文件夹名，用户需求）。
@@ -1122,6 +1135,7 @@ struct MigrationFile {
 enum MigrationStep {
     Copy,
     Commit,
+    Rollback,
     Delete,
 }
 
@@ -1184,6 +1198,14 @@ fn roots_overlap(source: &Path, target: &Path) -> bool {
         || source.strip_prefix(&(target.clone() + "\\")).is_some()
 }
 
+fn migration_tombstone(source: &Path) -> Result<PathBuf, String> {
+    let name = source
+        .file_name()
+        .ok_or_else(|| "迁移源缺少目录名".to_string())?
+        .to_string_lossy();
+    Ok(source.with_file_name(format!(".crabpad-migrated-{name}")))
+}
+
 fn migrate_one_root(
     source: &Path,
     target: &Path,
@@ -1192,6 +1214,16 @@ fn migrate_one_root(
 ) -> Result<(bool, bool), String> {
     if roots_overlap(source, target) {
         return Err("源与目标相同或嵌套，拒绝迁移".into());
+    }
+    let tombstone = migration_tombstone(source)?;
+    if !source.exists() && tombstone.exists() {
+        std::fs::rename(&tombstone, source).map_err(|e| {
+            format!(
+                "严重：迁移源缺失且 tombstone 无法恢复 ({} -> {}): {e}",
+                tombstone.display(),
+                source.display()
+            )
+        })?;
     }
     if !source.exists() {
         return Ok((false, true));
@@ -1303,32 +1335,57 @@ fn migrate_one_root(
             verify_files(&destination, &plan.files)
         })();
         if let Err(error) = result {
-            rollback_commits(&committed, target, &stage);
-            let _ = std::fs::remove_dir_all(&stage);
-            return Err(error);
+            let rollback = rollback_commits(&committed, target, &stage, hook);
+            match rollback {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(&stage);
+                    return Err(error);
+                }
+                Err(rollback_error) => {
+                    return Err(format!(
+                        "{error}; 回滚迁移提交失败，保留 staging 供恢复: {rollback_error}"
+                    ));
+                }
+            }
         }
         committed.push(plan.relative.clone());
     }
     let _ = std::fs::remove_dir_all(&stage);
 
-    hook(MigrationStep::Delete, 0)?;
-    let tombstone = source.with_file_name(format!(
-        ".crabpad-migrated-{}-{ordinal}",
-        std::process::id()
-    ));
     if tombstone.exists() {
-        std::fs::remove_dir_all(&tombstone).map_err(|e| format!("清理旧迁移源失败: {e}"))?;
-    }
-    std::fs::rename(source, &tombstone).map_err(|e| format!("删除源前原子移交失败: {e}"))?;
-    if let Err(error) = std::fs::remove_dir_all(&tombstone) {
-        // The source path has already disappeared atomically; retain the tombstone for diagnosis
-        // and let a retry treat the original source as completed.
         return Err(format!(
-            "源已移交但清理迁移残留失败 ({}): {error}",
+            "检测到未恢复的迁移 tombstone，拒绝覆盖: {}",
             tombstone.display()
         ));
     }
+    std::fs::rename(source, &tombstone).map_err(|e| format!("删除源前原子移交失败: {e}"))?;
+    if let Err(error) = hook(MigrationStep::Delete, 0) {
+        return match std::fs::rename(&tombstone, source) {
+            Ok(()) => Err(error),
+            Err(restore) => Err(format!(
+                "严重：{error}; tombstone 恢复源失败 ({} -> {}): {restore}",
+                tombstone.display(),
+                source.display()
+            )),
+        };
+    }
+    if let Err(error) = std::fs::remove_dir_all(&tombstone) {
+        return match std::fs::rename(&tombstone, source) {
+            Ok(()) => Err(format!("删除迁移源失败，已恢复原 source: {error}")),
+            Err(restore) => Err(format!(
+                "严重：删除迁移源失败且 tombstone 恢复失败 ({} -> {}): {error}; {restore}",
+                tombstone.display(),
+                source.display()
+            )),
+        };
+    }
     Ok((true, true))
+}
+
+pub(crate) fn sessions_have_same_manifest(a: &Path, b: &Path) -> Result<bool, String> {
+    let a_files = collect_session_files(a, a)?;
+    let b_files = collect_session_files(b, b)?;
+    same_manifest(a, &a_files, b, &b_files)
 }
 
 fn same_manifest(
@@ -1356,15 +1413,36 @@ fn same_manifest(
     Ok(true)
 }
 
-fn rollback_commits(committed: &[PathBuf], target: &Path, stage: &Path) {
-    for relative in committed.iter().rev() {
+fn rollback_commits(
+    committed: &[PathBuf],
+    target: &Path,
+    stage: &Path,
+    hook: &mut dyn FnMut(MigrationStep, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (index, relative) in committed.iter().enumerate().rev() {
+        if let Err(error) = hook(MigrationStep::Rollback, index) {
+            errors.push(error);
+            continue;
+        }
         let from = target.join(relative);
         let to = stage.join(relative);
         if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                errors.push(format!("创建回滚目录失败 ({}): {error}", parent.display()));
+                continue;
+            }
         }
-        let _ = std::fs::rename(from, to);
+        if let Err(error) = std::fs::rename(&from, &to) {
+            errors.push(format!("回滚会议失败 ({}): {error}", from.display()));
+            continue;
+        }
         remove_empty_parents(target.join(relative).parent(), target);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }
 
@@ -2420,6 +2498,54 @@ mod tests {
     }
 
     #[test]
+    fn exact_multi_root_lookup_scans_past_each_roots_recovery_limit() {
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-exact-multi-root-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = [base.join("one"), base.join("two")];
+        for (root_index, root) in roots.iter().enumerate() {
+            for n in 0..20 {
+                let id = format!("root-{root_index}-{n:02}");
+                let mut session = session_at(n as i64);
+                session.id = id.clone();
+                save_session_atomic(&root.join("P/20260911").join(&id), &session).unwrap();
+            }
+        }
+        let found = find_session_by_id_in_roots(&roots, "root-1-00")
+            .unwrap()
+            .expect("exact lookup must not depend on a per-root 16-item list");
+        assert_eq!(found.1.id, "root-1-00");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn multi_root_recoverable_applies_limit_after_aggregating_all_roots() {
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-recoverable-global-limit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let old_root = base.join("old");
+        let new_root = base.join("new");
+        for n in 0..20 {
+            let mut old = session_at(n);
+            old.id = format!("old-{n:02}");
+            old.phase = Phase::Paused;
+            save_session_atomic(&old_root.join("P/20260911").join(&old.id), &old).unwrap();
+            let mut new = session_at(100 + n);
+            new.id = format!("new-{n:02}");
+            new.phase = Phase::Paused;
+            save_session_atomic(&new_root.join("P/20260911").join(&new.id), &new).unwrap();
+        }
+        let found = find_sessions_in_roots(&[old_root, new_root], true).unwrap();
+        assert_eq!(found.len(), RECOVERY_SCAN_MAX_SESSIONS);
+        assert!(found.iter().all(|(_, session)| session.id.starts_with("new-")));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn migration_rejects_same_or_nested_roots_and_deduplicates_sources() {
         let base =
             std::env::temp_dir().join(format!("crabpad-migrate-guards-{}", std::process::id()));
@@ -2562,6 +2688,89 @@ mod tests {
             assert_eq!(find_sessions(&target, false).len(), expected_target_count);
             let _ = std::fs::remove_dir_all(base);
         }
+    }
+
+    #[test]
+    fn migration_reports_rollback_failure_and_keeps_recoverable_stage() {
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-migrate-rollback-failure-{}",
+            std::process::id()
+        ));
+        let source = base.join("source");
+        let target = base.join("target");
+        for id in ["a", "b"] {
+            let mut session = session_at(1);
+            session.id = id.into();
+            save_session_atomic(&source.join("P/20260911").join(id), &session).unwrap();
+        }
+        let mut report = migrate_meeting_roots_with_hook(
+            &[source.clone()],
+            &target,
+            &mut |step, index| match (step, index) {
+                (MigrationStep::Commit, 1) => Err("commit failed".into()),
+                (MigrationStep::Rollback, 0) => Err("rollback failed".into()),
+                _ => Ok(()),
+            },
+        );
+        let error = report.sources.remove(0).error.unwrap();
+        assert!(error.contains("commit failed"));
+        assert!(error.contains("rollback failed"));
+        assert!(source.exists());
+        assert!(base.read_dir().unwrap().flatten().any(|entry| {
+            entry.file_name().to_string_lossy().starts_with(".crabpad-migrate-")
+        }));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migration_delete_failure_restores_source_or_retains_discoverable_tombstone() {
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-migrate-delete-failure-{}",
+            std::process::id()
+        ));
+        let source = base.join("source");
+        let target = base.join("target");
+        let mut session = session_at(1);
+        session.id = "a".into();
+        save_session_atomic(&source.join("P/20260911/a"), &session).unwrap();
+        let report = migrate_meeting_roots_with_hook(
+            &[source.clone()],
+            &target,
+            &mut |step, _| {
+                if step == MigrationStep::Delete {
+                    Err("delete failed".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(report.sources[0].error.as_deref().unwrap().contains("delete failed"));
+        assert!(source.exists(), "failed delete must restore the original source path");
+        assert!(find_session_by_id(&source, "a").is_some());
+        let retry = migrate_meeting_roots(&[source.clone()], &target);
+        assert!(retry.sources[0].deleted && retry.sources[0].error.is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migration_retry_recovers_deterministic_tombstone_before_deciding_source_is_missing() {
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-migrate-tombstone-retry-{}",
+            std::process::id()
+        ));
+        let source = base.join("source");
+        let target = base.join("target");
+        let mut session = session_at(1);
+        session.id = "a".into();
+        save_session_atomic(&source.join("P/20260911/a"), &session).unwrap();
+        let tombstone = migration_tombstone(&source).unwrap();
+        std::fs::rename(&source, &tombstone).unwrap();
+        let report = migrate_meeting_roots(&[source.clone()], &target);
+        assert!(report.sources[0].deleted && report.sources[0].error.is_none());
+        assert!(target.join("P/20260911/a/meeting.json").is_file());
+        assert!(!source.exists());
+        assert!(!tombstone.exists());
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
