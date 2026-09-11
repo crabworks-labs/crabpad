@@ -654,7 +654,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 export function isMeetingPhase(v: unknown): v is MeetingPhase {
-  return typeof v === 'string' && ['idle', 'recording', 'paused', 'stopping', 'done', 'cancelled'].includes(v)
+  return typeof v === 'string' && ['idle', 'draft', 'recording', 'paused', 'stopping', 'done', 'cancelled'].includes(v)
 }
 function isNonnegativeNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -999,16 +999,18 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       }
     case 'meetingListResult': {
       if (!Array.isArray(o.sessions)) return null
+      const sessions: MeetingSummary[] = []
       for (const c of o.sessions) {
         if (!isObject(c) || typeof c.id !== 'string' || !isMeetingPhase(c.phase)
           || typeof c.title !== 'string' || typeof c.project !== 'string'
           || typeof c.startedUnix !== 'number'
           || (c.endedUnix !== null && typeof c.endedUnix !== 'number')
           || typeof c.chunksDone !== 'number' || typeof c.chunksTotal !== 'number'
-          || typeof c.hasMinutes !== 'boolean' || typeof c.dir !== 'string'
-          || typeof c.draft !== 'boolean' || typeof c.createdAt !== 'number') return null
+          || typeof c.hasMinutes !== 'boolean' || typeof c.dir !== 'string') return null
+        sessions.push({ ...c, draft: typeof c.draft === 'boolean' ? c.draft : false,
+          createdAt: typeof c.createdAt === 'number' ? c.createdAt : 0 } as MeetingSummary)
       }
-      return { t: 'meetingListResult', sessions: o.sessions as MeetingListResultMessage['sessions'] }
+      return { t: 'meetingListResult', sessions }
     }
     case 'meetingOpenResult': {
       if (typeof o.ok !== 'boolean') return null

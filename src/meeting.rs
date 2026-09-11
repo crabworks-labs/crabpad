@@ -382,6 +382,22 @@ pub(crate) fn unique_session_dir(root: &Path, project: &str, date: &str, id: &st
     base.with_file_name(format!("{id}-{}", std::process::id()))
 }
 
+/// Allocate a session directory exclusively. The existence check is only an
+/// optimization; create_dir is the authoritative race-free allocation.
+pub(crate) fn allocate_session_dir(root: &Path, project: &str, date: &str, id: &str) -> Result<(PathBuf, String), String> {
+    let parent = session_dir(root, project, date, "").parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&parent).map_err(|e| format!("创建会议日期目录失败: {e}"))?;
+    for n in 1..1000u32 {
+        let candidate_id = if n == 1 { id.to_string() } else { format!("{id}-{n}") };
+        let candidate = parent.join(&candidate_id);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok((candidate, candidate_id)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("创建会话目录失败: {e}")),
+        }
+    }
+    Err("无法分配唯一会议目录".into())
+}
 
 pub(crate) fn date_str(y: u16, m: u16, d: u16) -> String {
     format!("{y:04}{m:02}{d:02}")
@@ -893,14 +909,17 @@ mod tests {
 
     #[test]
     fn same_second_session_directory_gets_stable_suffix() {
-        let root = std::env::temp_dir().join(format!("crabpad-unique-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("crabpad_meeting_same_second_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let first = unique_session_dir(&root, "P", "20260911", "20260911-120000");
-        std::fs::create_dir_all(&first).unwrap();
-        let second = unique_session_dir(&root, "P", "20260911", "20260911-120000");
-        assert_eq!(second.file_name().unwrap(), "20260911-120000-2");
-        let _ = std::fs::remove_dir_all(&root);
+        let (first, first_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        let (second, second_id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        assert_eq!(first.file_name().unwrap().to_string_lossy(), first_id);
+        assert_eq!(second.file_name().unwrap().to_string_lossy(), second_id);
+        assert_ne!(first, second);
+        assert_eq!(second_id, "20260911-120000-2");
+        let _ = std::fs::remove_dir_all(root);
     }
+
 
     /* ---------- 命名与目录 ---------- */
 

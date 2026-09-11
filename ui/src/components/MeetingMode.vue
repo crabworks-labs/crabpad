@@ -63,7 +63,7 @@ watch(
 /* ---- 参会人添加模式（chips + 历史 datalist） ---- */
 
 const historyOptions = computed(() =>
-  settings.meeting.participantHistory.filter((h) => !meeting.participants.includes(h)),
+  settings.meeting.participantHistory.filter((h) => !meeting.participants.some((p) => p.name === h)),
 )
 
 function onParticipantKeydown(e: KeyboardEvent): void {

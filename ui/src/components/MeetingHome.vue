@@ -54,7 +54,7 @@ async function archiveRow(id: string): Promise<void> {
 /** 参会人历史下拉（settings 沉淀；排除已在表单中的） */
 const settings = useSettings()
 const historyOptions = computed(() =>
-  settings.meeting.participantHistory.filter((h) => !meeting.participants.includes(h)),
+  settings.meeting.participantHistory.filter((h) => !meeting.participants.some((p) => p.name === h)),
 )
 
 function onParticipantInputKeydown(e: KeyboardEvent): void {

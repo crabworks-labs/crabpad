@@ -39,6 +39,7 @@ import type {
   MeetingStatusResultMessage,
   MeetingSummary,
   MeetingSummaryResultMessage,
+  Participant,
 } from '../bridge/protocol'
 
 /** 会议历史列表条目（全阶段） */
@@ -75,7 +76,7 @@ export const useMeeting = defineStore('meeting', {
     title: '',
     project: '',
     /** 参会人（chips 添加模式；startMeeting/summarize 直接送数组） */
-    participants: [] as string[],
+    participants: [] as Participant[],
     /** 参会人输入框（添加模式：Enter/按钮/失焦提交为 chip 并入历史） */
     participantInput: '',
     /** 手工记录全文（NotesPane 内容镜像；2s 节流经 meetingNotes 落盘） */
@@ -122,6 +123,7 @@ export const useMeeting = defineStore('meeting', {
     minutes: null as string | null,
     /** 回放音频（当前打开会话的 chunk-NNN.wav 文件名数组） */
     recordings: [] as string[],
+    createdAt: 0,
   }),
 
   getters: {
@@ -149,7 +151,7 @@ export const useMeeting = defineStore('meeting', {
     /** 进入工作台即建会（设计：meetingStart 不带录音开关，进入即建会话目录） */
     startMeeting(): void {
       if (this.summaryBusy) return // 纪要生成中：防建新会悬挂旧任务
-      sendMeetingStart(this.title.trim(), [...this.participants], this.project.trim())
+      sendMeetingStart(this.title.trim(), this.participants.map((p) => p.name), this.project.trim())
     },
 
     pauseMeeting(): void {
@@ -189,7 +191,7 @@ export const useMeeting = defineStore('meeting', {
       this.summaryBusy = true
       this.summaryError = null
       this.summaryView = 'result'
-      sendMeetingSummarize(this.notes, this.title.trim(), [...this.participants])
+      sendMeetingSummarize(this.notes, this.title.trim(), this.participants.map((p) => p.name))
       return true
     },
 
@@ -340,8 +342,9 @@ export const useMeeting = defineStore('meeting', {
       this.summaryResult =
         this.minutes !== null ? { markdown: this.minutes, path: null } : null
       this.summaryView = this.minutes !== null ? 'result' : 'notes'
-      this.recordOn = false
-      this.chunksDone = this.transcripts.length
+      this.participants = msg.participants.map((p) => ({ ...p }))
+      this.recordings = [...msg.recordings]
+      this.createdAt = msg.createdAt
       this.chunksTotal = this.transcripts.length
       this.history = []
       sendMeetingList() // 打开后回列表页仍需数据（懒刷新）
@@ -375,8 +378,8 @@ export const useMeeting = defineStore('meeting', {
     /** 添加参会人：非空去重入列，并沉淀进设置历史（跨会话可选） */
     addParticipant(name: string): boolean {
       const n = name.trim()
-      if (n === '' || this.participants.includes(n)) return false
-      this.participants.push(n)
+      if (n === '' || this.participants.some((p) => p.name === n)) return false
+      this.participants.push({ name: n, organization: '', title: '', contact: '' })
       const settings = useSettings()
       const history = settings.meeting.participantHistory.filter((h) => h !== n)
       history.unshift(n)
@@ -397,7 +400,7 @@ export const useMeeting = defineStore('meeting', {
     },
 
     removeParticipant(name: string): void {
-      this.participants = this.participants.filter((p) => p !== name)
+      this.participants = this.participants.filter((p) => p.name !== name)
     },
 
     /** 资源管理器定位会话产物（纯文件名；目录逃逸由宿主二次校验，前端先挡） */

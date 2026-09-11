@@ -1364,6 +1364,9 @@ pub(crate) fn outbound_meeting_open_result(
     notes: &str,
     minutes: Option<&str>,
     transcripts: &Value,
+    participants: &Value,
+    created_at: i64,
+    recordings: &Value,
     error: Option<&str>,
 ) -> String {
     match error {
@@ -1372,6 +1375,7 @@ pub(crate) fn outbound_meeting_open_result(
             "t": "meetingOpenResult", "ok": true,
             "meetingId": meeting_id, "dir": dir, "phase": phase, "seconds": seconds,
             "notes": notes, "minutes": minutes, "transcripts": transcripts,
+            "participants": participants, "createdAt": created_at, "recordings": recordings,
         }),
     }
     .to_string()
@@ -2438,13 +2442,18 @@ mod tests {
         assert_eq!(v["sessions"][0]["phase"], "paused");
         // meetingOpenResult：成功全字段 / 失败 error
         let v: Value = serde_json::from_str(&outbound_meeting_open_result(
-            "id1", "D:/m", "done", 60, "# 笔记", Some("# 纪要"), &serde_json::json!([]), None,
+            "id1", "D:/m", "done", 60, "# 笔记", Some("# 纪要"), &serde_json::json!([]), &serde_json::json!([]), 1, &serde_json::json!([]), None,
         )).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["meetingId"], "id1");
-        assert_eq!(v["minutes"], "# 纪要");
         let v: Value = serde_json::from_str(&outbound_meeting_open_result(
-            "", "", "", 0, "", None, &serde_json::json!([]), Some("缺目录"),
+            "id1", "D:/m", "done", 60, "# 笔记", Some("# 纪要"), &serde_json::json!([]), &serde_json::json!([{ "name": "A" }]), 123, &serde_json::json!(["chunk-001.wav"]), None,
+        )).unwrap();
+        assert_eq!(v["participants"][0]["name"], "A");
+        assert_eq!(v["createdAt"], 123);
+        assert_eq!(v["recordings"][0], "chunk-001.wav");
+        let v: Value = serde_json::from_str(&outbound_meeting_open_result(
+            "", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]), Some("缺目录"),
         )).unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "缺目录");

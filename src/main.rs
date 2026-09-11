@@ -1671,12 +1671,10 @@ fn flow_meeting_start(
     let id = meeting::stamp_str(y, m, d, hh, mm, ss);
     let date = meeting::date_str(y, m, d);
     let project_clean = meeting::sanitize_component(project.as_deref().unwrap_or(""));
-    let dir = meeting::session_dir(&root, project.as_deref().unwrap_or(""), &date, &id);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return bridge::outbound_meeting_start_result(
-            None, None, None, Some(&format!("创建会话目录失败: {e}")),
-        );
-    }
+    let (dir, id) = match meeting::allocate_session_dir(&root, project.as_deref().unwrap_or(""), &date, &id) {
+        Ok(value) => value,
+        Err(e) => return bridge::outbound_meeting_start_result(None, None, None, Some(&e)),
+    };
     let s = meeting::MeetingSession::new(
         id.clone(),
         project_clean,
@@ -2005,6 +2003,7 @@ fn flow_meeting_list() -> String {
                         "chunksDone": s.chunks_done, "chunksTotal": s.chunks_total,
                         "hasMinutes": dir.join("minutes.md").is_file(),
                         "dir": dir.to_string_lossy(),
+                        "draft": s.phase == meeting::Phase::Draft, "createdAt": s.started_unix,
                     })
                 })
                 .collect()
@@ -2018,16 +2017,16 @@ fn flow_meeting_list() -> String {
 fn flow_meeting_open(id: &str) -> String {
     use serde_json::Value;
     if MEETING.lock().unwrap().as_ref().map(|s| s.phase.is_active()).unwrap_or(false) {
-        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]),
+        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]),
             Some("已有进行中的会议，请先结束或退出"));
     }
     let Some(root) = meeting_storage_root() else {
-        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]),
+        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]),
             Some("存储根不可用"));
     };
     let found = meeting::find_sessions(&root, false).into_iter().find(|(_, s)| s.id == id);
     let Some((dir, mut s)) = found else {
-        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]),
+        return bridge::outbound_meeting_open_result("", "", "", 0, "", None, &serde_json::json!([]), &serde_json::json!([]), 0, &serde_json::json!([]),
             Some("会话不存在"));
     };
     let seconds = s.elapsed_secs(s.ended_unix.unwrap_or_else(meeting::now_unix));
@@ -2041,6 +2040,11 @@ fn flow_meeting_open(id: &str) -> String {
         .collect();
     let notes = std::fs::read_to_string(dir.join("notes.md")).unwrap_or_default();
     let minutes = std::fs::read_to_string(dir.join("minutes.md")).ok();
+    let recordings: Vec<String> = std::fs::read_dir(&dir).ok().into_iter().flatten()
+        .flatten().filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            meeting::parse_chunk_seq(&name).map(|_| name)
+        }).collect();
     // 未完结会话：未完成切片（chunk-NNN.wav 无对应 transcript 段）按 WAV 时长
     // 累计秒级时间窗重转入队；已结束会话不重转（历史查看语义）
     let mut jobs: Vec<AsrJob> = Vec::new();
@@ -2100,6 +2104,9 @@ fn flow_meeting_open(id: &str) -> String {
         &notes,
         minutes.as_deref(),
         &serde_json::json!(transcripts),
+        &serde_json::json!(MEETING.lock().unwrap().as_ref().map(|x| x.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>()).unwrap_or_default()),
+        MEETING.lock().unwrap().as_ref().map(|x| x.started_unix).unwrap_or(0),
+        &serde_json::json!(recordings),
         None,
     )
 }
