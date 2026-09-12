@@ -225,6 +225,14 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     `local ASR spawned port=18930 model=ggml-base-q5_1.bin lang=auto` + ready，
     whisper-server 进程在跑；设置面板引擎状态行绿色「本地引擎运行中（会议模式）」；
     回归单测 +2（候选回退/排序去重），前端 +1（openMode 立即对账）
+- **P7-M5 后迭代三（恢复续录切片时间轴锚定）**：恢复会话续录时新切片 t0 从 0 重计，
+  与崩溃前段落区间重叠（真机复现：seg t0=30 与历史段 dupe）。修复：PcmChunker 增
+  `anchor` 字段（`with_start_secs`，recordOn 开麦时取会议 elapsed 作锚），t0/t1 =
+  anchor + 流内相对秒；M5 碎片回归依赖的「本片 buf 积累量」MIN/MAX 判定语义不动；
+  `new()` 收敛为 `with_start_secs(0)`。真机实证：崩溃前 t0=0 → 恢复续录新片
+  t0=70/99 无缝接续，实时转写全程 ok。**排查旁证：实时转写主链路（新建/恢复续录/
+  断点重转→本地引擎→事件→UI）在真机沙箱全程正常，用户所见「无转写」系实例更替
+  窗口期的旧构建状态（ASR 未配置失败段+引擎未起），非代码回归**
 
 ## 目录速览
 

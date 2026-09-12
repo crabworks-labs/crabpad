@@ -3230,6 +3230,13 @@ fn flow_meeting_record_on() -> String {
         return meeting_reply_action("recordOn", false, Some("会话目录缺失"));
     };
     let meeting_id = MEETING.lock().unwrap().as_ref().unwrap().id.clone();
+    // 开麦时的会议计时秒（恢复续录的新切片时间轴锚点）
+    let t0_anchor = MEETING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.elapsed_secs(meeting::now_unix()))
+        .unwrap_or(0);
     let generation =
         MEETING_PIPELINE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
     let token = MeetingPipelineToken::new(generation);
@@ -3239,8 +3246,13 @@ fn flow_meeting_record_on() -> String {
     let asr_join = spawn_asr_worker(asr_rx, token.clone(), meeting_id.clone());
     // 采集事件管线（PCM → 切片 → 落盘 → 入队）
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<meeting_audio::CaptureEvent>();
-    let pipeline_join =
-        spawn_capture_pipeline(ev_rx, asr_sender.clone(), token.clone(), meeting_id.clone());
+    let pipeline_join = spawn_capture_pipeline(
+        ev_rx,
+        asr_sender.clone(),
+        token.clone(),
+        meeting_id.clone(),
+        t0_anchor,
+    );
     MEETING_PIPELINES.lock().unwrap().push(MeetingPipeline {
         meeting_id,
         token,
@@ -4179,17 +4191,20 @@ fn flow_meeting_reveal(name: &str) -> String {
     }
 }
 
-/// 采集事件管线线程：PCM → 切片器（静音对齐 30~60s）→ chunk-NNN.wav 落盘 → 入 ASR 队列
+/// 采集事件管线线程：PCM → 切片器（静音对齐 30~60s）→ chunk-NNN.wav 落盘 → 入 ASR 队列。
+/// t0_anchor = 开麦时的会议计时秒：切片时间轴接续全局 elapsed（恢复会话续录时
+/// 新片区间不与崩溃前段落重叠，从 0 重计会产出 dupe 时间段）
 fn spawn_capture_pipeline(
     ev_rx: std::sync::mpsc::Receiver<meeting_audio::CaptureEvent>,
     asr_tx: PipelineSender<AsrJob>,
     token: MeetingPipelineToken,
     meeting_id: String,
+    t0_anchor: i64,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("meeting-pipeline".into())
         .spawn(move || {
-            let mut chunker = meeting::PcmChunker::new();
+            let mut chunker = meeting::PcmChunker::with_start_secs(t0_anchor);
             let mut exit = CapturePipelineExit::CaptureDisconnected;
             for ev in ev_rx {
                 match ev {

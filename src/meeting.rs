@@ -555,7 +555,10 @@ pub(crate) struct ChunkOut {
 #[derive(Debug)]
 pub(crate) struct PcmChunker {
     buf: Vec<i16>,
-    /// buf[0] 的绝对秒（已消费样本推算）
+    /// 会议时间轴锚点（开麦时的全局 elapsed 秒；t0/t1 = anchor + 流内相对秒。
+    /// 恢复会话续录从 0 重计会与崩溃前段落区间重叠）
+    anchor: i64,
+    /// buf[0] 的流内相对秒（已消费样本推算）
     start_secs: i64,
     /// 已消费（切出）总样本数
     consumed: u64,
@@ -564,9 +567,11 @@ pub(crate) struct PcmChunker {
 }
 
 impl PcmChunker {
-    pub(crate) fn new() -> PcmChunker {
+    /// 以会议计时锚点启动（恢复会话续录：新切片时间轴接续全局 elapsed）
+    pub(crate) fn with_start_secs(secs: i64) -> PcmChunker {
         PcmChunker {
             buf: Vec::new(),
+            anchor: secs.max(0),
             start_secs: 0,
             consumed: 0,
             audible: false,
@@ -640,14 +645,14 @@ impl PcmChunker {
     }
 
     fn take(&mut self, n: usize, samples: Vec<i16>) -> ChunkOut {
-        let t0 = self.start_secs;
+        let t0 = self.anchor + self.start_secs;
         self.consumed += n as u64;
         self.start_secs = (self.consumed / SAMPLE_RATE as u64) as i64;
         self.audible = false;
         ChunkOut {
             samples,
             t0,
-            t1: self.start_secs,
+            t1: self.anchor + self.start_secs,
         }
     }
 }
@@ -2118,7 +2123,7 @@ mod tests {
     #[test]
     fn chunker_silence_aligned_cut_after_min() {
         let sr = SAMPLE_RATE as usize;
-        let mut c = PcmChunker::new();
+        let mut c = PcmChunker::with_start_secs(0);
         // 31s 说话 + 1s 静音：满 MIN 后遇静音窗 → 切出 ~31s
         let mut all = loud(31 * sr);
         all.extend_from_slice(&silence(sr));
@@ -2134,9 +2139,25 @@ mod tests {
     }
 
     #[test]
+    fn chunker_start_secs_anchors_recovered_timeline() {
+        // 回归：恢复会话续录时切片时间轴须接续会议计时（开麦时 elapsed），
+        // 从 0 重计会与崩溃前段落区间重叠（真机：seg t0=30 与历史段 dupe）
+        let sr = SAMPLE_RATE as usize;
+        let mut c = PcmChunker::with_start_secs(168);
+        let mut all = loud(31 * sr);
+        all.extend_from_slice(&silence(sr));
+        let chunk = c.feed(&all).expect("锚点启动后同样应产出切片");
+        assert_eq!(chunk.t0, 168, "首片 t0 = 开麦锚点");
+        assert!(
+            chunk.t1 >= 168 + CHUNK_MIN_SECS as i64,
+            "t1 = 锚点 + 本片时长"
+        );
+    }
+
+    #[test]
     fn chunker_force_cut_at_max_when_continuous_speech() {
         let sr = SAMPLE_RATE as usize;
-        let mut c = PcmChunker::new();
+        let mut c = PcmChunker::with_start_secs(0);
         // 65s 持续说话：MAX 强切
         let chunk = c.feed(&loud(65 * sr)).expect("持续说话应在 MAX 处强切");
         assert!(
@@ -2151,7 +2172,7 @@ mod tests {
 
     #[test]
     fn chunker_short_flush_keeps_partial() {
-        let mut c = PcmChunker::new();
+        let mut c = PcmChunker::with_start_secs(0);
         assert!(
             c.feed(&loud(5 * SAMPLE_RATE as usize)).is_none(),
             "未满 MIN 不产出"
@@ -2160,7 +2181,7 @@ mod tests {
         assert_eq!(partial.t0, 0);
         assert_eq!(partial.t1, 5);
         // 空会话 flush 无产出
-        let mut empty = PcmChunker::new();
+        let mut empty = PcmChunker::with_start_secs(0);
         assert!(empty.flush().is_none());
     }
 
@@ -2171,7 +2192,7 @@ mod tests {
     fn chunker_no_fragment_after_silence_drain_passed_min() {
         let sr = SAMPLE_RATE as usize;
         let win = 1024usize;
-        let mut c = PcmChunker::new();
+        let mut c = PcmChunker::with_start_secs(0);
         // 前 31s 说话 → 全局 consumed 过 MIN；随后长静音把 buf 排空到只剩 2 窗
         // （模拟：说话段已切成片产出，静音段排空后残尾）
         let mut all = loud(31 * sr);
@@ -2194,7 +2215,7 @@ mod tests {
     fn chunker_alternating_noise_never_makes_fragments() {
         let _sr = SAMPLE_RATE as usize;
         let win = 1024usize;
-        let mut c = PcmChunker::new();
+        let mut c = PcmChunker::with_start_secs(0);
         let mut pieces: Vec<ChunkOut> = Vec::new();
         let mut flushed: Option<ChunkOut> = None;
         // 120 秒：每秒 16 窗 = 8 loud + 8 静音 交替（RMS 阈值边界抖动的极端模式）
