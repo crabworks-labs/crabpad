@@ -424,9 +424,16 @@ pub(crate) fn sanitize_component(name: &str) -> String {
 
 /// 会话目录构建（设计 v1.1 存储树）：
 /// `<存储根>\<项目名|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\`
+/// id 为空 = 返回场次父目录本身。不得用 `join("")` 拼——空段会产生尾随分隔符，
+/// `parent()` 把日期层当文件名剥掉（回归教训：会话目录落成两级、列表/恢复扫描全空）
 pub(crate) fn session_dir(root: &Path, project: &str, date: &str, id: &str) -> PathBuf {
     let proj = sanitize_component(project);
-    root.join(proj).join(date).join(id)
+    let dir = root.join(proj).join(date);
+    if id.is_empty() {
+        dir
+    } else {
+        dir.join(id)
+    }
 }
 
 /// Allocate a session directory exclusively. `create_dir` is the authoritative
@@ -437,10 +444,7 @@ pub(crate) fn allocate_session_dir(
     date: &str,
     id: &str,
 ) -> Result<(PathBuf, String), String> {
-    let parent = session_dir(root, project, date, "")
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let parent = session_dir(root, project, date, "");
     std::fs::create_dir_all(&parent).map_err(|e| format!("创建会议日期目录失败: {e}"))?;
     for n in 1..1000u32 {
         let candidate_id = if n == 1 {
@@ -575,9 +579,23 @@ impl PcmChunker {
         self.scan()
     }
 
-    /// 停止录音/收尾：把剩余不足一片的 PCM 整体产出
+    /// 停止录音/收尾：把剩余不足一片的 PCM 整体产出。
+    /// 纯静音余量不成片静默丢弃（30s 切片后的静音残尾每次 flush 都会产生，
+    /// 无 audible 判定会吐出成串 64ms~数秒的碎渣片——回归：772 片洪泛挂起 UI）。
+    /// 先扫一遍余量补置 audible：scan() 产出即返回，切走前段后 buf 剩余的
+    /// loud 窗本轮未扫，直接 flush 会误判纯静音丢弃说话尾巴。
     pub(crate) fn flush(&mut self) -> Option<ChunkOut> {
-        if self.buf.is_empty() {
+        if !self.buf.is_empty() {
+            let buf_len = self.buf.len();
+            for pos in (0..buf_len / WINDOW * WINDOW).step_by(WINDOW) {
+                if rms(&self.buf[pos..pos + WINDOW]) >= SILENCE_RMS {
+                    self.audible = true;
+                    break;
+                }
+            }
+        }
+        if self.buf.is_empty() || !self.audible {
+            self.buf.clear();
             return None;
         }
         let n = self.buf.len();
@@ -586,16 +604,20 @@ impl PcmChunker {
     }
 
     fn scan(&mut self) -> Option<ChunkOut> {
-        let min = CHUNK_MIN_SECS as usize;
-        let max = CHUNK_MAX_SECS as usize;
+        let min = CHUNK_MIN_SECS * SAMPLE_RATE as u32;
+        let max = CHUNK_MAX_SECS * SAMPLE_RATE as u32;
         let mut pos = 0usize;
         while pos + WINDOW <= self.buf.len() {
             let window_end = pos + WINDOW;
-            let elapsed = (self.consumed as usize + window_end) / SAMPLE_RATE as usize;
+            // 切片时长按本片 buf 内积累量计（buf[0] 恒为本片起点：静音排空随时
+            // 丢弃前段、成片随时切走前段）。禁止用全局 consumed 判 MIN/MAX——
+            // 排空只前移窗口，全局秒数早已满 MIN，会把 64ms 碎余量切成片
+            // （回归教训：一次 3 分钟会议产出 772 个 0.1s 碎片，事件洪泛挂起 UI）
+            let slice_len = pos + WINDOW;
             let loud = rms(&self.buf[pos..window_end]) >= SILENCE_RMS;
             if loud {
                 self.audible = true;
-            } else if elapsed >= min {
+            } else if slice_len >= min as usize {
                 if self.audible {
                     // 静音点对齐：可听内容已满 MIN，在静音窗起点成片
                     let samples = self.buf.drain(..pos).collect::<Vec<_>>();
@@ -608,7 +630,7 @@ impl PcmChunker {
                 pos = 0;
                 continue;
             }
-            if elapsed >= max {
+            if slice_len >= max as usize {
                 let samples = self.buf.drain(..window_end).collect::<Vec<_>>();
                 return Some(self.take(window_end, samples));
             }
@@ -1712,6 +1734,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// 回归：allocate 必须落三级树 项目\日期\场次（曾因 join("")+parent() 把日期层
+    /// 当文件名剥掉，会话落两级、列表与崩溃恢复扫描全空）
+    #[test]
+    fn allocate_session_dir_lands_three_level_layout() {
+        let root = std::env::temp_dir().join(format!(
+            "crabpad_meeting_layout_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, id) = allocate_session_dir(&root, "P", "20260911", "20260911-120000").unwrap();
+        assert_eq!(id, "20260911-120000");
+        assert_eq!(
+            dir,
+            root.join("P").join("20260911").join("20260911-120000")
+        );
+        assert!(dir.is_dir());
+        // 空父目录语义：session_dir(.., "") 即日期目录本身（不含尾随空段）
+        assert_eq!(
+            session_dir(&root, "P", "20260911", ""),
+            root.join("P").join("20260911")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn concurrent_session_directory_allocation_is_exclusive() {
         use std::collections::HashSet;
@@ -2116,6 +2162,68 @@ mod tests {
         // 空会话 flush 无产出
         let mut empty = PcmChunker::new();
         assert!(empty.flush().is_none());
+    }
+
+    /// 回归：全局 consumed 已满 MIN 后，buf 内只剩短余量（前段被排空/切走）时
+    /// 不得成片——旧逻辑用全局 elapsed 判 MIN，噪声/静音交替把 64~128ms 碎余量
+    /// 切成片（一次 3 分钟会议产出 772 个碎渣片段，事件洪泛挂起 UI）
+    #[test]
+    fn chunker_no_fragment_after_silence_drain_passed_min() {
+        let sr = SAMPLE_RATE as usize;
+        let win = 1024usize;
+        let mut c = PcmChunker::new();
+        // 前 31s 说话 → 全局 consumed 过 MIN；随后长静音把 buf 排空到只剩 2 窗
+        // （模拟：说话段已切成片产出，静音段排空后残尾）
+        let mut all = loud(31 * sr);
+        all.extend_from_slice(&silence(60 * sr));
+        // 满足 loud+静音交替的最坏模式：先切出第一片
+        let first = c.feed(&all).expect("31s 说话 + 静音应产出第一片");
+        assert!(first.t1 >= CHUNK_MIN_SECS as i64);
+        // 之后仅剩尾静音（2 窗余量）反复空喂，不得产出任何碎片
+        for _ in 0..100 {
+            assert!(c.feed(&silence(2 * win)).is_none(), "静音余量不得产出碎渣片");
+        }
+        // flush 也只允许在确有余量时产出一次纯静音尾巴——此处 buf 已排空
+        assert!(c.flush().is_none(), "排空后 flush 无产出");
+    }
+
+    /// 噪声（略高于阈值）/静音窗交替喂入：feed 产出的片必须满 MIN（不得出现
+    /// 亚秒碎片洪泛）；flush 收尾段为合法一次性产出（含语音即可，长度不限——
+    /// 短录音场景依赖它），但纯静音尾巴不得产出
+    #[test]
+    fn chunker_alternating_noise_never_makes_fragments() {
+        let sr = SAMPLE_RATE as usize;
+        let win = 1024usize;
+        let mut c = PcmChunker::new();
+        let mut pieces: Vec<ChunkOut> = Vec::new();
+        let mut flushed: Option<ChunkOut> = None;
+        // 120 秒：每秒 16 窗 = 8 loud + 8 静音 交替（RMS 阈值边界抖动的极端模式）
+        for _ in 0..120 {
+            for k in 0..16 {
+                let win_samples = if k % 2 == 0 { loud(win) } else { silence(win) };
+                while let Some(chunk) = c.feed(&win_samples) {
+                    pieces.push(chunk);
+                }
+            }
+        }
+        if let Some(rest) = c.flush() {
+            flushed = Some(rest);
+        }
+        for chunk in &pieces {
+            let secs = chunk.t1 - chunk.t0;
+            assert!(
+                secs >= CHUNK_MIN_SECS as i64 - 1,
+                "feed 产出碎片时长 {secs}s < MIN（碎渣回归）"
+            );
+        }
+        // flush 收尾：含 loud 窗（语音尾巴）才产出
+        if let Some(rest) = flushed {
+            assert!(
+                rest.samples.chunks_exact(1024).any(|w| rms(w) >= SILENCE_RMS)
+                    || rms(&rest.samples) >= SILENCE_RMS,
+                "flush 只应产出含语音的收尾段"
+            );
+        }
     }
 
     #[test]
