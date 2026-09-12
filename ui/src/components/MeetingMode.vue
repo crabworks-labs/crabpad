@@ -43,7 +43,7 @@ const transcriptChars = computed(() =>
   meeting.transcripts.reduce((n, seg) => n + seg.text.length, 0),
 )
 
-const metaExpanded = ref(true)
+const metaExpanded = ref(false)
 
 /** 主题 → 会话目录重命名（防抖 800ms；空标题不发） */
 let renameTimer: number | undefined
@@ -137,7 +137,8 @@ onBeforeUnmount(() => {
     <!-- 工作台 -->
     <template v-else>
       <header class="mm-topbar">
-        <div class="mm-row">
+        <!-- 行1：导航 + 标题 | 相位计时胶囊（签名元素：状态灯+相位+计时聚合，录制中呼吸） -->
+        <div class="mm-row mm-primary">
           <button type="button" class="btn" @click="backToList">{{ t('meeting.backToList') }}</button>
           <input
             v-model="meeting.title"
@@ -146,54 +147,63 @@ onBeforeUnmount(() => {
             :placeholder="t('meeting.titlePlaceholder')"
             :title="t('meeting.titleRenameHint')"
           />
-          <span class="mm-phase" :class="phaseClass" :title="phaseText">
-            <i class="mm-dot"></i>{{ phaseText }}
+          <span class="mm-capsule" :class="phaseClass" :title="phaseText">
+            <i class="mm-dot"></i>
+            <span class="mm-phase-text">{{ phaseText }}</span>
+            <span class="mm-timer">{{ meeting.elapsedText }}</span>
           </span>
-          <span class="mm-timer">{{ meeting.elapsedText }}</span>
-          <span class="mm-flex"></span>
-          <button
-            v-if="meeting.phase === 'draft'"
-            type="button"
-            class="btn primary"
-            @click="meeting.startDraft()"
-          >{{ t('meeting.homeStart') }}</button>
-          <button
-            type="button"
-            class="btn"
-            :disabled="!meeting.isActive"
-            @click="toggleRecord"
-          >{{ meeting.recordOn ? t('meeting.recordStop') : t('meeting.recordStart') }}</button>
-          <button
-            type="button"
-            class="btn"
-            :disabled="meeting.phase !== 'recording'"
-            @click="meeting.pauseMeeting()"
-          >{{ t('meeting.pause') }}</button>
-          <button
-            type="button"
-            class="btn"
-            :disabled="meeting.phase !== 'paused'"
-            @click="meeting.resumeMeeting()"
-          >{{ t('meeting.resume') }}</button>
-          <button
-            type="button"
-            class="btn primary"
-            :disabled="meeting.phase !== 'recording' && meeting.phase !== 'paused'"
-            @click="meeting.stopMeeting()"
-          >{{ t('meeting.stop') }}</button>
-          <button
-            type="button"
-            class="btn"
-            :title="t('meeting.summaryHint')"
-            :disabled="meeting.summaryBusy || meeting.meetingId === null || meeting.hasPendingEdits"
-            @click="generateSummary"
-          >{{ meeting.summaryBusy ? t('meeting.summarizing') : t('meeting.summary') }}</button>
-          <button
-            type="button"
-            class="btn"
-            :disabled="!meeting.isActive"
-            @click="doCancel"
-          >{{ t('meeting.cancel') }}</button>
+        </div>
+        <!-- 行2：控制组聚簇（录音组 | 纪要 | 取消），换行按组断行 -->
+        <div class="mm-row mm-controls">
+          <span class="mm-group">
+            <button
+              v-if="meeting.phase === 'draft'"
+              type="button"
+              class="btn primary"
+              @click="meeting.startDraft()"
+            >{{ t('meeting.homeStart') }}</button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="!meeting.isActive"
+              @click="toggleRecord"
+            >{{ meeting.recordOn ? t('meeting.recordStop') : t('meeting.recordStart') }}</button>
+            <button
+              v-if="meeting.phase === 'recording'"
+              type="button"
+              class="btn"
+              @click="meeting.pauseMeeting()"
+            >{{ t('meeting.pause') }}</button>
+            <button
+              v-else-if="meeting.phase === 'paused'"
+              type="button"
+              class="btn"
+              @click="meeting.resumeMeeting()"
+            >{{ t('meeting.resume') }}</button>
+            <button
+              type="button"
+              class="btn primary"
+              :disabled="meeting.phase !== 'recording' && meeting.phase !== 'paused'"
+              @click="meeting.stopMeeting()"
+            >{{ t('meeting.stop') }}</button>
+          </span>
+          <span class="mm-group">
+            <button
+              type="button"
+              class="btn"
+              :title="t('meeting.summaryHint')"
+              :disabled="meeting.summaryBusy || meeting.meetingId === null || meeting.hasPendingEdits"
+              @click="generateSummary"
+            >{{ meeting.summaryBusy ? t('meeting.summarizing') : t('meeting.summary') }}</button>
+          </span>
+          <span class="mm-group">
+            <button
+              type="button"
+              class="btn"
+              :disabled="!meeting.isActive"
+              @click="doCancel"
+            >{{ t('meeting.cancel') }}</button>
+          </span>
           <button
             type="button"
             class="btn mm-meta-toggle"
@@ -327,6 +337,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* 整层兜底：滚动全部发生在内部面板（笔记/转写/列表），杜绝页面级横向滚动 */
+  overflow: hidden;
 }
 .mm-topbar {
   border-bottom: 1px solid var(--border);
@@ -344,6 +356,9 @@ onBeforeUnmount(() => {
   min-height: 30px;
   flex-wrap: wrap;
 }
+/* 控制行：按钮按语义聚簇，组间用 --mm-group-gap 拉开（换行时按组断行） */
+.mm-controls { gap: var(--mm-group-gap); }
+.mm-group { display: inline-flex; align-items: center; gap: 6px; }
 .mm-meta { padding-left: 2px; }
 .mm-input {
   border: 1px solid var(--border);
@@ -352,21 +367,24 @@ onBeforeUnmount(() => {
   color: var(--text);
   padding: 3px 8px;
   font-size: var(--fs-m);
-  min-width: 120px;
+  min-width: 0;
 }
 .mm-input:focus { outline: 1px solid var(--accent); }
 .mm-input:disabled { opacity: 0.6; }
-.mm-title { min-width: 220px; flex: 0 1 280px; font-weight: 600; }
+.mm-title { flex: 1 1 220px; min-width: 120px; font-weight: 600; }
 .mm-label { color: var(--text2); font-size: var(--fs-s); white-space: nowrap; }
-.mm-flex { flex: 1; }
-.mm-phase {
+/* 相位计时胶囊（签名元素）：状态灯+相位+计时聚合锚定行1右缘 */
+.mm-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--text2);
-  font-size: var(--fs-s);
+  gap: 8px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--hover);
+  flex-shrink: 0;
   white-space: nowrap;
 }
+.mm-phase-text { color: var(--text2); font-size: var(--fs-s); }
 .mm-dot {
   width: 8px;
   height: 8px;
@@ -374,12 +392,12 @@ onBeforeUnmount(() => {
   background: var(--text2);
   flex-shrink: 0;
 }
-.mm-dot.rec { background: #d5474a; animation: mm-blink 1.2s ease-in-out infinite; }
-.mm-dot.live { background: #d5883a; }
-.mm-dot.paused { background: #c9b13c; }
-.mm-dot.stopping { background: #7a7ad0; }
-.mm-dot.done { background: #4f9d58; }
-.mm-dot.cancelled { background: var(--text2); }
+.mm-capsule.rec .mm-dot { background: #d5474a; animation: mm-blink 1.2s ease-in-out infinite; }
+.mm-capsule.live .mm-dot { background: #d5883a; }
+.mm-capsule.paused .mm-dot { background: #c9b13c; }
+.mm-capsule.stopping .mm-dot { background: #7a7ad0; }
+.mm-capsule.done .mm-dot { background: #4f9d58; }
+.mm-capsule.cancelled .mm-dot { background: var(--text2); }
 @keyframes mm-blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
@@ -392,7 +410,7 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 .mm-meta-toggle { margin-left: auto; font-size: var(--fs-s); }
-.mm-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.mm-chips { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .mm-chip {
   display: inline-flex;
   align-items: center;
@@ -412,9 +430,15 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 .mm-chip-x:hover { color: #c46a6a; }
-.mm-profile { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 6px; }
+/* 参会人资料行：auto-fit 自适应列数（宽 4 列 → 窄 2 列 → 1 列），任意窗宽无横滚 */
+.mm-profile {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 6px;
+}
 .mm-history { position: relative; }
-.mm-history-menu { position: absolute; z-index: 5; top: 100%; left: 0; width: 300px; max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 8px 20px rgba(0,0,0,.18); }
+.mm-history-menu { position: absolute; z-index: 5; top: 100%; left: 0; width: min(320px, 80vw); max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 8px 20px rgba(0,0,0,.18); }
 .mm-history-menu button { width: 100%; display: flex; gap: 8px; border: 0; border-bottom: 1px solid var(--border); padding: 6px 8px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .mm-history-menu button:hover { background: var(--hover); }
 .mm-history-menu small { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -429,6 +453,8 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-size: var(--fs-m);
   flex-shrink: 0;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .mm-tabs { display: flex; gap: 4px; }
 .mm-tab {
@@ -444,6 +470,11 @@ onBeforeUnmount(() => {
 .mm-tab.on { color: var(--text); background: var(--hover2); font-weight: 600; }
 .mm-tab:disabled { color: var(--text2); opacity: 0.5; cursor: default; }
 .mm-transcript { flex: 1; min-width: 0; border-left: 1px solid var(--border); }
+/* 窄窗口：双栏改上下堆叠（内置自适应优先，media 只做栏向兜底） */
+@media (max-width: 760px) {
+  .mm-body { flex-direction: column; }
+  .mm-transcript { border-left: none; border-top: 1px solid var(--border); }
+}
 .mm-status {
   border-top: 1px solid var(--border);
   padding: 3px 12px;
@@ -453,8 +484,9 @@ onBeforeUnmount(() => {
   font-size: var(--fs-s);
   flex-shrink: 0;
   background: var(--chrome);
+  flex-wrap: wrap;
 }
-.mm-error { color: #c46a6a; }
+.mm-error { color: #c46a6a; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mm-result {
   flex: 1;
   min-height: 0;
@@ -480,6 +512,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--chrome);
+  flex-wrap: wrap;
 }
 .mm-result-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .mm-result-md {
@@ -498,6 +531,7 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
+  flex-wrap: wrap;
 }
 .mm-result-path {
   color: var(--text2);
@@ -505,5 +539,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 200px;
 }
 </style>

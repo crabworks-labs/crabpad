@@ -70,6 +70,10 @@
   --ui-font-size: 13px;
   --fs-m: calc(var(--ui-font-size) - 1px);
   --fs-s: calc(var(--ui-font-size) - 2px);
+  /* 模态弹窗顶部锚定高度（弹窗统一在视口上三分之一带内出现，不遮工作区中央内容） */
+  --dialog-top: clamp(40px, 14vh, 200px);
+  /* 会议模式控制条按钮分组间距（组内 6px，组间用本值拉开语义） */
+  --mm-group-gap: 18px;
 }
 
 /* 全局 reset：font-family 严禁挂 * ——它会直接命中 Monaco 行容器/文本 span（优先于
@@ -429,12 +433,14 @@ button, input, select, textarea { font-family: inherit; }
 /* ---- P2 Task 5：设置对话框（模态 + 表单 + 快捷键表格） ---- */
 .modal-overlay {
   position: fixed; inset: 0; z-index: 150;
-  display: flex; align-items: center; justify-content: center;
+  display: flex; align-items: flex-start; justify-content: center;
+  /* 顶部锚定（--dialog-top）：弹窗落在视口上三分之一带，不遮工作区中央；矮窗口 40px 下限兜底 */
+  padding-top: var(--dialog-top);
   background: rgba(0, 0, 0, 0.32);
 }
 .modal {
   width: 680px; max-width: calc(100vw - 48px);
-  max-height: calc(100vh - 64px);
+  max-height: calc(100vh - var(--dialog-top) - 20px);
   display: flex; flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1047,7 +1053,8 @@ button, input, select, textarea { font-family: inherit; }
 /* ---- P4.1：现代化消息弹窗（替换原生 alert/confirm，视觉对齐 modal 家族） ---- */
 .msgbox-overlay {
   position: fixed; inset: 0; z-index: 200; /* 高于 modal-overlay(150)：设置面板内弹出的提示压住面板 */
-  display: flex; align-items: center; justify-content: center;
+  display: flex; align-items: flex-start; justify-content: center;
+  padding-top: var(--dialog-top); /* 与 modal 家族同规范：顶部锚定不遮中央内容 */
   background: rgba(0, 0, 0, 0.36);
 }
 .msgbox {

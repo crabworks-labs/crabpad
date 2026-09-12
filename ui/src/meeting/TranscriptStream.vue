@@ -254,6 +254,8 @@ function cancelEdit(seq: number): void {
   align-items: center;
   gap: 8px;
   margin-bottom: 3px;
+  flex-wrap: wrap;
+  row-gap: 2px;
 }
 .ts-time {
   color: var(--text2);
@@ -322,7 +324,9 @@ function cancelEdit(seq: number): void {
   color: var(--text);
   padding: 2px 8px;
   font-size: var(--fs-s);
-  width: 180px;
+  flex: 0 1 180px;
+  max-width: 180px;
+  min-width: 100px;
 }
 .ts-edit-text {
   border: 1px solid var(--border);
