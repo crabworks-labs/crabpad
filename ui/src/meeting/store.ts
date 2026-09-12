@@ -227,6 +227,8 @@ export const useMeeting = defineStore('meeting', {
     /** 回放音频（当前打开会话的 chunk-NNN.wav 文件名数组） */
     recordings: [] as string[],
     createdAt: 0,
+    /** 本地转写引擎状态（meetingStatusResult.localEngine 对账；null = 宿主未上报旧版） */
+    localEngine: null as { bundled: boolean; running: boolean } | null,
     /** Storage migration state; presentation is intentionally deferred to Task 6. */
     storageMigrationBusy: false,
     storageMigrationRetryable: false,
@@ -459,6 +461,8 @@ export const useMeeting = defineStore('meeting', {
       if (msg.participants !== undefined) this.participants = msg.participants.map((p) => ({ ...p }))
       if (msg.createdAt !== undefined) this.createdAt = msg.createdAt
       if (msg.recordings !== undefined) this.recordings = [...msg.recordings]
+      // 本地转写引擎状态对账（宿主未上报 = 旧版缺位，保持现值）
+      if (msg.localEngine !== undefined) this.localEngine = { ...msg.localEngine }
       // M4：transcripts 全量对账（恢复/重连后以宿主为权威；在途编辑草稿保留）
       if (msg.transcripts !== undefined) {
         this.transcripts = msg.transcripts.map((p) => ({

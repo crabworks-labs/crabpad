@@ -64,7 +64,7 @@ export const MEETING_DEFAULTS: Required<MeetingSettings> = {
   llmModel: '',
   speaker: true,
   participantHistory: [],
-  local: { enabled: false, exe: '', model: '', port: 18930 },
+  local: { enabled: true, exe: '', model: '', port: 18930 },
 }
 
 /** meeting 子树逐字段合并：字符串字段仅认 string（空串合法——清空即未配置），

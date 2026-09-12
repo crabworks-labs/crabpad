@@ -70,7 +70,7 @@ impl Default for Settings {
 }
 
 /// exe 所在目录（None = 定位失败，便携判定降级为非便携）
-fn exe_dir() -> Option<PathBuf> {
+pub(crate) fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))

@@ -458,6 +458,9 @@ button, input, select, textarea { font-family: inherit; }
 .field-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
 .field-row > label { width: 64px; flex-shrink: 0; }
 .field-row .hint { color: var(--text2); font-size: var(--fs-s); }
+/* 本地 ASR 引擎状态行：ok = 运行中，warn = 未检测到内置引擎 */
+.field-row .hint.ok { color: var(--ok, #3aa257); }
+.field-row .hint.warn { color: var(--warn, #c07f2f); }
 
 .modal select,
 .modal input[type='number'] {

@@ -1432,8 +1432,14 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::MeetingStatus => {
-                    let reply = flow_meeting_status();
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 轮询对账含 recordings 目录枚举 + bundled 引擎文件探测：
+                    // IO 型，后台化（UI 线程只渲染约定）
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-status".into())
+                        .spawn(|| {
+                            let reply = flow_meeting_status();
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingNotes { text } => {
                     let reply = flow_meeting_notes(&text);
@@ -1460,12 +1466,25 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::MeetingList => {
-                    let reply = flow_meeting_list();
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 列表 = 多根扫描 + SQLite FTS 全量重建（DROP/重建虚表+重灌，
+                    // 叠加杀毒扫描文件 IO 时秒级）：UI 线程只渲染，业务逻辑一律后台
+                    // 线程执行，回包经 post_to_ui 队列回 UI（AppHang 回归：同步重建
+                    // 拖死消息泵）
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-list".into())
+                        .spawn(|| {
+                            let reply = flow_meeting_list();
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingOpen { id } => {
-                    let reply = flow_meeting_open(&id);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 打开会话 = 定位目录 + 载入全量转写/纪要 + 可能重转入队，同上后台化
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-open".into())
+                        .spawn(move || {
+                            let reply = flow_meeting_open(&id);
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingRename { title } => {
                     let reply = flow_meeting_rename(&title);
@@ -1480,12 +1499,22 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::MeetingArchive { id } => {
-                    let reply = flow_meeting_archive(&id);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 归档 = 多根定位 + 落盘 + 索引同步，后台化（与 list/open 同约定）
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-archive".into())
+                        .spawn(move || {
+                            let reply = flow_meeting_archive(&id);
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingStorageMigrate => {
-                    let reply = flow_meeting_storage_migrate();
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 存储迁移 = 跨根目录复制（潜在 GB 级），绝不可在 UI 线程同步跑
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-migrate".into())
+                        .spawn(|| {
+                            let reply = flow_meeting_storage_migrate();
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingReveal { name } => {
                     let reply = flow_meeting_reveal(&name);
@@ -1497,8 +1526,13 @@ fn main() {
                     project,
                     limit,
                 } => {
-                    let reply = flow_meeting_search(&query, mode, project, limit);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // FTS 查询 + 本地回退扫描：IO 型，后台化（UI 线程只渲染约定）
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-search".into())
+                        .spawn(move || {
+                            let reply = flow_meeting_search(&query, mode, project, limit);
+                            post_to_ui(reply);
+                        });
                 }
             }
         });
@@ -1579,9 +1613,109 @@ fn startup_open(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_editor_settings, flow_save, sanitize_window_geom, startup_open};
+    use super::{
+        apply_editor_settings, flow_save, resolve_local_asr, sanitize_window_geom, startup_open,
+    };
     use crate::settings::{Settings, WindowGeom};
     use windows_sys::Win32::Foundation::RECT;
+
+    /// 搭一个临时内置引擎目录：asr\whisper\{whisper-server.exe, 可选模型}
+    fn bundled_dir(dir: &std::path::Path, model: Option<&str>) -> std::path::PathBuf {
+        let whisper = dir.join("asr").join("whisper");
+        std::fs::create_dir_all(&whisper).unwrap();
+        std::fs::write(whisper.join("whisper-server.exe"), b"exe").unwrap();
+        if let Some(m) = model {
+            std::fs::write(whisper.join(m), b"model").unwrap();
+        }
+        whisper
+    }
+
+    #[test]
+    fn resolve_local_asr_disabled_returns_none() {
+        let base = std::env::temp_dir().join("crabpad-resolve-disabled");
+        let _ = std::fs::remove_dir_all(&base);
+        bundled_dir(&base, Some("ggml-base-q5_1.bin"));
+        assert!(resolve_local_asr(false, "", "", Some(&base), 18930).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_bundled_preferred_model() {
+        let base = std::env::temp_dir().join("crabpad-resolve-bundled");
+        let _ = std::fs::remove_dir_all(&base);
+        let whisper = bundled_dir(&base, Some("ggml-base-q5_1.bin"));
+        let (exe, model, port) = resolve_local_asr(true, "", "", Some(&base), 18930).unwrap();
+        assert_eq!(exe, whisper.join("whisper-server.exe"));
+        assert_eq!(model, whisper.join("ggml-base-q5_1.bin"));
+        assert_eq!(port, 18930);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_bundled_falls_back_to_first_ggml_bin() {
+        let base = std::env::temp_dir().join("crabpad-resolve-fallback");
+        let _ = std::fs::remove_dir_all(&base);
+        let whisper = bundled_dir(&base, None);
+        std::fs::write(whisper.join("ggml-small-q5_1.bin"), b"m").unwrap();
+        let (_, model, _) = resolve_local_asr(true, "", "", Some(&base), 18930).unwrap();
+        assert_eq!(model, whisper.join("ggml-small-q5_1.bin"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_no_bundled_and_no_manual_is_none() {
+        let base = std::env::temp_dir().join("crabpad-resolve-empty");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(resolve_local_asr(true, "", "", Some(&base), 18930).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_manual_paths_win_when_valid() {
+        let base = std::env::temp_dir().join("crabpad-resolve-manual");
+        let _ = std::fs::remove_dir_all(&base);
+        bundled_dir(&base, Some("ggml-base-q5_1.bin"));
+        let manual_exe = base.join("custom.exe");
+        let manual_model = base.join("custom.bin");
+        std::fs::write(&manual_exe, b"e").unwrap();
+        std::fs::write(&manual_model, b"m").unwrap();
+        let (exe, model, _) = resolve_local_asr(
+            true,
+            manual_exe.to_str().unwrap(),
+            manual_model.to_str().unwrap(),
+            Some(&base),
+            18930,
+        )
+        .unwrap();
+        assert_eq!(exe, manual_exe);
+        assert_eq!(model, manual_model);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_stale_manual_paths_fall_back_to_bundled() {
+        let base = std::env::temp_dir().join("crabpad-resolve-stale");
+        let _ = std::fs::remove_dir_all(&base);
+        let whisper = bundled_dir(&base, Some("ggml-base-q5_1.bin"));
+        // 手填路径指向不存在的文件（升级安装后旧绝对路径失效）→ 回退内置引擎
+        let (exe, model, _) = resolve_local_asr(
+            true,
+            "D:/gone/whisper.exe",
+            "D:/gone/model.bin",
+            Some(&base),
+            18930,
+        )
+        .unwrap();
+        assert_eq!(exe, whisper.join("whisper-server.exe"));
+        assert_eq!(model, whisper.join("ggml-base-q5_1.bin"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_none_base_dir_without_manual_is_none() {
+        assert!(resolve_local_asr(true, "", "", None, 18930).is_none());
+    }
 
     fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
         RECT {
@@ -2839,6 +2973,10 @@ fn flow_meeting_status() -> String {
                 .as_ref()
                 .map(|dir| meeting_recordings(dir))
                 .unwrap_or_default();
+            let local_engine = {
+                let running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
+                serde_json::json!({ "bundled": bundled_asr_present(), "running": running })
+            };
             bridge::outbound_meeting_status_result(
                 s.phase.as_str(),
                 s.elapsed_secs(meeting::now_unix()),
@@ -2849,19 +2987,27 @@ fn flow_meeting_status() -> String {
                 &participants,
                 s.created_at,
                 &serde_json::json!(recordings),
+                &local_engine,
             )
         }
-        None => bridge::outbound_meeting_status_result(
-            "idle",
-            0,
-            0,
-            0,
-            None,
-            &serde_json::json!([]),
-            &serde_json::json!([]),
-            0,
-            &serde_json::json!([]),
-        ),
+        None => {
+            let local_engine = {
+                let running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
+                serde_json::json!({ "bundled": bundled_asr_present(), "running": running })
+            };
+            bridge::outbound_meeting_status_result(
+                "idle",
+                0,
+                0,
+                0,
+                None,
+                &serde_json::json!([]),
+                &serde_json::json!([]),
+                0,
+                &serde_json::json!([]),
+                &local_engine,
+            )
+        }
     }
 }
 
@@ -3550,7 +3696,8 @@ fn flow_meeting_rename(title: &str) -> String {
 }
 
 /// editor.meeting.local 子树（本地 ASR：whisper.cpp server 子进程方案——零新增
-/// crate、低配 CPU 可跑 tiny/base 量化模型；仅会议模式期间驻留）
+/// crate、低配 CPU 可跑 tiny/base 量化模型；仅会议模式期间驻留）。
+/// enabled 缺省 true（内置引擎随安装包分发后开箱即用；显式 false = 用户关闭走云端）
 fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
     let guard = SETTINGS.lock().unwrap();
     let m = guard
@@ -3562,7 +3709,7 @@ fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
     let enabled = local
         .get("enabled")
         .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(true);
     let exe = local
         .get("exe")
         .and_then(serde_json::Value::as_str)
@@ -3581,29 +3728,113 @@ fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
     (enabled, exe, model, port)
 }
 
-/// meetingModeOn：拉起本地 ASR 子进程（未启用/路径缺失静默 ok——云端配置不受影响）
+/// 内置引擎是否随包就绪：exe 同目录 asr\whisper\whisper-server.exe 存在
+/// （安装器布局 {app}\asr\whisper\；开发/便携冒烟拷到 exe 同目录同结构）
+fn bundled_asr_present() -> bool {
+    settings::exe_dir()
+        .map(|d| {
+            d.join("asr")
+                .join("whisper")
+                .join("whisper-server.exe")
+                .is_file()
+        })
+        .unwrap_or(false)
+}
+
+/// 本地 ASR 解析（纯函数，测试覆盖）：手填路径 > 内置引擎 > 无。
+/// 手填路径文件缺失时继续尝试内置引擎（升级安装后旧绝对路径失效不致整体不可用）；
+/// 内置模型取 ggml-base-q5_1.bin，缺失时回退目录内首个 ggml-*.bin（用户换档零配置）
+fn resolve_local_asr(
+    enabled: bool,
+    manual_exe: &str,
+    manual_model: &str,
+    base_dir: Option<&std::path::Path>,
+    port: u16,
+) -> Option<(std::path::PathBuf, std::path::PathBuf, u16)> {
+    if !enabled {
+        return None;
+    }
+    if !manual_exe.is_empty() && !manual_model.is_empty() {
+        let exe = std::path::PathBuf::from(manual_exe);
+        let model = std::path::PathBuf::from(manual_model);
+        if exe.is_file() && model.is_file() {
+            return Some((exe, model, port));
+        }
+    }
+    let dir = base_dir?.join("asr").join("whisper");
+    let exe = dir.join("whisper-server.exe");
+    if !exe.is_file() {
+        return None;
+    }
+    let preferred = dir.join("ggml-base-q5_1.bin");
+    let model = if preferred.is_file() {
+        preferred
+    } else {
+        let mut bins: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| {
+                        let n = n.to_string_lossy();
+                        n.starts_with("ggml-") && n.ends_with(".bin")
+                    })
+                    .unwrap_or(false)
+            })
+            .collect();
+        bins.sort();
+        bins.into_iter().next()?
+    };
+    Some((exe, model, port))
+}
+
+/// 内置引擎就绪探测（仅诊断）：server 监听即 TCP 可连（模型加载完成后才 listen），
+/// 探测结果只落 diag，不阻塞会议模式、不影响转写重试链（首切片 ≥30s 到达，余量充足）
+fn spawn_local_asr_probe(port: u16) {
+    let _ = std::thread::Builder::new()
+        .name("asr-probe".into())
+        .spawn(move || {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            for _ in 0..40 {
+                if std::net::TcpStream::connect_timeout(
+                    &addr,
+                    std::time::Duration::from_millis(500),
+                )
+                .is_ok()
+                {
+                    webhost::diag(&format!("meeting: local ASR ready on 127.0.0.1:{port}"));
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            webhost::diag(&format!("meeting: local ASR not ready after 20s (port {port})"));
+        });
+}
+
+/// meetingModeOn：拉起本地 ASR 子进程（未启用/引擎缺失静默 ok——云端配置不受影响）
 fn flow_meeting_mode_on() -> String {
     let (enabled, exe, model, port) = meeting_local_asr_cfg();
-    if !enabled {
+    let Some((exe_path, model_path, port)) =
+        resolve_local_asr(enabled, &exe, &model, settings::exe_dir().as_deref(), port)
+    else {
+        if enabled && (!exe.is_empty() || !model.is_empty()) {
+            webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent)");
+        } else if enabled {
+            webhost::diag("meeting: local ASR on but bundled engine absent, cloud fallback");
+        }
         return meeting_reply_action("modeOn", true, None);
-    }
+    };
     {
         let mut g = MEETING_LOCAL_ASR.lock().unwrap();
         if g.is_some() {
             return meeting_reply_action("modeOn", true, None); // 幂等
         }
-        if exe.is_empty()
-            || model.is_empty()
-            || !std::path::Path::new(&exe).is_file()
-            || !std::path::Path::new(&model).is_file()
-        {
-            return meeting_reply_action("modeOn", true, None); // 配置不完整：走云端/未配置语义
-        }
         use std::os::windows::process::CommandExt;
-        let child = std::process::Command::new(&exe)
+        let child = std::process::Command::new(&exe_path)
             .args([
                 "-m",
-                &model,
+                &model_path.to_string_lossy(),
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -3616,9 +3847,15 @@ fn flow_meeting_mode_on() -> String {
         match child {
             Ok(c) => {
                 *g = Some(c);
+                webhost::diag(&format!(
+                    "meeting: local ASR spawned port={port} model={}",
+                    model_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                ));
+                spawn_local_asr_probe(port);
                 meeting_reply_action("modeOn", true, None)
             }
             Err(e) => {
+                webhost::diag(&format!("meeting: local ASR spawn failed: {e}"));
                 meeting_reply_action("modeOn", false, Some(&format!("本地转写进程启动失败: {e}")))
             }
         }

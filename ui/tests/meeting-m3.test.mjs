@@ -165,7 +165,8 @@ test('summary waits for pending edits; stale transcript events cannot overwrite 
 
 test('meeting settings defaults merge partial validated patches and survive full persistence', () => {
   const store = useSettings()
-  assert.deepEqual(store.editor.meeting, { asrUrl: '', asrKey: '', asrFormat: 'openai-audio', asrModel: 'whisper-1', llmUrl: '', llmKey: '', llmModel: '', speaker: true, participantHistory: [], local: { enabled: false, exe: '', model: '', port: 18930 } })
+  assert.deepEqual(store.editor.meeting, { asrUrl: '', asrKey: '', asrFormat: 'openai-audio', asrModel: 'whisper-1', llmUrl: '', llmKey: '', llmModel: '', speaker: true, participantHistory: [], local: { enabled: true, exe: '', model: '', port: 18930 } })
+  assert.equal(store.editor.meeting.local.enabled, true, '内置引擎随包分发后本地转写开箱即用（缺省启用）')
   store.applyEditor({ meeting: { asrUrl: 'https://asr.example/v1', asrKey: 'private-asr', llmKey: 'private-llm', speaker: false } })
   store.applyEditor({ meeting: { llmModel: 'custom', asrKey: null, speaker: 'true', llmUrl: 8 } })
   store.applyEditor({ fontSize: 16 })
@@ -340,6 +341,9 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   // 状态对账 + reveal 校验
   store.handleStatusResult({ t: 'meetingStatusResult', state: 'paused', seconds: 5, chunksDone: 1, chunksTotal: 2, lastTranscript: null, transcripts: [segment] })
   assert.equal(store.transcripts.length, 1)
+  assert.equal(store.localEngine, null, '宿主未上报引擎状态（旧版缺位）保持现值')
+  store.handleStatusResult({ t: 'meetingStatusResult', state: 'paused', seconds: 5, chunksDone: 1, chunksTotal: 2, lastTranscript: null, transcripts: [segment], localEngine: { bundled: true, running: true } })
+  assert.deepEqual(store.localEngine, { bundled: true, running: true })
   assert.equal(store.requestReveal('minutes.md'), true)
   assert.equal(store.requestReveal('../escape'), false)
   assert.deepEqual(sent.at(-1), { t: 'meetingReveal', name: 'minutes.md' })

@@ -521,10 +521,13 @@ function browseMeetingDir(): void {
 
 function ensureLocal(): { enabled: boolean; exe: string; model: string; port: number } {
   if (draft.meeting.local === undefined) {
-    draft.meeting.local = { enabled: false, exe: '', model: '', port: 18930 }
+    draft.meeting.local = { enabled: true, exe: '', model: '', port: 18930 }
   }
   return draft.meeting.local
 }
+
+/** 内置引擎状态（宿主 meetingStatusResult.localEngine 对账，null = 旧宿主未上报） */
+const localEngineStatus = computed(() => meeting.localEngine)
 
 function toggleLocalAsr(): void {
   ensureLocal().enabled = !ensureLocal().enabled
@@ -1009,13 +1012,27 @@ onBeforeUnmount(() => {
             <span class="hint">{{ t('st.localAsrEnableHint') }}</span>
           </div>
           <div class="field-row">
+            <label>{{ t('st.localAsrStatus') }}</label>
+            <span
+              class="hint"
+              :class="{
+                ok: localEngineStatus?.running,
+                warn: !localEngineStatus?.running && !localEngineStatus?.bundled,
+              }"
+            >{{
+              localEngineStatus?.running ? t('st.localAsrRunning')
+              : localEngineStatus?.bundled ? t('st.localAsrBundled')
+              : t('st.localAsrMissing')
+            }}</span>
+          </div>
+          <div class="field-row">
             <label>{{ t('st.localAsrExe') }}</label>
-            <input v-model="draft.meeting.local!.exe" class="cache-path" type="text" placeholder="D:\whisper.cpp\server.exe" spellcheck="false" />
+            <input v-model="draft.meeting.local!.exe" class="cache-path" type="text" placeholder="" spellcheck="false" />
             <span class="hint">{{ t('st.localAsrExeHint') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.localAsrModel') }}</label>
-            <input v-model="draft.meeting.local!.model" class="cache-path" type="text" placeholder="D:\whisper.cpp\ggml-tiny.q5_1.bin" spellcheck="false" />
+            <input v-model="draft.meeting.local!.model" class="cache-path" type="text" placeholder="" spellcheck="false" />
             <span class="hint">{{ t('st.localAsrModelHint') }}</span>
           </div>
           <div class="field-row">

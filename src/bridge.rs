@@ -1885,7 +1885,8 @@ pub(crate) fn outbound_meeting_action_result(
     .to_string()
 }
 
-/// 状态查询回包（meetingStatus；事件丢失兜底轮询的对账源）
+/// 状态查询回包（meetingStatus；事件丢失兜底轮询的对账源）。
+/// localEngine = 本地转写引擎状态 {bundled, running}（设置面板状态行 / 会议模式诊断）
 pub(crate) fn outbound_meeting_status_result(
     state: &str,
     seconds: i64,
@@ -1896,6 +1897,7 @@ pub(crate) fn outbound_meeting_status_result(
     participants: &Value,
     created_at: i64,
     recordings: &Value,
+    local_engine: &Value,
 ) -> String {
     serde_json::json!({
         "t": "meetingStatusResult", "state": state, "seconds": seconds,
@@ -1903,6 +1905,7 @@ pub(crate) fn outbound_meeting_status_result(
         "lastTranscript": last_transcript,
         "transcripts": transcripts,
         "participants": participants, "createdAt": created_at, "recordings": recordings,
+        "localEngine": local_engine,
     })
     .to_string()
 }
@@ -3469,6 +3472,7 @@ mod tests {
             &serde_json::json!([{"name":"A","organization":"O","title":"T","contact":"C"}]),
             100,
             &serde_json::json!(["chunk-001.wav"]),
+            &serde_json::json!({"bundled": true, "running": false}),
         ))
         .unwrap();
         assert_eq!(v["t"], "meetingStatusResult");
@@ -3480,6 +3484,8 @@ mod tests {
         assert_eq!(v["participants"][0]["organization"], "O");
         assert_eq!(v["createdAt"], 100);
         assert_eq!(v["recordings"][0], "chunk-001.wav");
+        assert_eq!(v["localEngine"]["bundled"], true);
+        assert_eq!(v["localEngine"]["running"], false);
 
         // meetingEvent：seq/kind/payload 三段
         let v: Value = serde_json::from_str(&outbound_meeting_event(

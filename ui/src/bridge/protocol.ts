@@ -456,6 +456,10 @@ export interface MeetingActionResultMessage {
 }
 /** 状态查询回包：state/seconds/切片进度/最近转写（null = 尚无转写） */
 /** 转写段（M3 镜像 meeting.json transcripts） */
+/** 本地转写引擎状态（宿主 meetingStatusResult.localEngine 镜像）：
+ * bundled = 随安装包引擎就绪（exe 同目录 asr\whisper\whisper-server.exe 存在）；
+ * running = whisper-server 子进程存活 */
+export interface LocalAsrEngineStatus { bundled: boolean; running: boolean }
 export interface MeetingStatusResultMessage {
   t: 'meetingStatusResult'
   state: MeetingPhase
@@ -468,6 +472,8 @@ export interface MeetingStatusResultMessage {
   participants?: Participant[]
   createdAt?: number
   recordings?: string[]
+  /** 本地转写引擎状态（设置面板状态行 / 会议模式诊断） */
+  localEngine?: LocalAsrEngineStatus
 }
 /** 宿主事件推送（单向）：seq 会话内单调递增防乱序；
  * kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+） */
@@ -1076,10 +1082,17 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       const recordings = o.recordings === undefined ? []
         : Array.isArray(o.recordings) && o.recordings.every((r) => typeof r === 'string') ? o.recordings as string[] : null
       if (recordings === null) return null
+      // localEngine 缺省合法（旧宿主省略键）；存在但形状非法 → 丢弃该键不整条拒绝
+      let localEngine: LocalAsrEngineStatus | undefined
+      if (isObject(o.localEngine) && typeof o.localEngine.bundled === 'boolean'
+        && typeof o.localEngine.running === 'boolean') {
+        localEngine = { bundled: o.localEngine.bundled, running: o.localEngine.running }
+      }
       return {
         t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
         chunksDone: o.chunksDone, chunksTotal: o.chunksTotal, lastTranscript: o.lastTranscript,
         ...(transcripts !== undefined ? { transcripts } : {}), participants, createdAt, recordings,
+        ...(localEngine !== undefined ? { localEngine } : {}),
       }
     }
     case 'meetingSummaryResult':
