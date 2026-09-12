@@ -140,3 +140,5 @@ foreach ($spec in @(@($LicenseCppUrl, "LICENSE-whisper.cpp.txt"), @($LicenseOpen
 
 Write-Host "`n[done] asr assets ready at $AssetsDir"
 Get-ChildItem $AssetsDir | ForEach-Object { Write-Host ("  {0}  {1:N0} bytes" -f $_.Name, $_.Length) }
+
+exit 0
