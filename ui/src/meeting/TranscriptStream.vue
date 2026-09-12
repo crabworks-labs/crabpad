@@ -5,8 +5,15 @@
  * store.insertRequest 桥接进手工记录光标处）与「编辑」（M3 确认整理：纠错/改名，
  * 草稿在 store.transcriptEdits，宿主确认事件到达才落正式段）。 */
 
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { formatMMSS, recordingForTranscript, useMeeting } from './store'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  buildSpeakerCandidates,
+  filterSpeakerCandidates,
+  formatMMSS,
+  recordingForTranscript,
+  useMeeting,
+  type SpeakerCandidate,
+} from './store'
 import { t } from '../i18n'
 
 const meeting = useMeeting()
@@ -47,7 +54,6 @@ function stopPlay(): void {
   playingSeq.value = null
 }
 
-onBeforeUnmount(stopPlay)
 /** 悬停即暂停跟随（Otter 语义：人工回看时不被自动滚动拉走） */
 const hovering = ref(false)
 
@@ -93,7 +99,66 @@ function saveEdit(seq: number): void {
 function cancelEdit(seq: number): void {
   meeting.cancelTranscriptEdit(seq)
 }
-</script>
+
+/* ---- 说话人选人（M3 后迭代）：候选 = 参会人优先 + 转写中已出现的说话人，
+ * 输入即过滤、点选回填；仍可自由输入不在候选中的名字。候选构建/过滤是
+ * store.ts 纯函数（buildSpeakerCandidates/filterSpeakerCandidates），此处只接线。 ---- */
+
+const speakerCandidates = computed<SpeakerCandidate[]>(() =>
+  buildSpeakerCandidates(
+    meeting.participants,
+    meeting.transcripts.map((s) => s.speaker),
+    t('meeting.speakerFromTranscript'),
+  ),
+)
+
+/** 按当前草稿输入过滤（空 = 全量候选） */
+function filteredCandidates(seq: number): SpeakerCandidate[] {
+  return filterSpeakerCandidates(speakerCandidates.value, meeting.transcriptEdits[seq]?.speaker ?? '')
+}
+
+/** 当前展开候选菜单的段 seq（同一时刻至多一个） */
+const speakerMenuSeq = ref<number | null>(null)
+
+function toggleSpeakerMenu(seq: number): void {
+  speakerMenuSeq.value = speakerMenuSeq.value === seq ? null : seq
+}
+
+function pickSpeaker(seq: number, name: string): void {
+  const draft = meeting.transcriptEdits[seq]
+  if (draft !== undefined) draft.speaker = name
+  speakerMenuSeq.value = null
+}
+
+function speakerKeydown(e: KeyboardEvent, seq: number): void {
+  if (e.key === 'Escape' && speakerMenuSeq.value === seq) {
+    speakerMenuSeq.value = null
+    e.stopPropagation()
+  } else if (e.key === 'Enter' && speakerMenuSeq.value === seq) {
+    const first = filteredCandidates(seq)[0]
+    if (first !== undefined) {
+      pickSpeaker(seq, first.name)
+      e.preventDefault()
+    }
+  }
+}
+
+/** 点在候选菜单/输入框组合之外时收起菜单（capture 捕获，先于菜单项 click） */
+function onDocPointerDown(e: PointerEvent): void {
+  if (speakerMenuSeq.value === null) return
+  const inside = e.target instanceof Element && e.target.closest('.ts-combo') !== null
+  if (!inside) speakerMenuSeq.value = null
+}
+
+onMounted(() => document.addEventListener('pointerdown', onDocPointerDown, true))
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocPointerDown, true)
+  stopPlay()
+})
+onBeforeUnmount(stopPlay)
+
+/** 编辑态说话人输入框自动聚焦（v-focus） */
+const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 
 <template>
   <div class="transcript-stream">
@@ -125,7 +190,12 @@ function cancelEdit(seq: number): void {
       >
         <div class="ts-meta">
           <span class="ts-time">[{{ formatMMSS(seg.t0) }}]</span>
-          <span class="ts-speaker" :class="speakerClass(seg.speaker)">{{ seg.speaker === '' ? '?' : seg.speaker }}</span>
+          <span
+            class="ts-speaker"
+            :class="speakerClass(seg.speaker)"
+            :title="t('meeting.editHint')"
+            @click="beginEdit(seg.seq)"
+          >{{ seg.speaker === '' ? '?' : seg.speaker }}</span>
           <span v-if="!seg.ok && !editing(seg.seq)" class="ts-failed">{{ t('meeting.segFailed') }}</span>
           <span class="ts-actions">
             <button
@@ -149,16 +219,66 @@ function cancelEdit(seq: number): void {
             </button>
           </span>
         </div>
-        <!-- 编辑草稿态：说话人 + 文本双输入，保存/取消；pending 期间锁定 -->
+        <!-- 编辑草稿态：说话人选人组合框 + 文本输入，保存/取消；pending 期间锁定 -->
         <div v-if="editing(seg.seq)" class="ts-edit">
-          <input
-            v-model="meeting.transcriptEdits[seg.seq].speaker"
-            class="ts-edit-speaker"
-            type="text"
-            :placeholder="t('meeting.speakerPlaceholder')"
-            :disabled="meeting.transcriptEdits[seg.seq].pending"
-            spellcheck="false"
-          />
+          <div class="ts-edit-row">
+            <div class="ts-combo">
+              <input
+                v-model="meeting.transcriptEdits[seg.seq].speaker"
+                v-focus
+                class="ts-edit-speaker"
+                type="text"
+                :placeholder="t('meeting.speakerPlaceholder')"
+                :title="t('meeting.speakerPick')"
+                :disabled="meeting.transcriptEdits[seg.seq].pending"
+                spellcheck="false"
+                @focus="speakerMenuSeq = seg.seq"
+                @click="speakerMenuSeq = seg.seq"
+                @keydown="speakerKeydown($event, seg.seq)"
+              />
+              <button
+                type="button"
+                class="ts-combo-btn"
+                tabindex="-1"
+                :title="t('meeting.speakerPick')"
+                :disabled="meeting.transcriptEdits[seg.seq].pending"
+                @click="toggleSpeakerMenu(seg.seq)"
+              >▾</button>
+              <div v-if="speakerMenuSeq === seg.seq" class="ts-combo-menu" role="listbox">
+                <button
+                  v-for="c in filteredCandidates(seg.seq)"
+                  :key="c.name"
+                  type="button"
+                  class="ts-combo-item"
+                  role="option"
+                  :aria-selected="meeting.transcriptEdits[seg.seq].speaker === c.name"
+                  @mousedown.prevent
+                  @click="pickSpeaker(seg.seq, c.name)"
+                >
+                  <span class="ts-combo-dot" :class="speakerClass(c.name)"></span>
+                  <span class="ts-combo-name">{{ c.name }}</span>
+                  <span v-if="c.sub !== ''" class="ts-combo-sub">{{ c.sub }}</span>
+                </button>
+                <div v-if="filteredCandidates(seg.seq).length === 0" class="ts-combo-empty">
+                  {{ t('meeting.speakerNoMatch') }}
+                </div>
+              </div>
+            </div>
+            <span class="ts-edit-actions">
+              <button
+                type="button"
+                class="ts-btn primary"
+                :disabled="meeting.transcriptEdits[seg.seq].pending"
+                @click="saveEdit(seg.seq)"
+              >{{ t('common.save') }}</button>
+              <button
+                type="button"
+                class="ts-btn"
+                :disabled="meeting.transcriptEdits[seg.seq].pending"
+                @click="cancelEdit(seg.seq)"
+              >{{ t('common.cancel') }}</button>
+            </span>
+          </div>
           <textarea
             v-model="meeting.transcriptEdits[seg.seq].text"
             class="ts-edit-text"
@@ -170,20 +290,6 @@ function cancelEdit(seq: number): void {
             {{ meeting.transcriptEdits[seg.seq].error }}
           </span>
           <span v-else-if="meeting.transcriptEdits[seg.seq].pending" class="ts-pending">{{ t('meeting.saving') }}</span>
-          <span class="ts-edit-actions">
-            <button
-              type="button"
-              class="ts-btn primary"
-              :disabled="meeting.transcriptEdits[seg.seq].pending"
-              @click="saveEdit(seg.seq)"
-            >{{ t('common.save') }}</button>
-            <button
-              type="button"
-              class="ts-btn"
-              :disabled="meeting.transcriptEdits[seg.seq].pending"
-              @click="cancelEdit(seg.seq)"
-            >{{ t('common.cancel') }}</button>
-          </span>
         </div>
         <div v-else class="ts-text">{{ seg.text }}</div>
       </div>
@@ -271,6 +377,8 @@ function cancelEdit(seq: number): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
 }
 .spk-0 { background: #4f7cc9; }
 .spk-1 { background: #5da05d; }
@@ -315,18 +423,104 @@ function cancelEdit(seq: number): void {
 .ts-edit {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
+}
+.ts-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 说话人选人组合框：输入框 + ▾ 按钮 + 候选菜单 */
+.ts-combo {
+  position: relative;
+  width: 230px;
+  max-width: 60%;
+  display: flex;
 }
 .ts-edit-speaker {
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-right: none;
+  border-radius: 4px 0 0 4px;
   background: var(--surface);
   color: var(--text);
-  padding: 2px 8px;
+  padding: 3px 8px;
   font-size: var(--fs-s);
-  flex: 0 1 180px;
-  max-width: 180px;
-  min-width: 100px;
+  flex: 1;
+  min-width: 0;
+}
+.ts-combo-btn {
+  border: 1px solid var(--border);
+  border-radius: 0 4px 4px 0;
+  background: var(--chrome);
+  color: var(--text2);
+  font-size: 10px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+.ts-combo-btn:hover:not(:disabled) {
+  background: var(--hover2);
+  color: var(--text);
+}
+.ts-combo-menu {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  z-index: 30;
+  width: max-content;
+  min-width: 100%;
+  max-width: 300px;
+  max-height: 210px;
+  overflow-y: auto;
+  background: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  padding: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ts-combo-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 4px 7px;
+  font-size: var(--fs-s);
+  cursor: pointer;
+  text-align: left;
+}
+.ts-combo-item:hover {
+  background: var(--hover);
+}
+.ts-combo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ts-combo-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ts-combo-sub {
+  color: var(--text2);
+  font-size: var(--fs-s);
+  margin-left: auto;
+  padding-left: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+.ts-combo-empty {
+  color: var(--text2);
+  font-size: var(--fs-s);
+  padding: 5px 7px;
 }
 .ts-edit-text {
   border: 1px solid var(--border);

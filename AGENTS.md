@@ -233,6 +233,29 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   t0=70/99 无缝接续，实时转写全程 ok。**排查旁证：实时转写主链路（新建/恢复续录/
   断点重转→本地引擎→事件→UI）在真机沙箱全程正常，用户所见「无转写」系实例更替
   窗口期的旧构建状态（ASR 未配置失败段+引擎未起），非代码回归**
+- **P7-M5 后迭代四（转写段说话人编辑重设计——布局 bug 修复 + 选人候选下拉）**：
+  - **P1 布局 bug**：`.ts-edit-speaker` 在 `flex-direction: column` 容器里写
+    `flex: 0 1 180px`——flex-basis 在纵向 flex 作用的是**高度**，说话人输入框被
+    撑成 180px 高的大方块（用户截图实证）。编辑区重排为：说话人组合框 + 保存/取消
+    同行、textarea 独行
+  - **选人**：说话人输入改组合框（输入框 + ▾），候选 = 参会人优先（副行
+    单位 · 职务）+ 转写中已出现说话人（副行「转写中出现」，与参会人按名去重）；
+    聚焦/点击即展开、输入即过滤（大小写不敏感）、点选回填、Enter 取首候选、
+    Escape 收起、点外部收起（document capture pointerdown）；自由输入仍允许。
+    候选构建/过滤提炼为 store 纯函数 `buildSpeakerCandidates`/
+    `filterSpeakerCandidates`（单测 3，经 meetingOpenResult 协议线形注入参会人
+    防形状漂移）；只读态说话人色签可点击直达编辑
+  - i18n 新键 speakerPick/speakerNoMatch/speakerFromTranscript（中英）
+  - 冒烟实证（CDP 真实输入事件驱动——编辑按钮 hover 才显示，Runtime.evaluate
+    合成事件不触发 CSS :hover，必须 Input.dispatchMouseEvent；便携沙箱 +
+    伪造 done 会议，脚本 `ui/smoke-speaker.mjs <wsUrl> [shotPath]`）：
+    15/15 断言全绿（输入框高度 22.5px/自动聚焦/候选三项/点选回填/过滤/Escape/
+    取消不留草稿不落盘）+ 前端单测 30/30
+  - **冒烟手法教训**：① 便携模式权威 = `Data\portable.marker` 文件（只建 Data
+    目录不够，会落到用户真实 %APPDATA%\CrabPad——本次先例已核实只读未污染，
+    事后 taskkill + 核对 mtime）；② 候选菜单项按整块 textContent 匹配会带上
+    副行文字，须按内层 name span 匹配；③ 管道接 iconv 时 node stdout EPIPE
+    会把脚本半途截杀且输出不可见，冒烟输出重定向文件后按 UTF-8 读
 
 ## 目录速览
 

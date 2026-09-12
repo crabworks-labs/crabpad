@@ -79,6 +79,44 @@ export function participantTooltip(profile: Participant): string {
   return [profile.name, profile.organization, profile.title, profile.contact].filter((value) => value.trim() !== '').join('\n')
 }
 
+/** 转写段编辑的说话人候选条目（参会人副行 = 单位 · 职务；转写说话人副行 = 标记文案） */
+export interface SpeakerCandidate {
+  name: string
+  sub: string
+}
+
+/** 说话人候选表：参会人优先、按名去重；转写中已出现但不在参会人的排后面。
+ * fromTranscriptLabel = i18n「转写中出现」文案（调用方传入避免 store 依赖 i18n）。 */
+export function buildSpeakerCandidates(
+  participants: Participant[],
+  transcriptSpeakers: string[],
+  fromTranscriptLabel: string,
+): SpeakerCandidate[] {
+  const out: SpeakerCandidate[] = []
+  const seen = new Set<string>()
+  for (const p of participants) {
+    if (p.name.trim() === '' || seen.has(p.name)) continue
+    seen.add(p.name)
+    out.push({
+      name: p.name,
+      sub: [p.organization, p.title].map((v) => v.trim()).filter((v) => v !== '').join(' · '),
+    })
+  }
+  for (const name of transcriptSpeakers) {
+    if (name === '' || seen.has(name)) continue
+    seen.add(name)
+    out.push({ name, sub: fromTranscriptLabel })
+  }
+  return out
+}
+
+/** 候选按输入子串过滤（大小写不敏感；空白 = 全量） */
+export function filterSpeakerCandidates(candidates: SpeakerCandidate[], query: string): SpeakerCandidate[] {
+  const needle = query.trim().toLocaleLowerCase()
+  if (needle === '') return candidates
+  return candidates.filter((c) => c.name.toLocaleLowerCase().includes(needle))
+}
+
 /** 优先以 transcript seq 匹配宿主返回的真实 chunk 文件；旧数据才回退 30 秒估算。 */
 export function recordingForTranscript(
   segment: Pick<TranscriptSegment, 'seq' | 't0'>,
