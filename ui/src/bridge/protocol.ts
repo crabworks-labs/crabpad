@@ -1175,7 +1175,9 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       if (typeof o.meetingId !== 'string' || o.meetingId === '' || typeof o.dir !== 'string'
         || !isMeetingPhase(o.phase) || typeof o.seconds !== 'number'
         || typeof o.notes !== 'string'
-        || (o.minutes !== undefined && typeof o.minutes !== 'string')
+        // 宿主无 minutes.md 时序列化为 null（非省略键）——同 lastTranscript/t0/t1
+        // 约定：null 合法，归一为「无纪要」
+        || (o.minutes !== undefined && o.minutes !== null && typeof o.minutes !== 'string')
         || !Array.isArray(o.transcripts)) return null
       const participants = normalizeParticipants(o.participants)
       if (participants === null) return null
@@ -1191,7 +1193,7 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         meetingId: o.meetingId, dir: o.dir, phase: o.phase as MeetingPhase, seconds: o.seconds,
         notes: o.notes,
         participants, createdAt, recordings,
-        ...(o.minutes !== undefined ? { minutes: o.minutes } : {}),
+        ...(typeof o.minutes === 'string' ? { minutes: o.minutes } : {}),
         transcripts: o.transcripts as MeetingTranscriptPayload[],
       }
     }

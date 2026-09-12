@@ -316,6 +316,13 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   assert.equal(store.project, 'P')
   const open = { t: 'meetingOpenResult', ok: true, meetingId: 's1', dir: 'D', phase: 'paused', seconds: 9, notes: 'N', transcripts: [segment], participants: [{ name: 'A', organization: '', title: '', contact: '' }], createdAt: 1, recordings: [] }
   assert.deepEqual(parseHostMessage(open), open)
+  // 宿主真实线形：无 minutes.md 时 minutes 序列化为 null（非省略键）——须归一为缺省，
+  // 否则整条 meetingOpenResult 被丢弃、工作台永不打开（回归：无纪要会话打不开）
+  const hostWire = { ...open, minutes: null }
+  const parsedWire = parseHostMessage(hostWire)
+  assert.notEqual(parsedWire, null, 'host minutes:null must not drop the message')
+  assert.equal('minutes' in parsedWire, false, 'null 归一为缺省键')
+  assert.equal(parseHostMessage({ ...open, minutes: 42 }), null, '非字符串/非 null 仍拒绝')
   const legacyOpen = parseHostMessage({ ...open, participants: ['Legacy'], createdAt: undefined, recordings: undefined })
   assert.deepEqual(legacyOpen.participants, [{ name: 'Legacy', organization: '', title: '', contact: '' }])
   assert.equal(legacyOpen.createdAt, 0)
@@ -323,12 +330,16 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   assert.equal(parseHostMessage({ ...open, recordings: [{ name: 'chunk-001.wav' }] }), null)
   assert.equal(parseHostMessage({ ...open, meetingId: '' }), null)
   assert.equal(parseHostMessage({ ...open, transcripts: [null] }), null)
-  store.handleOpenResult(parseHostMessage(open))
+  // store 侧以宿主真实线形过一遍（minutes:null 也须进工作台）
+  store.handleOpenResult(parsedWire)
   assert.equal(store.view, 'workbench')
   assert.equal(store.meetingId, 's1')
   assert.equal(store.notes, 'N')
   assert.equal(store.transcripts.length, 1)
   assert.equal(store.minutes, null)
+  // minutes.md 存在时正常下发（不因归一逻辑丢真值）
+  const withMinutes = parseHostMessage({ ...open, minutes: '# 纪要' })
+  assert.equal(withMinutes.minutes, '# 纪要')
   // 已有活跃会话拒绝再次打开
   store.phase = 'recording'
   store.openMeeting('s2')
@@ -344,6 +355,10 @@ test('M4+: meeting list/open flows, status transcript sync, reveal', () => {
   assert.equal(store.localEngine, null, '宿主未上报引擎状态（旧版缺位）保持现值')
   store.handleStatusResult({ t: 'meetingStatusResult', state: 'paused', seconds: 5, chunksDone: 1, chunksTotal: 2, lastTranscript: null, transcripts: [segment], localEngine: { bundled: true, running: true } })
   assert.deepEqual(store.localEngine, { bundled: true, running: true })
+  // 在线 ASR 失败切本地的一次性提醒事件 → 状态栏 lastError
+  const fallbackSeq = store.seqLast + 1
+  store.handleEvent({ t: 'meetingEvent', seq: fallbackSeq, kind: 'asrFallback', payload: { message: '在线语音转写失败（额度或网络），已切换到本地引擎继续转写' } })
+  assert.equal(store.lastError, '在线语音转写失败（额度或网络），已切换到本地引擎继续转写')
   assert.equal(store.requestReveal('minutes.md'), true)
   assert.equal(store.requestReveal('../escape'), false)
   assert.deepEqual(sent.at(-1), { t: 'meetingReveal', name: 'minutes.md' })

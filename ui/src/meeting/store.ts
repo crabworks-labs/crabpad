@@ -735,6 +735,12 @@ export const useMeeting = defineStore('meeting', {
       } else if (msg.kind === 'error') {
         const payload = msg.payload as { error?: unknown }
         if (typeof payload?.error === 'string') this.lastError = payload.error
+      } else if (msg.kind === 'asrFallback') {
+        // 在线 ASR 失败已切本地引擎（宿主一次性事件）：状态栏提醒用户
+        const payload = msg.payload as { message?: unknown }
+        this.lastError = typeof payload?.message === 'string'
+          ? payload.message
+          : '在线语音转写失败，已切换到本地引擎'
       }
     },
 

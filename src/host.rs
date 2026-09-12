@@ -1029,7 +1029,7 @@ mod tests {
         std::fs::write(&p, "INFO ok\nERROR 连接失败\nWARN timeout\nERROR retry\n").unwrap();
         let ps = p.to_string_lossy().into_owned();
         let conds = |c: Vec<Condition>| c;
-        /// 全量收集（拼接急送/满批 + 终包 rest = 完整命中表）
+        // 全量收集（拼接急送/满批 + 终包 rest = 完整命中表）
         let run = |path: &str, enc: Option<&str>, c: &[Condition]| {
             let mut all: Vec<u64> = Vec::new();
             let out = search_file(path, enc, c, &mut |ev| {

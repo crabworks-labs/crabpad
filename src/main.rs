@@ -207,6 +207,10 @@ static MEETING_ASR_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 /// 本地语音转文字子进程（whisper.cpp server；打开会议模式自动拉起、关闭自动结束）
 static MEETING_LOCAL_ASR: std::sync::Mutex<Option<std::process::Child>> =
     std::sync::Mutex::new(None);
+/// 在线 ASR 失败（额度耗尽/网络不可达）后切本地引擎的回退位（用户确认语义：
+/// 配置了在线就不启动本地；在线失败才提醒并切本地，置位后本会话内持续用本地）
+static MEETING_ASR_FALLBACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// 当前会话目录下的音频切片资源（webhost handlers 回放通道消费；None = 拒绝）
 pub(crate) fn meeting_audio_asset(name: &str) -> Option<(Vec<u8>, &'static str)> {
@@ -1393,20 +1397,35 @@ fn main() {
                     participants,
                     project,
                 } => {
-                    let reply = flow_meeting_start(title, participants, project);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 建会写盘+索引：IO 型后台化（UI 线程只渲染约定；同步跑会与
+                    // 后台 list 的 DB 写锁互等成环——AppHang 根因）
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-start".into())
+                        .spawn(move || {
+                            let reply = flow_meeting_start(title, participants, project);
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingCreateDraft {
                     project,
                     title,
                     participants,
                 } => {
-                    let reply = flow_meeting_create_draft(&project, &title, participants);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-create".into())
+                        .spawn(move || {
+                            let reply =
+                                flow_meeting_create_draft(&project, &title, participants);
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingStartDraft { meeting_id } => {
-                    let reply = flow_meeting_start_draft(&meeting_id);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-start-draft".into())
+                        .spawn(move || {
+                            let reply = flow_meeting_start_draft(&meeting_id);
+                            post_to_ui(reply);
+                        });
                 }
                 bridge::HostAction::MeetingUpdateParticipants {
                     meeting_id,
@@ -1466,10 +1485,10 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::MeetingList => {
-                    // 列表 = 多根扫描 + SQLite FTS 全量重建（DROP/重建虚表+重灌，
-                    // 叠加杀毒扫描文件 IO 时秒级）：UI 线程只渲染，业务逻辑一律后台
-                    // 线程执行，回包经 post_to_ui 队列回 UI（AppHang 回归：同步重建
-                    // 拖死消息泵）
+                    // 列表 = 多根文件扫描 + 索引增量对账（短写锁逐会话 upsert，不再
+                    // DROP/重建虚表）：UI 线程只渲染，业务逻辑一律后台线程执行，回包
+                    // 经 post_to_ui 队列回 UI（AppHang 回归：后台长持 DB 写锁 → UI 线程
+                    // 建会同步等锁成环，拖死消息泵）
                     let _ = std::thread::Builder::new()
                         .name("meeting-list".into())
                         .spawn(|| {
@@ -1790,6 +1809,75 @@ mod tests {
         assert!(settings.meeting_storage_history.is_empty());
         super::prepare_portable_meeting_settings(&mut settings, true, target, &old_roots);
         assert_eq!(settings.meeting_storage_history.len(), 2, "same-value retry is idempotent");
+    }
+
+    #[test]
+    fn meeting_open_replies_without_self_deadlock() {
+        // 回归（P0）：flow_meeting_open 成功路径曾在同一实参列表中多次 MEETING.lock()。
+        // std Mutex 不可重入，首个 guard 存活到整条语句结束 → 第二次 lock 自锁死：
+        // meeting-open 线程永久挂起、工作台打不开，且 MEETING 被长期占用拖垮后续会议操作。
+        // 本测试在独立线程跑成功路径并限时收包——加回重复取锁即超时失败。
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-open-deadlock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("meetings");
+        let dir = crate::meeting::session_dir(&root, "P", "20260911", "20260911-101000");
+        let mut session = crate::meeting::MeetingSession::new(
+            "20260911-101000".into(),
+            "P".into(),
+            "周会".into(),
+            vec!["张三".into()],
+            1,
+        );
+        session.chunks_total = 1;
+        session.chunks_done = 1;
+        crate::meeting::save_session_atomic(&dir, &session).unwrap();
+
+        let previous = {
+            let mut guard = super::SETTINGS.lock().unwrap();
+            let previous = guard.clone();
+            let mut cfg = guard.take().unwrap_or_default();
+            cfg.editor = serde_json::json!({ "meetingStorageDir": root.to_string_lossy() });
+            *guard = Some(cfg);
+            previous
+        };
+        let previous_session = super::MEETING.lock().unwrap().take();
+        let previous_dir = super::MEETING_DIR.lock().unwrap().take();
+
+        let reply = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let slot = reply.clone();
+        let join = std::thread::spawn(move || {
+            let value = super::flow_meeting_open("20260911-101000");
+            *slot.lock().unwrap() = Some(value);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while reply.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let finished = reply.lock().unwrap().is_some();
+        if !finished {
+            // 自锁死：worker 永久持有 MEETING——detach（绝不 join），且**不得**再碰
+            // MEETING（否则测试收尾自身也阻塞）；SETTINGS/MEETING_DIR 与死锁无关，
+            // 但为保持测试内不悬挂，直接以断言失败收场（进程退出即回收 detach 线程）。
+            std::mem::forget(join);
+            *super::SETTINGS.lock().unwrap() = previous;
+            panic!("flow_meeting_open 未在限时内回包：疑再次自锁死（重复 MEETING.lock）");
+        }
+        join.join().unwrap();
+        *super::MEETING.lock().unwrap() = previous_session;
+        *super::MEETING_DIR.lock().unwrap() = previous_dir;
+        *super::SETTINGS.lock().unwrap() = previous;
+        let _ = std::fs::remove_dir_all(&base);
+
+        let reply = reply.lock().unwrap().clone().unwrap();
+        assert!(reply.contains("\"ok\":true"), "open 回包应为成功: {reply}");
+        assert!(reply.contains("20260911-101000"), "open 回包应携带会话元数据: {reply}");
     }
 
     #[test]
@@ -3028,14 +3116,20 @@ fn flow_meeting_notes(text: &str) -> String {
 /// 本地引擎（whisper.cpp）子进程存活期间优先：请求改走 127.0.0.1 本地端口、
 /// 模板 whisper-cpp（/inference）——打开会议模式自动启用、关闭自动结束
 fn meeting_asr_cfg() -> http::AsrConfig {
-    if MEETING_LOCAL_ASR.lock().unwrap().is_some() {
+    // 优先级（用户确认语义）：配置了在线 ASR 就用在线，不启动本地；
+    // 在线失败（额度/网络）置 MEETING_ASR_FALLBACK 后本会话内改走本地引擎
+    let local_running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
+    let fallback = MEETING_ASR_FALLBACK.load(std::sync::atomic::Ordering::Acquire);
+    if local_running || fallback {
         let (_, _, _, port) = meeting_local_asr_cfg();
-        return http::AsrConfig {
-            url: format!("http://127.0.0.1:{port}"),
-            key: String::new(),
-            format: "whisper-cpp".to_string(),
-            model: String::new(),
-        };
+        if local_running {
+            return http::AsrConfig {
+                url: format!("http://127.0.0.1:{port}"),
+                key: String::new(),
+                format: "whisper-cpp".to_string(),
+                model: String::new(),
+            };
+        }
     }
     let guard = SETTINGS.lock().unwrap();
     let m = guard
@@ -3043,7 +3137,7 @@ fn meeting_asr_cfg() -> http::AsrConfig {
         .and_then(|s| s.editor.get("meeting"))
         .cloned()
         .unwrap_or(serde_json::json!({}));
-    http::AsrConfig {
+    let cfg = http::AsrConfig {
         url: m
             .get("asrUrl")
             .and_then(serde_json::Value::as_str)
@@ -3064,7 +3158,18 @@ fn meeting_asr_cfg() -> http::AsrConfig {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_string(),
+    };
+    // 在线未配置（无地址）且本地引擎在跑 → 仍走本地（首次开启且未配云端的场景）
+    if cfg.url.trim().is_empty() && local_running {
+        let (_, _, _, port) = meeting_local_asr_cfg();
+        return http::AsrConfig {
+            url: format!("http://127.0.0.1:{port}"),
+            key: String::new(),
+            format: "whisper-cpp".to_string(),
+            model: String::new(),
+        };
     }
+    cfg
 }
 
 /// meetingRecordOn：启动 WASAPI 采集 + 切片管线 + ASR worker（已在录 → 幂等 ok）
@@ -3444,7 +3549,10 @@ fn flow_meeting_search(
     )
 }
 
-/// 会议历史列表（M4 后迭代）：全阶段会话按最新优先（含 done/cancelled 供查看/回放）
+/// 会议历史列表（M4 后迭代）：全阶段会话按最新优先（含 done/cancelled 供查看/回放）。
+/// **不做 FTS 全量重建**——索引是检索加速层（启动重建+增量 sync 维护），列表回包
+/// 只依赖文件扫描；曾在此对 MEETING_DB 做 DROP/重建虚表（AppHang 根因：后台 list
+/// 线程长持 DB 写锁，UI 线程 createDraft 的 sync_meeting_index 同步等锁成环）
 fn flow_meeting_list() -> String {
     use serde_json::Value;
     let roots = meeting_storage_roots();
@@ -3455,11 +3563,12 @@ fn flow_meeting_list() -> String {
             Vec::new()
         }
     };
+    // 增量对账索引（短写锁，逐会话 upsert；损坏由检索路径自愈重建）
     if let Some(store) = MEETING_DB.lock().unwrap().as_ref() {
-        if let Err(error) = store.rebuild_from_roots(&roots) {
-            webhost::diag(&format!(
-                "meeting db list refresh failed; using file scan: {error}"
-            ));
+        for (dir, s) in &found {
+            if let Err(error) = store.sync_session(dir, s) {
+                webhost::diag(&format!("meeting db incremental sync failed: {error}"));
+            }
         }
     }
     let sessions: Vec<Value> = found.iter()
@@ -3633,16 +3742,35 @@ fn flow_meeting_open(id: &str) -> String {
         "stateChanged",
         serde_json::json!({ "state": MEETING.lock().unwrap().as_ref().map(|s| s.phase.as_str()).unwrap_or("idle") }),
     );
+    // 单次取锁快照再序列化：std Mutex 不可重入，若在同一实参列表里多次
+    // MEETING.lock()，首个 guard 会存活到整条语句结束 → 第二次 lock 自锁死
+    // （P0：meetingOpen 永不回包、工作台打不开，且 MEETING 被长期占用拖垮后续操作）
+    let (phase, participants, created_at) = {
+        let guard = MEETING.lock().unwrap();
+        match guard.as_ref() {
+            Some(s) => (
+                s.phase.as_str().to_string(),
+                s.participants
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})
+                    })
+                    .collect::<Vec<_>>(),
+                s.created_at,
+            ),
+            None => ("idle".to_string(), Vec::new(), 0),
+        }
+    };
     bridge::outbound_meeting_open_result(
         id,
         &dir.to_string_lossy(),
-        MEETING.lock().unwrap().as_ref().map(|s| s.phase.as_str()).unwrap_or("idle"),
+        &phase,
         seconds,
         &notes,
         minutes.as_deref(),
         &serde_json::json!(transcripts),
-        &serde_json::json!(MEETING.lock().unwrap().as_ref().map(|x| x.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>()).unwrap_or_default()),
-        MEETING.lock().unwrap().as_ref().map(|x| x.created_at).unwrap_or(0),
+        &serde_json::json!(participants),
+        created_at,
         &serde_json::json!(recordings),
         None,
     )
@@ -3812,29 +3940,60 @@ fn spawn_local_asr_probe(port: u16) {
         });
 }
 
-/// meetingModeOn：拉起本地 ASR 子进程（未启用/引擎缺失静默 ok——云端配置不受影响）
+/// meetingModeOn：拉起本地 ASR 子进程（用户确认语义：配置了在线 ASR 就不启动
+/// 本地——在线失败才提醒并切本地；未配在线且引擎可用即拉起备用）
 fn flow_meeting_mode_on() -> String {
-    let (enabled, exe, model, port) = meeting_local_asr_cfg();
-    let Some((exe_path, model_path, port)) =
-        resolve_local_asr(enabled, &exe, &model, settings::exe_dir().as_deref(), port)
-    else {
-        if enabled && (!exe.is_empty() || !model.is_empty()) {
-            webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent)");
-        } else if enabled {
-            webhost::diag("meeting: local ASR on but bundled engine absent, cloud fallback");
-        }
-        return meeting_reply_action("modeOn", true, None);
-    };
+    // 新会话模式开启：清除上一会话的在线失败回退位
+    MEETING_ASR_FALLBACK.store(false, std::sync::atomic::Ordering::Release);
+    if !meeting_asr_cfg_online_configured() {
+        let (enabled, exe, model, port) = meeting_local_asr_cfg();
+        let Some((exe_path, model_path, port)) = resolve_local_asr(
+            enabled,
+            &exe,
+            &model,
+            settings::exe_dir().as_deref(),
+            port,
+        ) else {
+            webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent), cloud not configured");
+            return meeting_reply_action("modeOn", true, None);
+        };
+        return spawn_local_asr_child(&exe_path, &model_path, port);
+    }
+    webhost::diag("meeting: cloud ASR configured, local engine not started (fallback on demand)");
+    meeting_reply_action("modeOn", true, None)
+}
+
+/// 在线 ASR 是否已配置（地址非空即视为配置）
+fn meeting_asr_cfg_online_configured() -> bool {
+    let guard = SETTINGS.lock().unwrap();
+    guard
+        .as_ref()
+        .and_then(|s| s.editor.get("meeting"))
+        .and_then(|m| m.get("asrUrl"))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// 拉起本地 ASR 子进程（spawn+登记+就绪探测+diag；modeOn 与在线失败回退共用）
+fn spawn_local_asr_child(
+    exe_path: &std::path::Path,
+    model_path: &std::path::Path,
+    port: u16,
+) -> String {
     {
         let mut g = MEETING_LOCAL_ASR.lock().unwrap();
         if g.is_some() {
             return meeting_reply_action("modeOn", true, None); // 幂等
         }
         use std::os::windows::process::CommandExt;
-        let child = std::process::Command::new(&exe_path)
+        let child = std::process::Command::new(exe_path)
             .args([
                 "-m",
                 &model_path.to_string_lossy(),
+                // 自动检测语言：默认 en 会把中文语音按英文解码（真机冒烟实证）
+                "-l",
+                "auto",
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -3848,7 +4007,7 @@ fn flow_meeting_mode_on() -> String {
             Ok(c) => {
                 *g = Some(c);
                 webhost::diag(&format!(
-                    "meeting: local ASR spawned port={port} model={}",
+                    "meeting: local ASR spawned port={port} model={} lang=auto",
                     model_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
                 ));
                 spawn_local_asr_probe(port);
@@ -4134,13 +4293,22 @@ fn spawn_asr_worker(
     std::thread::Builder::new()
         .name("meeting-asr".into())
         .spawn(move || {
-            let cfg = meeting_asr_cfg();
             for job in rx {
                 if !token.allows(token.generation) {
                     MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                     continue;
                 }
+                // 每任务重读配置：在线失败回退（MEETING_ASR_FALLBACK 置位/本地引擎
+                // 拉起）后，后续切片立即走本地引擎，无需重启会话
+                let cfg = meeting_asr_cfg();
                 let text = transcribe_with_retry(&cfg, &job.path);
+                // 在线配置 + 三次全败 → 提醒用户并切本地引擎重转本切片（一次性）
+                if text.is_err() && !cfg.url.trim().is_empty() {
+                    if try_fallback_to_local(&job, &token, &meeting_id) {
+                        MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        continue;
+                    }
+                }
                 finalize_chunk(&job, text, &token, &meeting_id);
                 MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
@@ -4148,6 +4316,68 @@ fn spawn_asr_worker(
             finish_meeting_pipeline(&token, &meeting_id);
         })
         .expect("ASR 线程启动失败")
+}
+
+/// 在线 ASR 三次全败后的本地回退（worker 线程调用）：
+/// 解析本地引擎 → 置回退位 → spawn 子进程 → 提醒事件 → 重转当前切片。
+/// 本地引擎不可用/本地已在跑（自身故障，不回环）返回 false
+fn try_fallback_to_local(
+    job: &AsrJob,
+    token: &MeetingPipelineToken,
+    meeting_id: &str,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    if MEETING_LOCAL_ASR.lock().unwrap().is_some() {
+        return false; // 本地已在跑却全败：本地引擎自身故障，不回环
+    }
+    let (enabled, exe, model, port) = meeting_local_asr_cfg();
+    let Some((exe_path, model_path, port)) =
+        resolve_local_asr(enabled, &exe, &model, settings::exe_dir().as_deref(), port)
+    else {
+        webhost::diag("meeting: cloud ASR failed but no local engine available");
+        return false;
+    };
+    MEETING_ASR_FALLBACK.store(true, Ordering::Release);
+    webhost::diag("meeting: cloud ASR failed, switching to local engine for this session");
+    {
+        let mut g = MEETING_LOCAL_ASR.lock().unwrap();
+        use std::os::windows::process::CommandExt;
+        match std::process::Command::new(&exe_path)
+            .args([
+                "-m",
+                &model_path.to_string_lossy(),
+                "-l",
+                "auto",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
+            .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(c) => *g = Some(c),
+            Err(e) => {
+                webhost::diag(&format!("meeting: fallback spawn failed: {e}"));
+                MEETING_ASR_FALLBACK.store(false, Ordering::Release);
+                return false;
+            }
+        }
+    }
+    spawn_local_asr_probe(port);
+    meeting_push_event(
+        "asrFallback",
+        serde_json::json!({
+            "message": "在线语音转写失败（额度或网络），已切换到本地引擎继续转写"
+        }),
+    );
+    // 当前切片立即按本地配置重转（就绪探测只落 diag；转写重试链本身有 3 次余量）
+    let cfg = meeting_asr_cfg();
+    let text = transcribe_with_retry(&cfg, &job.path);
+    finalize_chunk(job, text, token, meeting_id);
+    true
 }
 
 /// 单切片转写：共 3 次尝试（首次 + 重试 2 次，设计 §7），间隔 500ms 退避

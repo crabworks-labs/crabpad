@@ -2192,7 +2192,7 @@ mod tests {
     /// 短录音场景依赖它），但纯静音尾巴不得产出
     #[test]
     fn chunker_alternating_noise_never_makes_fragments() {
-        let sr = SAMPLE_RATE as usize;
+        let _sr = SAMPLE_RATE as usize;
         let win = 1024usize;
         let mut c = PcmChunker::new();
         let mut pieces: Vec<ChunkOut> = Vec::new();
@@ -2550,7 +2550,7 @@ mod tests {
     }
 
     #[test]
-    fn find_recoverable_filters_active_and_sorts_latest_first() {
+    fn find_sessions_in_roots_filters_active_and_sorts_latest_first() {
         let root = std::env::temp_dir().join(format!("crabpad-recover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mk = |project: &str, date: &str, id: &str, phase: Phase| {

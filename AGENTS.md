@@ -191,6 +191,23 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   - 冒烟实证（四轮便携沙箱）：内置引擎自动定位拉起（diag: spawned+ready）→ 真实
     环境音转写 420 字按 30s 节律 8~11 片 → 结束会议 8s 内 done → 返回列表秒开 →
     退出模式引擎子进程消亡 → 杀进程遗留会话重启恢复转写正确
+- **P7-M5 后迭代（会议历史打开打不开的两处 P0 修复）**：
+  - **P0 回归一（MEETING 自锁死）**：`flow_meeting_open` 成功路径在同一实参列表里
+    三次调 `MEETING.lock()`；std Mutex 不可重入且实参守卫存活到整条语句结束——
+    第二次 lock 永久自锁死。meetingOpen 后台化后不挂 UI 线程，但 `meeting-open`
+    线程永挂且**长期占用 MEETING**，后续 pause/stop/cancel 全部阻塞（用户观感：
+    打开历史会话永远进不去工作台）。修复为单次取锁快照再序列化；新增回归单测
+    `meeting_open_replies_without_self_deadlock`（独立线程限时收包，重复取锁即
+    10s 超时失败而非静默挂起——验证时用临时还原法确认可捕获）
+  - **P0 回归二（`minutes:null` 整包被弃）**：宿主无 `minutes.md` 时序列化
+    `"minutes": null`（非省略键），前端 `protocol.ts` 校验 `(o.minutes !== undefined
+    && typeof o.minutes !== 'string')` 把 null 判非法 → 整条 `meetingOpenResult` 被
+    丢弃 → 无纪要会话打不开。按既有约定（`lastTranscript`/`t0`/`t1`/`endedUnix` 均
+    容 null）放宽为 null 合法并归一为缺省键；补前端断言覆盖宿主真实线形
+  - 冒烟实证（CDP 多尺寸矩阵，Node 22 全局 WebSocket 直连 WebView2 调试端口）：
+    进入会议模式 → 新建弹窗顶部锚定（top=145 ≤ vh/3）→ 列表刷新帧时延 0ms →
+    打开会话进工作台（转写 3 段/计时/笔记就绪）→ 工作台 5 档尺寸 22 项几何断言
+    （无横滚/窄窗堆叠/相位胶囊）全绿；15 次连点刷新帧时延恒 0ms（AppHang 无复现）
 
 ## 目录速览
 
