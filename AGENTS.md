@@ -161,6 +161,36 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     原段落不重转）→生成纪要→打开文件夹 explorer 精确定位 minutes.md
   - **docx 导出未实施**：设计指定 docx-rs 为新 crate，按「新增依赖先确认」约定
     留用户确认后实施（meetingSummarize 白名单外 meetingExportDocx 同样留位）
+- **P7-M5（已实施）本地语音识别随包分发 + 宿主托管 + 会话/切片两处主干 P0 回归修复**：
+  - **许可核验**：whisper.cpp 引擎 MIT（ggml authors，b5130 构建已核 LICENSE 原文）+
+    Whisper 模型权重 MIT（OpenAI 官方 README 明示 weights 亦 MIT）——允许随安装包
+    捆绑分发（保留版权声明，两份 LICENSE 文本随捆绑目录落盘）
+  - **随包分发**：`tools/prepare-asr.ps1` 下载引擎子集（whisper-server/cli+whisper.dll+
+    ggml 全家桶，官方 CI zip sha256 校验）与 `ggml-base-q5_1.bin`（59.7MB，HF LFS OID
+    校验；换档改脚本常量即可，如 small-q5_1 190MB），GitHub/HF 直连失败自动切镜像
+    （CRABPAD_ASR_MIRROR 可指定），幂等已存在即跳过；build-installer.ps1 打包前自动
+    调用（失败即中止），crabpad.iss `[Files]` 装进 `{app}\asr\whisper\`；assets\asr\
+    为下载缓存不入库（.gitignore）
+  - **宿主托管**：`resolve_local_asr`（纯函数+单测 7）解析顺序 = settings 手填路径
+    （失效自动降级）> 内置 exe 同目录 asr\whisper（缺省模型 ggml-base-q5_1.bin，
+    缺失回退目录内首个 ggml-*.bin）> 无则云端回退不报错；`local.enabled` 缺省改
+    true 开箱即用；spawn 后 TCP 就绪探测线程（≤20s，仅 diag 不阻塞）；bridge 协议
+    `meetingStatusResult.localEngine{bundled,running}` 镜像（protocol.ts 校验缺省
+    容忍旧宿主），设置面板「引擎状态」行（运行中/已就绪/未找到三态，中英 i18n）
+  - **P0 回归一（三级树被吞）**：`session_dir(.., "")` 空场次用 `join("")` 产生尾随
+    分隔符，`parent()` 把日期层当文件名剥掉——会话目录落成两级，列表/崩溃恢复扫描
+    （均按 项目\日期\场次 三级）永远扫空；修复为显式空 id 分支 + 回归单测
+  - **P0 回归二（切片器碎渣）**：`PcmChunker::scan` 用全局 consumed 判 MIN/MAX，
+    静音排空只前移窗口致全局秒数早已满 MIN——环境噪声在阈值抖动时把 64ms 残尾
+    切成 0.1s 碎片（3 分钟会议 772 片，事件洪泛挂起 UI）；改为按本片 buf 内积累量
+    计 + flush 仅产出含语音的收尾段（纯静音尾静默丢弃）；回归单测 3 个
+  - **AppHang 修复（UI 线程只渲染约定）**：meetingList（多根扫描+SQLite FTS 全量
+    重建）/meetingStatus（recordings 枚举+文件探测）/meetingOpen/Archive/Search/
+    StorageMigrate 六命令全部后台线程执行、回包经 post_to_ui 队列回 UI 线程投递
+    （与 summarize 同模式）；冒烟实证返回列表/刷新即时响应不再挂起
+  - 冒烟实证（四轮便携沙箱）：内置引擎自动定位拉起（diag: spawned+ready）→ 真实
+    环境音转写 420 字按 30s 节律 8~11 片 → 结束会议 8s 内 done → 返回列表秒开 →
+    退出模式引擎子进程消亡 → 杀进程遗留会话重启恢复转写正确
 
 ## 目录速览
 
