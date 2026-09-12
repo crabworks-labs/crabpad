@@ -492,3 +492,16 @@ test('Task 6 semantic and hybrid modes degrade explicitly without faking vector 
   assert.equal(store.storageMigrationSources.length, 1)
   assert.equal(store.storageMigrationSources[0].error, 'locked')
 })
+
+test('openMode 立即对账状态 + modeOn（引擎状态即时点亮，不等 5s 轮询）', () => {
+  const store = meeting()
+  store.openMode()
+  const types = sent.map((m) => m.t)
+  assert.ok(types.includes('meetingModeOn'), '应发送 meetingModeOn')
+  assert.ok(types.includes('meetingStatus'), '应立即发送 meetingStatus（localEngine 对账）')
+  assert.ok(types.includes('meetingList'), '应刷新历史列表')
+  // openMode 后状态轮询条件（App.vue）：isActive 为假但模式可见也应轮询——
+  // 此处断言 store 侧契约：handleStatusResult 容纳 idle 空会话回包
+  store.handleStatusResult({ t: 'meetingStatusResult', state: 'idle', seconds: 0, chunksDone: 0, chunksTotal: 0, lastTranscript: null, localEngine: { bundled: true, running: true } })
+  assert.deepEqual(store.localEngine, { bundled: true, running: true })
+})

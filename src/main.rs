@@ -1654,7 +1654,7 @@ mod tests {
         let base = std::env::temp_dir().join("crabpad-resolve-disabled");
         let _ = std::fs::remove_dir_all(&base);
         bundled_dir(&base, Some("ggml-base-q5_1.bin"));
-        assert!(resolve_local_asr(false, "", "", Some(&base), 18930).is_none());
+        assert!(resolve_local_asr(false, "", "", &[base.clone()], 18930).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1663,7 +1663,7 @@ mod tests {
         let base = std::env::temp_dir().join("crabpad-resolve-bundled");
         let _ = std::fs::remove_dir_all(&base);
         let whisper = bundled_dir(&base, Some("ggml-base-q5_1.bin"));
-        let (exe, model, port) = resolve_local_asr(true, "", "", Some(&base), 18930).unwrap();
+        let (exe, model, port) = resolve_local_asr(true, "", "", &[base.clone()], 18930).unwrap();
         assert_eq!(exe, whisper.join("whisper-server.exe"));
         assert_eq!(model, whisper.join("ggml-base-q5_1.bin"));
         assert_eq!(port, 18930);
@@ -1676,7 +1676,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let whisper = bundled_dir(&base, None);
         std::fs::write(whisper.join("ggml-small-q5_1.bin"), b"m").unwrap();
-        let (_, model, _) = resolve_local_asr(true, "", "", Some(&base), 18930).unwrap();
+        let (_, model, _) = resolve_local_asr(true, "", "", &[base.clone()], 18930).unwrap();
         assert_eq!(model, whisper.join("ggml-small-q5_1.bin"));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1686,7 +1686,7 @@ mod tests {
         let base = std::env::temp_dir().join("crabpad-resolve-empty");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        assert!(resolve_local_asr(true, "", "", Some(&base), 18930).is_none());
+        assert!(resolve_local_asr(true, "", "", &[base.clone()], 18930).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1703,7 +1703,7 @@ mod tests {
             true,
             manual_exe.to_str().unwrap(),
             manual_model.to_str().unwrap(),
-            Some(&base),
+            &[base.clone()],
             18930,
         )
         .unwrap();
@@ -1722,7 +1722,7 @@ mod tests {
             true,
             "D:/gone/whisper.exe",
             "D:/gone/model.bin",
-            Some(&base),
+            &[base.clone()],
             18930,
         )
         .unwrap();
@@ -1733,7 +1733,47 @@ mod tests {
 
     #[test]
     fn resolve_local_asr_none_base_dir_without_manual_is_none() {
-        assert!(resolve_local_asr(true, "", "", None, 18930).is_none());
+        assert!(resolve_local_asr(true, "", "", &[], 18930).is_none());
+    }
+
+    #[test]
+    fn resolve_local_asr_falls_back_to_second_candidate_dir() {
+        // 回归（真机暴露）：开发构建 exe 在 target\release，同目录无引擎；
+        // 候选列表第二项 = 仓库 assets\asr\whisper——首候选落空必须继续查下一项，
+        // 否则未配云端时本地转写永不启动（报「ASR 未配置」）
+        let empty = std::env::temp_dir().join("crabpad-resolve-cand-empty");
+        let repo = std::env::temp_dir().join("crabpad-resolve-cand-repo");
+        let _ = (std::fs::remove_dir_all(&empty), std::fs::remove_dir_all(&repo));
+        std::fs::create_dir_all(&empty).unwrap();
+        let whisper = bundled_dir(&repo, Some("ggml-base-q5_1.bin"));
+        let found = resolve_local_asr(
+            true,
+            "",
+            "",
+            &[empty.clone(), repo.clone()],
+            18930,
+        )
+        .unwrap();
+        assert_eq!(found.0, whisper.join("whisper-server.exe"));
+        assert_eq!(found.1, whisper.join("ggml-base-q5_1.bin"));
+        // 首候选命中时不再看后续
+        let from_first =
+            resolve_local_asr(true, "", "", &[repo.clone(), empty.clone()], 18930).unwrap();
+        assert_eq!(from_first.0, whisper.join("whisper-server.exe"));
+        let _ = (std::fs::remove_dir_all(&empty), std::fs::remove_dir_all(&repo));
+    }
+
+    #[test]
+    fn local_asr_base_dirs_orders_and_dedupes() {
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+        // 无 exe 目录：仅仓库 assets 一项（开发构建兜底不缺席）
+        assert_eq!(super::local_asr_base_dirs(None), vec![repo.clone()]);
+        // 常规 exe 目录：exe 同目录优先，仓库 assets 垫底
+        let exe = std::env::temp_dir().join("crabpad-base-dirs-exe");
+        let dirs = super::local_asr_base_dirs(Some(&exe));
+        assert_eq!(dirs, vec![exe.clone(), repo.clone()]);
+        // exe_dir 恰为仓库 assets 目录（理论边界）：去重不重入列
+        assert_eq!(super::local_asr_base_dirs(Some(&repo)), vec![repo]);
     }
 
     fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
@@ -3856,27 +3896,40 @@ fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
     (enabled, exe, model, port)
 }
 
-/// 内置引擎是否随包就绪：exe 同目录 asr\whisper\whisper-server.exe 存在
-/// （安装器布局 {app}\asr\whisper\；开发/便携冒烟拷到 exe 同目录同结构）
+/// 内置引擎是否随包就绪：候选目录（exe 同目录 > 仓库 assets 回退，与
+/// resolve_local_asr 同一解析）任一 asr\whisper\whisper-server.exe 存在。
+/// 设置面板「引擎状态」行据此显示 运行中/已就绪/未找到
 fn bundled_asr_present() -> bool {
-    settings::exe_dir()
-        .map(|d| {
-            d.join("asr")
-                .join("whisper")
-                .join("whisper-server.exe")
-                .is_file()
-        })
-        .unwrap_or(false)
+    local_asr_base_dirs(settings::exe_dir().as_deref()).iter().any(|base| {
+        base.join("asr").join("whisper").join("whisper-server.exe").is_file()
+    })
 }
 
-/// 本地 ASR 解析（纯函数，测试覆盖）：手填路径 > 内置引擎 > 无。
-/// 手填路径文件缺失时继续尝试内置引擎（升级安装后旧绝对路径失效不致整体不可用）；
-/// 内置模型取 ggml-base-q5_1.bin，缺失时回退目录内首个 ggml-*.bin（用户换档零配置）
+/// 本地 ASR 引擎候选基目录（按序查找 <base>\asr\whisper）：
+/// exe 同目录（安装包分发布局 {app}\asr\whisper）优先；回退仓库
+/// assets\asr\whisper（prepare-asr.ps1 下载缓存）——开发构建 exe 在
+/// target\release，exe 同目录没有引擎，缺此回退时未配云端将永远不启动本地转写
+/// （真机暴露：识别失败「ASR 未配置」，diag: no usable engine, cloud not configured）
+/// 解析优先级（resolve_local_asr）：手填路径 > 候选目录逐个查 > 无；手填路径
+/// 失效继续尝试候选（升级安装后旧绝对路径失效不致整体不可用）；模型取
+/// ggml-base-q5_1.bin，缺失回退目录内首个 ggml-*.bin（用户换档零配置）
+fn local_asr_base_dirs(exe_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(base) = exe_dir {
+        dirs.push(base.to_path_buf());
+    }
+    let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    if !dirs.contains(&repo) {
+        dirs.push(repo);
+    }
+    dirs
+}
+
 fn resolve_local_asr(
     enabled: bool,
     manual_exe: &str,
     manual_model: &str,
-    base_dir: Option<&std::path::Path>,
+    base_dirs: &[std::path::PathBuf],
     port: u16,
 ) -> Option<(std::path::PathBuf, std::path::PathBuf, u16)> {
     if !enabled {
@@ -3889,32 +3942,35 @@ fn resolve_local_asr(
             return Some((exe, model, port));
         }
     }
-    let dir = base_dir?.join("asr").join("whisper");
-    let exe = dir.join("whisper-server.exe");
-    if !exe.is_file() {
-        return None;
+    for base in base_dirs {
+        let dir = base.join("asr").join("whisper");
+        let exe = dir.join("whisper-server.exe");
+        if !exe.is_file() {
+            continue;
+        }
+        let preferred = dir.join("ggml-base-q5_1.bin");
+        let model = if preferred.is_file() {
+            preferred
+        } else {
+            let mut bins: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+                .ok()?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .map(|n| {
+                            let n = n.to_string_lossy();
+                            n.starts_with("ggml-") && n.ends_with(".bin")
+                        })
+                        .unwrap_or(false)
+                })
+                .collect();
+            bins.sort();
+            bins.into_iter().next()?
+        };
+        return Some((exe, model, port));
     }
-    let preferred = dir.join("ggml-base-q5_1.bin");
-    let model = if preferred.is_file() {
-        preferred
-    } else {
-        let mut bins: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .map(|n| {
-                        let n = n.to_string_lossy();
-                        n.starts_with("ggml-") && n.ends_with(".bin")
-                    })
-                    .unwrap_or(false)
-            })
-            .collect();
-        bins.sort();
-        bins.into_iter().next()?
-    };
-    Some((exe, model, port))
+    None
 }
 
 /// 内置引擎就绪探测（仅诊断）：server 监听即 TCP 可连（模型加载完成后才 listen），
@@ -3947,13 +4003,10 @@ fn flow_meeting_mode_on() -> String {
     MEETING_ASR_FALLBACK.store(false, std::sync::atomic::Ordering::Release);
     if !meeting_asr_cfg_online_configured() {
         let (enabled, exe, model, port) = meeting_local_asr_cfg();
-        let Some((exe_path, model_path, port)) = resolve_local_asr(
-            enabled,
-            &exe,
-            &model,
-            settings::exe_dir().as_deref(),
-            port,
-        ) else {
+        let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
+        let Some((exe_path, model_path, port)) =
+            resolve_local_asr(enabled, &exe, &model, &base_dirs, port)
+        else {
             webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent), cloud not configured");
             return meeting_reply_action("modeOn", true, None);
         };
@@ -4331,8 +4384,9 @@ fn try_fallback_to_local(
         return false; // 本地已在跑却全败：本地引擎自身故障，不回环
     }
     let (enabled, exe, model, port) = meeting_local_asr_cfg();
+    let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
     let Some((exe_path, model_path, port)) =
-        resolve_local_asr(enabled, &exe, &model, settings::exe_dir().as_deref(), port)
+        resolve_local_asr(enabled, &exe, &model, &base_dirs, port)
     else {
         webhost::diag("meeting: cloud ASR failed but no local engine available");
         return false;

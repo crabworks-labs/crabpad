@@ -208,6 +208,23 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     进入会议模式 → 新建弹窗顶部锚定（top=145 ≤ vh/3）→ 列表刷新帧时延 0ms →
     打开会话进工作台（转写 3 段/计时/笔记就绪）→ 工作台 5 档尺寸 22 项几何断言
     （无横滚/窄窗堆叠/相位胶囊）全绿；15 次连点刷新帧时延恒 0ms（AppHang 无复现）
+- **P7-M5 后迭代二（零配置本地转写——开发构建「ASR 未配置」根因）**：
+  - **根因**：开发构建 exe 在 `target\release`，`resolve_local_asr` 只查 exe 同目录
+    `asr\whisper` → 引擎解析失败不拉起本地；云端 asrUrl 又为空 → 报「ASR 未配置」
+    （diag: no usable engine, cloud not configured）。引擎实际在仓库
+    `assets\asr\whisper\`（prepare-asr 下载缓存），开发构建从不查那里
+  - **修复**：`local_asr_base_dirs` 候选基目录 = exe 同目录 > `CARGO_MANIFEST_DIR\assets`
+    （安装包布局命中首候选不受影响）；`resolve_local_asr` 改按候选列表逐个查；
+    `bundled_asr_present`（设置面板引擎状态行）同步走同一候选。**教训**：helper 与
+    resolve 的目录语义曾错位（一边给完整 whisper 目录一边再拼 asr\whisper → 双重
+    拼接查空），单测全绿因为两侧一致——跨函数路径语义要在单测里用真实拼装断言
+  - **前端两处配套**：状态轮询条件 `isActive` → `isActive || meetingModeVisible`
+    （否则未开会时 meetingStatus 从不发送，引擎状态行永远「未检测到」）；openMode
+    立即发一次 meetingStatus（即时点亮不等 5s 轮询）
+  - 冒烟实证（零配置便携沙箱，exe 旁无 asr 目录）：进会议模式 diag 即
+    `local ASR spawned port=18930 model=ggml-base-q5_1.bin lang=auto` + ready，
+    whisper-server 进程在跑；设置面板引擎状态行绿色「本地引擎运行中（会议模式）」；
+    回归单测 +2（候选回退/排序去重），前端 +1（openMode 立即对账）
 
 ## 目录速览
 

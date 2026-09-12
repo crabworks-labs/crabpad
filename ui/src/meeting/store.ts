@@ -476,9 +476,11 @@ export const useMeeting = defineStore('meeting', {
       this.history = msg.sessions.map((c) => ({ ...c }))
     },
 
-    /** 会议模式打开（App.vue 进模式即调）：本地 ASR 子进程自动拉起 + 列表刷新 */
+    /** 会议模式打开（App.vue 进模式即调）：本地 ASR 子进程自动拉起 + 列表刷新
+     * + 立即对账一次状态（设置面板「引擎状态」即时点亮，不等 5s 轮询） */
     openMode(): void {
       sendMeetingModeOn()
+      sendMeetingStatus()
       this.refreshHistory()
     },
 

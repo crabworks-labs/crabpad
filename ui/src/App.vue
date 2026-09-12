@@ -120,7 +120,9 @@ let meetingPollCount = 0
 function meetingTick(): void {
   if (meeting.phase === 'recording') meeting.localTick += 1
   meetingPollCount += 1
-  if (meeting.isActive && meetingPollCount % (STATUS_POLL_MS / 1000) === 0) {
+  // 会议模式打开即轮询（不只活动会话）：设置面板「引擎状态」行的 localEngine
+  // 依赖 meetingStatusResult 对账——只在录音时轮询会让该行永远显示「未检测到」
+  if ((meeting.isActive || ui.meetingModeVisible) && meetingPollCount % (STATUS_POLL_MS / 1000) === 0) {
     meeting.pollStatus()
   }
 }
