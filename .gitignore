@@ -11,4 +11,7 @@ ui/*.log
 .superpowers
 docs
 *.exe
+# 本地语音识别随包资产（tools/prepare-asr.ps1 下载缓存：引擎子集 + ggml 模型，
+# 60MB+ 不入库；打包时 build-installer.ps1 调 prepare 脚本落盘）
+/assets/asr/
 .zcode/

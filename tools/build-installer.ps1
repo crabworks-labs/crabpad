@@ -25,6 +25,12 @@ if (-not $iscc) { throw "未找到 ISCC.exe，请先安装 Inno Setup 6" }
 
 Push-Location $root
 try {
+    # 本地语音识别随包资产（whisper.cpp 引擎 + ggml 模型，均 MIT；assets\asr\whisper
+    # 为下载缓存不入库）：prepare 脚本幂等（已存在且 sha256 匹配则跳过下载），
+    # 失败即中止——安装包承诺本地转写开箱即用
+    & (Join-Path $PSScriptRoot "prepare-asr.ps1")
+    if ($LASTEXITCODE -ne 0) { throw "prepare-asr failed（本地转写引擎/模型准备失败）" }
+
     cargo build --offline --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
