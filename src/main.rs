@@ -69,6 +69,14 @@ static MEETING: std::sync::Mutex<Option<meeting::MeetingSession>> = std::sync::M
 static MEETING_PERSIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// SQLite meeting history index; unavailable means file-backed scanning remains authoritative.
 static MEETING_DB: std::sync::Mutex<Option<db::DbStore>> = std::sync::Mutex::new(None);
+/// 会议域配置库（P7-M6）：`<数据根>\meeting.sqlite3`，承载会议设置 + 参会人档案等
+/// **权威数据**。与 MEETING_DB（history.sqlite3，可重建派生索引）分库——索引损坏
+/// 重建/存储迁移不得波及配置。不可用 = 降级读 settings.json 旧路径（零功能损失）。
+static MEETING_CONFIG_DB: std::sync::Mutex<Option<db::DbStore>> = std::sync::Mutex::new(None);
+/// 会议设置子树内存权威（meeting_settings 表单键 `meeting` 的 JSON 镜像；
+/// meetingSettingsSet 直改缓存+落库，宿主各读点零锁开销）。None = 库不可用，走降级。
+static MEETING_SETTINGS: std::sync::Mutex<Option<serde_json::Value>> =
+    std::sync::Mutex::new(None);
 /// 当前会话目录（meetingNotes 落盘与状态查询定位；None = 无会话）
 static MEETING_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 /// 会议事件序号（meetingEvent seq，会话内单调递增防乱序；meetingStart 归零）
@@ -1553,6 +1561,49 @@ fn main() {
                             post_to_ui(reply);
                         });
                 }
+                bridge::HostAction::MeetingSettingsGet => {
+                    // 配置库 IO：后台化（UI 线程只渲染约定）
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-settings".into())
+                        .spawn(|| {
+                            post_to_ui(flow_meeting_settings_get());
+                        });
+                }
+                bridge::HostAction::MeetingSettingsSet { patch } => {
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-settings".into())
+                        .spawn(move || {
+                            post_to_ui(flow_meeting_settings_set(&patch));
+                        });
+                }
+                bridge::HostAction::MeetingProfilesGet => {
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-profiles".into())
+                        .spawn(|| {
+                            post_to_ui(flow_meeting_profiles_get());
+                        });
+                }
+                bridge::HostAction::MeetingProfileSave {
+                    name,
+                    organization,
+                    title,
+                    contact,
+                } => {
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-profiles".into())
+                        .spawn(move || {
+                            post_to_ui(flow_meeting_profile_save(
+                                &name, &organization, &title, &contact,
+                            ));
+                        });
+                }
+                bridge::HostAction::MeetingProfileDelete { name } => {
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-profiles".into())
+                        .spawn(move || {
+                            post_to_ui(flow_meeting_profile_delete(&name));
+                        });
+                }
             }
         });
 
@@ -1764,6 +1815,95 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn merge_meeting_settings_whitelist_caps_and_format_guard() {
+        let current = super::legacy_meeting_settings_doc();
+        let patch = serde_json::json!({
+            "asrUrl": "  https://api.example.com/v1  ",
+            "asrKey": "sk-123",
+            "asrFormat": "bogus",
+            "speaker": true,
+            "storageDir": "D:/meeting-records",
+            "unknownKey": "dropped",
+            "local": { "enabled": false, "port": 20000, "exe": "D:/x/whisper-server.exe", "model": "ggml-x.bin" }
+        });
+        let next = super::merge_meeting_settings(&current, &patch);
+        assert_eq!(next["asrUrl"], "https://api.example.com/v1", "字符串字段须去首尾空白");
+        assert_eq!(next["asrKey"], "sk-123");
+        assert_eq!(next["asrFormat"], "openai-audio", "非法 asrFormat 保持现值");
+        assert_eq!(next["speaker"], true);
+        assert_eq!(next["storageDir"], "D:/meeting-records");
+        assert!(next.get("unknownKey").is_none());
+        assert_eq!(next["local"]["enabled"], false);
+        assert_eq!(next["local"]["port"], 20000);
+        // 端口越界拒绝；长度上限截断
+        let next = super::merge_meeting_settings(
+            &current,
+            &serde_json::json!({ "local": { "port": 99999 }, "asrUrl": "x".repeat(3000) }),
+        );
+        assert_ne!(next["local"]["port"], 99999);
+        assert_eq!(next["asrUrl"].as_str().unwrap().chars().count(), 2048);
+    }
+
+    #[test]
+    fn sanitize_profile_fields_rejects_blank_name_and_caps_length() {
+        assert!(super::sanitize_profile_fields("  ", "", "", "").is_none());
+        let (name, org, title, contact) =
+            super::sanitize_profile_fields(" 张三 ", " A局 ", " 科长 ", " 138 ").unwrap();
+        assert_eq!((name.as_str(), org.as_str(), title.as_str(), contact.as_str()),
+            ("张三", "A局", "科长", "138"));
+        let long = "长".repeat(200);
+        let (name, ..) = super::sanitize_profile_fields(&long, &long, &long, &long).unwrap();
+        assert_eq!(name.chars().count(), 64);
+    }
+
+    #[test]
+    fn meeting_config_db_seed_is_idempotent_and_storage_root_prefers_db_doc() {
+        let _guard = super::MEETING_CONFIG_TEST_LOCK.lock().unwrap();
+        let base = std::env::temp_dir().join(format!(
+            "crabpad-cfg-seed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        *super::MEETING_CONFIG_ROOT_OVERRIDE.lock().unwrap() = Some(base.clone());
+        // 预置「老库已播种」场景：DB 已有权威值（asrUrl 不同于 settings.json 假设值）
+        let store = crate::db::DbStore::open(&base.join("meeting.sqlite3")).unwrap();
+        let doc = super::legacy_meeting_settings_doc();
+        let doc = super::merge_meeting_settings(
+            &doc,
+            &serde_json::json!({ "asrUrl": "https://db/v1", "storageDir": "D:/db-meetings" }),
+        );
+        store
+            .settings_put("meeting", &serde_json::to_string(&doc).unwrap())
+            .unwrap();
+        drop(store);
+        // 装载：读取 DB 权威值，而非重新播种
+        assert!(super::ensure_meeting_config_db());
+        let loaded = super::meeting_settings_doc();
+        assert_eq!(loaded["asrUrl"], "https://db/v1");
+        assert_eq!(loaded["storageDir"], "D:/db-meetings");
+        assert_eq!(
+            super::meeting_storage_root().unwrap(),
+            std::path::PathBuf::from("D:/db-meetings"),
+            "存储根权威序：配置库 storageDir > settings.json"
+        );
+        // DB doc storageDir 清空 → settings.json 旧路径回退（缺省 = 数据根\meetings 或 None）
+        super::persist_meeting_settings(super::merge_meeting_settings(
+            &super::meeting_settings_doc(),
+            &serde_json::json!({ "storageDir": "" }),
+        ));
+        let root = super::meeting_storage_root();
+        assert_ne!(root, Some(std::path::PathBuf::from("D:/db-meetings")));
+        *super::MEETING_SETTINGS.lock().unwrap() = None;
+        *super::MEETING_CONFIG_DB.lock().unwrap() = None;
+        *super::MEETING_CONFIG_ROOT_OVERRIDE.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     fn local_asr_base_dirs_orders_and_dedupes() {
         let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
         // 无 exe 目录：仅仓库 assets 一项（开发构建兜底不缺席）
@@ -1887,8 +2027,15 @@ mod tests {
             *guard = Some(cfg);
             previous
         };
+        let _cfg_guard = super::MEETING_CONFIG_TEST_LOCK.lock().unwrap();
         let previous_session = super::MEETING.lock().unwrap().take();
         let previous_dir = super::MEETING_DIR.lock().unwrap().take();
+        // 会议配置库测试隔离：存储根读取优先走配置库 doc——不隔离会用其他并行
+        // 测试留下的缓存/真实临时目录 doc，本测试对 SETTINGS 的编辑将被无视
+        let cfg_base = base.join("cfg");
+        *super::MEETING_CONFIG_ROOT_OVERRIDE.lock().unwrap() = Some(cfg_base.clone());
+        *super::MEETING_SETTINGS.lock().unwrap() = None;
+        *super::MEETING_CONFIG_DB.lock().unwrap() = None;
 
         let reply = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         let slot = reply.clone();
@@ -1913,6 +2060,9 @@ mod tests {
         *super::MEETING.lock().unwrap() = previous_session;
         *super::MEETING_DIR.lock().unwrap() = previous_dir;
         *super::SETTINGS.lock().unwrap() = previous;
+        *super::MEETING_CONFIG_ROOT_OVERRIDE.lock().unwrap() = None;
+        *super::MEETING_SETTINGS.lock().unwrap() = None;
+        *super::MEETING_CONFIG_DB.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&base);
 
         let reply = reply.lock().unwrap().clone().unwrap();
@@ -2553,6 +2703,13 @@ fn flow_portable_set(enabled: bool) -> String {
 /// 会议存储根：editor.meetingStorageDir（设置→存储 自定义，非空生效）>
 /// data_root\meetings（缺省）。零宿主 settings 结构改动（editor 子树原样透传）
 fn meeting_storage_root() -> Option<std::path::PathBuf> {
+    // 权威序：会议设置库（meeting_settings.meeting.storageDir）> settings.json 旧路径
+    // （配置库不可用时降级）> 数据根\meetings 缺省
+    let db_custom = meeting_setting_str_or_legacy("storageDir", "");
+    let db_custom = db_custom.trim();
+    if !db_custom.is_empty() {
+        return Some(std::path::PathBuf::from(db_custom));
+    }
     let custom = SETTINGS
         .lock()
         .unwrap()
@@ -2566,6 +2723,243 @@ fn meeting_storage_root() -> Option<std::path::PathBuf> {
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from);
     custom.or_else(|| settings::data_root().map(|r| r.join("meetings")))
+}
+
+/// 会议配置库根目录。运行态 = settings::data_root()；测试态强制走覆盖/进程级
+/// 临时目录——单测不得触碰真实 %APPDATA%\CrabPad（回归：meeting_open 自锁死测试
+/// 因配置库落真实数据根而「会话不存在」，且测试运行会向用户数据根播种文件）。
+#[cfg(not(test))]
+fn meeting_config_data_root() -> Option<std::path::PathBuf> {
+    settings::data_root()
+}
+
+#[cfg(test)]
+static MEETING_CONFIG_ROOT_OVERRIDE: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
+
+/// 串行化触及配置库覆盖位/缓存的测试（override 是进程级单点，并行测试互踩
+/// 会令 ensure 命中他人临时目录——症状为 doc 读出空值/存储根漂移）
+#[cfg(test)]
+static MEETING_CONFIG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn meeting_config_data_root() -> Option<std::path::PathBuf> {
+    MEETING_CONFIG_ROOT_OVERRIDE
+        .lock()
+        .unwrap()
+        .clone()
+        .or_else(|| {
+            Some(
+                std::env::temp_dir()
+                    .join(format!("crabpad-test-meeting-cfg-{}", std::process::id())),
+            )
+        })
+}
+
+/// 会议配置库懒打开（配置根\meeting.sqlite3）+ 设置缓存装载/播种（幂等）。
+/// 首次打开且库中无 `meeting` 键 = 一次性迁移：从 settings.json editor.meeting 子树
+/// + meetingStorageDir 播种写回 DB（老升级路径；此后 DB 权威，settings.json 不再读）。
+/// 打开/播种失败仅落 diag，返回 false——各读点降级 settings.json 旧路径。
+fn ensure_meeting_config_db() -> bool {
+    if MEETING_SETTINGS.lock().unwrap().is_some() {
+        return true;
+    }
+    let Some(root) = meeting_config_data_root() else {
+        return false;
+    };
+    let db_path = root.join("meeting.sqlite3");
+    let store = match db::DbStore::open(&db_path) {
+        Ok(store) => store,
+        Err(error) => {
+            webhost::diag(&format!("meeting config db unavailable, legacy settings.json fallback: {error}"));
+            return false;
+        }
+    };
+    let doc = match store.settings_get("meeting") {
+        Ok(Some(json)) => serde_json::from_str::<serde_json::Value>(&json)
+            .ok()
+            .filter(|v| v.is_object()),
+        Ok(None) => None,
+        Err(error) => {
+            webhost::diag(&format!("meeting config db read failed: {error}"));
+            None
+        }
+    };
+    let doc = match doc {
+        Some(doc) => Some(doc),
+        None => seed_meeting_settings(&store),
+    };
+    match doc {
+        Some(doc) => {
+            // 句柄登记到全局（settingsSet 落库 / 参会人档案读写都经 MEETING_CONFIG_DB）
+            *MEETING_CONFIG_DB.lock().unwrap() = Some(store);
+            *MEETING_SETTINGS.lock().unwrap() = Some(doc);
+            true
+        }
+        None => false,
+    }
+}
+
+/// 从 settings.json 播种会议设置并写回配置库（一次性迁移；写失败也返回播种值——
+/// 本会话内缓存仍可用，重启后重播种，settings.json 值未变则幂等）
+fn seed_meeting_settings(store: &db::DbStore) -> Option<serde_json::Value> {
+    let doc = legacy_meeting_settings_doc();
+    let json = serde_json::to_string(&doc).ok()?;
+    match store.settings_put("meeting", &json) {
+        Ok(()) => {
+            webhost::diag("meeting settings migrated settings.json -> meeting.sqlite3");
+            Some(doc)
+        }
+        Err(error) => {
+            webhost::diag(&format!("meeting settings migration write failed: {error}"));
+            Some(doc)
+        }
+    }
+}
+
+/// settings.json 旧路径的会议设置子树（播种源/降级读；缺字段以缺省值兜底）
+fn legacy_meeting_settings_doc() -> serde_json::Value {
+    let guard = SETTINGS.lock().unwrap();
+    let m = guard
+        .as_ref()
+        .and_then(|s| s.editor.get("meeting"))
+        .cloned()
+        .unwrap_or(serde_json::json!({}));
+    let local = m.get("local").cloned().unwrap_or(serde_json::json!({}));
+    let storage_dir = guard
+        .as_ref()
+        .and_then(|s| s.editor.get("meetingStorageDir"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    serde_json::json!({
+        "asrUrl": m.get("asrUrl").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "asrKey": m.get("asrKey").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "asrFormat": m.get("asrFormat").and_then(serde_json::Value::as_str).unwrap_or("openai-audio"),
+        "asrModel": m.get("asrModel").and_then(serde_json::Value::as_str).unwrap_or("whisper-1"),
+        "llmUrl": m.get("llmUrl").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "llmKey": m.get("llmKey").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "llmModel": m.get("llmModel").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "speaker": m.get("speaker").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        "storageDir": storage_dir,
+        "local": {
+            "enabled": local.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true),
+            "exe": local.get("exe").and_then(serde_json::Value::as_str).unwrap_or(""),
+            "model": local.get("model").and_then(serde_json::Value::as_str).unwrap_or(""),
+            "port": local.get("port").and_then(serde_json::Value::as_u64).unwrap_or(18930),
+        },
+    })
+}
+
+/// 会议设置权威值（缓存优先；缓存未建 = 配置库不可用，降级 settings.json 现读）
+fn meeting_settings_doc() -> serde_json::Value {
+    if ensure_meeting_config_db() {
+        if let Some(doc) = MEETING_SETTINGS.lock().unwrap().as_ref() {
+            return doc.clone();
+        }
+    }
+    legacy_meeting_settings_doc()
+}
+
+/// 会议设置字符串字段（缺省回退）
+fn meeting_setting_str(doc: &serde_json::Value, key: &str, default: &str) -> String {
+    doc.get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(default)
+        .to_string()
+}
+
+/// 无参便利版（存储根读点用）
+fn meeting_setting_str_or_legacy(key: &str, default: &str) -> String {
+    meeting_setting_str(&meeting_settings_doc(), key, default)
+}
+
+/// meetingSettingsSet 白名单清洗 + 浅合并（纯函数，单测覆盖）。
+/// 字符串字段超长截断、asrFormat 白名单、端口 1..=65535、布尔字段仅认 bool；
+/// 未知键丢弃。返回合并后的完整子树。
+fn merge_meeting_settings(current: &serde_json::Value, patch: &serde_json::Value) -> serde_json::Value {
+    const STR_KEYS: [(&str, usize); 8] = [
+        ("asrUrl", 2048),
+        ("asrKey", 512),
+        ("asrModel", 128),
+        ("llmUrl", 2048),
+        ("llmKey", 512),
+        ("llmModel", 128),
+        ("storageDir", 1024),
+        ("asrFormat", 32),
+    ];
+    let mut next = current.clone();
+    for (key, cap) in STR_KEYS {
+        if let Some(v) = patch.get(key).and_then(serde_json::Value::as_str) {
+            let mut value: String = v.chars().take(cap).collect();
+            if key == "asrFormat" && value != "openai-audio" && value != "whisper-cpp" {
+                continue; // 非法格式保持现值
+            }
+            if key != "storageDir" {
+                value = value.trim().to_string();
+            }
+            next[key] = serde_json::Value::String(value);
+        }
+    }
+    if let Some(v) = patch.get("speaker").and_then(serde_json::Value::as_bool) {
+        next["speaker"] = serde_json::Value::Bool(v);
+    }
+    if let Some(local) = patch.get("local").filter(|v| v.is_object()) {
+        let entry = next
+            .as_object_mut()
+            .unwrap()
+            .entry("local")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(v) = local.get("enabled").and_then(serde_json::Value::as_bool) {
+            entry["enabled"] = serde_json::Value::Bool(v);
+        }
+        for key in ["exe", "model"] {
+            if let Some(v) = local.get(key).and_then(serde_json::Value::as_str) {
+                entry[key] = serde_json::Value::String(v.chars().take(1024).collect());
+            }
+        }
+        if let Some(v) = local.get("port").and_then(serde_json::Value::as_u64) {
+            if (1..=65535).contains(&v) {
+                entry["port"] = serde_json::Value::Number(v.into());
+            }
+        }
+    }
+    next
+}
+
+/// 持久化会议设置（缓存 + 配置库；库失败 = 缓存仍生效，重启后重播种丢失改动——
+/// 落 diag 提醒）。返回是否成功落库。
+fn persist_meeting_settings(doc: serde_json::Value) -> bool {
+    let json = match serde_json::to_string(&doc) {
+        Ok(json) => json,
+        Err(_) => return false,
+    };
+    let ok = MEETING_CONFIG_DB
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|store| store.settings_put("meeting", &json).is_ok())
+        .unwrap_or(false);
+    *MEETING_SETTINGS.lock().unwrap() = Some(doc);
+    if !ok {
+        webhost::diag("meeting settings persist failed (cache-only, will re-seed on restart)");
+    }
+    ok
+}
+
+/// 参会人档案字段清洗（长度上限；姓名必非空）
+fn sanitize_profile_fields(
+    name: &str,
+    organization: &str,
+    title: &str,
+    contact: &str,
+) -> Option<(String, String, String, String)> {
+    let cap = |s: &str, n: usize| s.trim().chars().take(n).collect::<String>();
+    let name = cap(name, 64);
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, cap(organization, 128), cap(title, 128), cap(contact, 128)))
 }
 
 fn meeting_storage_roots() -> Vec<std::path::PathBuf> {
@@ -3171,33 +3565,15 @@ fn meeting_asr_cfg() -> http::AsrConfig {
             };
         }
     }
-    let guard = SETTINGS.lock().unwrap();
-    let m = guard
-        .as_ref()
-        .and_then(|s| s.editor.get("meeting"))
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
+    let m = meeting_settings_doc();
     let cfg = http::AsrConfig {
-        url: m
-            .get("asrUrl")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        key: m
-            .get("asrKey")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        format: m
-            .get("asrFormat")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("openai-audio")
-            .to_string(),
-        model: m
-            .get("asrModel")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        url: meeting_setting_str(&m, "asrUrl", ""),
+        key: meeting_setting_str(&m, "asrKey", ""),
+        format: {
+            let f = meeting_setting_str(&m, "asrFormat", "openai-audio");
+            if f.is_empty() { "openai-audio".to_string() } else { f }
+        },
+        model: meeting_setting_str(&m, "asrModel", ""),
     };
     // 在线未配置（无地址）且本地引擎在跑 → 仍走本地（首次开启且未配云端的场景）
     if cfg.url.trim().is_empty() && local_running {
@@ -3334,28 +3710,11 @@ fn flow_meeting_update_transcript(seq: u32, speaker: &str, text: &str) -> String
 
 /// editor.meeting 子树 → LLM 配置（llmUrl/llmKey/llmModel；密钥仅进请求，不进日志）
 fn meeting_llm_cfg() -> http::LlmConfig {
-    let guard = SETTINGS.lock().unwrap();
-    let m = guard
-        .as_ref()
-        .and_then(|s| s.editor.get("meeting"))
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
+    let m = meeting_settings_doc();
     http::LlmConfig {
-        url: m
-            .get("llmUrl")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        key: m
-            .get("llmKey")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        model: m
-            .get("llmModel")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        url: meeting_setting_str(&m, "llmUrl", ""),
+        key: meeting_setting_str(&m, "llmKey", ""),
+        model: meeting_setting_str(&m, "llmModel", ""),
     }
 }
 
@@ -3879,12 +4238,7 @@ fn flow_meeting_rename(title: &str) -> String {
 /// crate、低配 CPU 可跑 tiny/base 量化模型；仅会议模式期间驻留）。
 /// enabled 缺省 true（内置引擎随安装包分发后开箱即用；显式 false = 用户关闭走云端）
 fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
-    let guard = SETTINGS.lock().unwrap();
-    let m = guard
-        .as_ref()
-        .and_then(|s| s.editor.get("meeting"))
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
+    let m = meeting_settings_doc();
     let local = m.get("local").cloned().unwrap_or(serde_json::json!({}));
     let enabled = local
         .get("enabled")
@@ -3906,6 +4260,90 @@ fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
         .unwrap_or(18930)
         .min(65535) as u16;
     (enabled, exe, model, port)
+}
+
+/// 参会人档案 → JSON 数组（前端 MeetingProfilePayload 镜像）；库不可用 = 空数组
+fn meeting_profiles_json() -> serde_json::Value {
+    serde_json::Value::Array(
+        MEETING_CONFIG_DB
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|store| store.profiles_list().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| {
+                serde_json::json!({
+                    "name": p.name,
+                    "organization": p.organization,
+                    "title": p.title,
+                    "contact": p.contact,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn flow_meeting_settings_get() -> String {
+    bridge::outbound_meeting_settings_result(&meeting_settings_doc())
+}
+
+/// meetingSettingsSet：白名单清洗 + 浅合并 → 缓存 + 配置库 → 广播全量 → 受理回包。
+/// 广播先于回包入 post_to_ui 队列（前端以广播为准更新 store）
+fn flow_meeting_settings_set(patch: &serde_json::Value) -> String {
+    let next = merge_meeting_settings(&meeting_settings_doc(), patch);
+    let persisted = persist_meeting_settings(next.clone());
+    post_to_ui(bridge::outbound_meeting_settings_result(&next));
+    if persisted {
+        meeting_reply_action("settingsSet", true, None)
+    } else {
+        meeting_reply_action("settingsSet", false, Some("设置已生效但落库失败（重启后可能丢失）"))
+    }
+}
+
+fn flow_meeting_profiles_get() -> String {
+    bridge::outbound_meeting_profiles_result(&meeting_profiles_json())
+}
+
+/// 参会人档案 upsert（按名唯一）；成功后广播全量（列表页/编辑处实时对账）
+fn flow_meeting_profile_save(name: &str, organization: &str, title: &str, contact: &str) -> String {
+    let Some((name, organization, title, contact)) =
+        sanitize_profile_fields(name, organization, title, contact)
+    else {
+        return meeting_reply_action("profileSave", false, Some("姓名不能为空"));
+    };
+    if !ensure_meeting_config_db() {
+        return meeting_reply_action("profileSave", false, Some("参会人档案库不可用"));
+    }
+    let saved = MEETING_CONFIG_DB
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|store| store.profile_upsert(&name, &organization, &title, &contact).is_ok())
+        .unwrap_or(false);
+    if !saved {
+        return meeting_reply_action("profileSave", false, Some("参会人档案写入失败"));
+    }
+    post_to_ui(bridge::outbound_meeting_profiles_result(&meeting_profiles_json()));
+    meeting_reply_action("profileSave", true, None)
+}
+
+fn flow_meeting_profile_delete(name: &str) -> String {
+    if !ensure_meeting_config_db() {
+        return meeting_reply_action("profileDelete", false, Some("参会人档案库不可用"));
+    }
+    let deleted = MEETING_CONFIG_DB
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|store| store.profile_delete(name).unwrap_or(false))
+        .unwrap_or(false);
+    if deleted {
+        post_to_ui(bridge::outbound_meeting_profiles_result(&meeting_profiles_json()));
+        meeting_reply_action("profileDelete", true, None)
+    } else {
+        meeting_reply_action("profileDelete", false, Some("档案不存在"))
+    }
 }
 
 /// 内置引擎是否随包就绪：候选目录（exe 同目录 > 仓库 assets 回退，与
@@ -4030,14 +4468,9 @@ fn flow_meeting_mode_on() -> String {
 
 /// 在线 ASR 是否已配置（地址非空即视为配置）
 fn meeting_asr_cfg_online_configured() -> bool {
-    let guard = SETTINGS.lock().unwrap();
-    guard
-        .as_ref()
-        .and_then(|s| s.editor.get("meeting"))
-        .and_then(|m| m.get("asrUrl"))
-        .and_then(serde_json::Value::as_str)
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
+    !meeting_setting_str(&meeting_settings_doc(), "asrUrl", "")
+        .trim()
+        .is_empty()
 }
 
 /// 拉起本地 ASR 子进程（spawn+登记+就绪探测+diag；modeOn 与在线失败回退共用）
@@ -4206,9 +4639,26 @@ fn spawn_capture_pipeline(
         .spawn(move || {
             let mut chunker = meeting::PcmChunker::with_start_secs(t0_anchor);
             let mut exit = CapturePipelineExit::CaptureDisconnected;
+            // 麦克风音量条（P7-M6）：250ms 窗聚合 RMS → audioLevel 事件。
+            // 静音不重发（上次已静音且本次仍静音跳过），采集断流 UI 立现平线可察
+            let mut last_level_emit = std::time::Instant::now();
+            let mut last_level_positive = false;
             for ev in ev_rx {
                 match ev {
                     meeting_audio::CaptureEvent::Pcm(samples) => {
+                        let level = (meeting::rms(&samples) / 3000.0).min(1.0);
+                        if last_level_emit.elapsed() >= std::time::Duration::from_millis(250)
+                            && (level > 0.005 || last_level_positive)
+                        {
+                            last_level_emit = std::time::Instant::now();
+                            last_level_positive = level > 0.005;
+                            meeting_push_event(
+                                "audioLevel",
+                                serde_json::json!({
+                                    "level": (level * 1000.0).round() / 1000.0
+                                }),
+                            );
+                        }
                         // feed 一次至多产出一片；余量续存 → 空喂至尽
                         let mut rest = &samples[..];
                         loop {

@@ -311,6 +311,52 @@ export interface MeetingSearchMessage {
   limit?: number
 }
 export interface MeetingRevealMessage { t: 'meetingReveal'; name: string }
+
+/* ---------- 会议设置/参会人档案（P7-M6：宿主 meeting.sqlite3 权威，settings.json 仅迁移播种源） ---------- */
+
+/** 会议设置子树（与宿主 meeting_settings 表 `meeting` 键 JSON 严格镜像） */
+export interface MeetingSettingsPayload {
+  /** 云端语音识别地址（OpenAI 兼容 /v1/audio/transcriptions；空 = 未配置，走本地引擎） */
+  asrUrl: string
+  asrKey: string
+  asrFormat: 'openai-audio' | 'whisper-cpp'
+  asrModel: string
+  /** 纪要生成（大模型）服务 */
+  llmUrl: string
+  llmKey: string
+  llmModel: string
+  /** 云端说话人分离（openai-audio 不支持，仅厂商方言） */
+  speaker: boolean
+  /** 会议存储目录（空 = 数据根\meetings） */
+  storageDir: string
+  local: { enabled: boolean; exe: string; model: string; port: number }
+}
+
+/** 参会人档案（会议域通讯录；与会内参会人区分） */
+export interface MeetingProfilePayload {
+  name: string
+  organization: string
+  title: string
+  contact: string
+}
+
+export interface MeetingSettingsGetMessage { t: 'meetingSettingsGet' }
+export interface MeetingSettingsSetMessage { t: 'meetingSettingsSet'; patch: Partial<MeetingSettingsPayload> }
+export interface MeetingProfilesGetMessage { t: 'meetingProfilesGet' }
+export interface MeetingProfileSaveMessage { t: 'meetingProfileSave'; name: string; organization: string; title: string; contact: string }
+export interface MeetingProfileDeleteMessage { t: 'meetingProfileDelete'; name: string }
+
+/** 会议设置回包/广播（Get 回包与 Set 成功后全量广播同形状） */
+export interface MeetingSettingsResultMessage {
+  t: 'meetingSettingsResult'
+  settings: MeetingSettingsPayload
+}
+
+/** 参会人档案回包/广播（保存/删除成功后宿主全量广播） */
+export interface MeetingProfilesResultMessage {
+  t: 'meetingProfilesResult'
+  profiles: MeetingProfilePayload[]
+}
 /** 会话列表条目（全阶段；最新优先） */
 export interface MeetingSummary {
   id: string
@@ -510,6 +556,11 @@ export type ClientMessage =
   | MeetingListMessage | MeetingOpenMessage | MeetingRenameMessage
   | MeetingModeOnMessage | MeetingModeOffMessage
   | MeetingArchiveMessage | MeetingStorageMigrateMessage | MeetingRevealMessage
+| MeetingSettingsGetMessage
+  | MeetingSettingsSetMessage
+  | MeetingProfilesGetMessage
+  | MeetingProfileSaveMessage
+  | MeetingProfileDeleteMessage
   | MeetingSearchMessage
 
 /* ---------- Host → Client ---------- */
@@ -704,6 +755,8 @@ export type HostMessage =
   | MeetingCreateResultMessage | MeetingStartResultMessage | MeetingActionResultMessage
   | MeetingStatusResultMessage | MeetingEventMessage | MeetingSummaryResultMessage
   | MeetingListResultMessage | MeetingOpenResultMessage | MeetingStorageMigrateResultMessage
+  | MeetingSettingsResultMessage
+  | MeetingProfilesResultMessage
   | MeetingSearchResultMessage
 
 /* ---------- 类型守卫 / 解析 ---------- */
@@ -726,6 +779,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'memInfoResult', 'memReleaseResult',
   'meetingCreateResult', 'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
   'meetingListResult', 'meetingOpenResult', 'meetingStorageMigrateResult', 'meetingSearchResult',
+  'meetingSettingsResult', 'meetingProfilesResult',
 ])
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -1202,6 +1256,44 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       if (o.kind === 'transcript' && !isMeetingTranscript(o.payload)) return null
       if (o.kind === 'stateChanged' && (!isObject(o.payload) || !isMeetingPhase(o.payload.state))) return null
       return { t: 'meetingEvent', seq: o.seq, kind: o.kind, payload: o.payload }
+    case 'meetingSettingsResult': {
+      // 宿主为权威且字段自完备（缺省逐键兜底，容忍旧宿主/未来新增键）
+      if (!isObject(o.settings)) return null
+      const s = o.settings
+      const str = (v: unknown, d: string) => (typeof v === 'string' ? v : d)
+      const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d)
+      const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+      const localRaw: Record<string, unknown> = isObject(s.local) ? s.local : {}
+      const settings: MeetingSettingsPayload = {
+        asrUrl: str(s.asrUrl, ''),
+        asrKey: str(s.asrKey, ''),
+        asrFormat: s.asrFormat === 'whisper-cpp' ? 'whisper-cpp' : 'openai-audio',
+        asrModel: str(s.asrModel, 'whisper-1'),
+        llmUrl: str(s.llmUrl, ''),
+        llmKey: str(s.llmKey, ''),
+        llmModel: str(s.llmModel, ''),
+        speaker: bool(s.speaker, false),
+        storageDir: str(s.storageDir, ''),
+        local: {
+          enabled: bool(localRaw.enabled, true),
+          exe: str(localRaw.exe, ''),
+          model: str(localRaw.model, ''),
+          port: Math.floor(num(localRaw.port, 18930)),
+        },
+      }
+      return { t: 'meetingSettingsResult', settings }
+    }
+    case 'meetingProfilesResult': {
+      if (!Array.isArray(o.profiles)) return null
+      for (const p of o.profiles) {
+        if (!isObject(p) || typeof p.name !== 'string' || typeof p.organization !== 'string'
+          || typeof p.title !== 'string' || typeof p.contact !== 'string') return null
+      }
+      return {
+        t: 'meetingProfilesResult',
+        profiles: (o.profiles as MeetingProfilePayload[]).map((p) => ({ ...p })),
+      }
+    }
   }
 }
 

@@ -9,13 +9,12 @@
  * 冲突：重复绑定双方行标红 + 警示文案，存在冲突时禁用保存。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPickFolder, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
-import type { HostMessage, KeyAction, MeetingStorageMigrationSource, PluginSummaryWire } from '../bridge/protocol'
+import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
+import type { HostMessage, KeyAction, PluginSummaryWire } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifier, wheelEventToBinding } from '../keys'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
-import { useMeeting } from '../meeting/store'
 import { usePlugins } from '../stores/plugins'
 import { useUi } from '../stores/ui'
 
@@ -24,8 +23,6 @@ const emit = defineEmits<{ close: [] }>()
 const settings = useSettings()
 const ui = useUi()
 const plugins = usePlugins()
-/** 会议存储迁移状态（宿主 settingsPut 自动迁移 / meetingStorageMigrate 重试共用） */
-const meeting = useMeeting()
 /** 启用开关/卸载在途（防连点） */
 const pluginBusy = ref(false)
 /** 待卸载插件 id（uninstallPlugin 记录，成功回包后 removeLocal） */
@@ -113,9 +110,6 @@ watch(
       rainbowBrackets: d.rainbowBrackets,
       diagLog: d.diagLog,
       crosshair: d.crosshair,
-      meetingStorageDir: d.meetingStorageDir,
-      // 深拷贝 meeting（防 draft live 引用直写 store）；Partial 字段 applyEditor 逐项合并
-      meeting: JSON.parse(JSON.stringify(draft.meeting ?? {})),
     })
   },
   { deep: true },
@@ -506,86 +500,19 @@ function togglePortable(): void {
   sendPortableSet(!cachePortable.value)
 }
 
-/* ---- 会议存储目录（M1）：pickFolder 原生对话框选择，选中只改草稿、保存才落盘 ---- */
-
-/** folderPicked 仅在本次对话框发起期间接受（广播消息，防与查找面板串扰） */
-let meetingPicking = false
-
-function browseMeetingDir(): void {
-  if (meetingPicking) return
-  meetingPicking = true
-  sendPickFolder()
-}
-
-/* ---- 本地语音转文字（whisper.cpp 子进程，随会议模式启停） ---- */
-
-function ensureLocal(): { enabled: boolean; exe: string; model: string; port: number } {
-  if (draft.meeting.local === undefined) {
-    draft.meeting.local = { enabled: true, exe: '', model: '', port: 18930 }
-  }
-  return draft.meeting.local
-}
-
-/** 内置引擎状态（宿主 meetingStatusResult.localEngine 对账，null = 旧宿主未上报） */
-const localEngineStatus = computed(() => meeting.localEngine)
-
-function toggleLocalAsr(): void {
-  ensureLocal().enabled = !ensureLocal().enabled
-}
-
-function setLocalAsrPort(v: string): void {
-  const n = Math.floor(Number(v))
-  ensureLocal().port = Number.isFinite(n) && n > 0 && n < 65536 ? n : 18930
-}
-
-/** 重置回默认（数据目录\meetings）：清空草稿字段 */
-function resetMeetingDir(): void {
-  draft.meetingStorageDir = ''
-}
-
-function handleMeetingPick(msg: HostMessage): void {
-  if (msg.t !== 'folderPicked') return
-  meetingPicking = false
-  // null = 用户取消，静默
-  if (msg.path !== null) draft.meetingStorageDir = msg.path
-}
-
-/* ---- 关闭语义：取消 = 快照回滚（含 Esc / 遮罩点击）；保存 = 全量持久化 ---- */
-
-/* ---- 会议存储迁移等待（Task 6）：保存时检测到会议目录变更 → 对话框保持打开，
- * 等宿主 settingsPut 触发的迁移回包（storageMigrationSources 引用更替）后自动关闭；
- * 期间「取消」= 直接关闭（保存已生效，不再回滚目录，防回滚与已迁移磁盘态错位），
- * 宿主无回包（旧版本/目录未实际变更）时用户仍可手动关闭 ---- */
-const migrationPending = ref(false)
-let migrationGen: MeetingStorageMigrationSource[] | null = null
-
-watch(
-  () => meeting.storageMigrationSources,
-  (sources) => {
-    if (migrationPending.value && sources !== migrationGen) closeDialog()
-  },
-)
-
 function closeDialog(): void {
-  migrationPending.value = false
   ui.settingsOpen = false
   emit('close')
 }
 
 function cancel(): void {
-  if (!migrationPending.value) settings.applyEditor(snapshot)
+  settings.applyEditor(snapshot)
   closeDialog()
 }
 
 function save(): void {
   if (conflictBindings.value.size > 0) return
-  const dirChanged = draft.meetingStorageDir !== snapshot.meetingStorageDir
   settings.persistEditor()
-  if (dirChanged) {
-    migrationGen = meeting.storageMigrationSources
-    migrationPending.value = true
-    return
-  }
   closeDialog()
 }
 
@@ -596,12 +523,10 @@ onMounted(() => {
   window.addEventListener('wheel', onDialogWheel, { capture: true, passive: false })
   sendCacheInfo() // 存储区（P3 Task 7）：打开即查缓存信息
   unsubCache = onHostMessage(handleCacheMessage)
-  unsubMeetingPick = onHostMessage(handleMeetingPick)
   unsubPlugins = onHostMessage(onPluginMsg)
 })
 
 let unsubCache: (() => void) | null = null
-let unsubMeetingPick: (() => void) | null = null
 let unsubPlugins: (() => void) | null = null
 
 onBeforeUnmount(() => {
@@ -611,8 +536,6 @@ onBeforeUnmount(() => {
   resetModTrack() // 清宽限窗定时器，防卸载后回调触空引用
   unsubCache?.()
   unsubCache = null
-  unsubMeetingPick?.()
-  unsubMeetingPick = null
   unsubPlugins?.()
   unsubPlugins = null
 })
@@ -912,140 +835,7 @@ onBeforeUnmount(() => {
             ></button>
             <span class="hint">{{ t('st.diagLogHint') }}</span>
           </div>
-          <div class="field-row">
-            <label>{{ t('st.meetingDir') }}</label>
-            <input
-              class="cache-path"
-              :value="draft.meetingStorageDir || t('st.default')"
-              readonly
-              :title="draft.meetingStorageDir || t('st.meetingDirHint')"
-            />
-            <button type="button" class="btn" @click="browseMeetingDir">{{ t('common.browse') }}</button>
-            <button type="button" class="btn" :disabled="draft.meetingStorageDir === ''" @click="resetMeetingDir">{{ t('st.meetingDirReset') }}</button>
-            <span class="hint">{{ t('st.meetingDirHint') }}</span>
-          </div>
-          <!-- Task 6：最近迁移结果（逐源状态/失败原因）+ 失败重试；数量 = 最近迁移报告的源目录数 -->
-          <template v-if="meeting.storageMigrationBusy || migrationPending || meeting.storageMigrationSources.length > 0">
-            <div class="field-row">
-              <label></label>
-              <span class="mig-title">{{ tf('st.migSources', meeting.storageMigrationSources.length) }}</span>
-              <span v-if="migrationPending" class="hint">{{ t('st.migPendingNote') }}</span>
-              <span v-else-if="meeting.storageMigrationBusy" class="hint">{{ t('st.migBusy') }}</span>
-              <button
-                v-if="meeting.storageMigrationRetryable && !meeting.storageMigrationBusy"
-                type="button"
-                class="btn"
-                @click="meeting.migrateStorage()"
-              >{{ t('st.migRetry') }}</button>
-            </div>
-            <div v-for="source in meeting.storageMigrationSources" :key="source.source" class="field-row">
-              <label></label>
-              <span class="mig-path" :title="source.source">{{ source.source }}</span>
-              <span class="hint" :class="{ 'mig-fail': source.error !== null }">{{ source.error ?? (source.deleted ? t('st.migSourceOk') : t('st.migSourceKept')) }}</span>
-            </div>
-          </template>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
-        </section>
-
-        <section class="settings-section">
-          <h3>{{ t('st.meetingSection') }}</h3>
-          <div class="field-row">
-            <label>{{ t('st.asrUrl') }}</label>
-            <input v-model="draft.meeting.asrUrl" class="cache-path" type="text" placeholder="https://…/v1" spellcheck="false" />
-            <span class="hint">{{ t('st.asrUrlHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.asrKey') }}</label>
-            <input v-model="draft.meeting.asrKey" class="cache-path" type="password" :placeholder="t('st.keyPlaceholder')" spellcheck="false" />
-            <span class="hint">{{ t('st.keyHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.asrModel') }}</label>
-            <input v-model="draft.meeting.asrModel" class="cache-path" type="text" placeholder="whisper-1" spellcheck="false" />
-            <span class="hint">{{ t('st.asrModelHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.llmUrl') }}</label>
-            <input v-model="draft.meeting.llmUrl" class="cache-path" type="text" placeholder="https://…/v1" spellcheck="false" />
-            <span class="hint">{{ t('st.llmUrlHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.llmKey') }}</label>
-            <input v-model="draft.meeting.llmKey" class="cache-path" type="password" :placeholder="t('st.keyPlaceholder')" spellcheck="false" />
-            <span class="hint">{{ t('st.keyHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.llmModel') }}</label>
-            <input v-model="draft.meeting.llmModel" class="cache-path" type="text" :placeholder="t('st.llmModelPlaceholder')" spellcheck="false" />
-            <span class="hint">{{ t('st.llmModelHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.speaker') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.meeting.speaker }"
-              :title="draft.meeting.speaker ? t('st.on') : t('st.off')"
-              @click="draft.meeting.speaker = !draft.meeting.speaker"
-            ></button>
-            <span class="hint">{{ t('st.speakerHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.asrFormat') }}</label>
-            <select v-model="draft.meeting.asrFormat" class="cache-path">
-              <option value="openai-audio">openai-audio</option>
-              <option value="paraformer">paraformer</option>
-              <option value="volc">volc</option>
-            </select>
-            <span class="hint">{{ t('st.asrFormatHint') }}</span>
-          </div>
-          <h3 class="mm-sub">{{ t('st.localAsr') }}</h3>
-          <div class="field-row">
-            <label>{{ t('st.localAsrEnable') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.meeting.local?.enabled }"
-              :title="draft.meeting.local?.enabled ? t('st.on') : t('st.off')"
-              @click="toggleLocalAsr()"
-            ></button>
-            <span class="hint">{{ t('st.localAsrEnableHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.localAsrStatus') }}</label>
-            <span
-              class="hint"
-              :class="{
-                ok: localEngineStatus?.running,
-                warn: !localEngineStatus?.running && !localEngineStatus?.bundled,
-              }"
-            >{{
-              localEngineStatus?.running ? t('st.localAsrRunning')
-              : localEngineStatus?.bundled ? t('st.localAsrBundled')
-              : t('st.localAsrMissing')
-            }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.localAsrExe') }}</label>
-            <input v-model="draft.meeting.local!.exe" class="cache-path" type="text" placeholder="" spellcheck="false" />
-            <span class="hint">{{ t('st.localAsrExeHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.localAsrModel') }}</label>
-            <input v-model="draft.meeting.local!.model" class="cache-path" type="text" placeholder="" spellcheck="false" />
-            <span class="hint">{{ t('st.localAsrModelHint') }}</span>
-          </div>
-          <div class="field-row">
-            <label>{{ t('st.localAsrPort') }}</label>
-            <input
-              :value="draft.meeting.local?.port ?? 18930"
-              class="cache-path"
-              type="text"
-              spellcheck="false"
-              @change="setLocalAsrPort(($event.target as HTMLInputElement).value)"
-            />
-            <span class="hint">127.0.0.1</span>
-          </div>
         </section>
 
         <section class="settings-section">

@@ -187,8 +187,17 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
         v-for="seg in meeting.transcripts"
         :key="seg.seq"
         class="ts-seg"
+        :class="{ pending: seg.pending }"
       >
+        <!-- 准流式占位段（P7-M6）：切片已入队、转写未回——shimmer 占位卡 -->
+        <div v-if="seg.pending" class="ts-pending-row">
+          <span class="ts-pulse"></span>
+          <span class="ts-pending-text">{{ t('meeting.transcribing') }}</span>
+          <span class="ts-time">[{{ formatMMSS(seg.t0) }}]</span>
+        </div>
+        <template v-else>
         <div class="ts-meta">
+          <span class="ts-avatar" :class="speakerClass(seg.speaker)">{{ seg.speaker === '' ? '?' : seg.speaker.slice(0, 1) }}</span>
           <span class="ts-time">[{{ formatMMSS(seg.t0) }}]</span>
           <span
             class="ts-speaker"
@@ -292,6 +301,7 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
           <span v-else-if="meeting.transcriptEdits[seg.seq].pending" class="ts-pending">{{ t('meeting.saving') }}</span>
         </div>
         <div v-else class="ts-text">{{ seg.text }}</div>
+        </template>
       </div>
     </div>
   </div>
@@ -349,11 +359,60 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 }
 .ts-seg {
   padding: 7px 10px;
-  border-radius: 6px;
+  border-radius: 8px;
   margin-bottom: 4px;
+  border: 1px solid transparent;
 }
 .ts-seg:hover {
   background: var(--hover);
+}
+/* 准流式占位卡：微光扫过动画提示"正在识别" */
+.ts-seg.pending {
+  background: var(--hover);
+  border-color: var(--border);
+}
+.ts-pending-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ts-pending-text {
+  color: var(--text2);
+  font-size: var(--fs-s);
+  background: linear-gradient(90deg, var(--text2) 0%, var(--text) 50%, var(--text2) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: ts-shimmer 1.6s linear infinite;
+}
+@keyframes ts-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.ts-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #5b8dd6);
+  animation: ts-pulse 1.1s ease-in-out infinite;
+  flex-shrink: 0;
+}
+@keyframes ts-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.3; transform: scale(0.72); }
+}
+.ts-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  user-select: none;
 }
 .ts-meta {
   display: flex;

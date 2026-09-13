@@ -530,10 +530,12 @@ pub(crate) fn save_minutes(dir: &Path, markdown: &str) -> Result<(), String> {
 
 /// 采集格式常量（16kHz / 16bit / 单声道，WASAPI AUTOCONVERTPCM 目标格式）
 pub(crate) const SAMPLE_RATE: u32 = 16_000;
-/// 最短切片时长（秒，静音点未到也至少积累这么久）
-pub(crate) const CHUNK_MIN_SECS: u32 = 30;
+/// 最短切片时长（秒，静音点未到也至少积累这么久）。P7-M6 准流式：
+/// 30→15s（配合 60→30s 强切）把首字延迟从 ~35-70s 压到 ~20-35s——旧节奏
+/// 配整段解码引擎观感「转写不出字」；base 量化模型 CPU 解 15s 片 2~5s 可跟上实时
+pub(crate) const CHUNK_MIN_SECS: u32 = 15;
 /// 强制切片时长（秒，持续说话不无限增长）
-pub(crate) const CHUNK_MAX_SECS: u32 = 60;
+pub(crate) const CHUNK_MAX_SECS: u32 = 30;
 /// 静音判定 RMS 阈值（i16 满幅 32768 的 ~1%，室内底噪之下、气声之上）
 pub(crate) const SILENCE_RMS: f64 = 350.0;
 /// 扫描窗口：1024 样本 ≈ 64ms（静音对齐粒度）
@@ -658,7 +660,7 @@ impl PcmChunker {
 }
 
 /// 窗口 RMS（i16 → f64 均方根）
-fn rms(samples: &[i16]) -> f64 {
+pub(crate) fn rms(samples: &[i16]) -> f64 {
     let sum: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
     (sum / samples.len().max(1) as f64).sqrt()
 }
@@ -2124,8 +2126,8 @@ mod tests {
     fn chunker_silence_aligned_cut_after_min() {
         let sr = SAMPLE_RATE as usize;
         let mut c = PcmChunker::with_start_secs(0);
-        // 31s 说话 + 1s 静音：满 MIN 后遇静音窗 → 切出 ~31s
-        let mut all = loud(31 * sr);
+        // MIN+1s 说话 + 1s 静音：满 MIN 后遇静音窗 → 切出 ~(MIN+1)s
+        let mut all = loud((CHUNK_MIN_SECS as usize + 1) * sr);
         all.extend_from_slice(&silence(sr));
         let chunk = c.feed(&all).expect("满 MIN + 静音应产出切片");
         assert!(chunk.t1 >= CHUNK_MIN_SECS as i64, "切片应达到最短时长");
@@ -2144,7 +2146,7 @@ mod tests {
         // 从 0 重计会与崩溃前段落区间重叠（真机：seg t0=30 与历史段 dupe）
         let sr = SAMPLE_RATE as usize;
         let mut c = PcmChunker::with_start_secs(168);
-        let mut all = loud(31 * sr);
+        let mut all = loud((CHUNK_MIN_SECS as usize + 1) * sr);
         all.extend_from_slice(&silence(sr));
         let chunk = c.feed(&all).expect("锚点启动后同样应产出切片");
         assert_eq!(chunk.t0, 168, "首片 t0 = 开麦锚点");
@@ -2193,12 +2195,11 @@ mod tests {
         let sr = SAMPLE_RATE as usize;
         let win = 1024usize;
         let mut c = PcmChunker::with_start_secs(0);
-        // 前 31s 说话 → 全局 consumed 过 MIN；随后长静音把 buf 排空到只剩 2 窗
-        // （模拟：说话段已切成片产出，静音段排空后残尾）
-        let mut all = loud(31 * sr);
+        // 前 MIN+1s 说话（短于 MAX，保证首片走静音对齐而非强切）→ 全局 consumed
+        // 过 MIN；随后长静音把 buf 排空（模拟：说话段已切成片产出，静音段排空后残尾）
+        let mut all = loud((CHUNK_MIN_SECS as usize + 1) * sr);
         all.extend_from_slice(&silence(60 * sr));
-        // 满足 loud+静音交替的最坏模式：先切出第一片
-        let first = c.feed(&all).expect("31s 说话 + 静音应产出第一片");
+        let first = c.feed(&all).expect("MIN+1s 说话 + 静音应产出第一片");
         assert!(first.t1 >= CHUNK_MIN_SECS as i64);
         // 之后仅剩尾静音（2 窗余量）反复空喂，不得产出任何碎片
         for _ in 0..100 {

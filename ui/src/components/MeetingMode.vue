@@ -9,8 +9,10 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import NotesPane from '../meeting/NotesPane.vue'
 import TranscriptStream from '../meeting/TranscriptStream.vue'
+import MeetingSettingsDialog from '../meeting/MeetingSettingsDialog.vue'
 import MeetingHome from './MeetingHome.vue'
 import { participantTooltip, useMeeting } from '../meeting/store'
+import { renderMinutesMarkdown } from '../meeting/markdown'
 import type { Participant } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
@@ -41,6 +43,28 @@ const phaseClass = computed(() => {
 /** 转写累计字数 */
 const transcriptChars = computed(() =>
   meeting.transcripts.reduce((n, seg) => n + seg.text.length, 0),
+)
+
+/* ---- 麦克风音量柱（P7-M6 准流式反馈）：audioLevel 事件驱动，录音中呼吸起舞 ---- */
+const levelBars = computed(() => {
+  const active = meeting.phase === 'recording' && meeting.recordOn
+  const base = active ? 0.12 + meeting.level * 0.88 : 0.1
+  return [0.45, 0.75, 1, 0.75, 0.45].map((k) => Math.max(active ? 0.15 : 0.1, Math.min(1, base * k)))
+})
+
+/* ---- 引擎状态胶囊（工作台直达，不再埋在设置面板） ---- */
+const settingsOpen = ref(false)
+const engineText = computed(() => {
+  const engine = meeting.localEngine
+  if (engine === null) return t('st.localAsrStatus')
+  if (engine.running) return t('st.localAsrRunning')
+  if (engine.bundled) return t('st.localAsrBundled')
+  return t('st.localAsrMissing')
+})
+
+/** 纪要 Markdown 结构化渲染（先转义再转换，安全渲染器） */
+const renderedMinutes = computed(() =>
+  meeting.summaryResult === null ? '' : renderMinutesMarkdown(meeting.summaryResult.markdown),
 )
 
 const metaExpanded = ref(false)
@@ -149,6 +173,15 @@ onBeforeUnmount(() => {
           />
           <span class="mm-capsule" :class="phaseClass" :title="phaseText">
             <i class="mm-dot"></i>
+            <span
+              v-if="meeting.phase === 'recording'"
+              class="mm-vu"
+              :title="t('meeting.micLevel')"
+            ><i
+              v-for="(h, i) in levelBars"
+              :key="i"
+              :style="{ height: `${Math.round(h * 14) + 2}px` }"
+            ></i></span>
             <span class="mm-phase-text">{{ phaseText }}</span>
             <span class="mm-timer">{{ meeting.elapsedText }}</span>
           </span>
@@ -291,7 +324,8 @@ onBeforeUnmount(() => {
                 <button type="button" class="btn" @click="generateSummary">{{ t('meeting.retry') }}</button>
               </div>
               <div v-if="meeting.summaryResult !== null" class="mm-result-body">
-                <pre class="mm-result-md">{{ meeting.summaryResult.markdown }}</pre>
+                <!-- 安全 Markdown 渲染（先全文转义再转换，见 meeting/markdown.ts） -->
+                <div class="mm-result-md" v-html="renderedMinutes"></div>
                 <div class="mm-result-foot" :title="meeting.summaryResult.path ?? ''">
                   <span class="mm-result-path">{{ meeting.summaryResult.path }}</span>
                   <button
@@ -320,10 +354,18 @@ onBeforeUnmount(() => {
       <footer class="mm-status" :title="meeting.dir ?? ''">
         <span>{{ tf('meeting.sbChunks', meeting.chunksTotal) }}</span>
         <span>{{ tf('meeting.sbChars', transcriptChars) }}</span>
+        <span
+          class="mm-engine"
+          :class="{ ok: meeting.localEngine?.running, warn: meeting.localEngine !== null && !meeting.localEngine.running && !meeting.localEngine.bundled }"
+          :title="t('st.localAsrStatus')"
+        >● {{ engineText }}</span>
+        <span class="mm-foot-flex"></span>
+        <button type="button" class="btn" @click="settingsOpen = true">⚙ {{ t('ms.title') }}</button>
         <span v-if="meeting.lastError !== null" class="mm-error">
           {{ tf('meeting.sbError', meeting.lastError) }}
         </span>
       </footer>
+      <MeetingSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
     </template>
   </div>
 </template>
@@ -409,6 +451,24 @@ onBeforeUnmount(() => {
   min-width: 64px;
   text-align: center;
 }
+/* 麦克风音量柱：5 根细柱随 audioLevel 起伏（录音中可见） */
+.mm-vu {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 16px;
+}
+.mm-vu i {
+  width: 3px;
+  border-radius: 2px;
+  background: #d5474a;
+  transition: height 0.12s ease-out;
+  display: inline-block;
+}
+.mm-engine { font-size: var(--fs-s); color: var(--text2); white-space: nowrap; }
+.mm-engine.ok { color: #4f9d58; }
+.mm-engine.warn { color: #c9a13c; }
+.mm-foot-flex { flex: 1; }
 .mm-meta-toggle { margin-left: auto; font-size: var(--fs-s); }
 .mm-chips { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .mm-chip {
@@ -517,12 +577,43 @@ onBeforeUnmount(() => {
 .mm-result-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .mm-result-md {
   margin: 0;
-  white-space: pre-wrap;
   word-break: break-word;
   color: var(--text);
   font-size: var(--fs-m);
-  line-height: 1.6;
+  line-height: 1.65;
+}
+.mm-result-md :deep(h1), .mm-result-md :deep(h2), .mm-result-md :deep(h3) {
+  margin: 14px 0 8px;
+  line-height: 1.3;
+}
+.mm-result-md :deep(h1) { font-size: 1.3em; }
+.mm-result-md :deep(h2) { font-size: 1.15em; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.mm-result-md :deep(h3) { font-size: 1.05em; }
+.mm-result-md :deep(p) { margin: 6px 0; }
+.mm-result-md :deep(ul), .mm-result-md :deep(ol) { margin: 6px 0; padding-left: 22px; }
+.mm-result-md :deep(blockquote) {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--accent, #5b8dd6);
+  background: var(--hover);
+  border-radius: 0 5px 5px 0;
+  color: var(--text2);
+}
+.mm-result-md :deep(table) { border-collapse: collapse; margin: 10px 0; width: 100%; }
+.mm-result-md :deep(th), .mm-result-md :deep(td) {
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  font-size: var(--fs-s);
+  text-align: left;
+}
+.mm-result-md :deep(th) { background: var(--chrome); }
+.mm-result-md :deep(hr) { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+.mm-result-md :deep(code) {
+  background: var(--hover2);
+  border-radius: 3px;
+  padding: 1px 5px;
   font-family: inherit;
+  font-size: 0.95em;
 }
 .mm-result-foot {
   display: flex;

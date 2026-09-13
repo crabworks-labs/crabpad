@@ -256,6 +256,46 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     事后 taskkill + 核对 mtime）；② 候选菜单项按整块 textContent 匹配会带上
     副行文字，须按内层 name span 匹配；③ 管道接 iconv 时 node stdout EPIPE
     会把脚本半途截杀且输出不可见，冒烟输出重定向文件后按 UTF-8 读
+- **P7-M6（已实施）会议系统全面体检整改**（用户五点需求，设计规格
+  `docs/superpowers/specs/2026-09-13-meeting-system-overhaul-design.md`，docs 需 add -f）：
+  - **P5 设置/档案入 SQLite**：新库 `<数据根>\meeting.sqlite3`（MEETING_CONFIG_DB，
+    与可重建的 history.sqlite3 索引分库——索引损坏重建/存储迁移不波及配置）；
+    表 `meeting_settings`（key/value JSON）+ `participant_profiles`（schema v5）；
+    首次打开自 settings.json editor.meeting+meetingStorageDir 一次性播种（幂等，
+    此后 DB 权威、settings.json 不再读）；宿主 MEETING_SETTINGS 内存缓存直改，
+    meeting_asr_cfg/llm/local/online/存储根全部改道（DB 不可用降级旧路径）；
+    桥五命令 meetingSettingsGet/Set（白名单清洗：长度上限/asrFormat 白名单/
+    端口范围）+ meetingProfilesGet/ProfileSave/ProfileDelete，全部后台线程 +
+    post_to_ui（UI 线程只渲染约定）；出站 meetingSettingsResult/meetingProfilesResult
+    （Get 回包与变更全量广播同形状）。**测试隔离教训**：配置库根测试态走
+    MEETING_CONFIG_ROOT_OVERRIDE/进程临时目录——否则单测读真实 %APPDATA% 且
+    会向用户数据根播种文件（回归：meeting_open 自锁死测试因此假失败）；并行
+    测试经 MEETING_CONFIG_TEST_LOCK 串行化
+  - **P3 设置独立**：新 MeetingSettingsDialog（左导航 语音识别/纪要生成/会议存储，
+    入口 = MeetingHome 齿轮 + 工作台状态栏 ⚙ 会议设置）；保存即生效（宿主缓存
+    直改+广播对账）；存储目录变更同时镜像 settingsPut（沿用宿主迁移/历史机制，
+    迁移回包后自动关闭）；参会人档案管理（列表/编辑/删除/新增）随页签；
+    SettingsDialog 会议分组+存储迁移块整体摘除（编辑器设置回归纯粹）；
+    弹窗 flex 容器限高须 `.ms-panel>*{flex-shrink:0}`（否则行压缩视觉重叠，
+    截图实证后修复）
+  - **P4 术语**：「转写服务」等全面改「语音识别（ASR）」；st.asrUrlHint 写明
+    「留空 = 自动使用本地引擎，零配置可用」；设置里 paraformer/volc 假选项删除
+    （宿主 asrFormat 分派本就只支持 openai-audio/whisper-cpp）
+  - **P2 准流式**：切片节奏 30~60s → 15~30s（CHUNK_MIN/MAX，首字延迟 ~35-70s →
+    ~20-35s）；chunkDone 事件 → 前端 pending 占位卡（shimmer「语音识别中…」，
+    transcript 事件按 seq upsert 替换）；audioLevel 事件（管线线程 250ms RMS
+    聚合，静音不重发）→ 相位胶囊内麦克风音量柱；引擎状态胶囊直达工作台状态栏
+  - **P1 UI**：纪要页签 `<pre>` → 安全 Markdown 渲染器 ui/src/meeting/markdown.ts
+    （先全文转义再转换：标题/列表/表格/引用/hr/行内码，纯函数单测 5 含注入
+    用例）；转写段说话人头像圆片（首字+哈希色）；会议设置弹窗 + 首页齿轮入口
+  - 冒烟实证（便携沙箱 + 真实麦克风，ui/smoke-p7m6.mjs 18 断言全绿）：设置/档案
+    随 openMode 自动对账（meeting.sqlite3 播种）→ 弹窗三导航/引擎状态行 →
+    保存即生效（广播对账+自动关闭，llmModel 唯一值落库复核）→ 档案 upsert
+    广播（王建国/XX局/局长入库复核）→ 新建即录 → 本地引擎拉起 → audioLevel
+    流动 → chunkDone 占位段 → 首段 ok=true（15~30s 节奏）→ done → 退出。
+    **真 bug 收缴**：ensure_meeting_config_db 曾漏登记 MEETING_CONFIG_DB 句柄
+    （cache 有值、落库必败「设置已生效但落库失败」——单测两侧一致仍全绿的
+    又一实例，冒烟才能暴露）
 
 ## 目录速览
 

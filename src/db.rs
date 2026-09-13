@@ -59,7 +59,7 @@ fn is_real_dir(entry: &std::fs::DirEntry) -> Result<bool, String> {
     Ok(kind.is_dir() && !kind.is_symlink())
 }
 
-pub(crate) const SCHEMA_VERSION: i32 = 4;
+pub(crate) const SCHEMA_VERSION: i32 = 5;
 
 /// FTS5 中文 tokenizer 策略（固定决策，勿回退 unicode61）：
 /// **trigram**——原文整体进索引（snippet/highlight 偏移与原文字节对齐），
@@ -110,6 +110,15 @@ pub(crate) struct SearchItem {
 #[derive(Debug, PartialEq, Eq)]
 #[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
 pub(crate) struct CapabilityUnavailable(pub(crate) &'static str);
+
+/// 参会人档案（会议域全局通讯录；与会内参会人 meeting_participants 区分）
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ParticipantProfile {
+    pub name: String,
+    pub organization: String,
+    pub title: String,
+    pub contact: String,
+}
 
 /// memory 条目（仅版本化 CRUD/状态，不生成 embedding）
 #[derive(Clone, Debug, PartialEq)]
@@ -553,6 +562,89 @@ impl DbStore {
                 .map_err(|e| format!("更新会议索引路径失败: {e}"))
         })
     }
+
+    /// 会议设置子树（key → JSON 文本；当前唯一键 `meeting`）。
+    pub(crate) fn settings_get(&self, key: &str) -> Result<Option<String>, String> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| "数据库锁已损坏".to_string())?;
+        let mut statement = connection
+            .prepare("SELECT value FROM meeting_settings WHERE key=?1")
+            .map_err(|e| format!("准备会议设置查询失败: {e}"))?;
+        let mut rows = statement
+            .query_map(params![key], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("读取会议设置失败: {e}"))?;
+        Ok(rows.next().transpose().map_err(|e| format!("读取会议设置失败: {e}"))?)
+    }
+
+    pub(crate) fn settings_put(&self, key: &str, value: &str) -> Result<(), String> {
+        self.with_write(|connection| {
+            connection
+                .execute(
+                    "INSERT INTO meeting_settings (key,value) VALUES (?1,?2)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![key, value],
+                )
+                .map(|_| ())
+                .map_err(|e| format!("写入会议设置失败: {e}"))
+        })
+    }
+
+    /// 参会人档案全量（updated_unix 倒序 = 最近使用优先）。
+    pub(crate) fn profiles_list(&self) -> Result<Vec<ParticipantProfile>, String> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| "数据库锁已损坏".to_string())?;
+        let mut statement = connection
+            .prepare(
+                "SELECT name,organization,title,contact FROM participant_profiles
+                 ORDER BY updated_unix DESC, name ASC",
+            )
+            .map_err(|e| format!("准备参会人档案查询失败: {e}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(ParticipantProfile {
+                    name: row.get(0)?,
+                    organization: row.get(1)?,
+                    title: row.get(2)?,
+                    contact: row.get(3)?,
+                })
+            })
+            .map_err(|e| format!("读取参会人档案失败: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取参会人档案失败: {e}"))
+    }
+
+    /// 参会人档案 upsert（按名唯一；重复保存刷新 updated_unix 前移排序）。
+    pub(crate) fn profile_upsert(
+        &self,
+        name: &str,
+        organization: &str,
+        title: &str,
+        contact: &str,
+    ) -> Result<(), String> {
+        self.with_write(|connection| {
+            connection
+                .execute(
+                    "INSERT INTO participant_profiles (name,organization,title,contact,updated_unix) VALUES (?1,?2,?3,?4,?5)
+                     ON CONFLICT(name) DO UPDATE SET organization=excluded.organization,title=excluded.title,contact=excluded.contact,updated_unix=excluded.updated_unix",
+                    params![name, organization, title, contact, crate::meeting::now_unix()],
+                )
+                .map(|_| ())
+                .map_err(|e| format!("写入参会人档案失败: {e}"))
+        })
+    }
+
+    pub(crate) fn profile_delete(&self, name: &str) -> Result<bool, String> {
+        self.with_write(|connection| {
+            let changed = connection
+                .execute("DELETE FROM participant_profiles WHERE name=?1", params![name])
+                .map_err(|e| format!("删除参会人档案失败: {e}"))?;
+            Ok(changed > 0)
+        })
+    }
 }
 
 /// 单会话入索引（幂等：先清后插）。返回写入的全文文档数：
@@ -816,6 +908,30 @@ fn migrate(connection: &Connection) -> Result<(), String> {
             .commit()
             .map_err(|e| format!("提交数据库迁移失败: {e}"))?;
     }
+    if version < 5 {
+        // v5：会议设置 + 参会人档案入 SQLite（原 settings.json editor.meeting 子树 /
+        // participantHistory，首次读取时由宿主播种迁移——P7-M6 设计 §1）
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|e| format!("开启数据库迁移失败: {e}"))?;
+        transaction
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS meeting_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS participant_profiles (
+                   name TEXT PRIMARY KEY,
+                   organization TEXT NOT NULL DEFAULT '',
+                   title TEXT NOT NULL DEFAULT '',
+                   contact TEXT NOT NULL DEFAULT '',
+                   updated_unix INTEGER NOT NULL);",
+            )
+            .map_err(|e| format!("数据库迁移失败: {e}"))?;
+        transaction
+            .execute_batch("PRAGMA user_version = 5;")
+            .map_err(|e| format!("数据库迁移失败: {e}"))?;
+        transaction
+            .commit()
+            .map_err(|e| format!("提交数据库迁移失败: {e}"))?;
+    }
     Ok(())
 }
 
@@ -1068,7 +1184,7 @@ mod tests {
             })
             .unwrap();
         assert!(ddl.contains("trigram"));
-        assert_eq!(SCHEMA_VERSION, 4);
+        assert_eq!(SCHEMA_VERSION, 5);
         drop(db);
         let _ = fs::remove_dir_all(root);
     }
@@ -1744,6 +1860,68 @@ mod tests {
         let file_root = root.join("not-a-directory");
         fs::write(&file_root, b"x").unwrap();
         assert!(db.rebuild_from_files(&file_root).is_err());
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn meeting_settings_roundtrip_and_overwrite() {
+        let root = temp_path("meeting_settings");
+        let _ = fs::remove_dir_all(&root);
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        assert_eq!(db.settings_get("meeting").unwrap(), None);
+        db.settings_put("meeting", r#"{"asrUrl":"https://a"}"#).unwrap();
+        db.settings_put("meeting", r#"{"asrUrl":"https://b"}"#).unwrap();
+        assert_eq!(
+            db.settings_get("meeting").unwrap().as_deref(),
+            Some(r#"{"asrUrl":"https://b"}"#)
+        );
+        assert_eq!(db.settings_get("missing").unwrap(), None);
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn participant_profiles_upsert_list_order_delete() {
+        let root = temp_path("profiles");
+        let _ = fs::remove_dir_all(&root);
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        db.profile_upsert("张三", "A局", "科长", "111").unwrap();
+        db.profile_upsert("李四", "", "", "").unwrap();
+        // 重名 upsert 覆盖 + 刷新排序
+        db.profile_upsert("张三", "B局", "副科长", "222").unwrap();
+        let list = db.profiles_list().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "张三");
+        assert_eq!(
+            (list[0].organization.as_str(), list[0].title.as_str(), list[0].contact.as_str()),
+            ("B局", "副科长", "222")
+        );
+        assert!(db.profile_delete("李四").unwrap());
+        assert!(!db.profile_delete("李四").unwrap());
+        assert_eq!(db.profiles_list().unwrap().len(), 1);
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn migration_v4_database_gains_settings_and_profile_tables() {
+        let root = temp_path("v4_upgrade");
+        let _ = fs::remove_dir_all(&root);
+        // 构造 v4 库：先建到 v4 形状再手降 user_version 不便——直接开新库（v5 全量），
+        // 手动 DROP v5 表并降版本模拟老库升级路径
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        drop(db);
+        let connection = rusqlite::Connection::open(root.join("history.sqlite3")).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE meeting_settings; DROP TABLE participant_profiles; PRAGMA user_version=4;",
+            )
+            .unwrap();
+        drop(connection);
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        db.profile_upsert("王五", "C厅", "", "").unwrap();
+        assert_eq!(db.profiles_list().unwrap()[0].name, "王五");
         drop(db);
         let _ = fs::remove_dir_all(root);
     }

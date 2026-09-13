@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import MeetingCreateDialog from './MeetingCreateDialog.vue'
+import MeetingSettingsDialog from '../meeting/MeetingSettingsDialog.vue'
 import { formatMMSS, groupMeetingsByProject, useMeeting } from '../meeting/store'
 import type { MeetingSearchItem } from '../bridge/protocol'
 import { t, tf } from '../i18n'
@@ -8,6 +9,7 @@ import { confirmBox } from '../msgbox'
 
 const emit = defineEmits<{ close: [] }>()
 const meeting = useMeeting()
+const settingsOpen = ref(false)
 const collapsed = ref(new Set<string>())
 const groups = computed(() => groupMeetingsByProject(meeting.history))
 /** 搜索输入框（Enter/按钮触发 store.searchMeetings；结果显示于列表上方） */
@@ -71,7 +73,7 @@ function resultKey(item: MeetingSearchItem): string {
 
 <template>
   <div class="meeting-home">
-    <header class="mh-head"><span class="mh-title">{{ t('meeting.homeTitle') }}</span><span class="mh-flex"></span><span v-if="meeting.lastError" class="mh-error">{{ meeting.lastError }}</span><button class="btn" type="button" @click="meeting.refreshHistory()">{{ t('meeting.homeRefresh') }}</button><button class="btn primary" type="button" @click="meeting.openCreateDialog()">{{ t('meeting.homeNew') }}</button><button class="btn" type="button" @click="emit('close')">{{ t('meeting.homeExit') }}</button></header>
+    <header class="mh-head"><span class="mh-title">{{ t('meeting.homeTitle') }}</span><span class="mh-flex"></span><span v-if="meeting.lastError" class="mh-error">{{ meeting.lastError }}</span><button class="btn" type="button" :title="t('ms.title')" @click="settingsOpen = true">⚙ {{ t('ms.title') }}</button><button class="btn" type="button" @click="meeting.refreshHistory()">{{ t('meeting.homeRefresh') }}</button><button class="btn primary" type="button" @click="meeting.openCreateDialog()">{{ t('meeting.homeNew') }}</button><button class="btn" type="button" @click="emit('close')">{{ t('meeting.homeExit') }}</button></header>
     <div class="mh-search">
       <input
         v-model="searchInput"
@@ -106,6 +108,7 @@ function resultKey(item: MeetingSearchItem): string {
       </section>
     </div>
     <MeetingCreateDialog v-if="meeting.createDialogOpen" />
+    <MeetingSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
   </div>
 </template>
 

@@ -295,6 +295,22 @@ pub(crate) enum Inbound {
         project: Option<String>,
         limit: Option<u32>,
     },
+    /// 会议设置（P7-M6）：读取 / 白名单清洗后浅合并写入 SQLite 权威
+    MeetingSettingsGet,
+    MeetingSettingsSet {
+        patch: Value,
+    },
+    /// 参会人档案（会议域通讯录，SQLite participant_profiles 权威）
+    MeetingProfilesGet,
+    MeetingProfileSave {
+        name: String,
+        organization: String,
+        title: String,
+        contact: String,
+    },
+    MeetingProfileDelete {
+        name: String,
+    },
 }
 
 /// 检索模式（与 ui/src/bridge/protocol.ts MeetingSearchMode 严格镜像）
@@ -484,6 +500,22 @@ pub(crate) enum HostAction {
         mode: MeetingSearchMode,
         project: Option<String>,
         limit: Option<u32>,
+    },
+    /// 会议设置读取/写入（P7-M6，配置库权威）
+    MeetingSettingsGet,
+    MeetingSettingsSet {
+        patch: Value,
+    },
+    /// 参会人档案读取/保存/删除（SQLite participant_profiles 权威）
+    MeetingProfilesGet,
+    MeetingProfileSave {
+        name: String,
+        organization: String,
+        title: String,
+        contact: String,
+    },
+    MeetingProfileDelete {
+        name: String,
     },
 }
 
@@ -1206,6 +1238,39 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 limit,
             })
         }
+        "meetingSettingsGet" => Ok(Inbound::MeetingSettingsGet),
+        "meetingSettingsSet" => {
+            let patch = v
+                .get("patch")
+                .cloned()
+                .filter(Value::is_object)
+                .ok_or_else(|| "meetingSettingsSet 缺少 patch 对象".to_string())?;
+            Ok(Inbound::MeetingSettingsSet { patch })
+        }
+        "meetingProfilesGet" => Ok(Inbound::MeetingProfilesGet),
+        "meetingProfileSave" => {
+            let field = |key: &str| -> Result<String, String> {
+                v.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("meetingProfileSave 缺少 {key}"))
+            };
+            Ok(Inbound::MeetingProfileSave {
+                name: field("name")?,
+                organization: field("organization")?,
+                title: field("title")?,
+                contact: field("contact")?,
+            })
+        }
+        "meetingProfileDelete" => {
+            let name = v
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "meetingProfileDelete 缺少 name".to_string())?;
+            Ok(Inbound::MeetingProfileDelete {
+                name: name.to_string(),
+            })
+        }
         other => Err(format!("未知消息类型: {other}")),
     }
 }
@@ -1433,6 +1498,21 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
             project,
             limit,
         },
+        Inbound::MeetingSettingsGet => HostAction::MeetingSettingsGet,
+        Inbound::MeetingSettingsSet { patch } => HostAction::MeetingSettingsSet { patch },
+        Inbound::MeetingProfilesGet => HostAction::MeetingProfilesGet,
+        Inbound::MeetingProfileSave {
+            name,
+            organization,
+            title,
+            contact,
+        } => HostAction::MeetingProfileSave {
+            name,
+            organization,
+            title,
+            contact,
+        },
+        Inbound::MeetingProfileDelete { name } => HostAction::MeetingProfileDelete { name },
     }
 }
 
@@ -1960,6 +2040,16 @@ pub(crate) fn outbound_meeting_storage_migrate_result(
 /// 会议历史列表（M4 后迭代）：sessions 按最新优先全阶段数组
 pub(crate) fn outbound_meeting_list_result(sessions: &Value) -> String {
     serde_json::json!({ "t": "meetingListResult", "sessions": sessions }).to_string()
+}
+
+/// 会议设置回包/广播（Get 回包与 Set 成功后全量广播同形状；settings = 完整子树 JSON）
+pub(crate) fn outbound_meeting_settings_result(settings: &Value) -> String {
+    serde_json::json!({ "t": "meetingSettingsResult", "settings": settings }).to_string()
+}
+
+/// 参会人档案回包/广播（profiles = [{name,organization,title,contact}] JSON 数组）
+pub(crate) fn outbound_meeting_profiles_result(profiles: &Value) -> String {
+    serde_json::json!({ "t": "meetingProfilesResult", "profiles": profiles }).to_string()
 }
 
 /// 会议检索回包（与前端 MeetingSearchResultMessage 镜像）：统一形状，

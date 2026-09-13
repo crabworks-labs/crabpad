@@ -82,7 +82,9 @@ test('H6: transcript meta row wraps; edit speaker input shrinks', () => {
   const meta = transcriptStream.match(/\.ts-meta\s*\{[^}]+\}/)?.[0] ?? ''
   assert.match(meta, /flex-wrap:\s*wrap/)
   const speaker = transcriptStream.match(/\.ts-edit-speaker\s*\{[^}]+\}/)?.[0] ?? ''
-  assert.match(speaker, /min-width:\s*100px/)
+  // a698195 修复：flex-basis 在纵向容器作用高度 → 弹性收缩（flex:1 + min-width:0）
+  assert.match(speaker, /flex:\s*1/)
+  assert.match(speaker, /min-width:\s*0/)
   assert.doesNotMatch(speaker, /(^|[^-])width:\s*180px/, '固定宽须改弹性收缩')
 })
 

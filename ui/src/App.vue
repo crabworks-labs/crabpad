@@ -52,11 +52,13 @@ import { basename, useDocuments } from './stores/documents'
 import { cjkFamilyCss, useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
 import { STATUS_POLL_MS, useMeeting } from './meeting/store'
+import { useMeetingConfig } from './stores/meetingConfig'
 
 const docs = useDocuments()
 const settings = useSettings()
 const ui = useUi()
 const meeting = useMeeting()
+const meetingConfig = useMeetingConfig()
 
 /* ---- 启动就绪信号（两段式，2026-09-08 启动性能优化）：
  * 第一段 shellReady：Vue 挂载完成即发 —— 宿主收到即 reveal 显示 WebHost，
@@ -468,6 +470,13 @@ onHostMessage((msg) => {
       break
     case 'meetingOpenResult':
       meeting.handleOpenResult(msg)
+      break
+    /* ---------- 会议设置/参会人档案（P7-M6，meetingConfig store） ---------- */
+    case 'meetingSettingsResult':
+      meetingConfig.handleSettingsResult(msg)
+      break
+    case 'meetingProfilesResult':
+      meetingConfig.handleProfilesResult(msg)
       break
     default:
       break // init/echoReply：P0 兼容消息，暂不处理

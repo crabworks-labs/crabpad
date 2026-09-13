@@ -412,3 +412,25 @@ export function sendMeetingSearch(
 export function sendMeetingReveal(name: string): void {
   send({ t: 'meetingReveal', name })
 }
+
+/* ---------- 会议设置/参会人档案（P7-M6） ---------- */
+
+export function sendMeetingSettingsGet(): void {
+  send({ t: 'meetingSettingsGet' })
+}
+
+export function sendMeetingSettingsSet(patch: Partial<import('./protocol').MeetingSettingsPayload>): void {
+  send({ t: 'meetingSettingsSet', patch })
+}
+
+export function sendMeetingProfilesGet(): void {
+  send({ t: 'meetingProfilesGet' })
+}
+
+export function sendMeetingProfileSave(profile: import('./protocol').MeetingProfilePayload): void {
+  send({ t: 'meetingProfileSave', ...profile })
+}
+
+export function sendMeetingProfileDelete(name: string): void {
+  send({ t: 'meetingProfileDelete', name })
+}

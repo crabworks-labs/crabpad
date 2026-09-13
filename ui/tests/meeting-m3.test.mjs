@@ -18,6 +18,7 @@ const { parseHostMessage } = await import('../src/bridge/protocol.ts')
 const { sendMeetingCreateDraft, sendMeetingSearch, sendMeetingStartDraft, sendMeetingStorageMigrate, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
 const { SEARCH_FALLBACK_MS, groupMeetingsByProject, participantTooltip, recordingForTranscript, searchMeetingHistory, useMeeting } = await import('../src/meeting/store.ts')
 const { useSettings } = await import('../src/stores/settings.ts')
+const { useMeetingConfig } = await import('../src/stores/meetingConfig.ts')
 const sent = []
 globalThis.window = { chrome: { webview: { postMessage: (msg) => sent.push(structuredClone(msg)) } }, setTimeout, clearTimeout }
 beforeEach(() => { setActivePinia(createPinia()); sent.length = 0 })
@@ -238,21 +239,24 @@ test('Task 5 draft creation supports save and save-and-start while errors retain
 })
 
 test('Task 5 participant profiles search, select, edit, tooltip and persist by name', () => {
-  const settings = useSettings()
-  settings.applyEditor({ meeting: { participantHistory: [
+  // P7-M6：档案权威 = 宿主 SQLite（meetingConfig store），settings.json 仅迁移播种源
+  const config = useMeetingConfig()
+  config.handleProfilesResult({ t: 'meetingProfilesResult', profiles: [
     { name: 'Alice', organization: 'CrabPad', title: 'Lead', contact: 'alice@example.com' },
     { name: 'Bob', organization: 'Partner', title: 'PM', contact: '13800000000' },
-  ] } })
+  ] })
   const store = useMeeting()
   store.meetingId = 'm1'
   store.participantSearch = 'crab'
   assert.deepEqual(store.participantHistory.map((p) => p.name), ['Alice'])
-  assert.equal(store.addParticipantProfile(settings.meeting.participantHistory[0]), true)
+  assert.equal(store.addParticipantProfile(config.profiles[0]), true)
   store.updateParticipant(0, { name: 'Alice', organization: 'CrabPad Labs', title: 'Director', contact: 'new@example.com' })
   assert.equal(participantTooltip(store.participants[0]), 'Alice\nCrabPad Labs\nDirector\nnew@example.com')
   store.saveParticipants()
-  assert.deepEqual(settings.meeting.participantHistory[0], store.participants[0])
   assert.deepEqual(sent.findLast((message) => message.t === 'meetingUpdateParticipants'), { t: 'meetingUpdateParticipants', meetingId: 'm1', participants: store.participants })
+  // 档案持久化改道 meetingProfileSave（按名 upsert）
+  assert.deepEqual(sent.filter((message) => message.t === 'meetingProfileSave').at(-1),
+    { t: 'meetingProfileSave', name: 'Alice', organization: 'CrabPad Labs', title: 'Director', contact: 'new@example.com' })
 })
 
 test('Task 5 opens and starts a draft and uses real recording metadata for playback', () => {

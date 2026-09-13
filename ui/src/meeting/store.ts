@@ -10,7 +10,7 @@
 
 import { defineStore } from 'pinia'
 import { t } from '../i18n'
-import { useSettings } from '../stores/settings'
+import { useMeetingConfig } from '../stores/meetingConfig'
 import {
   sendMeetingArchive,
   sendMeetingCancel,
@@ -128,6 +128,7 @@ export function recordingForTranscript(
   if (exact !== undefined) return exact
   if (recordings.length > 0) return null
   if (chunksTotal === 0) return null
+  // 30s = 旧切片节奏（本数据只服务无 seq 映射的老会话，新会话走 seq 精确匹配）
   const index = Math.min(chunksTotal, Math.max(1, Math.floor(segment.t0 / 30) + 1))
   return `chunk-${String(index).padStart(3, '0')}.wav`
 }
@@ -140,6 +141,8 @@ export interface TranscriptSegment {
   /** 段起始秒（会议计时） */
   t0: number
   ok: boolean
+  /** true = chunkDone 占位段（切片已入队，transcript 事件未回；准流式反馈） */
+  pending?: boolean
 }
 
 /** meetingNotes 节流间隔（设计：2s） */
@@ -267,6 +270,8 @@ export const useMeeting = defineStore('meeting', {
     createdAt: 0,
     /** 本地转写引擎状态（meetingStatusResult.localEngine 对账；null = 宿主未上报旧版） */
     localEngine: null as { bundled: boolean; running: boolean } | null,
+    /** 麦克风音量（0~1；audioLevel 事件 250ms 对账；录音中断流 = 归零平线） */
+    level: 0,
     /** Storage migration state; presentation is intentionally deferred to Task 6. */
     storageMigrationBusy: false,
     storageMigrationRetryable: false,
@@ -298,10 +303,10 @@ export const useMeeting = defineStore('meeting', {
     hasPendingEdits(state): boolean {
       return Object.values(state.transcriptEdits).some((d) => d.pending)
     },
-    /** 可搜索的历史参会人档案；已选姓名排除。 */
+    /** 可搜索的参会人档案（宿主 SQLite 权威，meetingConfig 对账）；已选姓名排除。 */
     participantHistory(state): Participant[] {
       const query = state.participantSearch.trim().toLocaleLowerCase()
-      return useSettings().meeting.participantHistory.filter((profile) => {
+      return useMeetingConfig().profiles.filter((profile) => {
         if (state.participants.some((selected) => selected.name === profile.name)) return false
         if (query === '') return true
         return [profile.name, profile.organization, profile.title, profile.contact]
@@ -520,6 +525,7 @@ export const useMeeting = defineStore('meeting', {
       sendMeetingModeOn()
       sendMeetingStatus()
       this.refreshHistory()
+      useMeetingConfig().load() // 会议设置 + 参会人档案（SQLite 权威）对账
     },
 
     /** 会议模式关闭：本地 ASR 子进程自动结束 */
@@ -683,7 +689,7 @@ export const useMeeting = defineStore('meeting', {
     /** 添加纯姓名参会人（批量输入兼容入口）。 */
     addParticipant(name: string): boolean {
       const n = name.trim()
-      const exact = useSettings().meeting.participantHistory.find((profile) => profile.name === n)
+      const exact = useMeetingConfig().profileByName(n)
       return this.addParticipantProfile(exact ?? { name: n, organization: '', title: '', contact: '' })
     },
 
@@ -698,16 +704,13 @@ export const useMeeting = defineStore('meeting', {
       return true
     },
 
+    /** 参会人写入档案库（宿主 SQLite upsert，按名唯一；广播对账刷新列表） */
     persistParticipantHistory(): void {
-      const settings = useSettings()
-      const next = [...settings.meeting.participantHistory.map((p) => ({ ...p }))]
+      const config = useMeetingConfig()
       for (const profile of this.participants) {
-        const index = next.findIndex((saved) => saved.name === profile.name)
-        if (index >= 0) next.splice(index, 1)
-        next.unshift({ ...profile })
+        if (profile.name.trim() === '') continue
+        config.saveProfile(profile)
       }
-      settings.applyEditor({ meeting: { participantHistory: next.slice(0, 50) } })
-      settings.persistEditorSoon()
     },
 
     saveParticipants(): boolean {
@@ -772,6 +775,22 @@ export const useMeeting = defineStore('meeting', {
             if (qi >= 0) editAckQueue.splice(qi, 1)
           }
         }
+      } else if (msg.kind === 'chunkDone') {
+        // 准流式占位段（P7-M6）：切片落盘即出占位卡，transcript 事件按 seq upsert 替换
+        const p = msg.payload as { seq?: unknown; t0?: unknown }
+        if (typeof p?.seq === 'number' && !this.transcripts.some((s) => s.seq === p.seq)) {
+          this.transcripts.push({
+            seq: p.seq,
+            speaker: '',
+            text: '',
+            t0: typeof p.t0 === 'number' ? p.t0 : 0,
+            ok: true,
+            pending: true,
+          })
+        }
+      } else if (msg.kind === 'audioLevel') {
+        const p = msg.payload as { level?: unknown }
+        if (typeof p?.level === 'number') this.level = Math.min(1, Math.max(0, p.level))
       } else if (msg.kind === 'error') {
         const payload = msg.payload as { error?: unknown }
         if (typeof payload?.error === 'string') this.lastError = payload.error
