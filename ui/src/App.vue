@@ -459,6 +459,9 @@ onHostMessage((msg) => {
     case 'meetingSummaryResult':
       meeting.handleSummaryResult(msg)
       break
+    case 'meetingAudioMergeResult':
+      meeting.handleAudioMergeResult(msg)
+      break
     case 'meetingStorageMigrateResult':
       meeting.handleStorageMigrateResult(msg)
       break

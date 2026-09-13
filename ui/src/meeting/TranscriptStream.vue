@@ -10,6 +10,7 @@ import {
   buildSpeakerCandidates,
   filterSpeakerCandidates,
   formatMMSS,
+  FULL_RECORDING_FILE,
   recordingForTranscript,
   useMeeting,
   type SpeakerCandidate,
@@ -37,6 +38,7 @@ function togglePlay(seg: { seq: number; t0: number }): void {
   const name = chunkNameFor(seg)
   if (name === null) return
   stopPlay()
+  stopFull() // 整段回放与分段回放互斥
   const audio = new Audio(`https://app.local/meeting-audio/${name}`)
   audioEl.value = audio
   playingSeq.value = seg.seq
@@ -53,6 +55,53 @@ function stopPlay(): void {
   }
   playingSeq.value = null
 }
+
+/* ---- 完整录音回放（总录音按钮）：宿主后台把全部切片合并为 recording-full.wav
+ * （meetingAudioMerge → meetingAudioMergeResult），经同一回放通道出文件；
+ * 原生 audio 控件可拖进度/暂停。与分段回放互斥；切片集合变化时 store 失效重建。 ---- */
+const fullUrl = ref<string | null>(null)
+/** 用户点了「完整录音回放」但宿主还在合并：ready 回包一到即起播 */
+const wantFull = ref(false)
+
+/** 有切片且非进行中（进行中合并产物即时过期，禁用） */
+const canFullPlay = computed(
+  () =>
+    !meeting.isActive &&
+    meeting.phase !== 'draft' &&
+    (meeting.chunksTotal > 0 || meeting.recordings.length > 0),
+)
+
+const fullPreparing = computed(() => meeting.fullAudioState === 'merging' && wantFull.value)
+
+function startFull(): void {
+  stopPlay()
+  wantFull.value = true
+  if (meeting.fullAudioState === 'ready') playFull()
+  else meeting.mergeFullAudio()
+}
+
+function playFull(): void {
+  fullUrl.value = `https://app.local/meeting-audio/${FULL_RECORDING_FILE}`
+}
+
+function stopFull(): void {
+  fullUrl.value = null
+  wantFull.value = false
+}
+
+function toggleFull(): void {
+  if (fullUrl.value !== null || wantFull.value) stopFull()
+  else startFull()
+}
+
+// 合并回包对账：ready 起播；失败（merging→none）撤销等待态（错误落状态栏 lastError）
+watch(
+  () => meeting.fullAudioState,
+  (state) => {
+    if (state === 'ready' && wantFull.value) playFull()
+    else if (state === 'none') wantFull.value = false
+  },
+)
 
 /** 悬停即暂停跟随（Otter 语义：人工回看时不被自动滚动拉走） */
 const hovering = ref(false)
@@ -154,6 +203,7 @@ onMounted(() => document.addEventListener('pointerdown', onDocPointerDown, true)
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocPointerDown, true)
   stopPlay()
+  stopFull()
 })
 onBeforeUnmount(stopPlay)
 
@@ -164,14 +214,35 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   <div class="transcript-stream">
     <div class="ts-head">
       <span class="ts-title">{{ t('meeting.transcriptTitle') }}</span>
-      <label class="ts-follow" :title="t('meeting.followHint')">
-        <input
-          type="checkbox"
-          :checked="meeting.follow"
-          @change="meeting.follow = !meeting.follow"
-        />
-        <span>{{ t('meeting.follow') }}</span>
-      </label>
+      <span class="ts-head-actions">
+        <!-- 完整录音回放（总录音按钮）：合并完成后原生控件可拖进度 -->
+        <template v-if="canFullPlay">
+          <audio
+            v-if="fullUrl !== null"
+            class="ts-full-audio"
+            :src="fullUrl"
+            controls
+            autoplay
+            @error="stopFull"
+            @ended="stopFull"
+          ></audio>
+          <button
+            type="button"
+            class="ts-btn ts-full-btn"
+            :title="fullUrl !== null ? t('meeting.playStop') : t('meeting.playAllHint')"
+            :disabled="fullPreparing"
+            @click="toggleFull"
+          >{{ fullUrl !== null ? `⏹ ${t('meeting.playStop')}` : fullPreparing ? t('meeting.playAllPreparing') : `▶ ${t('meeting.playAll')}` }}</button>
+        </template>
+        <label class="ts-follow" :title="t('meeting.followHint')">
+          <input
+            type="checkbox"
+            :checked="meeting.follow"
+            @change="meeting.follow = !meeting.follow"
+          />
+          <span>{{ t('meeting.follow') }}</span>
+        </label>
+      </span>
     </div>
     <div
       ref="listEl"
@@ -325,6 +396,23 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 .ts-title {
   font-size: var(--fs-m);
   color: var(--text);
+}
+/* 头部右侧动作组：完整录音回放（按钮+音频控件）+ 跟随开关 */
+.ts-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ts-full-btn { white-space: nowrap; }
+.ts-full-audio {
+  /* Chromium 媒体控件在窄容器下优先保播放键/时间文字，进度条被压到不可拖——
+     宽度须给足让 timeline 区有可用拖动带，且禁止被 flex 邻项挤压 */
+  width: 420px;
+  max-width: 100%;
+  flex-shrink: 0;
+  height: 30px;
 }
 .ts-follow {
   display: flex;

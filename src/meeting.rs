@@ -398,6 +398,77 @@ pub(crate) fn parse_chunk_seq(name: &str) -> Option<u32> {
     rest.parse::<u32>().ok()
 }
 
+/// 完整录音合并文件名（会议详情「总录音回放」；回放通道保留名——
+/// parse_chunk_seq 不匹配，不污染 meeting_recordings 枚举与切片进度账目）
+pub(crate) const FULL_RECORDING_NAME: &str = "recording-full.wav";
+/// 合并 PCM 载荷上限（16k/16bit/mono ≈ 2.3 小时）：防异常目录撑爆内存
+const FULL_RECORDING_MAX_PCM: u64 = 256 * 1024 * 1024;
+
+/// 会话目录切片合并为完整录音：按序号拼接各 chunk-NNN.wav 的 PCM 载荷，
+/// 重写 44 字节规范头（16k/16bit/mono 同构，纯数据拼接无重采样）。已存在且
+/// 载荷总量一致直接复用缓存（续录补片后总量变化自动重建）；无切片/切片头
+/// 畸形/超限 → Err。合并产物落在会话目录内，随目录整体迁移/删除。
+pub(crate) fn merge_full_recording(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let mut chunks: Vec<(u32, std::path::PathBuf)> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            parse_chunk_seq(&name).map(|seq| (seq, e.path()))
+        })
+        .collect();
+    if chunks.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "会话目录无录音切片",
+        ));
+    }
+    chunks.sort_unstable_by_key(|(seq, _)| *seq);
+
+    // 先按文件大小累计载荷总量（缓存复用判定 + 超限早退），再读内容拼接
+    let mut total_pcm: u64 = 0;
+    for (_, path) in &chunks {
+        let len = std::fs::metadata(path)?.len();
+        if len < 44 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "切片文件头不完整",
+            ));
+        }
+        total_pcm += len - 44;
+        if total_pcm > FULL_RECORDING_MAX_PCM {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "录音过大，不予合并",
+            ));
+        }
+    }
+    let out = dir.join(FULL_RECORDING_NAME);
+    if let Ok(meta) = std::fs::metadata(&out) {
+        if meta.len() == 44 + total_pcm {
+            return Ok(out); // 切片集合未变：复用已合并产物
+        }
+    }
+
+    let mut pcm = Vec::with_capacity(total_pcm as usize);
+    for (i, (_, path)) in chunks.iter().enumerate() {
+        let bytes = std::fs::read(path)?;
+        // 每片都须是本宿主 build_wav 产物的规范 44 字节头（畸形即拒，不静默跳过——
+        // 拼进去的时长错位比整体失败更难排查）
+        if bytes.len() < 44 || wav_duration_ms(&bytes).is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("切片 {} 头异常", chunks[i].0),
+            ));
+        }
+        pcm.extend_from_slice(&bytes[44..]);
+    }
+    // tmp + rename 原子替换（并发合并由调用方 busy 门控，不在此竞态兜底）
+    let tmp = dir.join(format!("{FULL_RECORDING_NAME}.tmp"));
+    std::fs::write(&tmp, build_wav(&pcm))?;
+    std::fs::rename(&tmp, &out)?;
+    Ok(out)
+}
+
 /// 目录名消毒：Windows 非法字符 `\/:*?"<>|` 与控制符替换为下划线、去首尾空白，
 /// 截断 64 字符（字符级，防多字节截半）；空/纯非法 → 默认项目名。
 /// 另挡 `.`/`..`（相对路径语义）与保留名收尾的句点空格
@@ -2554,6 +2625,55 @@ mod tests {
         assert_eq!(parse_chunk_seq("chunk-01x.wav"), None);
         assert_eq!(parse_chunk_seq("notes.md"), None);
         assert_eq!(parse_chunk_seq("chunk-001.wav.bak"), None);
+        assert_eq!(parse_chunk_seq(FULL_RECORDING_NAME), None, "合并产物不是切片");
+    }
+
+    /// 完整录音合并：按序拼接载荷 / 缓存复用 / 畸形切片拒绝 / 空目录拒绝
+    #[test]
+    fn merge_full_recording_concatenates_and_caches() {
+        let tmp = std::env::temp_dir().join(format!("crabpad_merge_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pcm = |tag: u8, len: usize| vec![tag; len];
+        // 乱序落盘（003 先写）：合并须按序号而非目录序
+        for (seq, tag, len) in [(3u32, 3u8, 1000usize), (1, 1, 500), (2, 2, 750)] {
+            std::fs::write(tmp.join(chunk_name(seq)), build_wav(&pcm(tag, len))).unwrap();
+        }
+        // 无关文件不参与（notes.md 与旧合并残留均被 parse_chunk_seq 过滤）
+        std::fs::write(tmp.join("notes.md"), b"# notes").unwrap();
+
+        let out = merge_full_recording(&tmp).unwrap();
+        assert_eq!(out.file_name().unwrap().to_string_lossy(), FULL_RECORDING_NAME);
+        let merged = std::fs::read(&out).unwrap();
+        assert_eq!(merged, build_wav(&[pcm(1, 500), pcm(2, 750), pcm(3, 1000)].concat()));
+
+        // 切片集合未变 → 复用缓存（改写产物后大小校验命中即原样返回）
+        let mut mtime = std::fs::metadata(&out).unwrap();
+        let before = mtime.modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(merge_full_recording(&tmp).unwrap(), out);
+        mtime = std::fs::metadata(&out).unwrap();
+        assert_eq!(mtime.modified().unwrap(), before, "缓存命中不重写");
+
+        // 续录补片 → 载荷总量变化 → 重建包含新片
+        std::fs::write(tmp.join(chunk_name(4)), build_wav(&pcm(4, 250))).unwrap();
+        let merged2 = std::fs::read(merge_full_recording(&tmp).unwrap()).unwrap();
+        assert_eq!(merged2, build_wav(&[pcm(1, 500), pcm(2, 750), pcm(3, 1000), pcm(4, 250)].concat()));
+
+        // 畸形切片（截断头）拒绝合并不产出半成品
+        let bad = tmp.join(chunk_name(5));
+        let good_bytes = build_wav(&pcm(5, 100));
+        std::fs::write(&bad, &good_bytes[..30]).unwrap();
+        assert!(merge_full_recording(&tmp).is_err());
+        std::fs::remove_file(&bad).unwrap();
+
+        // 空目录（仅 notes.md）→ 无切片错误
+        let empty = tmp.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join("notes.md"), b"# notes").unwrap();
+        assert!(merge_full_recording(&empty).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

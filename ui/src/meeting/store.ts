@@ -13,6 +13,7 @@ import { t } from '../i18n'
 import { useMeetingConfig } from '../stores/meetingConfig'
 import {
   sendMeetingArchive,
+  sendMeetingAudioMerge,
   sendMeetingCancel,
   sendMeetingCreateDraft,
   sendMeetingList,
@@ -36,6 +37,7 @@ import {
   sendMeetingUpdateTranscript,
 } from '../bridge/client'
 import type {
+  MeetingAudioMergeResultMessage,
   MeetingCreateResultMessage,
   MeetingEventMessage,
   MeetingListResultMessage,
@@ -144,6 +146,10 @@ export interface TranscriptSegment {
   /** true = chunkDone 占位段（切片已入队，transcript 事件未回；准流式反馈） */
   pending?: boolean
 }
+
+/** 完整录音合并产物文件名（会议详情「总录音回放」；宿主 meeting.rs FULL_RECORDING_NAME 镜像，
+ * 经 app.local/meeting-audio/ 回放通道取当前会话目录） */
+export const FULL_RECORDING_FILE = 'recording-full.wav'
 
 /** meetingNotes 节流间隔（设计：2s） */
 const NOTES_THROTTLE_MS = 2000
@@ -269,6 +275,9 @@ export const useMeeting = defineStore('meeting', {
     minutes: null as string | null,
     /** 回放音频（当前打开会话的 chunk-NNN.wav 文件名数组） */
     recordings: [] as string[],
+    /** 完整录音合并状态（会议详情「总录音回放」）：none = 未合并，merging = 宿主
+     * 后台线程合并中，ready = recording-full.wav 可播。切片集合变化即失效重建。 */
+    fullAudioState: 'none' as 'none' | 'merging' | 'ready',
     createdAt: 0,
     /** 本地转写引擎状态（meetingStatusResult.localEngine 对账；null = 宿主未上报旧版） */
     localEngine: null as { bundled: boolean; running: boolean } | null,
@@ -361,6 +370,7 @@ export const useMeeting = defineStore('meeting', {
       // 新会话事件水位归零：防止上一会话残留的 seq 水位丢弃新会话早期事件
       // （与 handleStartResult 对齐；草稿事件晚于回包到达时不丢）
       this.seqLast = 0
+      this.invalidateFullAudio()
       this.createdAt = Math.floor(Date.now() / 1000)
       this.createDialogOpen = false
       if (this.createStartAfterSave) {
@@ -435,6 +445,38 @@ export const useMeeting = defineStore('meeting', {
       }
     },
 
+    /* ---------- 完整录音回放（会议详情「总录音回放」，M6 后迭代） ---------- */
+
+    /** 切片集合变化/换会话即失效：宿主按载荷总量判定缓存，重放自动重建 */
+    invalidateFullAudio(): void {
+      if (this.fullAudioState !== 'none') this.fullAudioState = 'none'
+    },
+
+    /**
+     * 请求合并完整录音（宿主后台线程）：已 ready 幂等返回 true 可直接播；
+     * merging/无会话/进行中/无切片 不发送返回 false。
+     */
+    mergeFullAudio(): boolean {
+      if (this.fullAudioState === 'ready') return true
+      if (this.fullAudioState === 'merging') return false
+      if (this.meetingId === null || this.isActive) return false
+      if (this.chunksTotal === 0 && this.recordings.length === 0) return false
+      this.fullAudioState = 'merging'
+      sendMeetingAudioMerge()
+      return true
+    },
+
+    /** 合并回包（meetingId 防旧会话迟到包串扰；失败落 lastError 走状态栏） */
+    handleAudioMergeResult(msg: MeetingAudioMergeResultMessage): void {
+      if (msg.meetingId !== this.meetingId) return
+      if (msg.ok) {
+        this.fullAudioState = 'ready'
+      } else {
+        this.fullAudioState = 'none'
+        this.lastError = msg.error ?? '录音合并失败'
+      }
+    },
+
     /* ---------- 回包/事件处理（App.vue onHostMessage 转发） ---------- */
 
     handleStartResult(msg: MeetingStartResultMessage): void {
@@ -450,6 +492,7 @@ export const useMeeting = defineStore('meeting', {
       this.localTick = 0
       this.seqLast = 0
       this.lastError = null
+      this.invalidateFullAudio()
     },
 
     /** 会话动作回包：state/seconds 重锚本地计时；recordOn/Off 成功翻转开关 */
@@ -502,8 +545,11 @@ export const useMeeting = defineStore('meeting', {
 
     handleStatusResult(msg: MeetingStatusResultMessage): void {
       this.applyState(null, msg.state, msg.seconds)
+      const chunksChanged = msg.chunksTotal !== this.chunksTotal
       this.chunksDone = msg.chunksDone
       this.chunksTotal = msg.chunksTotal
+      // 切片集合变化（续录补片/恢复重转）→ 已合并完整录音失效
+      if (chunksChanged) this.invalidateFullAudio()
       this.lastTranscript = msg.lastTranscript
       // 新建弹窗/创建在途时参会人是本地草稿（宿主尚无权威副本），不对账——
       // 否则 5s 状态轮询把用户刚选的参会人清空（冒烟实修：弹窗停留超轮询周期必现）
@@ -652,6 +698,7 @@ export const useMeeting = defineStore('meeting', {
       this.recordings = [...msg.recordings]
       this.createdAt = msg.createdAt
       this.chunksTotal = this.transcripts.length
+      this.invalidateFullAudio()
       this.history = []
       sendMeetingList() // 打开后回列表页仍需数据（懒刷新）
     },
@@ -786,6 +833,7 @@ export const useMeeting = defineStore('meeting', {
       } else if (msg.kind === 'chunkDone') {
         // 准流式占位段（P7-M6）：切片落盘即出占位卡，transcript 事件按 seq upsert 替换
         const p = msg.payload as { seq?: unknown; t0?: unknown }
+        this.invalidateFullAudio() // 新切片落盘：已合并完整录音过期
         if (typeof p?.seq === 'number' && !this.transcripts.some((s) => s.seq === p.seq)) {
           this.transcripts.push({
             seq: p.seq,

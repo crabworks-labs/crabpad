@@ -413,6 +413,11 @@ export function sendMeetingReveal(name: string): void {
   send({ t: 'meetingReveal', name })
 }
 
+/** 合并当前会话全部切片为完整录音（会议详情「总录音回放」；宿主后台线程合并后回包） */
+export function sendMeetingAudioMerge(): void {
+  send({ t: 'meetingAudioMerge' })
+}
+
 /* ---------- 会议设置/参会人档案（P7-M6） ---------- */
 
 export function sendMeetingSettingsGet(): void {

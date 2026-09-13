@@ -316,6 +316,18 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   - 冒烟实证（CDP 便携沙箱，ui/smoke-participants.mjs 20 断言全绿）：分单位分组/
     搜索（姓名+联系方式）/组头预填/新增落组/行内编辑/删除广播对账 → 新建弹窗
     点选回填 chips/置灰/新建一步入库+入会/Escape 层级 → 轮询回归
+- **P7-M6 后迭代三（会议详情「总录音回放」）**：工作台转写栏头新增「完整录音回放」
+  按钮（有切片且非进行中可见）——宿主 `meetingAudioMerge` 后台线程把当前会话全部
+  `chunk-NNN.wav` 按序拼接为 `recording-full.wav`（meeting.rs `merge_full_recording`
+  纯函数：44 字节规范头逐片校验 + tmp+rename 原子落盘 + 按载荷总量缓存复用/续录
+  补片自动重建 + 256MB 超限拒绝；busy 门控防并发合并），回包
+  `meetingAudioMergeResult{meetingId,ok,error?}`；前端经既有
+  `app.local/meeting-audio/` 回放通道出文件（meeting_audio_asset 放行合并产物名，
+  上限放宽 512MB），原生 `<audio controls>` 可拖进度，与分段回放互斥；合并产物
+  非 `chunk-NNN` 命名故不污染 recordings 枚举/切片账目，切片集合变化（chunkDone/
+  状态轮询对账/换会话）即失效重建。冒烟实证（CDP 便携沙箱 + 伪造 done 会议，
+  ui/smoke-playback.mjs 10 断言全绿）：按钮出现 → 点击合并 → 控件出现且时长
+  恰为切片拼接 2s → 落盘 64044B → 切片账目仍 2 段 → 停止控件消失 → 缓存复用秒开
 
 ## 目录速览
 

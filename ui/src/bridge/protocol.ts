@@ -291,6 +291,15 @@ export interface MeetingSummaryResultMessage {
   path?: string
   error?: string
 }
+/** 合并当前会话全部切片为完整录音（会议详情「总录音回放」） */
+export interface MeetingAudioMergeMessage { t: 'meetingAudioMerge' }
+/** 完整录音合并回包（meetingId 防旧会话迟到包串扰；ok=true 后走 meeting-audio/recording-full.wav） */
+export interface MeetingAudioMergeResultMessage {
+  t: 'meetingAudioMergeResult'
+  meetingId: string
+  ok: boolean
+  error?: string
+}
 /** 会议历史列表 / 打开 / 重命名 / 本地 ASR 模式开关（M4 后迭代） */
 export interface MeetingListMessage { t: 'meetingList' }
 export interface MeetingOpenMessage { t: 'meetingOpen'; id: string }
@@ -556,6 +565,7 @@ export type ClientMessage =
   | MeetingListMessage | MeetingOpenMessage | MeetingRenameMessage
   | MeetingModeOnMessage | MeetingModeOffMessage
   | MeetingArchiveMessage | MeetingStorageMigrateMessage | MeetingRevealMessage
+  | MeetingAudioMergeMessage
 | MeetingSettingsGetMessage
   | MeetingSettingsSetMessage
   | MeetingProfilesGetMessage
@@ -754,6 +764,7 @@ export type HostMessage =
   | MemInfoResultMessage | MemReleaseResultMessage
   | MeetingCreateResultMessage | MeetingStartResultMessage | MeetingActionResultMessage
   | MeetingStatusResultMessage | MeetingEventMessage | MeetingSummaryResultMessage
+  | MeetingAudioMergeResultMessage
   | MeetingListResultMessage | MeetingOpenResultMessage | MeetingStorageMigrateResultMessage
   | MeetingSettingsResultMessage
   | MeetingProfilesResultMessage
@@ -778,6 +789,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
   'memInfoResult', 'memReleaseResult',
   'meetingCreateResult', 'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
+  'meetingAudioMergeResult',
   'meetingListResult', 'meetingOpenResult', 'meetingStorageMigrateResult', 'meetingSearchResult',
   'meetingSettingsResult', 'meetingProfilesResult',
 ])
@@ -1158,6 +1170,13 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         t: 'meetingSummaryResult', meetingId: o.meetingId, ok: o.ok,
         ...(o.markdown !== undefined ? { markdown: o.markdown } : {}),
         ...(o.path !== undefined ? { path: o.path } : {}),
+        ...(o.error !== undefined ? { error: o.error } : {}),
+      }
+    case 'meetingAudioMergeResult':
+      if (typeof o.meetingId !== 'string' || typeof o.ok !== 'boolean'
+        || (o.error !== undefined && typeof o.error !== 'string')) return null
+      return {
+        t: 'meetingAudioMergeResult', meetingId: o.meetingId, ok: o.ok,
         ...(o.error !== undefined ? { error: o.error } : {}),
       }
     case 'meetingListResult': {

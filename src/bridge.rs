@@ -286,6 +286,8 @@ pub(crate) enum Inbound {
     MeetingReveal {
         name: String,
     },
+    /// 合并当前会话全部切片为完整录音（会议详情「总录音回放」）→ meetingAudioMergeResult
+    MeetingAudioMerge,
     /// 会议检索（Task 7 宿主实装，补 Task 6 镜像欠账）：lexical → 宿主 FTS5 全文索引；
     /// semantic → 能力未启用显式降级；hybrid → 按 lexical 执行 + degraded 标记。
     /// 回包 meetingSearchResult{query,mode,items,degraded,error?}
@@ -495,6 +497,7 @@ pub(crate) enum HostAction {
     MeetingReveal {
         name: String,
     },
+    MeetingAudioMerge,
     MeetingSearch {
         query: String,
         mode: MeetingSearchMode,
@@ -1203,6 +1206,7 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 name: name.to_string(),
             })
         }
+        "meetingAudioMerge" => Ok(Inbound::MeetingAudioMerge),
         "meetingSearch" => {
             let query = v
                 .get("query")
@@ -1487,6 +1491,7 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::MeetingArchive { id } => HostAction::MeetingArchive { id },
         Inbound::MeetingStorageMigrate => HostAction::MeetingStorageMigrate,
         Inbound::MeetingReveal { name } => HostAction::MeetingReveal { name },
+        Inbound::MeetingAudioMerge => HostAction::MeetingAudioMerge,
         Inbound::MeetingSearch {
             query,
             mode,
@@ -1960,6 +1965,20 @@ pub(crate) fn outbound_meeting_action_result(
         None => serde_json::json!({
             "t": "meetingActionResult", "action": action, "ok": true,
             "state": state, "seconds": seconds,
+        }),
+    }
+    .to_string()
+}
+
+/// 完整录音合并回包（meetingAudioMerge）：meetingId 防旧会话迟到包串扰；
+/// ok=true 时前端可直接走 meeting-audio/recording-full.wav 回放通道
+pub(crate) fn outbound_meeting_audio_merge_result(meeting_id: &str, error: Option<&str>) -> String {
+    match error {
+        Some(e) => serde_json::json!({
+            "t": "meetingAudioMergeResult", "meetingId": meeting_id, "ok": false, "error": e,
+        }),
+        None => serde_json::json!({
+            "t": "meetingAudioMergeResult", "meetingId": meeting_id, "ok": true,
         }),
     }
     .to_string()
@@ -3435,6 +3454,11 @@ mod tests {
             _ => panic!("meetingReveal 解析错误"),
         }
         assert!(parse_inbound(r#"{"t":"meetingReveal"}"#).is_err());
+        // 总录音回放：meetingAudioMerge 无参数；回包带 meetingId + ok/error
+        assert!(matches!(
+            parse_inbound(r#"{"t":"meetingAudioMerge"}"#).unwrap(),
+            Inbound::MeetingAudioMerge
+        ));
         // M4 docx 导出仍留白名单外（M4 实施前前端不发送）
         assert!(parse_inbound(r#"{"t":"meetingExportDocx"}"#).is_err());
         // Task 7：meetingSearch（query 必填非空、mode 枚举、project/limit 可选）
@@ -3650,6 +3674,18 @@ mod tests {
         assert_eq!(v["mode"], "semantic");
         assert_eq!(v["degraded"], true);
         assert!(v["error"].as_str().unwrap().contains("CapabilityUnavailable"));
+        // meetingAudioMergeResult：成功无 error 字段；失败带 error
+        let v: Value = serde_json::from_str(&outbound_meeting_audio_merge_result("m1", None))
+            .unwrap();
+        assert_eq!(v["t"], "meetingAudioMergeResult");
+        assert_eq!(v["meetingId"], "m1");
+        assert_eq!(v["ok"], true);
+        assert!(v.get("error").is_none());
+        let v: Value =
+            serde_json::from_str(&outbound_meeting_audio_merge_result("m1", Some("无录音切片")))
+                .unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "无录音切片");
         // meetingOpenResult：成功全字段 / 失败 error
         let v: Value = serde_json::from_str(&outbound_meeting_open_result(
             "id1",

@@ -220,18 +220,26 @@ static MEETING_LOCAL_ASR: std::sync::Mutex<Option<std::process::Child>> =
 static MEETING_ASR_FALLBACK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// 当前会话目录下的音频切片资源（webhost handlers 回放通道消费；None = 拒绝）
+/// 当前会话目录下的音频切片资源（webhost handlers 回放通道消费；None = 拒绝）。
+/// 除切片外放行合并产物 recording-full.wav（会议详情「总录音回放」，上限放宽到
+/// 512MB——16k/16bit/mono 下 ≈4.5 小时，正常会议远达不到）
 pub(crate) fn meeting_audio_asset(name: &str) -> Option<(Vec<u8>, &'static str)> {
     if name.contains("..") || name.contains('\\') || name.contains('/') {
         return None;
     }
-    if crate::meeting::parse_chunk_seq(name).is_none() {
+    let is_full = name == crate::meeting::FULL_RECORDING_NAME;
+    if !is_full && crate::meeting::parse_chunk_seq(name).is_none() {
         return None;
     }
     let dir = MEETING_DIR.lock().unwrap().clone()?;
     let path = dir.join(name);
     let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+    let cap = if is_full {
+        512 * 1024 * 1024
+    } else {
+        64 * 1024 * 1024
+    };
+    if !meta.is_file() || meta.len() > cap {
         return None;
     }
     let bytes = std::fs::read(&path).ok()?;
@@ -1547,6 +1555,15 @@ fn main() {
                     let reply = flow_meeting_reveal(&name);
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
+                bridge::HostAction::MeetingAudioMerge => {
+                    // 完整录音合并 = 读全部切片 + 写盘（潜在百 MB 级 IO），后台化
+                    let _ = std::thread::Builder::new()
+                        .name("meeting-audio-merge".into())
+                        .spawn(|| {
+                            let reply = flow_meeting_audio_merge();
+                            post_to_ui(reply);
+                        });
+                }
                 bridge::HostAction::MeetingSearch {
                     query,
                     mode,
@@ -2246,6 +2263,8 @@ mod tests {
         std::fs::write(dir.join("chunk-010.wav"), b"x").unwrap();
         std::fs::write(dir.join("chunk-002.wav"), b"x").unwrap();
         std::fs::write(dir.join("notes.md"), b"x").unwrap();
+        // 合并产物不是切片： recordings 枚举/切片账目不受「总录音回放」影响
+        std::fs::write(dir.join(crate::meeting::FULL_RECORDING_NAME), b"x").unwrap();
         assert_eq!(
             super::meeting_recordings(&dir),
             vec!["chunk-002.wav", "chunk-010.wav"]
@@ -4622,6 +4641,39 @@ fn flow_meeting_reveal(name: &str) -> String {
         }
         _ => meeting_reply_action("reveal", false, Some("文件不存在或越出会话目录")),
     }
+}
+
+/// 完整录音合并并发门控（同一会话同时只跑一个合并线程；回包提示等待）
+static MEETING_AUDIO_MERGE_BUSY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// meetingAudioMerge（会议详情「总录音回放」）：合并当前会话全部切片为
+/// recording-full.wav。IO 型（读全部切片 + 写盘），后台线程执行（UI 线程只渲染
+/// 约定）；MEETING_DIR/MEETING 只取快照即放锁，合并期间不持锁（与 M5 自锁教训同源）。
+fn flow_meeting_audio_merge() -> String {
+    let snapshot: Option<(std::path::PathBuf, String)> = {
+        let dir_guard = MEETING_DIR.lock().unwrap();
+        let sess_guard = MEETING.lock().unwrap();
+        match (dir_guard.as_ref(), sess_guard.as_ref()) {
+            (Some(dir), Some(s)) => Some((dir.clone(), s.id.clone())),
+            _ => None,
+        }
+    };
+    let Some((dir, meeting_id)) = snapshot else {
+        return bridge::outbound_meeting_audio_merge_result("", Some("无打开的会议"));
+    };
+    if MEETING_AUDIO_MERGE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return bridge::outbound_meeting_audio_merge_result(&meeting_id, Some("正在合并录音，请稍候"));
+    }
+    let reply = match meeting::merge_full_recording(&dir) {
+        Ok(_) => bridge::outbound_meeting_audio_merge_result(&meeting_id, None),
+        Err(e) => bridge::outbound_meeting_audio_merge_result(
+            &meeting_id,
+            Some(&format!("录音合并失败: {e}")),
+        ),
+    };
+    MEETING_AUDIO_MERGE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    reply
 }
 
 /// 采集事件管线线程：PCM → 切片器（静音对齐 30~60s）→ chunk-NNN.wav 落盘 → 入 ASR 队列。
