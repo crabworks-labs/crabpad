@@ -223,6 +223,8 @@ export const useMeeting = defineStore('meeting', {
     participantSearch: '',
     /** 独立新建会议弹窗；createStartAfterSave 关联异步 create 回包。 */
     createDialogOpen: false,
+    /** 项目名预填锁定（首页项目分组「新建会议」入口带入；true = 弹窗内项目只读） */
+    projectLocked: false,
     createBusy: false,
     createStartAfterSave: false,
     /** 手工记录全文（NotesPane 内容镜像；2s 节流经 meetingNotes 落盘） */
@@ -320,10 +322,12 @@ export const useMeeting = defineStore('meeting', {
 
     /* ---------- 草稿创建/启动 ---------- */
 
-    openCreateDialog(): void {
+    /** 带 project 实参 = 首页项目分组入口：预填项目名且弹窗内不可改（空项目落「默认会议」） */
+    openCreateDialog(project?: string): void {
       if (this.isActive || this.createBusy) return
       this.title = ''
-      this.project = ''
+      this.project = project ?? ''
+      this.projectLocked = project !== undefined
       this.participants = []
       this.participantInput = ''
       this.participantSearch = ''

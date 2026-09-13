@@ -37,7 +37,7 @@ function saveProfile(): void {
     <section class="mcd-dialog" role="dialog" aria-modal="true" :aria-label="t('meeting.homeNew')">
       <header class="mcd-head"><strong>{{ t('meeting.homeNew') }}</strong></header>
       <div class="mcd-body">
-        <label>{{ t('meeting.project') }}<input v-model="meeting.project" :placeholder="t('meeting.projectPlaceholder')" /></label>
+        <label>{{ t('meeting.project') }}<input v-model="meeting.project" :placeholder="t('meeting.projectPlaceholder')" :readonly="meeting.projectLocked" :class="{ locked: meeting.projectLocked }" /></label>
         <label>{{ t('meeting.title') }}<input v-model="meeting.title" autofocus :placeholder="t('meeting.titlePlaceholder')" /></label>
         <div class="mcd-section-head"><span>{{ t('meeting.participants') }}</span><button class="btn" type="button" @click="resetEditor">{{ t('meeting.participantAdd') }}</button></div>
         <div v-if="meeting.participants.length" class="mcd-chips">
@@ -73,7 +73,7 @@ function saveProfile(): void {
 .mcd-dialog{width:min(720px,calc(100% - 40px));max-height:calc(100% - var(--dialog-top) - 20px);display:flex;flex-direction:column;border:1px solid var(--border);border-radius:8px;background:var(--surface);box-shadow:0 16px 48px rgba(0,0,0,.28);color:var(--text)}
 .mcd-head,.mcd-foot{padding:12px 16px;background:var(--chrome);display:flex;align-items:center}.mcd-head{border-bottom:1px solid var(--border)}.mcd-foot{border-top:1px solid var(--border);justify-content:flex-end;gap:8px}
 .mcd-body{padding:14px 16px;display:grid;gap:12px;overflow:auto}.mcd-body>label{display:grid;grid-template-columns:90px 1fr;align-items:center;color:var(--text2);font-size:var(--fs-s)}
-input{border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);padding:6px 8px;font:inherit}input:focus{outline:1px solid var(--accent)}
+input{border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);padding:6px 8px;font:inherit}input:focus{outline:1px solid var(--accent)}input.locked{background:var(--hover2);color:var(--text2);cursor:not-allowed}
 .mcd-section-head{display:flex;justify-content:space-between;align-items:center}.mcd-chips{display:flex;gap:6px;flex-wrap:wrap}.mcd-chip{border:0;border-radius:999px;padding:3px 10px;background:var(--hover2);color:var(--text);cursor:pointer}.mcd-chip span{margin-left:7px;color:var(--text2)}
 .mcd-profile{display:flex;flex-wrap:wrap;gap:6px}.mcd-profile input{flex:1 1 130px;min-width:0}.mcd-profile .btn{flex-shrink:0}.mcd-history{display:grid;grid-template-columns:180px 1fr;gap:8px;min-width:0}.mcd-history-list{max-height:130px;overflow:auto;border:1px solid var(--border);border-radius:4px;min-width:0}.mcd-history-list button{width:100%;display:flex;align-items:center;gap:10px;border:0;border-bottom:1px solid var(--border);padding:6px 9px;background:transparent;color:var(--text);text-align:left;cursor:pointer}.mcd-history-list button:hover{background:var(--hover)}.mcd-history-list small{color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mcd-muted{display:block;padding:9px;color:var(--text2);font-size:var(--fs-s)}.mcd-error{color:#c46a6a;font-size:var(--fs-s)}
 @media(max-width:760px){.mcd-history{grid-template-columns:1fr}}

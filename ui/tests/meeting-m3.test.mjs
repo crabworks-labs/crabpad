@@ -238,6 +238,19 @@ test('Task 5 draft creation supports save and save-and-start while errors retain
   assert.equal(store.view, 'workbench')
 })
 
+test('openCreateDialog 带 project 实参 = 首页项目分组入口：预填项目名并锁定，缺省入口不锁定', () => {
+  const store = useMeeting()
+  store.project = '旧值'
+  store.openCreateDialog('Alpha 项目')
+  assert.equal(store.project, 'Alpha 项目')
+  assert.equal(store.projectLocked, true, '预填项目名弹窗内只读')
+  assert.equal(store.title, '')
+  store.closeCreateDialog()
+  store.openCreateDialog()
+  assert.equal(store.project, '')
+  assert.equal(store.projectLocked, false, '缺省入口项目可编辑')
+})
+
 test('Task 5 participant profiles search, select, edit, tooltip and persist by name', () => {
   // P7-M6：档案权威 = 宿主 SQLite（meetingConfig store），settings.json 仅迁移播种源
   const config = useMeetingConfig()
