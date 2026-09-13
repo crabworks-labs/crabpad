@@ -15,6 +15,7 @@ mod host;
 mod http;
 mod lang;
 mod meeting;
+mod meeting_asr_local;
 mod meeting_audio;
 mod meminfo;
 mod plugins;
@@ -214,6 +215,10 @@ struct AsrJob {
 static MEETING_ASR_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// 本地语音转文字子进程（whisper.cpp server；打开会议模式自动拉起、关闭自动结束）
 static MEETING_LOCAL_ASR: std::sync::Mutex<Option<std::process::Child>> =
+    std::sync::Mutex::new(None);
+/// 本地引擎激活位（whisper=子进程 spawn 成功；sherpa=引擎解析成功即置位——
+/// 按切片调 CLI 无常驻进程）。None = 本地引擎未激活（走云端/未配置）
+static MEETING_LOCAL_ASR_KIND: std::sync::Mutex<Option<LocalAsrKind>> =
     std::sync::Mutex::new(None);
 /// 在线 ASR 失败（额度耗尽/网络不可达）后切本地引擎的回退位（用户确认语义：
 /// 配置了在线就不启动本地；在线失败才提醒并切本地，置位后本会话内持续用本地）
@@ -1717,12 +1722,24 @@ mod tests {
         whisper
     }
 
+    /// whisper 引擎解析包装（既有用例断言元组形状，降低本轮签名迁移噪音）
+    fn resolve_whisper(
+        enabled: bool,
+        exe: &str,
+        model: &str,
+        dirs: &[std::path::PathBuf],
+        port: u16,
+    ) -> Option<(std::path::PathBuf, std::path::PathBuf, u16)> {
+        resolve_local_asr(enabled, super::LocalAsrKind::Whisper, exe, model, dirs, port)
+            .map(|e| (e.exe, e.model, e.port))
+    }
+
     #[test]
     fn resolve_local_asr_disabled_returns_none() {
         let base = std::env::temp_dir().join("crabpad-resolve-disabled");
         let _ = std::fs::remove_dir_all(&base);
         bundled_dir(&base, Some("ggml-base-q5_1.bin"));
-        assert!(resolve_local_asr(false, "", "", &[base.clone()], 18930).is_none());
+        assert!(resolve_whisper(false, "", "", &[base.clone()], 18930).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1731,7 +1748,7 @@ mod tests {
         let base = std::env::temp_dir().join("crabpad-resolve-bundled");
         let _ = std::fs::remove_dir_all(&base);
         let whisper = bundled_dir(&base, Some("ggml-base-q5_1.bin"));
-        let (exe, model, port) = resolve_local_asr(true, "", "", &[base.clone()], 18930).unwrap();
+        let (exe, model, port) = resolve_whisper(true, "", "", &[base.clone()], 18930).unwrap();
         assert_eq!(exe, whisper.join("whisper-server.exe"));
         assert_eq!(model, whisper.join("ggml-base-q5_1.bin"));
         assert_eq!(port, 18930);
@@ -1744,7 +1761,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let whisper = bundled_dir(&base, None);
         std::fs::write(whisper.join("ggml-small-q5_1.bin"), b"m").unwrap();
-        let (_, model, _) = resolve_local_asr(true, "", "", &[base.clone()], 18930).unwrap();
+        let (_, model, _) = resolve_whisper(true, "", "", &[base.clone()], 18930).unwrap();
         assert_eq!(model, whisper.join("ggml-small-q5_1.bin"));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1754,7 +1771,7 @@ mod tests {
         let base = std::env::temp_dir().join("crabpad-resolve-empty");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        assert!(resolve_local_asr(true, "", "", &[base.clone()], 18930).is_none());
+        assert!(resolve_whisper(true, "", "", &[base.clone()], 18930).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1767,7 +1784,7 @@ mod tests {
         let manual_model = base.join("custom.bin");
         std::fs::write(&manual_exe, b"e").unwrap();
         std::fs::write(&manual_model, b"m").unwrap();
-        let (exe, model, _) = resolve_local_asr(
+        let (exe, model, _) = resolve_whisper(
             true,
             manual_exe.to_str().unwrap(),
             manual_model.to_str().unwrap(),
@@ -1786,7 +1803,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let whisper = bundled_dir(&base, Some("ggml-base-q5_1.bin"));
         // 手填路径指向不存在的文件（升级安装后旧绝对路径失效）→ 回退内置引擎
-        let (exe, model, _) = resolve_local_asr(
+        let (exe, model, _) = resolve_whisper(
             true,
             "D:/gone/whisper.exe",
             "D:/gone/model.bin",
@@ -1801,7 +1818,7 @@ mod tests {
 
     #[test]
     fn resolve_local_asr_none_base_dir_without_manual_is_none() {
-        assert!(resolve_local_asr(true, "", "", &[], 18930).is_none());
+        assert!(resolve_whisper(true, "", "", &[], 18930).is_none());
     }
 
     #[test]
@@ -1814,24 +1831,103 @@ mod tests {
         let _ = (std::fs::remove_dir_all(&empty), std::fs::remove_dir_all(&repo));
         std::fs::create_dir_all(&empty).unwrap();
         let whisper = bundled_dir(&repo, Some("ggml-base-q5_1.bin"));
-        let found = resolve_local_asr(
-            true,
-            "",
-            "",
-            &[empty.clone(), repo.clone()],
-            18930,
-        )
-        .unwrap();
+        let found = resolve_whisper(true, "", "", &[empty.clone(), repo.clone()], 18930).unwrap();
         assert_eq!(found.0, whisper.join("whisper-server.exe"));
         assert_eq!(found.1, whisper.join("ggml-base-q5_1.bin"));
         // 首候选命中时不再看后续
-        let from_first =
-            resolve_local_asr(true, "", "", &[repo.clone(), empty.clone()], 18930).unwrap();
+        let from_first = resolve_whisper(true, "", "", &[repo.clone(), empty.clone()], 18930).unwrap();
         assert_eq!(from_first.0, whisper.join("whisper-server.exe"));
         let _ = (std::fs::remove_dir_all(&empty), std::fs::remove_dir_all(&repo));
     }
 
+    /// 搭一个临时 sherpa 引擎目录：asr\sherpa\{sherpa-onnx-offline.exe, 模型, 词表}
+    fn bundled_sherpa_dir(dir: &std::path::Path, layout: SherpaLayout) -> std::path::PathBuf {
+        let sherpa = dir.join("asr").join("sherpa");
+        std::fs::create_dir_all(&sherpa).unwrap();
+        std::fs::write(sherpa.join("sherpa-onnx-offline.exe"), b"exe").unwrap();
+        match layout {
+            SherpaLayout::Flat => {
+                std::fs::write(sherpa.join("model.int8.onnx"), b"m").unwrap();
+                std::fs::write(sherpa.join("tokens.txt"), b"t").unwrap();
+            }
+            SherpaLayout::Nested => {
+                // 用户自行解压出发行包子目录的布局（一层内 *.int8.onnx 命中）
+                let sub = sherpa.join("sherpa-onnx-sense-voice-2024-07-17");
+                std::fs::create_dir_all(&sub).unwrap();
+                std::fs::write(sub.join("model.int8.onnx"), b"m").unwrap();
+                std::fs::write(sub.join("tokens.txt"), b"t").unwrap();
+            }
+            SherpaLayout::NoModel => {}
+            SherpaLayout::NoTokens => {
+                std::fs::write(sherpa.join("model.int8.onnx"), b"m").unwrap();
+            }
+        }
+        sherpa
+    }
+    enum SherpaLayout {
+        Flat,
+        Nested,
+        NoModel,
+        NoTokens,
+    }
+
+    fn resolve_sherpa(
+        exe: &str,
+        model: &str,
+        dirs: &[std::path::PathBuf],
+    ) -> Option<super::LocalAsrEngine> {
+        resolve_local_asr(true, super::LocalAsrKind::Sherpa, exe, model, dirs, 18930)
+    }
+
     #[test]
+    fn resolve_local_asr_sherpa_flat_layout() {
+        let base = std::env::temp_dir().join("crabpad-resolve-sherpa-flat");
+        let _ = std::fs::remove_dir_all(&base);
+        let sherpa = bundled_sherpa_dir(&base, SherpaLayout::Flat);
+        let e = resolve_sherpa("", "", &[base.clone()]).unwrap();
+        assert_eq!(e.kind, super::LocalAsrKind::Sherpa);
+        assert_eq!(e.exe, sherpa.join("sherpa-onnx-offline.exe"));
+        assert_eq!(e.model, sherpa.join("model.int8.onnx"));
+        assert_eq!(e.tokens, Some(sherpa.join("tokens.txt")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_sherpa_nested_layout_and_tokens_next_to_model() {
+        let base = std::env::temp_dir().join("crabpad-resolve-sherpa-nested");
+        let _ = std::fs::remove_dir_all(&base);
+        let sherpa = bundled_sherpa_dir(&base, SherpaLayout::Nested);
+        let e = resolve_sherpa("", "", &[base.clone()]).unwrap();
+        let sub = sherpa.join("sherpa-onnx-sense-voice-2024-07-17");
+        assert_eq!(e.model, sub.join("model.int8.onnx"));
+        assert_eq!(e.tokens, Some(sub.join("tokens.txt")), "词表跟模型同目录");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_sherpa_missing_model_or_tokens_is_none() {
+        // 引擎在但无模型 / 有模型无词表 → 均不可用（查下一候选直至 None）
+        let base = std::env::temp_dir().join("crabpad-resolve-sherpa-nomodel");
+        let _ = std::fs::remove_dir_all(&base);
+        bundled_sherpa_dir(&base, SherpaLayout::NoModel);
+        assert!(resolve_sherpa("", "", &[base.clone()]).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+        let base = std::env::temp_dir().join("crabpad-resolve-sherpa-notokens");
+        let _ = std::fs::remove_dir_all(&base);
+        bundled_sherpa_dir(&base, SherpaLayout::NoTokens);
+        assert!(resolve_sherpa("", "", &[base.clone()]).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_kind_default_is_whisper() {
+        assert_eq!(super::LocalAsrKind::from_setting(""), super::LocalAsrKind::Whisper);
+        assert_eq!(super::LocalAsrKind::from_setting("bogus"), super::LocalAsrKind::Whisper);
+        assert_eq!(super::LocalAsrKind::from_setting("sherpa"), super::LocalAsrKind::Sherpa);
+        assert_eq!(super::LocalAsrKind::Whisper.as_str(), "whisper");
+        assert_eq!(super::LocalAsrKind::Sherpa.as_str(), "sherpa");
+    }
+
     #[test]
     fn merge_meeting_settings_whitelist_caps_and_format_guard() {
         let current = super::legacy_meeting_settings_doc();
@@ -1842,7 +1938,7 @@ mod tests {
             "speaker": true,
             "storageDir": "D:/meeting-records",
             "unknownKey": "dropped",
-            "local": { "enabled": false, "port": 20000, "exe": "D:/x/whisper-server.exe", "model": "ggml-x.bin" }
+            "local": { "enabled": false, "port": 20000, "exe": "D:/x/whisper-server.exe", "model": "ggml-x.bin", "engine": "sherpa" }
         });
         let next = super::merge_meeting_settings(&current, &patch);
         assert_eq!(next["asrUrl"], "https://api.example.com/v1", "字符串字段须去首尾空白");
@@ -1853,6 +1949,16 @@ mod tests {
         assert!(next.get("unknownKey").is_none());
         assert_eq!(next["local"]["enabled"], false);
         assert_eq!(next["local"]["port"], 20000);
+        assert_eq!(next["local"]["engine"], "sherpa");
+        // 引擎白名单：非法值保持现值（缺省无键 = whisper）
+        let next = super::merge_meeting_settings(
+            &super::meeting_settings_doc(),
+            &serde_json::json!({ "local": { "engine": "bogus" } }),
+        );
+        assert!(
+            next["local"].get("engine").is_none() || next["local"]["engine"] != "bogus",
+            "非法 engine 不得写入"
+        );
         // 端口越界拒绝；长度上限截断
         let next = super::merge_meeting_settings(
             &current,
@@ -1921,6 +2027,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    #[test]
     fn local_asr_base_dirs_orders_and_dedupes() {
         let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
         // 无 exe 目录：仅仓库 assets 一项（开发构建兜底不缺席）
@@ -2937,6 +3044,11 @@ fn merge_meeting_settings(current: &serde_json::Value, patch: &serde_json::Value
                 entry[key] = serde_json::Value::String(v.chars().take(1024).collect());
             }
         }
+        if let Some(v) = local.get("engine").and_then(serde_json::Value::as_str) {
+            if v == "whisper" || v == "sherpa" {
+                entry["engine"] = serde_json::Value::String(v.to_string());
+            } // 非法值保持现值（缺省 whisper）
+        }
         if let Some(v) = local.get("port").and_then(serde_json::Value::as_u64) {
             if (1..=65535).contains(&v) {
                 entry["port"] = serde_json::Value::Number(v.into());
@@ -3492,6 +3604,25 @@ fn meeting_recordings(dir: &std::path::Path) -> Vec<String> {
 
 /// meetingStatus：事件丢失兜底轮询的对账源（state/seconds/切片进度/转写段全量——
 /// 恢复/重连后前端以本回包为权威同步 transcripts）
+/// 本地引擎状态（localEngine）：bundled 按当前引擎 kind 探测；running =
+/// whisper 子进程存活（sherpa 按片调 CLI 无常驻进程，恒 false）；kind 回传
+/// 供前端区分引擎（缺省 whisper 容旧前端）
+fn local_engine_status_json() -> serde_json::Value {
+    let cfg = meeting_local_asr_cfg();
+    let kind = MEETING_LOCAL_ASR_KIND
+        .lock()
+        .unwrap()
+        .unwrap_or(cfg.engine);
+    let running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
+    serde_json::json!({
+        "bundled": bundled_asr_present(kind),
+        "running": running,
+        "kind": kind.as_str(),
+    })
+}
+
+/// meetingStatus：事件丢失兜底轮询的对账源（state/seconds/切片进度/转写段全量——
+/// 恢复/重连后前端以本回包为权威同步 transcripts）
 fn flow_meeting_status() -> String {
     use serde_json::Value;
     let guard = MEETING.lock().unwrap();
@@ -3514,10 +3645,7 @@ fn flow_meeting_status() -> String {
                 .as_ref()
                 .map(|dir| meeting_recordings(dir))
                 .unwrap_or_default();
-            let local_engine = {
-                let running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
-                serde_json::json!({ "bundled": bundled_asr_present(), "running": running })
-            };
+            let local_engine = local_engine_status_json();
             bridge::outbound_meeting_status_result(
                 s.phase.as_str(),
                 s.elapsed_secs(meeting::now_unix()),
@@ -3532,10 +3660,7 @@ fn flow_meeting_status() -> String {
             )
         }
         None => {
-            let local_engine = {
-                let running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
-                serde_json::json!({ "bundled": bundled_asr_present(), "running": running })
-            };
+            let local_engine = local_engine_status_json();
             bridge::outbound_meeting_status_result(
                 "idle",
                 0,
@@ -3565,27 +3690,63 @@ fn flow_meeting_notes(text: &str) -> String {
     }
 }
 
-/// editor.meeting 子树 → ASR 配置（密钥仅进请求，不进日志）。
-/// 本地引擎（whisper.cpp）子进程存活期间优先：请求改走 127.0.0.1 本地端口、
-/// 模板 whisper-cpp（/inference）——打开会议模式自动启用、关闭自动结束
-fn meeting_asr_cfg() -> http::AsrConfig {
-    // 优先级（用户确认语义）：配置了在线 ASR 就用在线，不启动本地；
-    // 在线失败（额度/网络）置 MEETING_ASR_FALLBACK 后本会话内改走本地引擎
-    let local_running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
-    let fallback = MEETING_ASR_FALLBACK.load(std::sync::atomic::Ordering::Acquire);
-    if local_running || fallback {
-        let (_, _, _, port) = meeting_local_asr_cfg();
-        if local_running {
-            return http::AsrConfig {
-                url: format!("http://127.0.0.1:{port}"),
-                key: String::new(),
-                format: "whisper-cpp".to_string(),
-                model: String::new(),
-            };
+/// ASR 转写路由（每切片重读设计：在线失败回退后下一片立即走本地）。
+/// Cloud/LocalWhisper 经 HTTP（openai-audio 模板 / whisper-cpp 模板 /inference）；
+/// LocalSherpa 按片 spawn sherpa-onnx-offline.exe 解析 stdout（无 C++ HTTP
+/// server 可用，设计规格 §2/§4）
+enum AsrRoute {
+    Cloud(http::AsrConfig),
+    LocalWhisper { port: u16 },
+    LocalSherpa {
+        exe: std::path::PathBuf,
+        model: std::path::PathBuf,
+        tokens: std::path::PathBuf,
+    },
+}
+
+/// whisper.cpp 本地子进程固定请求配置（127.0.0.1 + /inference 模板）
+fn whisper_local_asr_config(port: u16) -> http::AsrConfig {
+    http::AsrConfig {
+        url: format!("http://127.0.0.1:{port}"),
+        key: String::new(),
+        format: "whisper-cpp".to_string(),
+        model: String::new(),
+    }
+}
+
+/// 解析当前可用的本地引擎路由（读设置 + 候选目录探测；本地引擎激活中优先
+/// 用激活 kind，避免会话中改设置导致中途换引擎）
+fn resolve_local_asr_route() -> Option<AsrRoute> {
+    let cfg = meeting_local_asr_cfg();
+    let kind = MEETING_LOCAL_ASR_KIND
+        .lock()
+        .unwrap()
+        .unwrap_or(cfg.engine);
+    let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
+    let engine = resolve_local_asr(cfg.enabled, kind, &cfg.exe, &cfg.model, &base_dirs, cfg.port)?;
+    Some(match engine.kind {
+        LocalAsrKind::Whisper => AsrRoute::LocalWhisper { port: engine.port },
+        LocalAsrKind::Sherpa => AsrRoute::LocalSherpa {
+            exe: engine.exe,
+            model: engine.model,
+            tokens: engine.tokens?,
+        },
+    })
+}
+
+/// editor.meeting 子树 → ASR 路由（密钥仅进请求，不进日志）。
+/// 本地引擎激活（kind 置位/在线失败回退位）优先；在线未配置且本地可用也走
+/// 本地（首次开启且未配云端的场景）
+fn meeting_asr_route() -> AsrRoute {
+    let local_active = MEETING_LOCAL_ASR_KIND.lock().unwrap().is_some()
+        || MEETING_ASR_FALLBACK.load(std::sync::atomic::Ordering::Acquire);
+    if local_active {
+        if let Some(route) = resolve_local_asr_route() {
+            return route;
         }
     }
     let m = meeting_settings_doc();
-    let cfg = http::AsrConfig {
+    let cloud = http::AsrConfig {
         url: meeting_setting_str(&m, "asrUrl", ""),
         key: meeting_setting_str(&m, "asrKey", ""),
         format: {
@@ -3594,17 +3755,12 @@ fn meeting_asr_cfg() -> http::AsrConfig {
         },
         model: meeting_setting_str(&m, "asrModel", ""),
     };
-    // 在线未配置（无地址）且本地引擎在跑 → 仍走本地（首次开启且未配云端的场景）
-    if cfg.url.trim().is_empty() && local_running {
-        let (_, _, _, port) = meeting_local_asr_cfg();
-        return http::AsrConfig {
-            url: format!("http://127.0.0.1:{port}"),
-            key: String::new(),
-            format: "whisper-cpp".to_string(),
-            model: String::new(),
-        };
+    if cloud.url.trim().is_empty() {
+        if let Some(route) = resolve_local_asr_route() {
+            return route;
+        }
     }
-    cfg
+    AsrRoute::Cloud(cloud)
 }
 
 /// meetingRecordOn：启动 WASAPI 采集 + 切片管线 + ASR worker（已在录 → 幂等 ok）
@@ -4256,13 +4412,49 @@ fn flow_meeting_rename(title: &str) -> String {
 /// editor.meeting.local 子树（本地 ASR：whisper.cpp server 子进程方案——零新增
 /// crate、低配 CPU 可跑 tiny/base 量化模型；仅会议模式期间驻留）。
 /// enabled 缺省 true（内置引擎随安装包分发后开箱即用；显式 false = 用户关闭走云端）
-fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalAsrKind {
+    Whisper,
+    Sherpa,
+}
+
+impl LocalAsrKind {
+    /// 设置值 → 引擎类型（缺省/非法 = whisper，兼容旧配置零感知）
+    fn from_setting(value: &str) -> Self {
+        match value {
+            "sherpa" => LocalAsrKind::Sherpa,
+            _ => LocalAsrKind::Whisper,
+        }
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            LocalAsrKind::Whisper => "whisper",
+            LocalAsrKind::Sherpa => "sherpa",
+        }
+    }
+}
+
+struct MeetingLocalAsrCfg {
+    enabled: bool,
+    engine: LocalAsrKind,
+    exe: String,
+    model: String,
+    port: u16,
+}
+
+fn meeting_local_asr_cfg() -> MeetingLocalAsrCfg {
     let m = meeting_settings_doc();
     let local = m.get("local").cloned().unwrap_or(serde_json::json!({}));
     let enabled = local
         .get("enabled")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
+    let engine = local
+        .get("engine")
+        .and_then(serde_json::Value::as_str)
+        .map(LocalAsrKind::from_setting)
+        .unwrap_or(LocalAsrKind::Whisper);
     let exe = local
         .get("exe")
         .and_then(serde_json::Value::as_str)
@@ -4278,7 +4470,13 @@ fn meeting_local_asr_cfg() -> (bool, String, String, u16) {
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(18930)
         .min(65535) as u16;
-    (enabled, exe, model, port)
+    MeetingLocalAsrCfg {
+        enabled,
+        engine,
+        exe,
+        model,
+        port,
+    }
 }
 
 /// 参会人档案 → JSON 数组（前端 MeetingProfilePayload 镜像）；库不可用 = 空数组
@@ -4366,12 +4564,63 @@ fn flow_meeting_profile_delete(name: &str) -> String {
 }
 
 /// 内置引擎是否随包就绪：候选目录（exe 同目录 > 仓库 assets 回退，与
-/// resolve_local_asr 同一解析）任一 asr\whisper\whisper-server.exe 存在。
-/// 设置面板「引擎状态」行据此显示 运行中/已就绪/未找到
-fn bundled_asr_present() -> bool {
+/// resolve_local_asr 同一解析）按当前引擎 kind 探测——whisper 查
+/// asr\whisper\whisper-server.exe；sherpa 查 asr\sherpa\{sherpa-onnx-offline.exe,
+/// model.int8.onnx}。设置面板「引擎状态」行据此显示 运行中/已就绪/未找到
+fn bundled_asr_present(kind: LocalAsrKind) -> bool {
     local_asr_base_dirs(settings::exe_dir().as_deref()).iter().any(|base| {
-        base.join("asr").join("whisper").join("whisper-server.exe").is_file()
+        let dir = base.join("asr").join(match kind {
+            LocalAsrKind::Whisper => "whisper",
+            LocalAsrKind::Sherpa => "sherpa",
+        });
+        match kind {
+            LocalAsrKind::Whisper => dir.join("whisper-server.exe").is_file(),
+            LocalAsrKind::Sherpa => {
+                dir.join("sherpa-onnx-offline.exe").is_file()
+                    && find_sherpa_model_in_dir(&dir).is_some()
+            }
+        }
     })
+}
+
+/// sherpa-onnx 模型定位（纯目录约定，供 resolve 与状态探测共用）：
+/// 扁平 model.int8.onnx（prepare-asr 落盘布局）> sherpa 根与一层子目录内的
+/// *.int8.onnx（排序取首，容忍用户解压出发行包子目录的布局）；tokens.txt
+/// 与模型同目录约定
+fn find_sherpa_model_in_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let flat = dir.join("model.int8.onnx");
+    if flat.is_file() {
+        return Some(flat);
+    }
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            // 一层子目录（发行包解压布局，目录名任意）：进目录找模型文件
+            let inner = std::fs::read_dir(&path).ok().and_then(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .find(|p| {
+                        p.is_file()
+                            && p.file_name()
+                                .map(|n| n.to_string_lossy().ends_with(".int8.onnx"))
+                                .unwrap_or(false)
+                    })
+            });
+            if let Some(inner) = inner {
+                candidates.push(inner);
+            }
+        } else if path.is_file()
+            && path
+                .file_name()
+                .map(|n| n.to_string_lossy().ends_with(".int8.onnx"))
+                .unwrap_or(false)
+        {
+            candidates.push(path);
+        }
+    }
+    candidates.sort();
+    candidates.into_iter().next()
 }
 
 /// 本地 ASR 引擎候选基目录（按序查找 <base>\asr\whisper）：
@@ -4394,52 +4643,114 @@ fn local_asr_base_dirs(exe_dir: Option<&std::path::Path>) -> Vec<std::path::Path
     dirs
 }
 
+/// 本地 ASR 引擎解析结果（kind 分派转写通道；tokens 仅 sherpa 需要）
+struct LocalAsrEngine {
+    kind: LocalAsrKind,
+    exe: std::path::PathBuf,
+    model: std::path::PathBuf,
+    tokens: Option<std::path::PathBuf>,
+    port: u16,
+}
+
 fn resolve_local_asr(
     enabled: bool,
+    kind: LocalAsrKind,
     manual_exe: &str,
     manual_model: &str,
     base_dirs: &[std::path::PathBuf],
     port: u16,
-) -> Option<(std::path::PathBuf, std::path::PathBuf, u16)> {
+) -> Option<LocalAsrEngine> {
     if !enabled {
         return None;
     }
+    // 手填路径优先：两者齐全且存在即采纳；失效继续查随包候选（升级安装后
+    // 旧绝对路径失效不致整体不可用）。tokens 与模型同目录或 exe 同目录。
     if !manual_exe.is_empty() && !manual_model.is_empty() {
         let exe = std::path::PathBuf::from(manual_exe);
         let model = std::path::PathBuf::from(manual_model);
         if exe.is_file() && model.is_file() {
-            return Some((exe, model, port));
+            let tokens = find_sherpa_tokens(&model, &exe);
+            return Some(LocalAsrEngine {
+                kind,
+                exe,
+                model,
+                tokens,
+                port,
+            });
         }
     }
     for base in base_dirs {
-        let dir = base.join("asr").join("whisper");
-        let exe = dir.join("whisper-server.exe");
+        let dir = base.join("asr").join(match kind {
+            LocalAsrKind::Whisper => "whisper",
+            LocalAsrKind::Sherpa => "sherpa",
+        });
+        let exe = dir.join(match kind {
+            LocalAsrKind::Whisper => "whisper-server.exe",
+            LocalAsrKind::Sherpa => "sherpa-onnx-offline.exe",
+        });
         if !exe.is_file() {
             continue;
         }
-        let preferred = dir.join("ggml-base-q5_1.bin");
-        let model = if preferred.is_file() {
-            preferred
-        } else {
-            let mut bins: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-                .ok()?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.file_name()
-                        .map(|n| {
-                            let n = n.to_string_lossy();
-                            n.starts_with("ggml-") && n.ends_with(".bin")
-                        })
-                        .unwrap_or(false)
-                })
-                .collect();
-            bins.sort();
-            bins.into_iter().next()?
+        let model = match kind {
+            LocalAsrKind::Whisper => find_whisper_model(&dir),
+            LocalAsrKind::Sherpa => find_sherpa_model_in_dir(&dir),
         };
-        return Some((exe, model, port));
+        let Some(model) = model else { continue };
+        let tokens = match kind {
+            LocalAsrKind::Whisper => None,
+            LocalAsrKind::Sherpa => match find_sherpa_tokens(&model, &exe) {
+                Some(t) => Some(t),
+                None => continue, // 无词表无法转写，查下一候选
+            },
+        };
+        return Some(LocalAsrEngine {
+            kind,
+            exe,
+            model,
+            tokens,
+            port,
+        });
     }
     None
+}
+
+/// whisper.cpp 模型：ggml-base-q5_1.bin 优先，缺失回退目录内首个 ggml-*.bin
+///（用户换档零配置）
+fn find_whisper_model(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let preferred = dir.join("ggml-base-q5_1.bin");
+    if preferred.is_file() {
+        return Some(preferred);
+    }
+    let mut bins: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .map(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with("ggml-") && n.ends_with(".bin")
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    bins.sort();
+    bins.into_iter().next()
+}
+
+/// sherpa-onnx 词表定位：模型同目录 tokens.txt > exe 同目录
+fn find_sherpa_tokens(
+    model: &std::path::Path,
+    exe: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    if let Some(parent) = model.parent() {
+        let t = parent.join("tokens.txt");
+        if t.is_file() {
+            return Some(t);
+        }
+    }
+    let t = exe.parent()?.join("tokens.txt");
+    t.is_file().then_some(t)
 }
 
 /// 内置引擎就绪探测（仅诊断）：server 监听即 TCP 可连（模型加载完成后才 listen），
@@ -4465,21 +4776,38 @@ fn spawn_local_asr_probe(port: u16) {
         });
 }
 
-/// meetingModeOn：拉起本地 ASR 子进程（用户确认语义：配置了在线 ASR 就不启动
-/// 本地——在线失败才提醒并切本地；未配在线且引擎可用即拉起备用）
+/// meetingModeOn：激活本地 ASR（用户确认语义：配置了在线 ASR 就不启动
+/// 本地——在线失败才提醒并切本地；未配在线且引擎可用即激活备用）。
+/// whisper = spawn 常驻子进程；sherpa = 引擎解析成功即置激活位（按片调
+/// CLI 无常驻进程，无 probe）
 fn flow_meeting_mode_on() -> String {
-    // 新会话模式开启：清除上一会话的在线失败回退位
+    // 新会话模式开启：清除上一会话的在线失败回退位与本地引擎激活位
     MEETING_ASR_FALLBACK.store(false, std::sync::atomic::Ordering::Release);
+    *MEETING_LOCAL_ASR_KIND.lock().unwrap() = None;
     if !meeting_asr_cfg_online_configured() {
-        let (enabled, exe, model, port) = meeting_local_asr_cfg();
+        let cfg = meeting_local_asr_cfg();
         let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
-        let Some((exe_path, model_path, port)) =
-            resolve_local_asr(enabled, &exe, &model, &base_dirs, port)
-        else {
-            webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent), cloud not configured");
-            return meeting_reply_action("modeOn", true, None);
-        };
-        return spawn_local_asr_child(&exe_path, &model_path, port);
+        match resolve_local_asr(cfg.enabled, cfg.engine, &cfg.exe, &cfg.model, &base_dirs, cfg.port)
+        {
+            None => {
+                webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent), cloud not configured");
+                return meeting_reply_action("modeOn", true, None);
+            }
+            Some(engine) => match engine.kind {
+                LocalAsrKind::Whisper => {
+                    return spawn_local_asr_child(&engine.exe, &engine.model, engine.port);
+                }
+                LocalAsrKind::Sherpa => {
+                    *MEETING_LOCAL_ASR_KIND.lock().unwrap() = Some(LocalAsrKind::Sherpa);
+                    webhost::diag(&format!(
+                        "meeting: local ASR (sherpa-onnx) ready exe={} model={} (per-chunk CLI, no daemon)",
+                        engine.exe.display(),
+                        engine.model.display()
+                    ));
+                    return meeting_reply_action("modeOn", true, None);
+                }
+            },
+        }
     }
     webhost::diag("meeting: cloud ASR configured, local engine not started (fallback on demand)");
     meeting_reply_action("modeOn", true, None)
@@ -4492,54 +4820,70 @@ fn meeting_asr_cfg_online_configured() -> bool {
         .is_empty()
 }
 
-/// 拉起本地 ASR 子进程（spawn+登记+就绪探测+diag；modeOn 与在线失败回退共用）
+/// 拉起 whisper.cpp 本地子进程（spawn+登记+就绪探测+diag；modeOn 与在线失败
+/// 回退共用）。成功置本地激活位，失败不置位
+fn spawn_whisper_child(
+    exe_path: &std::path::Path,
+    model_path: &std::path::Path,
+    port: u16,
+) -> bool {
+    use std::os::windows::process::CommandExt;
+    match std::process::Command::new(exe_path)
+        .args([
+            "-m",
+            &model_path.to_string_lossy(),
+            // 自动检测语言：默认 en 会把中文语音按英文解码（真机冒烟实证）
+            "-l",
+            "auto",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：后台驻留不弹控制台
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(c) => {
+            *MEETING_LOCAL_ASR.lock().unwrap() = Some(c);
+            *MEETING_LOCAL_ASR_KIND.lock().unwrap() = Some(LocalAsrKind::Whisper);
+            webhost::diag(&format!(
+                "meeting: local ASR spawned port={port} model={} lang=auto",
+                model_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            ));
+            spawn_local_asr_probe(port);
+            true
+        }
+        Err(e) => {
+            webhost::diag(&format!("meeting: local ASR spawn failed: {e}"));
+            false
+        }
+    }
+}
+
+/// modeOn 路径的 spawn 包装（保持既有受理回包形状：失败带原因）
 fn spawn_local_asr_child(
     exe_path: &std::path::Path,
     model_path: &std::path::Path,
     port: u16,
 ) -> String {
     {
-        let mut g = MEETING_LOCAL_ASR.lock().unwrap();
-        if g.is_some() {
+        if MEETING_LOCAL_ASR.lock().unwrap().is_some() {
             return meeting_reply_action("modeOn", true, None); // 幂等
         }
-        use std::os::windows::process::CommandExt;
-        let child = std::process::Command::new(exe_path)
-            .args([
-                "-m",
-                &model_path.to_string_lossy(),
-                // 自动检测语言：默认 en 会把中文语音按英文解码（真机冒烟实证）
-                "-l",
-                "auto",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-            ])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：后台驻留不弹控制台
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        match child {
-            Ok(c) => {
-                *g = Some(c);
-                webhost::diag(&format!(
-                    "meeting: local ASR spawned port={port} model={} lang=auto",
-                    model_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                ));
-                spawn_local_asr_probe(port);
-                meeting_reply_action("modeOn", true, None)
-            }
-            Err(e) => {
-                webhost::diag(&format!("meeting: local ASR spawn failed: {e}"));
-                meeting_reply_action("modeOn", false, Some(&format!("本地转写进程启动失败: {e}")))
-            }
-        }
+    }
+    if spawn_whisper_child(exe_path, model_path, port) {
+        meeting_reply_action("modeOn", true, None)
+    } else {
+        meeting_reply_action("modeOn", false, Some("本地转写进程启动失败（详见 diag 日志）"))
     }
 }
 
-/// meetingModeOff：结束本地 ASR 子进程（幂等；退出会议模式/应用收尾共用）
+/// meetingModeOff：结束本地 ASR（清激活位 + 结束 whisper 子进程；幂等；
+/// 退出会议模式/应用收尾共用）
 fn flow_meeting_mode_off() -> String {
+    *MEETING_LOCAL_ASR_KIND.lock().unwrap() = None;
     if let Some(mut child) = MEETING_LOCAL_ASR.lock().unwrap().take() {
         let _ = child.kill();
         let _ = child.wait();
@@ -4868,12 +5212,12 @@ fn spawn_asr_worker(
                     MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                     continue;
                 }
-                // 每任务重读配置：在线失败回退（MEETING_ASR_FALLBACK 置位/本地引擎
-                // 拉起）后，后续切片立即走本地引擎，无需重启会话
-                let cfg = meeting_asr_cfg();
-                let text = transcribe_with_retry(&cfg, &job.path);
+                // 每任务重读路由：在线失败回退（MEETING_ASR_FALLBACK 置位/本地
+                // 引擎激活）后，后续切片立即走本地引擎，无需重启会话
+                let route = meeting_asr_route();
+                let text = transcribe_with_retry(&route, &job.path);
                 // 在线配置 + 三次全败 → 提醒用户并切本地引擎重转本切片（一次性）
-                if text.is_err() && !cfg.url.trim().is_empty() {
+                if text.is_err() && matches!(route, AsrRoute::Cloud(_)) {
                     if try_fallback_to_local(&job, &token, &meeting_id) {
                         MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                         continue;
@@ -4889,86 +5233,272 @@ fn spawn_asr_worker(
 }
 
 /// 在线 ASR 三次全败后的本地回退（worker 线程调用）：
-/// 解析本地引擎 → 置回退位 → spawn 子进程 → 提醒事件 → 重转当前切片。
-/// 本地引擎不可用/本地已在跑（自身故障，不回环）返回 false
+/// 解析本地引擎 → 置回退位 → whisper spawn 子进程 / sherpa 置激活位（按片 CLI
+/// 无常驻进程）→ 提醒事件 → 重转当前切片。
+/// 本地引擎不可用/本地已激活（自身故障，不回环）返回 false
 fn try_fallback_to_local(
     job: &AsrJob,
     token: &MeetingPipelineToken,
     meeting_id: &str,
 ) -> bool {
     use std::sync::atomic::Ordering;
-    if MEETING_LOCAL_ASR.lock().unwrap().is_some() {
-        return false; // 本地已在跑却全败：本地引擎自身故障，不回环
+    if MEETING_LOCAL_ASR_KIND.lock().unwrap().is_some() {
+        return false; // 本地已激活却全败：本地引擎自身故障，不回环
     }
-    let (enabled, exe, model, port) = meeting_local_asr_cfg();
+    let cfg = meeting_local_asr_cfg();
     let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
-    let Some((exe_path, model_path, port)) =
-        resolve_local_asr(enabled, &exe, &model, &base_dirs, port)
+    let Some(engine) =
+        resolve_local_asr(cfg.enabled, cfg.engine, &cfg.exe, &cfg.model, &base_dirs, cfg.port)
     else {
         webhost::diag("meeting: cloud ASR failed but no local engine available");
         return false;
     };
-    MEETING_ASR_FALLBACK.store(true, Ordering::Release);
-    webhost::diag("meeting: cloud ASR failed, switching to local engine for this session");
-    {
-        let mut g = MEETING_LOCAL_ASR.lock().unwrap();
-        use std::os::windows::process::CommandExt;
-        match std::process::Command::new(&exe_path)
-            .args([
-                "-m",
-                &model_path.to_string_lossy(),
-                "-l",
-                "auto",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-            ])
-            .creation_flags(0x0800_0000)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(c) => *g = Some(c),
-            Err(e) => {
-                webhost::diag(&format!("meeting: fallback spawn failed: {e}"));
-                MEETING_ASR_FALLBACK.store(false, Ordering::Release);
+    let route = match engine.kind {
+        LocalAsrKind::Whisper => {
+            if !spawn_whisper_child(&engine.exe, &engine.model, engine.port) {
                 return false;
             }
+            AsrRoute::LocalWhisper { port: engine.port }
         }
-    }
-    spawn_local_asr_probe(port);
+        LocalAsrKind::Sherpa => {
+            *MEETING_LOCAL_ASR_KIND.lock().unwrap() = Some(LocalAsrKind::Sherpa);
+            webhost::diag(&format!(
+                "meeting: local ASR (sherpa-onnx) activated via fallback model={}",
+                engine.model.display()
+            ));
+            AsrRoute::LocalSherpa {
+                exe: engine.exe,
+                model: engine.model,
+                tokens: engine.tokens.clone().unwrap_or_default(),
+            }
+        }
+    };
+    MEETING_ASR_FALLBACK.store(true, Ordering::Release);
+    webhost::diag("meeting: cloud ASR failed, switching to local engine for this session");
     meeting_push_event(
         "asrFallback",
         serde_json::json!({
             "message": "在线语音转写失败（额度或网络），已切换到本地引擎继续转写"
         }),
     );
-    // 当前切片立即按本地配置重转（就绪探测只落 diag；转写重试链本身有 3 次余量）
-    let cfg = meeting_asr_cfg();
-    let text = transcribe_with_retry(&cfg, &job.path);
+    // 当前切片立即按本地路由重转（whisper 就绪探测只落 diag；转写重试链有 3 次余量）
+    let text = transcribe_with_retry(&route, &job.path);
     finalize_chunk(job, text, token, meeting_id);
     true
 }
 
 /// 单切片转写：共 3 次尝试（首次 + 重试 2 次，设计 §7），间隔 500ms 退避
-fn transcribe_with_retry(cfg: &http::AsrConfig, path: &str) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("读取切片失败: {e}"))?;
-    let name = std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "chunk.wav".to_string());
+fn transcribe_with_retry(route: &AsrRoute, path: &str) -> Result<String, String> {
     let mut last_err = String::new();
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
-        match http::asr_transcribe(cfg, &bytes, &name) {
+        match transcribe_once(route, path) {
             Ok(text) => return Ok(text),
             Err(e) => last_err = e,
         }
     }
     Err(last_err)
+}
+
+fn transcribe_once(route: &AsrRoute, path: &str) -> Result<String, String> {
+    match route {
+        AsrRoute::Cloud(cfg) => transcribe_http(cfg, path),
+        AsrRoute::LocalWhisper { port } => {
+            transcribe_http(&whisper_local_asr_config(*port), path)
+        }
+        AsrRoute::LocalSherpa { exe, model, tokens } => {
+            sherpa_transcribe(exe, model, tokens, path)
+        }
+    }
+}
+
+/// HTTP 通道转写（云端 openai-audio / 本地 whisper-cpp 共用）
+fn transcribe_http(cfg: &http::AsrConfig, path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("读取切片失败: {e}"))?;
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "chunk.wav".to_string());
+    http::asr_transcribe(cfg, &bytes, &name)
+}
+
+/// sherpa-onnx 按切片转写：spawn sherpa-onnx-offline.exe（CREATE_NO_WINDOW，
+/// stdout 收 JSON、stderr 收诊断）→ 120s 超时守卫 → stdout 解析。
+/// stdout/stderr 各起读线程 drain（先读后等）：CLI 单行 JSON 可超管道缓冲，
+/// 等 wait 再读会互卡死锁；stderr 是字节流（含 GBK 路径回显）必须 lossy 读，
+/// read_to_string 会因非 UTF-8 失败丢光诊断。
+/// **路径 ASCII 约束（真机冒烟实证）**：sherpa-onnx CLI 按 UTF-8 解释 argv 路径，
+/// CRT 给的是 ANSI（GBK）字节——中文目录报 "does not exist"。故 WAV 非 ASCII
+/// 时先复制到 ASCII 临时目录；模型/词表取 8.3 短路径（恒 ASCII，卷禁用 8.3
+/// 则显式报错）。CLI 直接读 WAV 不经内存中转
+fn sherpa_transcribe(
+    exe: &std::path::Path,
+    model: &std::path::Path,
+    tokens: &std::path::Path,
+    wav_path: &str,
+) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let model_arg = to_ascii_safe_path(model)?;
+    let tokens_arg = to_ascii_safe_path(tokens)?;
+    // WAV：ASCII 直接用；否则复制到 ASCII 暂存目录（切片 ≤4.6MB，代价可忽略）
+    let wav_src = std::path::Path::new(wav_path);
+    let (wav_arg, staged_wav) = if wav_src.to_string_lossy().is_ascii() {
+        (wav_src.to_path_buf(), None)
+    } else {
+        let staging = ascii_staging_dir(exe)?;
+        let dst = staging.join(format!(
+            "chunk-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::copy(wav_src, &dst).map_err(|e| format!("切片暂存复制失败: {e}"))?;
+        (dst.clone(), Some(dst))
+    };
+    let args = meeting_asr_local::sherpa_args(
+        &model_arg.to_string_lossy(),
+        &tokens_arg.to_string_lossy(),
+        &wav_arg.to_string_lossy(),
+        true,
+    );
+    let mut child = std::process::Command::new(exe)
+        .args(&args)
+        .creation_flags(0x0800_0000)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("本地引擎启动失败: {e}"))?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        return Err("本地引擎 stdout 管道不可用".to_string());
+    };
+    let stdout_reader = std::thread::Builder::new()
+        .name("sherpa-stdout".into())
+        .spawn(move || {
+            let mut raw = Vec::new();
+            let mut pipe = stdout_pipe;
+            let _ = pipe.read_to_end(&mut raw);
+            String::from_utf8_lossy(&raw).into_owned()
+        })
+        .map_err(|e| format!("stdout 读线程启动失败: {e}"))?;
+    let Some(stderr_pipe) = child.stderr.take() else {
+        return Err("本地引擎 stderr 管道不可用".to_string());
+    };
+    let stderr_reader = std::thread::Builder::new()
+        .name("sherpa-stderr".into())
+        .spawn(move || {
+            let mut raw = Vec::new();
+            let mut pipe = stderr_pipe;
+            let _ = pipe.read_to_end(&mut raw);
+            // stderr 回显含 GBK 编码路径（CLI ANSI argv），必须 lossy 否则丢诊断
+            String::from_utf8_lossy(&raw).into_owned()
+        })
+        .map_err(|e| format!("stderr 读线程启动失败: {e}"))?;
+    // 超时守卫：CPU 繁忙时单片推理可能明显慢于 RTF 名义值，卡死则杀进程报错重试
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_st)) => break,
+            Ok(None) => {
+                if start.elapsed() > TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("本地引擎等待失败: {e}")),
+        }
+    }
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr_tail: String = stderr_reader
+        .join()
+        .unwrap_or_default()
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .chars()
+        .take(300)
+        .collect();
+    let code = child.try_wait().ok().flatten().and_then(|st| st.code());
+    // 暂存副本用完即弃（成功失败都清；失败时 err 信息里已带 CLI 回显路径）
+    if let Some(staged) = &staged_wav {
+        let _ = std::fs::remove_file(staged);
+    }
+    if stdout.trim().is_empty() {
+        webhost::diag(&format!(
+            "meeting: sherpa CLI no stdout (code={code:?}) stderr_tail={stderr_tail}"
+        ));
+        return Err(format!(
+            "本地引擎无输出（退出码 {code:?}）{}",
+            if stderr_tail.is_empty() { String::new() } else { format!(" {stderr_tail}") }
+        ));
+    }
+    match meeting_asr_local::parse_sherpa_stdout(&stdout) {
+        Some(r) => Ok(r.text),
+        None => {
+            webhost::diag(&format!(
+                "meeting: sherpa CLI unparseable stdout (code={code:?}): {}",
+                stdout.chars().take(300).collect::<String>()
+            ));
+            Err("本地引擎输出解析失败".to_string())
+        }
+    }
+}
+
+/// 路径 ASCII 安全化（sherpa-onnx CLI 按 UTF-8 解释 ANSI argv 的兜底）：
+/// 已 ASCII 原样返回；否则取 8.3 短路径（短名恒 ASCII）——卷禁用 8.3 时
+/// GetShortPathNameW 返回原路径，显式报错给重试链落占位段
+fn to_ascii_safe_path(p: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let s = p.to_string_lossy();
+    if s.is_ascii() {
+        return Ok(p.to_path_buf());
+    }
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let need = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if need == 0 {
+        return Err(format!("路径取 8.3 短名失败（sherpa CLI 要求 ASCII 路径）：{s}"));
+    }
+    let mut out = vec![0u16; need as usize];
+    let got = unsafe { GetShortPathNameW(wide.as_ptr(), out.as_mut_ptr(), need) };
+    if got == 0 {
+        return Err(format!("路径取 8.3 短名失败（sherpa CLI 要求 ASCII 路径）：{s}"));
+    }
+    let short = String::from_utf16_lossy(&out[..got as usize]);
+    if short.is_ascii() {
+        Ok(std::path::PathBuf::from(short))
+    } else {
+        Err(format!("路径无法 ASCII 化（sherpa CLI 要求 ASCII 路径）：{s}"))
+    }
+}
+
+/// sherpa WAV 暂存目录：首个可创建且纯 ASCII 的候选（用户 TEMP > 引擎同目录 >
+/// ProgramData）——中文用户名/中文安装路径下 %TEMP% 也可能非 ASCII，逐候选回退
+fn ascii_staging_dir(exe: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(t) = std::env::var_os("TEMP") {
+        candidates.push(std::path::PathBuf::from(&t).join("crabpad-sherpa"));
+    }
+    if let Some(parent) = exe.parent() {
+        candidates.push(parent.to_path_buf());
+    }
+    candidates.push(std::path::PathBuf::from(r"C:\ProgramData\CrabPad\tmp"));
+    for c in candidates {
+        if !c.to_string_lossy().is_ascii() {
+            continue;
+        }
+        if std::fs::create_dir_all(&c).is_ok() {
+            return Ok(c);
+        }
+    }
+    Err("无可用 ASCII 暂存目录（sherpa CLI 要求 ASCII 路径）".to_string())
 }
 
 /// 转写结果落会话（transcripts 追加 + chunks_done + lastTranscript + transcript 事件；

@@ -328,6 +328,51 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   状态轮询对账/换会话）即失效重建。冒烟实证（CDP 便携沙箱 + 伪造 done 会议，
   ui/smoke-playback.mjs 10 断言全绿）：按钮出现 → 点击合并 → 控件出现且时长
   恰为切片拼接 2s → 落盘 64044B → 切片账目仍 2 段 → 停止控件消失 → 缓存复用秒开
+- **P7-M7（已实施 M-A）本地 ASR 双引擎——sherpa-onnx 接入**（设计规格
+  `docs/superpowers/specs/2026-09-13-local-asr-sherpa-onnx-engine-design.md`，
+  动机 = whisper base 中文输出繁体 + 用户诉求 质量方言/说话人识别/可自训练/降噪，
+  体积放开）：
+  - **事实核查**：sherpa-onnx 无 C++ HTTP server（网络资料有误；WebSocket server
+    依赖 boost 不在 Windows 发行包）→ 接入形态 = whisper.cpp 常驻 HTTP server +
+    sherpa-onnx **按切片 spawn CLI**（`sherpa-onnx-offline.exe`，stdout 每行一个
+    JSON 结果含 text/lang，stderr 配置 dump；代价每片模型加载 1~2s，零新增
+    Rust crate、零 C++ 构建）。SenseVoice int8 直接输出简体（繁体问题根治）、
+    CPU RTF≈0.1；Windows 发行包 `shared-MT-Release` 24.8MB（MT 免 VC redist）。
+  - 宿主：`LocalAsrKind{Whisper,Sherpa}`（`local.engine` 缺省 whisper 兼容旧配置，
+    白名单清洗非法保持现值）+ `meeting_local_asr_cfg` 结构体化 + `AsrRoute` 枚举
+    （Cloud/LocalWhisper/LocalSherpa）替换 `meeting_asr_cfg`（每切片重读；本地
+    激活位 `MEETING_LOCAL_ASR_KIND`——whisper=spawn 成功置位，sherpa=解析成功即
+    置位无常驻进程）+ `meeting_asr_local.rs` 纯函数（sherpa_args/parse_sherpa_stdout
+    取末条含 text 的 JSON 行，单测 4）+ `resolve_local_asr` 引擎感知（sherpa 查
+    `asr\sherpa\{sherpa-onnx-offline.exe, model.int8.onnx, tokens.txt}` 扁平布局，
+    容忍一层子目录解压布局，词表跟模型同目录；tokens 缺失查下一候选）+ CLI 调用
+    120s 超时守卫（卡死杀进程走重试链）+ 在线失败回退按 kind 分派 + 状态回包
+    `localEngine.kind` 新键（bundled 按 kind 探测，sherpa 的 running 恒 false）
+  - 资产：`tools/prepare-asr.ps1` 增 sherpa 段（引擎 tar 体积下限+实测 sha 回填、
+    模型/tokens HF resolve sha256 固化、Apache-2.0 许可文本落盘）；crabpad.iss
+    增 `asr\sherpa\*` 打包
+  - 前端：`LocalAsrEngineStatus.kind`/`local.engine`（旧宿主缺省容错归一 whisper，
+    单测 ui/tests/meeting-asr-engine.test.mjs）+ 会议设置弹窗引擎下拉（whisper
+    经典/sherpa 中文推荐，端口行仅 whisper 显示，状态行 sherpa 按 bundled 判可用）
+  - M-B（说话人分离+参会人声纹注册，sherpa-onnx-offline-speaker-diarization +
+    CAM++）与 M-C（DeepFilterNet/GTCRN 降噪进采集线程）留后续
+  - **真 bug 收缴（冒烟实证捕获）**：
+    1. sherpa-onnx ParseOptions 旗标必须 `--x=y` 连写单 argv，「旗标+值」两个
+       argv 被拒（Invalid option，CLI 退 -1）；ITN 旗标实名 `--sense-voice-use-itn`
+       （非 --use-itn）。
+    2. **CLI 按 UTF-8 解释 argv 路径**，CRT 给的是 ANSI（GBK）字节——中文会话
+       目录（默认会议\…）下 WAV 报 "does not exist"。修复 = WAV 非 ASCII 时复制
+       到 ASCII 暂存目录（TEMP\crabpad-sherpa > 引擎同目录 > ProgramData 逐候选）
+       + 模型/词表非 ASCII 时取 8.3 短路径（GetShortPathNameW，恒 ASCII；需
+       windows-sys 新 feature Win32_Storage_FileSystem）；另 stdout/stderr 读线程
+       必须 read_to_end + lossy（stderr 回显 GBK 路径，read_to_string 会静默失败
+       丢光诊断）。
+  - 冒烟实证（CDP 便携沙箱，ui/smoke-sherpa-engine.mjs）：设置广播切引擎 →
+    localEngine kind/bundled 对账 → modeOn 无常驻进程（diag 留痕）→ 麦克风电平
+    前置检查（静音环境明确 SKIP 不假通过，M5 纯静音不成片语义）→ 拾音后切片
+    CLI 转写 ok=true → done → 切回 whisper 对账恢复。本次会话麦克风静音止步于
+    电平前置，**宿主转写链路经同构 spawn 复刻实证**（中文路径 → 暂存复制 → CLI
+    exit 0 → 简体中文转写正确）；开麦后重跑脚本补全拾音段断言即可
 
 ## 目录速览
 

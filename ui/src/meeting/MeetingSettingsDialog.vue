@@ -53,6 +53,15 @@ function setLocalPort(v: string): void {
   draft.local.port = Number.isFinite(n) && n > 0 && n < 65536 ? n : 18930
 }
 
+/** 引擎状态行：whisper = 子进程运行中；sherpa = 按片调 CLI 无常驻进程，
+ * 随包文件在位（bundled）即视为可用（转写时按需拉起） */
+const isLocalEngineUp = computed(() => {
+  const st = meeting.localEngine
+  if (!st) return false
+  const kind = st.kind ?? (draft.local.engine as 'whisper' | 'sherpa')
+  return kind === 'sherpa' ? st.bundled : st.running
+})
+
 /* ---- 存储目录选择（pickFolder 原生对话框；广播回包按在途标记认领） ---- */
 let picking = false
 function browseDir(): void {
@@ -116,7 +125,8 @@ function save(): void {
   if (draft.llmModel !== snap.llmModel) patch.llmModel = draft.llmModel.trim()
   if (draft.speaker !== snap.speaker) patch.speaker = draft.speaker
   if (
-    draft.local.enabled !== snap.local.enabled || draft.local.exe !== snap.local.exe
+    draft.local.enabled !== snap.local.enabled || draft.local.engine !== snap.local.engine
+    || draft.local.exe !== snap.local.exe
     || draft.local.model !== snap.local.model || draft.local.port !== snap.local.port
   ) {
     patch.local = { ...draft.local }
@@ -198,6 +208,14 @@ onBeforeUnmount(() => {
             <p class="ms-hint">{{ t('st.asrFormatHint') }}</p>
 
             <h4 class="ms-sub">{{ t('st.localAsr') }}</h4>
+            <label class="ms-row">
+              <span class="ms-label">{{ t('st.localEngine') }}</span>
+              <select v-model="draft.local.engine" class="ms-select">
+                <option value="whisper">{{ t('st.localEngineWhisper') }}</option>
+                <option value="sherpa">{{ t('st.localEngineSherpa') }}</option>
+              </select>
+            </label>
+            <p class="ms-hint">{{ draft.local.engine === 'sherpa' ? t('st.localEngineSherpaHint') : t('st.localEngineWhisperHint') }}</p>
             <div class="ms-row">
               <span class="ms-label">{{ t('st.localAsrEnable') }}</span>
               <button
@@ -213,12 +231,8 @@ onBeforeUnmount(() => {
               <span class="ms-label">{{ t('st.localAsrStatus') }}</span>
               <span
                 class="ms-engine"
-                :class="{ ok: meeting.localEngine?.running, warn: !meeting.localEngine?.running && !meeting.localEngine?.bundled }"
-              >{{
-                meeting.localEngine?.running ? t('st.localAsrRunning')
-                : meeting.localEngine?.bundled ? t('st.localAsrBundled')
-                : t('st.localAsrMissing')
-              }}</span>
+                :class="{ ok: isLocalEngineUp, warn: !isLocalEngineUp }"
+              >{{ isLocalEngineUp ? t('st.localAsrRunning') : meeting.localEngine?.bundled ? t('st.localAsrBundled') : t('st.localAsrMissing') }}</span>
             </div>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.localAsrExe') }}</span>
@@ -228,7 +242,7 @@ onBeforeUnmount(() => {
               <span class="ms-label">{{ t('st.localAsrModel') }}</span>
               <input v-model="draft.local.model" type="text" spellcheck="false" />
             </label>
-            <label class="ms-row">
+            <label v-if="draft.local.engine === 'whisper'" class="ms-row">
               <span class="ms-label">{{ t('st.localAsrPort') }}</span>
               <input :value="draft.local.port" type="text" spellcheck="false" @change="setLocalPort(($event.target as HTMLInputElement).value)" />
             </label>

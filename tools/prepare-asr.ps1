@@ -1,11 +1,13 @@
-﻿# prepare-asr.ps1 — 本地语音识别（whisper.cpp）随包资产准备脚本
+﻿# prepare-asr.ps1 — 本地语音识别随包资产准备脚本（whisper.cpp + sherpa-onnx 双引擎）
 #
-# 用途：下载并校验 whisper.cpp 引擎与 ggml 模型到 assets\asr\whisper\，供
-#   1) tools\build-installer.ps1 打包进安装器（{app}\asr\whisper\）
-#   2) 开发/便携冒烟（拷贝到 exe 同目录 asr\whisper\）
+# 用途：下载并校验 whisper.cpp 引擎与 ggml 模型到 assets\asr\whisper\、
+#   sherpa-onnx 引擎与 SenseVoice 模型到 assets\asr\sherpa\，供
+#   1) tools\build-installer.ps1 打包进安装器（{app}\asr\whisper|sherpa\）
+#   2) 开发/便携冒烟（拷贝到 exe 同目录 asr\whisper|sherpa\）
 # 幂等：目标文件存在且 sha256 匹配时跳过下载。
-# 许可：whisper.cpp 引擎 MIT（ggml authors）；Whisper 模型权重 MIT（OpenAI）。
-#   两份许可文本随捆绑目录分发（LICENSE-whisper.cpp.txt / LICENSE-openai-whisper.txt）。
+# 许可：whisper.cpp 引擎 MIT（ggml authors）；Whisper 模型权重 MIT（OpenAI）；
+#   sherpa-onnx 引擎与 SenseVoice 模型 Apache-2.0（k2-fsa / FunAudioLLM）。
+#   许可文本随各自捆绑目录分发。
 #
 # 环境变量：
 #   CRABPAD_ASR_MIRROR = gh | ghproxy | hfmirror（默认自动：GitHub 直连失败自动切镜像；
@@ -138,7 +140,87 @@ foreach ($spec in @(@($LicenseCppUrl, "LICENSE-whisper.cpp.txt"), @($LicenseOpen
     }
 }
 
-Write-Host "`n[done] asr assets ready at $AssetsDir"
+# ---- 4. sherpa-onnx 引擎 + SenseVoice 模型（双引擎 M-A，设计规格
+#      docs/superpowers/specs/2026-09-13-local-asr-sherpa-onnx-engine-design.md）----
+# 引擎：sherpa-onnx v1.13.8 win-x64 shared-MT-Release 发行包（sherpa-onnx.dll +
+#       onnxruntime.dll 随 bin/ 落盘；MT 运行时免 VC++ redist；GitHub release
+#       无官方 sha256，采用「体积下限 + 首跑实测值回填」校验。体积敏感度低，
+#       选 shared 而非 static 全量包仅为下载/构建效率；exes/DLL 扁平落盘）
+# 模型：SenseVoice int8（约 228MB）+ tokens.txt（HF resolve 文件，sha256 实测固化；
+#       直接输出简体中文，CPU RTF≈0.1）
+$SherpaTag        = "v1.13.8"
+$SherpaTarName    = "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts.tar.bz2"
+$SherpaTarUrl     = "https://github.com/k2-fsa/sherpa-onnx/releases/download/$SherpaTag/$SherpaTarName"
+$SherpaTarSha     = "4B0A94F7B5C606B1B64A19A831C2127559E4B3D34E195465EBC7BE73D9ED4783"  # 实测固化
+$SherpaTarMinBytes = 20000000      # 约 22.2MB，低于此值视为下载截断
+$SherpaModelUrl   = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx"
+$SherpaModelSha   = "C71F0CE00BEC95B07744E116345E33D8CBBE08CEF896382CF907BF4B51A2CD51"
+$SherpaTokensUrl  = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt"
+$SherpaTokensSha  = "F449EB28DC567533D7FA59BE34E2ABCA8784F771850C78A47FB731A31429A1DC"
+$SherpaLicenseUrl = "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/$SherpaTag/LICENSE"
+
+# sherpa 目录 = whisper 目录同级（-AssetsDir 覆盖时 sherpa 随之平移，开发/打包同一约定）
+$SherpaDir = Join-Path (Split-Path -Parent $AssetsDir) "sherpa"
+New-Item -ItemType Directory -Force -Path $SherpaDir | Out-Null
+
+$sherpaExe = Join-Path $SherpaDir "sherpa-onnx-offline.exe"
+if (Test-Path $sherpaExe) {
+    Write-Host "[skip] sherpa engine already present in $SherpaDir"
+} else {
+    $sherpaTar = Join-Path $env:TEMP $SherpaTarName
+    if (-not (Invoke-Download $SherpaTarUrl $sherpaTar 3600)) { throw "sherpa engine download failed" }
+    if ((Get-Item $sherpaTar).Length -lt $SherpaTarMinBytes) { throw "sherpa engine tar truncated" }
+    if ($SherpaTarSha -ne "PENDING") {
+        $actual = Get-FileSha256 $sherpaTar
+        if ($actual -ne $SherpaTarSha) { throw "sherpa engine tar sha256 mismatch: $actual" }
+    }
+    # 全静态包：bin/ 下取 CLI + 运行时 DLL，扁平落盘 asr\sherpa\（宿主按扁平布局解析）
+    $sherpaTmp = Join-Path $env:TEMP "crabpad-sherpa-extract"
+    if (Test-Path $sherpaTmp) { Remove-Item -Recurse -Force $sherpaTmp }
+    New-Item -ItemType Directory -Force -Path $sherpaTmp | Out-Null
+    tar -xjf $sherpaTar -C $sherpaTmp
+    if ($LASTEXITCODE -ne 0) { throw "sherpa engine tar extract failed" }
+    $binDir = Get-ChildItem -Path $sherpaTmp -Recurse -Directory -Filter "bin" | Select-Object -First 1
+    if (-not $binDir) { throw "sherpa engine tar layout unexpected (no bin/)" }
+    foreach ($f in (Get-ChildItem $binDir.FullName -File)) {
+        $keep = ($f.Name -in @("sherpa-onnx-offline.exe", `
+                "sherpa-onnx-offline-speaker-diarization.exe", `
+                "sherpa-onnx-offline-denoiser.exe")) -or ($f.Extension -eq ".dll")
+        if ($keep) {
+            Copy-Item $f.FullName (Join-Path $SherpaDir $f.Name) -Force
+            Write-Host "  extract bin/$($f.Name)"
+        }
+    }
+    Remove-Item -Recurse -Force $sherpaTmp
+    Remove-Item -Force $sherpaTar
+    if (-not (Test-Path $sherpaExe)) { throw "sherpa-onnx-offline.exe missing after extract" }
+    Write-Host "[ok] sherpa engine extracted"
+}
+
+# 模型与词表：sha256 实测值内置（下载完即校验，不匹配删除重下）
+foreach ($spec in @(
+    @($SherpaModelUrl,  "model.int8.onnx", $SherpaModelSha),
+    @($SherpaTokensUrl, "tokens.txt",      $SherpaTokensSha)
+)) {
+    $dst = Join-Path $SherpaDir $spec[1]
+    if ((Test-Path $dst) -and ((Get-FileSha256 $dst) -eq $spec[2])) {
+        Write-Host "[skip] sherpa $($spec[1]) present and verified"
+    } else {
+        if (-not (Invoke-Download $spec[0] $dst 3600)) { throw "sherpa $($spec[1]) download failed" }
+        $actual = Get-FileSha256 $dst
+        if ($actual -ne $spec[2]) { Remove-Item -Force $dst; throw "sherpa $($spec[1]) sha256 mismatch: $actual" }
+        Write-Host "[ok] sherpa $($spec[1]) downloaded and verified"
+    }
+}
+
+# 许可（Apache-2.0 要求随分发保留）
+$sherpaLicense = Join-Path $SherpaDir "LICENSE-sherpa-onnx.txt"
+if (-not (Test-Path $sherpaLicense)) {
+    if (-not (Invoke-Download $SherpaLicenseUrl $sherpaLicense 120)) { throw "sherpa license download failed" }
+}
+
+Write-Host "`n[done] asr assets ready at $AssetsDir + $SherpaDir"
 Get-ChildItem $AssetsDir | ForEach-Object { Write-Host ("  {0}  {1:N0} bytes" -f $_.Name, $_.Length) }
+Get-ChildItem $SherpaDir | ForEach-Object { Write-Host ("  [sherpa] {0}  {1:N0} bytes" -f $_.Name, $_.Length) }
 
 exit 0

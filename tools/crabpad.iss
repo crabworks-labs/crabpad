@@ -55,6 +55,8 @@ Source: "..\target\release\crabpad.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; 本地语音识别随包资产（whisper.cpp 引擎 + ggml 模型，tools\prepare-asr.ps1 落盘；
 ; 宿主按 exe 同目录 asr\whisper\ 自动定位，开箱即用不需用户安装调试）
 Source: "..\assets\asr\whisper\*"; DestDir: "{app}\asr\whisper"; Flags: ignoreversion recursesubdirs
+; 双引擎（sherpa-onnx SenseVoice，M-A）：宿主按 exe 同目录 asr\sherpa\ 自动定位
+Source: "..\assets\asr\sherpa\*"; DestDir: "{app}\asr\sherpa"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{group}\CrabPad"; Filename: "{app}\crabpad.exe"

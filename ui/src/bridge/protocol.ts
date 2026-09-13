@@ -338,7 +338,14 @@ export interface MeetingSettingsPayload {
   speaker: boolean
   /** 会议存储目录（空 = 数据根\meetings） */
   storageDir: string
-  local: { enabled: boolean; exe: string; model: string; port: number }
+  /** 本地语音识别引擎（whisper = whisper.cpp 常驻 server；sherpa = sherpa-onnx 按片 CLI） */
+  local: {
+    enabled: boolean
+    engine: 'whisper' | 'sherpa'
+    exe: string
+    model: string
+    port: number
+  }
 }
 
 /** 参会人档案（会议域通讯录；与会内参会人区分） */
@@ -514,7 +521,12 @@ export interface MeetingActionResultMessage {
 /** 本地转写引擎状态（宿主 meetingStatusResult.localEngine 镜像）：
  * bundled = 随安装包引擎就绪（exe 同目录 asr\whisper\whisper-server.exe 存在）；
  * running = whisper-server 子进程存活 */
-export interface LocalAsrEngineStatus { bundled: boolean; running: boolean }
+export interface LocalAsrEngineStatus {
+  bundled: boolean
+  running: boolean
+  /** 引擎类型（旧宿主缺省 = whisper） */
+  kind?: 'whisper' | 'sherpa'
+}
 export interface MeetingStatusResultMessage {
   t: 'meetingStatusResult'
   state: MeetingPhase
@@ -1153,6 +1165,9 @@ export function parseHostMessage(v: unknown): HostMessage | null {
       if (isObject(o.localEngine) && typeof o.localEngine.bundled === 'boolean'
         && typeof o.localEngine.running === 'boolean') {
         localEngine = { bundled: o.localEngine.bundled, running: o.localEngine.running }
+        if (o.localEngine.kind === 'whisper' || o.localEngine.kind === 'sherpa') {
+          localEngine.kind = o.localEngine.kind
+        }
       }
       return {
         t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
@@ -1295,6 +1310,7 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         storageDir: str(s.storageDir, ''),
         local: {
           enabled: bool(localRaw.enabled, true),
+          engine: localRaw.engine === 'sherpa' ? 'sherpa' : 'whisper',
           exe: str(localRaw.exe, ''),
           model: str(localRaw.model, ''),
           port: Math.floor(num(localRaw.port, 18930)),

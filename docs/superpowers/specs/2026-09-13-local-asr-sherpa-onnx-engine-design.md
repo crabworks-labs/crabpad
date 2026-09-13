@@ -67,7 +67,7 @@ bundled = 按当前引擎 kind 探测对应目录；running = whisper 子进程�
 ### 4.2 prepare-asr.ps1 与安装包
 
 - 脚本扩展（幂等、沿用 Invoke-Download 镜像回退）：
-  - 引擎：`sherpa-onnx-v1.13.8-win-x64-static-MT-Release-no-tts.tar.bz2`（GitHub release，ghproxy 镜像）→ 解压出 `sherpa-onnx-offline.exe` 等到 `assets\asr\sherpa\`（校验：exe 存在 + 体积下限；tar 无官方 sha256，脚本首跑后可回填实测值）。
+  - 引擎：`sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts.tar.bz2`（约 24.8MB；sherpa-onnx.dll/onnxruntime.dll 随 bin/ 落盘，MT 运行时免 VC++ redist；曾评估 238MB 全静态包，功能等价、仅为下载效率选 shared）→ 解压 CLI 与运行时 DLL 到 `assets\asr\sherpa\`（校验：exe 存在 + 体积下限；tar 无官方 sha256，脚本首跑后回填实测值）。
   - 模型：HF `model.int8.onnx`（sha256 落盘缓存双保险，同现有机制）+ `tokens.txt` → `assets\asr\sherpa\`。
   - sherpa-onnx Apache-2.0 许可文本随目录落盘。
 - `tools/crabpad.iss` 增 `asr\sherpa\*` Files 段（体积不再敏感，开箱即用）。
@@ -95,9 +95,19 @@ bundled = 按当前引擎 kind 探测对应目录；running = whisper 子进程�
 - 首选 DeepFilterNet（Rust `deep_filter` crate，引依赖需确认）在 WASAPI 采集线程切片落盘前做语音增强，设置开关 + A/B（模型对高频语音偶有损伤）。
 - 备选：sherpa-onnx GTCRN（若走 CLI 无现成 denoiser exe，需评估 Rust binding）。
 
-## 7. 风险与权衡
+## 7. 风险与权衡（实施后补充的实证坑）
 
-- 按片 spawn 的模型加载延迟（+1~2s/片）与杀毒扫描（360 可能逐次扫描 exe）——冒烟验证；不达标再评估常驻化（WebSocket server 自编译 / Rust binding）。
-- SenseVoice int8 量化精度略降（fp32 895MB 备选，模型路径可手填切换）。
-- FireRed-ASR2 CTC（方言更强）sherpa-onnx 已支持，留 `--fire-red-*` 参数组后扩展（模型路径白名单化后零结构改动）。
+- **sherpa-onnx CLI 的 Windows 路径约束（真机冒烟实证）**：CLI 按 UTF-8 解释
+  argv 路径，CRT 转出 ANSI（GBK）字节，中文目录下 WAV 报 "does not exist"。
+  已修：WAV 非 ASCII → 复制到 ASCII 暂存目录；模型/词表非 ASCII → GetShortPathNameW
+  取 8.3 短路径；stderr 读线程必须 lossy（GBK 字节会让 read_to_string 静默失败）。
+- **ParseOptions 旗标形式**：必须 `--x=y` 连写单 argv；ITN 旗标实名
+  `--sense-voice-use-itn`。
+- 按片 spawn 的模型加载延迟（+1~2s/片）与杀毒扫描（360 可能逐次扫描 exe）——CLI
+  调用实测整体可接受；不达标再评估常驻化（发行包实际含 websocket-server.exe，
+  或 Rust binding）。
+- SenseVoice int8 量化精度略降（fp32 895MB 备选，模型路径可手填切换）；真实
+  会议语料听感待用户开麦后回归。
+- FireRed-ASR2 CTC（方言更强）sherpa-onnx 已支持，留 `--fire-red-*` 参数组后扩展
+  （模型路径白名单化后零结构改动）。
 - `local.engine` 旧配置缺省 whisper，老用户零感知。

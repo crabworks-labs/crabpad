@@ -280,7 +280,7 @@ export const useMeeting = defineStore('meeting', {
     fullAudioState: 'none' as 'none' | 'merging' | 'ready',
     createdAt: 0,
     /** 本地转写引擎状态（meetingStatusResult.localEngine 对账；null = 宿主未上报旧版） */
-    localEngine: null as { bundled: boolean; running: boolean } | null,
+    localEngine: null as { bundled: boolean; running: boolean; kind?: 'whisper' | 'sherpa' } | null,
     /** 麦克风音量（0~1；audioLevel 事件 250ms 对账；录音中断流 = 归零平线） */
     level: 0,
     /** Storage migration state; presentation is intentionally deferred to Task 6. */
