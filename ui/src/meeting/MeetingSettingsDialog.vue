@@ -126,6 +126,7 @@ function save(): void {
   if (draft.speaker !== snap.speaker) patch.speaker = draft.speaker
   if (
     draft.local.enabled !== snap.local.enabled || draft.local.engine !== snap.local.engine
+    || draft.local.modelType !== snap.local.modelType || draft.local.hotwords !== snap.local.hotwords
     || draft.local.exe !== snap.local.exe
     || draft.local.model !== snap.local.model || draft.local.port !== snap.local.port
   ) {
@@ -216,6 +217,22 @@ onBeforeUnmount(() => {
               </select>
             </label>
             <p class="ms-hint">{{ draft.local.engine === 'sherpa' ? t('st.localEngineSherpaHint') : t('st.localEngineWhisperHint') }}</p>
+            <template v-if="draft.local.engine === 'sherpa'">
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.sherpaModelType') }}</span>
+                <select v-model="draft.local.modelType" class="ms-select">
+                  <option value="sense-voice">{{ t('st.sherpaModelSenseVoice') }}</option>
+                  <option value="fire-red-ctc">{{ t('st.sherpaModelFireRed') }}</option>
+                  <option value="qwen3-asr">{{ t('st.sherpaModelQwen3') }}</option>
+                </select>
+              </label>
+              <p class="ms-hint">{{ t('st.sherpaModelHint') }}</p>
+              <label v-if="draft.local.modelType === 'qwen3-asr'" class="ms-row">
+                <span class="ms-label">{{ t('st.sherpaHotwords') }}</span>
+                <input v-model="draft.local.hotwords" type="text" :placeholder="t('st.sherpaHotwordsPh')" spellcheck="false" />
+              </label>
+              <p v-if="draft.local.modelType === 'qwen3-asr'" class="ms-hint">{{ t('st.sherpaHotwordsHint') }}</p>
+            </template>
             <div class="ms-row">
               <span class="ms-label">{{ t('st.localAsrEnable') }}</span>
               <button

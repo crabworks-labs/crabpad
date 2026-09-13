@@ -367,6 +367,14 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
        windows-sys 新 feature Win32_Storage_FileSystem）；另 stdout/stderr 读线程
        必须 read_to_end + lossy（stderr 回显 GBK 路径，read_to_string 会静默失败
        丢光诊断）。
+  - **M-A+ 精度档位（用户反馈「精度不够」）**：`local.modelType` 三档分派——
+    sense-voice（缺省轻量 RTF≈0.2）/ fire-red-ctc（`asr\sherpaire-red\`，
+    776MB CTC，无标点）/ qwen3-asr（`asr\sherpa\qwen3-asr\`，983MB，
+    SOTA 级 + 22 方言 + `local.hotwords` 热词，CPU RTF≈0.9 慢但精度最高）；
+    resolve/旗标/状态回包（localEngine.modelType）/设置白名单全链路分派；
+    三模型同语音横评（TTS 标准答案）：内容层面 SenseVoice 与 Qwen3 全对、
+    FireRed 漏字且无标点——精度优先推荐 Qwen3-ASR + 热词，缺省保 SenseVoice。
+    prepare-asr.ps1 增两档模型下载（sha 实测固化）
   - 冒烟实证（CDP 便携沙箱，ui/smoke-sherpa-engine.mjs）：设置广播切引擎 →
     localEngine kind/bundled 对账 → modeOn 无常驻进程（diag 留痕）→ 麦克风电平
     前置检查（静音环境明确 SKIP 不假通过，M5 纯静音不成片语义）→ 拾音后切片

@@ -62,7 +62,7 @@ export const MEETING_SETTINGS_DEFAULTS: MeetingSettingsPayload = {
   llmModel: '',
   speaker: false,
   storageDir: '',
-  local: { enabled: true, engine: 'whisper', exe: '', model: '', port: 18930 },
+  local: { enabled: true, engine: 'whisper', modelType: 'sense-voice', hotwords: '', exe: '', model: '', port: 18930 },
 }
 
 export const useMeetingConfig = defineStore('meetingConfig', {

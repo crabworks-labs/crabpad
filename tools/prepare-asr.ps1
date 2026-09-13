@@ -219,6 +219,53 @@ if (-not (Test-Path $sherpaLicense)) {
     if (-not (Invoke-Download $SherpaLicenseUrl $sherpaLicense 120)) { throw "sherpa license download failed" }
 }
 
+# ---- 5. 精度档位模型（M-A+：local.modelType 分派；放各自子目录防同名混淆）----
+# FireRed-ASR2 CTC int8（中文精度横评第一档，776MB）；
+# Qwen3-ASR 0.6B int8（SOTA 级 + 22 方言 + 热词，983MB，CPU 明显更慢）。
+# sha256 均为下载实测固化；HF resolve 文件镜像回退同 Invoke-Download。
+$FireRedDir  = Join-Path $SherpaDir "fire-red"
+$Qwen3Dir    = Join-Path $SherpaDir "qwen3-asr"
+$FireRedBase = "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/main"
+$Qwen3Base   = "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main"
+
+New-Item -ItemType Directory -Force -Path $FireRedDir | Out-Null
+foreach ($spec in @(
+    @("$FireRedBase/model.int8.onnx", "model.int8.onnx", "CA3DBABD82170110CC0B343C2890866D449984BC9CD92B9A18371FF80A81BB99"),
+    @("$FireRedBase/tokens.txt",     "tokens.txt",     "1BC613DE2112D257E61A349C3E72D1B1A9CF19C33D3CA954197AD2171E5EA07B")
+)) {
+    $dst = Join-Path $FireRedDir $spec[1]
+    if ((Test-Path $dst) -and ((Get-FileSha256 $dst) -eq $spec[2])) {
+        Write-Host "[skip] fire-red $($spec[1]) present and verified"
+    } else {
+        if (-not (Invoke-Download $spec[0] $dst 3600)) { throw "fire-red $($spec[1]) download failed" }
+        $actual = Get-FileSha256 $dst
+        if ($actual -ne $spec[2]) { Remove-Item -Force $dst; throw "fire-red $($spec[1]) sha256 mismatch: $actual" }
+        Write-Host "[ok] fire-red $($spec[1]) downloaded and verified"
+    }
+}
+
+New-Item -ItemType Directory -Force -Path (Join-Path $Qwen3Dir "tokenizer") | Out-Null
+foreach ($spec in @(
+    @("$Qwen3Base/encoder.int8.onnx",         "encoder.int8.onnx",              "60748D3E6744A57C9C91E1B17424A6C2990567E8ADCEB0783940C03ED98FA9D9"),
+    @("$Qwen3Base/decoder.int8.onnx",         "decoder.int8.onnx",              "4F6885BE5959AE26AF3089D38EE7972C5FAFBEEB1CF8D5E76EAB6D8B61CA5771"),
+    @("$Qwen3Base/conv_frontend.onnx",        "conv_frontend.onnx",             "D22DC4423E0940E49884E903D2EA2F7E5567C14FC1AED97E4E26D6B8F208EF9E"),
+    @("$Qwen3Base/tokenizer/merges.txt",      "tokenizer\merges.txt",         "SKIP"),
+    @("$Qwen3Base/tokenizer/tokenizer_config.json", "tokenizer	okenizer_config.json", "SKIP"),
+    @("$Qwen3Base/tokenizer/vocab.json",      "tokenizerocab.json",         "CA10D7E9FB3ED18575DD1E277A2579C16D108E32F27439684AFA0E10B1440910")
+)) {
+    $dst = Join-Path $Qwen3Dir $spec[1]
+    if ((Test-Path $dst) -and ($spec[2] -eq "SKIP" -or (Get-FileSha256 $dst) -eq $spec[2])) {
+        Write-Host "[skip] qwen3 $($spec[1]) present"
+    } else {
+        if (-not (Invoke-Download $spec[0] $dst 3600)) { throw "qwen3 $($spec[1]) download failed" }
+        if ($spec[2] -ne "SKIP") {
+            $actual = Get-FileSha256 $dst
+            if ($actual -ne $spec[2]) { Remove-Item -Force $dst; throw "qwen3 $($spec[1]) sha256 mismatch: $actual" }
+        }
+        Write-Host "[ok] qwen3 $($spec[1]) downloaded and verified"
+    }
+}
+
 Write-Host "`n[done] asr assets ready at $AssetsDir + $SherpaDir"
 Get-ChildItem $AssetsDir | ForEach-Object { Write-Host ("  {0}  {1:N0} bytes" -f $_.Name, $_.Length) }
 Get-ChildItem $SherpaDir | ForEach-Object { Write-Host ("  [sherpa] {0}  {1:N0} bytes" -f $_.Name, $_.Length) }

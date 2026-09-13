@@ -342,6 +342,10 @@ export interface MeetingSettingsPayload {
   local: {
     enabled: boolean
     engine: 'whisper' | 'sherpa'
+    /** sherpa 识别模型档位（sense-voice 轻量 / fire-red-ctc 精度 / qwen3-asr 最高+热词） */
+    modelType: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr'
+    /** qwen3-asr 热词（逗号分隔，空 = 不启用） */
+    hotwords: string
     exe: string
     model: string
     port: number
@@ -526,6 +530,8 @@ export interface LocalAsrEngineStatus {
   running: boolean
   /** 引擎类型（旧宿主缺省 = whisper） */
   kind?: 'whisper' | 'sherpa'
+  /** sherpa 档位（旧宿主缺省 = sense-voice） */
+  modelType?: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr'
 }
 export interface MeetingStatusResultMessage {
   t: 'meetingStatusResult'
@@ -1168,6 +1174,11 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         if (o.localEngine.kind === 'whisper' || o.localEngine.kind === 'sherpa') {
           localEngine.kind = o.localEngine.kind
         }
+        if (o.localEngine.modelType === 'fire-red-ctc' || o.localEngine.modelType === 'qwen3-asr') {
+          localEngine.modelType = o.localEngine.modelType
+        } else if (o.localEngine.modelType === 'sense-voice') {
+          localEngine.modelType = 'sense-voice'
+        }
       }
       return {
         t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
@@ -1311,6 +1322,10 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         local: {
           enabled: bool(localRaw.enabled, true),
           engine: localRaw.engine === 'sherpa' ? 'sherpa' : 'whisper',
+          modelType: localRaw.modelType === 'fire-red-ctc' || localRaw.modelType === 'qwen3-asr'
+            ? localRaw.modelType
+            : 'sense-voice',
+          hotwords: str(localRaw.hotwords, ''),
           exe: str(localRaw.exe, ''),
           model: str(localRaw.model, ''),
           port: Math.floor(num(localRaw.port, 18930)),

@@ -1730,7 +1730,15 @@ mod tests {
         dirs: &[std::path::PathBuf],
         port: u16,
     ) -> Option<(std::path::PathBuf, std::path::PathBuf, u16)> {
-        resolve_local_asr(enabled, super::LocalAsrKind::Whisper, exe, model, dirs, port)
+        resolve_local_asr(
+            enabled,
+            super::LocalAsrKind::Whisper,
+            crate::meeting_asr_local::SherpaModelKind::SenseVoice,
+            exe,
+            model,
+            dirs,
+            port,
+        )
             .map(|e| (e.exe, e.model, e.port))
     }
 
@@ -1876,7 +1884,15 @@ mod tests {
         model: &str,
         dirs: &[std::path::PathBuf],
     ) -> Option<super::LocalAsrEngine> {
-        resolve_local_asr(true, super::LocalAsrKind::Sherpa, exe, model, dirs, 18930)
+        resolve_local_asr(
+            true,
+            super::LocalAsrKind::Sherpa,
+            super::meeting_asr_local::SherpaModelKind::SenseVoice,
+            exe,
+            model,
+            dirs,
+            18930,
+        )
     }
 
     #[test]
@@ -1916,6 +1932,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         bundled_sherpa_dir(&base, SherpaLayout::NoTokens);
         assert!(resolve_sherpa("", "", &[base.clone()]).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_sherpa_fire_red_subdir() {
+        let base = std::env::temp_dir().join("crabpad-resolve-firered");
+        let _ = std::fs::remove_dir_all(&base);
+        let sherpa = bundled_sherpa_dir(&base, SherpaLayout::Flat);
+        // fire-red 档位只认 asr\sherpaire-red\ 子目录（与 sense-voice 同名防混）
+        let fire = sherpa.join("fire-red");
+        std::fs::create_dir_all(&fire).unwrap();
+        std::fs::write(fire.join("model.int8.onnx"), b"m").unwrap();
+        std::fs::write(fire.join("tokens.txt"), b"t").unwrap();
+        let e = resolve_local_asr(
+            true,
+            super::LocalAsrKind::Sherpa,
+            super::meeting_asr_local::SherpaModelKind::FireRedCtc,
+            "",
+            "",
+            &[base.clone()],
+            18930,
+        )
+        .unwrap();
+        assert_eq!(e.model, fire.join("model.int8.onnx"));
+        assert_eq!(e.tokens, Some(fire.join("tokens.txt")));
+        assert_eq!(e.decoder, None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_asr_sherpa_qwen3_requires_full_components() {
+        let base = std::env::temp_dir().join("crabpad-resolve-qwen3");
+        let _ = std::fs::remove_dir_all(&base);
+        let sherpa = bundled_sherpa_dir(&base, SherpaLayout::Flat);
+        let q = sherpa.join("qwen3-asr");
+        std::fs::create_dir_all(&q).unwrap();
+        // 组件不全（缺 tokenizer 目录）→ 不可用
+        std::fs::write(q.join("encoder.int8.onnx"), b"e").unwrap();
+        std::fs::write(q.join("decoder.int8.onnx"), b"d").unwrap();
+        std::fs::write(q.join("conv_frontend.onnx"), b"c").unwrap();
+        assert!(resolve_local_asr(
+            true,
+            super::LocalAsrKind::Sherpa,
+            super::meeting_asr_local::SherpaModelKind::Qwen3Asr,
+            "",
+            "",
+            &[base.clone()],
+            18930,
+        )
+        .is_none());
+        // 补齐 tokenizer 目录 → 全组件解析
+        let tok = q.join("tokenizer");
+        std::fs::create_dir_all(&tok).unwrap();
+        std::fs::write(tok.join("vocab.json"), b"v").unwrap();
+        let e = resolve_local_asr(
+            true,
+            super::LocalAsrKind::Sherpa,
+            super::meeting_asr_local::SherpaModelKind::Qwen3Asr,
+            "",
+            "",
+            &[base.clone()],
+            18930,
+        )
+        .unwrap();
+        assert_eq!(e.model, q.join("encoder.int8.onnx"));
+        assert_eq!(e.tokens, Some(tok.clone()));
+        assert_eq!(e.decoder, Some(q.join("decoder.int8.onnx")));
+        assert_eq!(e.conv_frontend, Some(q.join("conv_frontend.onnx")));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -3049,6 +3133,15 @@ fn merge_meeting_settings(current: &serde_json::Value, patch: &serde_json::Value
                 entry["engine"] = serde_json::Value::String(v.to_string());
             } // 非法值保持现值（缺省 whisper）
         }
+        if let Some(v) = local.get("modelType").and_then(serde_json::Value::as_str) {
+            if matches!(v, "sense-voice" | "fire-red-ctc" | "qwen3-asr") {
+                entry["modelType"] = serde_json::Value::String(v.to_string());
+            } // 非法值保持现值（缺省 sense-voice）
+        }
+        if let Some(v) = local.get("hotwords").and_then(serde_json::Value::as_str) {
+            entry["hotwords"] =
+                serde_json::Value::String(v.chars().take(512).collect::<String>());
+        }
         if let Some(v) = local.get("port").and_then(serde_json::Value::as_u64) {
             if (1..=65535).contains(&v) {
                 entry["port"] = serde_json::Value::Number(v.into());
@@ -3615,9 +3708,10 @@ fn local_engine_status_json() -> serde_json::Value {
         .unwrap_or(cfg.engine);
     let running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
     serde_json::json!({
-        "bundled": bundled_asr_present(kind),
+        "bundled": bundled_asr_present(kind, cfg.sherpa_model),
         "running": running,
         "kind": kind.as_str(),
+        "modelType": cfg.sherpa_model.as_str(),
     })
 }
 
@@ -3699,8 +3793,8 @@ enum AsrRoute {
     LocalWhisper { port: u16 },
     LocalSherpa {
         exe: std::path::PathBuf,
-        model: std::path::PathBuf,
-        tokens: std::path::PathBuf,
+        paths: crate::meeting_asr_local::SherpaModelPaths,
+        hotwords: String,
     },
 }
 
@@ -3723,15 +3817,63 @@ fn resolve_local_asr_route() -> Option<AsrRoute> {
         .unwrap()
         .unwrap_or(cfg.engine);
     let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
-    let engine = resolve_local_asr(cfg.enabled, kind, &cfg.exe, &cfg.model, &base_dirs, cfg.port)?;
+    let engine = resolve_local_asr(
+        cfg.enabled,
+        kind,
+        cfg.sherpa_model,
+        &cfg.exe,
+        &cfg.model,
+        &base_dirs,
+        cfg.port,
+    )?;
     Some(match engine.kind {
         LocalAsrKind::Whisper => AsrRoute::LocalWhisper { port: engine.port },
         LocalAsrKind::Sherpa => AsrRoute::LocalSherpa {
-            exe: engine.exe,
-            model: engine.model,
-            tokens: engine.tokens?,
+            exe: engine.exe.clone(),
+            paths: meeting_asr_route_paths(&engine),
+            hotwords: cfg.hotwords,
         },
     })
+}
+
+/// LocalAsrEngine → sherpa 模型旗标路径组（按档位摆放字段）
+fn meeting_asr_route_paths(
+    e: &LocalAsrEngine,
+) -> crate::meeting_asr_local::SherpaModelPaths {
+    use crate::meeting_asr_local::{SherpaModelKind, SherpaModelPaths};
+    let kind = e.sherpa_model.unwrap_or(SherpaModelKind::SenseVoice);
+    match kind {
+        SherpaModelKind::SenseVoice | SherpaModelKind::FireRedCtc => SherpaModelPaths {
+            kind,
+            model: e.model.to_string_lossy().into_owned(),
+            tokens: e
+                .tokens
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+        SherpaModelKind::Qwen3Asr => SherpaModelPaths {
+            kind,
+            model: String::new(),
+            tokens: e
+                .tokens
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            encoder: e.model.to_string_lossy().into_owned(),
+            decoder: e
+                .decoder
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            conv_frontend: e
+                .conv_frontend
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        },
+    }
 }
 
 /// editor.meeting 子树 → ASR 路由（密钥仅进请求，不进日志）。
@@ -4438,6 +4580,10 @@ impl LocalAsrKind {
 struct MeetingLocalAsrCfg {
     enabled: bool,
     engine: LocalAsrKind,
+    /// sherpa 识别模型档位（仅 engine=sherpa 时生效）
+    sherpa_model: crate::meeting_asr_local::SherpaModelKind,
+    /// qwen3-asr 热词（逗号分隔；空 = 不启用）
+    hotwords: String,
     exe: String,
     model: String,
     port: u16,
@@ -4455,6 +4601,16 @@ fn meeting_local_asr_cfg() -> MeetingLocalAsrCfg {
         .and_then(serde_json::Value::as_str)
         .map(LocalAsrKind::from_setting)
         .unwrap_or(LocalAsrKind::Whisper);
+    let sherpa_model = local
+        .get("modelType")
+        .and_then(serde_json::Value::as_str)
+        .map(crate::meeting_asr_local::SherpaModelKind::from_setting)
+        .unwrap_or(crate::meeting_asr_local::SherpaModelKind::SenseVoice);
+    let hotwords = local
+        .get("hotwords")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let exe = local
         .get("exe")
         .and_then(serde_json::Value::as_str)
@@ -4473,6 +4629,8 @@ fn meeting_local_asr_cfg() -> MeetingLocalAsrCfg {
     MeetingLocalAsrCfg {
         enabled,
         engine,
+        sherpa_model,
+        hotwords,
         exe,
         model,
         port,
@@ -4567,7 +4725,10 @@ fn flow_meeting_profile_delete(name: &str) -> String {
 /// resolve_local_asr 同一解析）按当前引擎 kind 探测——whisper 查
 /// asr\whisper\whisper-server.exe；sherpa 查 asr\sherpa\{sherpa-onnx-offline.exe,
 /// model.int8.onnx}。设置面板「引擎状态」行据此显示 运行中/已就绪/未找到
-fn bundled_asr_present(kind: LocalAsrKind) -> bool {
+fn bundled_asr_present(
+    kind: LocalAsrKind,
+    sherpa_model: crate::meeting_asr_local::SherpaModelKind,
+) -> bool {
     local_asr_base_dirs(settings::exe_dir().as_deref()).iter().any(|base| {
         let dir = base.join("asr").join(match kind {
             LocalAsrKind::Whisper => "whisper",
@@ -4576,8 +4737,21 @@ fn bundled_asr_present(kind: LocalAsrKind) -> bool {
         match kind {
             LocalAsrKind::Whisper => dir.join("whisper-server.exe").is_file(),
             LocalAsrKind::Sherpa => {
-                dir.join("sherpa-onnx-offline.exe").is_file()
-                    && find_sherpa_model_in_dir(&dir).is_some()
+                use crate::meeting_asr_local::SherpaModelKind;
+                if !dir.join("sherpa-onnx-offline.exe").is_file() {
+                    return false;
+                }
+                match sherpa_model {
+                    SherpaModelKind::SenseVoice => {
+                        find_sherpa_model_in_dir(&dir).is_some()
+                            && dir.join("tokens.txt").is_file()
+                    }
+                    SherpaModelKind::FireRedCtc => {
+                        let m = dir.join("fire-red");
+                        find_sherpa_model_in_dir(&m).is_some() && m.join("tokens.txt").is_file()
+                    }
+                    SherpaModelKind::Qwen3Asr => find_sherpa_qwen3(&dir.join("qwen3-asr")).is_some(),
+                }
             }
         }
     })
@@ -4643,18 +4817,27 @@ fn local_asr_base_dirs(exe_dir: Option<&std::path::Path>) -> Vec<std::path::Path
     dirs
 }
 
-/// 本地 ASR 引擎解析结果（kind 分派转写通道；tokens 仅 sherpa 需要）
+/// 本地 ASR 引擎解析结果（kind 分派转写通道；sherpa 档位细节见 sherpa_model）
 struct LocalAsrEngine {
     kind: LocalAsrKind,
     exe: std::path::PathBuf,
-    model: std::path::PathBuf,
-    tokens: Option<std::path::PathBuf>,
     port: u16,
+    /// whisper: ggml bin；sense-voice/fire-red: onnx；qwen3: encoder.onnx
+    model: std::path::PathBuf,
+    /// sense-voice/fire-red: tokens.txt；qwen3: tokenizer 目录
+    tokens: Option<std::path::PathBuf>,
+    /// qwen3: decoder.int8.onnx
+    decoder: Option<std::path::PathBuf>,
+    /// qwen3: conv_frontend.onnx
+    conv_frontend: Option<std::path::PathBuf>,
+    /// sherpa 档位（engine=whisper 时 None）
+    sherpa_model: Option<crate::meeting_asr_local::SherpaModelKind>,
 }
 
 fn resolve_local_asr(
     enabled: bool,
     kind: LocalAsrKind,
+    sherpa_model: crate::meeting_asr_local::SherpaModelKind,
     manual_exe: &str,
     manual_model: &str,
     base_dirs: &[std::path::PathBuf],
@@ -4664,19 +4847,40 @@ fn resolve_local_asr(
         return None;
     }
     // 手填路径优先：两者齐全且存在即采纳；失效继续查随包候选（升级安装后
-    // 旧绝对路径失效不致整体不可用）。tokens 与模型同目录或 exe 同目录。
+    // 旧绝对路径失效不致整体不可用）。sherpa 手填语义：model = 主模型
+    // （sense-voice/fire-red 的 onnx / qwen3 的 encoder），decoder/conv_frontend/
+    // tokenizer(或 tokens.txt) 从 model 同目录解析
     if !manual_exe.is_empty() && !manual_model.is_empty() {
         let exe = std::path::PathBuf::from(manual_exe);
         let model = std::path::PathBuf::from(manual_model);
         if exe.is_file() && model.is_file() {
-            let tokens = find_sherpa_tokens(&model, &exe);
-            return Some(LocalAsrEngine {
-                kind,
-                exe,
-                model,
-                tokens,
-                port,
-            });
+            let engine = match kind {
+                LocalAsrKind::Whisper => LocalAsrEngine {
+                    kind,
+                    exe,
+                    port,
+                    model,
+                    tokens: None,
+                    decoder: None,
+                    conv_frontend: None,
+                    sherpa_model: None,
+                },
+                LocalAsrKind::Sherpa => {
+                    resolve_sherpa_model_files(sherpa_model, &model).map(
+                        |(tokens, decoder, conv_frontend)| LocalAsrEngine {
+                            kind,
+                            exe,
+                            port,
+                            model,
+                            tokens,
+                            decoder,
+                            conv_frontend,
+                            sherpa_model: Some(sherpa_model),
+                        },
+                    )?
+                }
+            };
+            return Some(engine);
         }
     }
     for base in base_dirs {
@@ -4691,27 +4895,119 @@ fn resolve_local_asr(
         if !exe.is_file() {
             continue;
         }
-        let model = match kind {
-            LocalAsrKind::Whisper => find_whisper_model(&dir),
-            LocalAsrKind::Sherpa => find_sherpa_model_in_dir(&dir),
+        let engine = match kind {
+            LocalAsrKind::Whisper => {
+                let Some(model) = find_whisper_model(&dir) else { continue };
+                LocalAsrEngine {
+                    kind,
+                    exe,
+                    port,
+                    model,
+                    tokens: None,
+                    decoder: None,
+                    conv_frontend: None,
+                    sherpa_model: None,
+                }
+            }
+            LocalAsrKind::Sherpa => {
+                // 档位目录约定：sense-voice 根（历史布局），fire-red-ctc/qwen3-asr
+                // 各自子目录（模型同名易混淆，不做跨档位回退）
+                let model_dir = match sherpa_model {
+                    crate::meeting_asr_local::SherpaModelKind::SenseVoice => dir.clone(),
+                    crate::meeting_asr_local::SherpaModelKind::FireRedCtc => dir.join("fire-red"),
+                    crate::meeting_asr_local::SherpaModelKind::Qwen3Asr => dir.join("qwen3-asr"),
+                };
+                let (model, tokens, decoder, conv_frontend) = match sherpa_model {
+                    crate::meeting_asr_local::SherpaModelKind::SenseVoice => {
+                        let model = find_sherpa_model_in_dir(&model_dir)?;
+                        let tokens = find_sherpa_tokens(&model, &exe)?;
+                        (model, Some(tokens), None, None)
+                    }
+                    crate::meeting_asr_local::SherpaModelKind::FireRedCtc => {
+                        let model = find_sherpa_model_in_dir(&model_dir)?;
+                        let tokens = model_dir.join("tokens.txt");
+                        if !tokens.is_file() {
+                            continue;
+                        }
+                        (model, Some(tokens), None, None)
+                    }
+                    crate::meeting_asr_local::SherpaModelKind::Qwen3Asr => {
+                        let (encoder, tokens, decoder, conv) =
+                            find_sherpa_qwen3(&model_dir)?;
+                        (encoder, Some(tokens), Some(decoder), Some(conv))
+                    }
+                };
+                LocalAsrEngine {
+                    kind,
+                    exe,
+                    port,
+                    model,
+                    tokens,
+                    decoder,
+                    conv_frontend,
+                    sherpa_model: Some(sherpa_model),
+                }
+            }
         };
-        let Some(model) = model else { continue };
-        let tokens = match kind {
-            LocalAsrKind::Whisper => None,
-            LocalAsrKind::Sherpa => match find_sherpa_tokens(&model, &exe) {
-                Some(t) => Some(t),
-                None => continue, // 无词表无法转写，查下一候选
-            },
-        };
-        return Some(LocalAsrEngine {
-            kind,
-            exe,
-            model,
-            tokens,
-            port,
-        });
+        return Some(engine);
     }
     None
+}
+
+/// qwen3-asr 组件解析：encoder/decoder/conv_frontend onnx + tokenizer 目录，
+/// 全部在位才算可用（任一缺失 = 该候选不可用，查下一候选）
+fn find_sherpa_qwen3(
+    dir: &std::path::Path,
+) -> Option<(
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+)> {
+    let encoder = [dir.join("encoder.int8.onnx"), dir.join("encoder.onnx")]
+        .into_iter()
+        .find(|p| p.is_file())?;
+    let decoder = [dir.join("decoder.int8.onnx"), dir.join("decoder.onnx")]
+        .into_iter()
+        .find(|p| p.is_file())?;
+    let conv = dir.join("conv_frontend.onnx");
+    if !conv.is_file() {
+        return None;
+    }
+    let tokenizer = dir.join("tokenizer");
+    if !tokenizer.is_dir() {
+        return None;
+    }
+    Some((encoder, tokenizer, decoder, conv))
+}
+
+/// sherpa 手填 model 路径时的辅助文件解析（与 model 同目录约定）
+fn resolve_sherpa_model_files(
+    sherpa_model: crate::meeting_asr_local::SherpaModelKind,
+    model: &std::path::Path,
+) -> Option<(
+    Option<std::path::PathBuf>,
+    Option<std::path::PathBuf>,
+    Option<std::path::PathBuf>,
+)> {
+    let parent = model.parent()?;
+    match sherpa_model {
+        crate::meeting_asr_local::SherpaModelKind::Qwen3Asr => {
+            let tokenizer = parent.join("tokenizer");
+            if !tokenizer.is_dir() {
+                return None;
+            }
+            let decoder = [parent.join("decoder.int8.onnx"), parent.join("decoder.onnx")]
+                .into_iter()
+                .find(|p| p.is_file())?;
+            let conv = parent.join("conv_frontend.onnx");
+            conv.is_file().then_some((Some(tokenizer), Some(decoder), Some(conv)))
+        }
+        _ => {
+            let tokens = parent.join("tokens.txt");
+            tokens.is_file().then_some((Some(tokens), None, None))
+        }
+    }
 }
 
 /// whisper.cpp 模型：ggml-base-q5_1.bin 优先，缺失回退目录内首个 ggml-*.bin
@@ -4787,7 +5083,15 @@ fn flow_meeting_mode_on() -> String {
     if !meeting_asr_cfg_online_configured() {
         let cfg = meeting_local_asr_cfg();
         let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
-        match resolve_local_asr(cfg.enabled, cfg.engine, &cfg.exe, &cfg.model, &base_dirs, cfg.port)
+        match resolve_local_asr(
+            cfg.enabled,
+            cfg.engine,
+            cfg.sherpa_model,
+            &cfg.exe,
+            &cfg.model,
+            &base_dirs,
+            cfg.port,
+        )
         {
             None => {
                 webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent), cloud not configured");
@@ -5248,7 +5552,15 @@ fn try_fallback_to_local(
     let cfg = meeting_local_asr_cfg();
     let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
     let Some(engine) =
-        resolve_local_asr(cfg.enabled, cfg.engine, &cfg.exe, &cfg.model, &base_dirs, cfg.port)
+        resolve_local_asr(
+            cfg.enabled,
+            cfg.engine,
+            cfg.sherpa_model,
+            &cfg.exe,
+            &cfg.model,
+            &base_dirs,
+            cfg.port,
+        )
     else {
         webhost::diag("meeting: cloud ASR failed but no local engine available");
         return false;
@@ -5267,9 +5579,9 @@ fn try_fallback_to_local(
                 engine.model.display()
             ));
             AsrRoute::LocalSherpa {
-                exe: engine.exe,
-                model: engine.model,
-                tokens: engine.tokens.clone().unwrap_or_default(),
+                exe: engine.exe.clone(),
+                paths: meeting_asr_route_paths(&engine),
+                hotwords: cfg.hotwords,
             }
         }
     };
@@ -5308,8 +5620,8 @@ fn transcribe_once(route: &AsrRoute, path: &str) -> Result<String, String> {
         AsrRoute::LocalWhisper { port } => {
             transcribe_http(&whisper_local_asr_config(*port), path)
         }
-        AsrRoute::LocalSherpa { exe, model, tokens } => {
-            sherpa_transcribe(exe, model, tokens, path)
+        AsrRoute::LocalSherpa { exe, paths, hotwords } => {
+            sherpa_transcribe(exe, paths, hotwords, path)
         }
     }
 }
@@ -5331,19 +5643,33 @@ fn transcribe_http(cfg: &http::AsrConfig, path: &str) -> Result<String, String> 
 /// read_to_string 会因非 UTF-8 失败丢光诊断。
 /// **路径 ASCII 约束（真机冒烟实证）**：sherpa-onnx CLI 按 UTF-8 解释 argv 路径，
 /// CRT 给的是 ANSI（GBK）字节——中文目录报 "does not exist"。故 WAV 非 ASCII
-/// 时先复制到 ASCII 临时目录；模型/词表取 8.3 短路径（恒 ASCII，卷禁用 8.3
+/// 时先复制到 ASCII 临时目录；模型各路径取 8.3 短路径（恒 ASCII，卷禁用 8.3
 /// 则显式报错）。CLI 直接读 WAV 不经内存中转
 fn sherpa_transcribe(
     exe: &std::path::Path,
-    model: &std::path::Path,
-    tokens: &std::path::Path,
+    paths: &crate::meeting_asr_local::SherpaModelPaths,
+    hotwords: &str,
     wav_path: &str,
 ) -> Result<String, String> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
-    let model_arg = to_ascii_safe_path(model)?;
-    let tokens_arg = to_ascii_safe_path(tokens)?;
+    // 全部模型路径过 ASCII 安全化（短路径优先，卷禁 8.3 时报错走重试链）
+    let mut safe = paths.clone();
+    for (src, dst) in [
+        (&paths.model, &mut safe.model),
+        (&paths.tokens, &mut safe.tokens),
+        (&paths.encoder, &mut safe.encoder),
+        (&paths.decoder, &mut safe.decoder),
+        (&paths.conv_frontend, &mut safe.conv_frontend),
+    ] {
+        if src.is_empty() {
+            continue;
+        }
+        *dst = to_ascii_safe_path(std::path::Path::new(src))?
+            .to_string_lossy()
+            .into_owned();
+    }
     // WAV：ASCII 直接用；否则复制到 ASCII 暂存目录（切片 ≤4.6MB，代价可忽略）
     let wav_src = std::path::Path::new(wav_path);
     let (wav_arg, staged_wav) = if wav_src.to_string_lossy().is_ascii() {
@@ -5361,12 +5687,7 @@ fn sherpa_transcribe(
         std::fs::copy(wav_src, &dst).map_err(|e| format!("切片暂存复制失败: {e}"))?;
         (dst.clone(), Some(dst))
     };
-    let args = meeting_asr_local::sherpa_args(
-        &model_arg.to_string_lossy(),
-        &tokens_arg.to_string_lossy(),
-        &wav_arg.to_string_lossy(),
-        true,
-    );
+    let args = meeting_asr_local::sherpa_args(&safe, &wav_arg.to_string_lossy(), hotwords);
     let mut child = std::process::Command::new(exe)
         .args(&args)
         .creation_flags(0x0800_0000)
