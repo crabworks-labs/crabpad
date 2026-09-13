@@ -47,37 +47,6 @@ watch(
 )
 let snapSealed = false
 
-/* ---- 参会人档案管理（会议存储页签下方：入库档案列表/编辑/删除） ---- */
-const profileDrafts = reactive(new Map<string, MeetingProfileRow>())
-interface MeetingProfileRow {
-  organization: string
-  title: string
-  contact: string
-}
-function editProfile(name: string): void {
-  const p = config.profiles.find((x) => x.name === name)
-  if (p !== undefined) profileDrafts.set(name, { organization: p.organization, title: p.title, contact: p.contact })
-}
-function saveProfileRow(name: string): void {
-  const row = profileDrafts.get(name)
-  if (row === undefined) return
-  if (config.saveProfile({ name, organization: row.organization, title: row.title, contact: row.contact })) {
-    profileDrafts.delete(name)
-  }
-}
-function removeProfile(name: string): void {
-  profileDrafts.delete(name)
-  config.deleteProfile(name)
-}
-const newProfile = reactive({ name: '', organization: '', title: '', contact: '' })
-function addProfile(): void {
-  if (!config.saveProfile({ ...newProfile })) return
-  newProfile.name = ''
-  newProfile.organization = ''
-  newProfile.title = ''
-  newProfile.contact = ''
-}
-
 /* ---- 本地引擎端口 ---- */
 function setLocalPort(v: string): void {
   const n = Math.floor(Number(v))
@@ -319,31 +288,6 @@ onBeforeUnmount(() => {
               </div>
             </template>
 
-            <h4 class="ms-sub">{{ t('ms.profiles') }}</h4>
-            <p class="ms-hint">{{ t('ms.profilesHint') }}</p>
-            <div v-for="p in config.profiles" :key="p.name" class="ms-profile">
-              <template v-if="profileDrafts.has(p.name)">
-                <input v-model="profileDrafts.get(p.name)!.organization" type="text" :placeholder="t('meeting.participantOrganization')" spellcheck="false" />
-                <input v-model="profileDrafts.get(p.name)!.title" type="text" :placeholder="t('meeting.participantTitle')" spellcheck="false" />
-                <input v-model="profileDrafts.get(p.name)!.contact" type="text" :placeholder="t('meeting.participantContact')" spellcheck="false" />
-                <button type="button" class="btn primary" @click="saveProfileRow(p.name)">{{ t('common.save') }}</button>
-              </template>
-              <template v-else>
-                <strong class="ms-profile-name">{{ p.name }}</strong>
-                <span class="ms-profile-sub">{{ [p.organization, p.title, p.contact].filter(Boolean).join(' · ') || t('ms.profileEmpty') }}</span>
-                <span class="ms-profile-actions">
-                  <button type="button" class="btn" @click="editProfile(p.name)">{{ t('meeting.edit') }}</button>
-                  <button type="button" class="btn" @click="removeProfile(p.name)">{{ t('meeting.participantRemove') }}</button>
-                </span>
-              </template>
-            </div>
-            <div class="ms-profile new">
-              <input v-model="newProfile.name" type="text" :placeholder="t('meeting.participantName')" spellcheck="false" />
-              <input v-model="newProfile.organization" type="text" :placeholder="t('meeting.participantOrganization')" spellcheck="false" />
-              <input v-model="newProfile.title" type="text" :placeholder="t('meeting.participantTitle')" spellcheck="false" />
-              <input v-model="newProfile.contact" type="text" :placeholder="t('meeting.participantContact')" spellcheck="false" />
-              <button type="button" class="btn primary" :disabled="newProfile.name.trim() === ''" @click="addProfile">{{ t('meeting.participantAdd') }}</button>
-            </div>
           </template>
         </div>
       </div>
@@ -381,12 +325,6 @@ onBeforeUnmount(() => {
 .ms-engine{font-size:var(--fs-s);color:var(--text2)}
 .ms-engine.ok{color:#4f9d58}
 .ms-engine.warn{color:#c9a13c}
-.ms-profile{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.ms-profile input{flex:1 1 130px}
-.ms-profile.new{border-top:1px dashed var(--border);padding-top:8px}
-.ms-profile-name{font-size:var(--fs-m)}
-.ms-profile-sub{color:var(--text2);font-size:var(--fs-s);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
-.ms-profile-actions{display:flex;gap:4px}
 .ms-foot{padding:10px 16px;background:var(--chrome);border-top:1px solid var(--border);display:flex;align-items:center;gap:8px}
 .ms-spacer{flex:1}
 .ms-error{color:#c46a6a;font-size:var(--fs-s)}

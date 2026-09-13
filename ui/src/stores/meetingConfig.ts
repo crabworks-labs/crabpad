@@ -22,6 +22,36 @@ import type {
 } from '../bridge/protocol'
 
 /** 设置缺省值（形状兜底；宿主协议解析同样逐键兜底，双保险） */
+/** 参会人档案按单位分组（纯函数，单测覆盖）：query 非空时先按姓名/单位/职务/联系方式
+ * 大小写不敏感子串过滤；组按单位名 zh 序排列（空单位「未填写」组排最后），组内按姓名排序 */
+export function groupProfilesByOrg(
+  profiles: MeetingProfilePayload[],
+  query = '',
+): { organization: string; members: MeetingProfilePayload[] }[] {
+  const q = query.trim().toLocaleLowerCase()
+  const matched = q === ''
+    ? profiles
+    : profiles.filter((p) => [p.name, p.organization, p.title, p.contact]
+      .some((text) => text.toLocaleLowerCase().includes(q)))
+  const byOrg = new Map<string, MeetingProfilePayload[]>()
+  for (const p of matched) {
+    const key = p.organization.trim()
+    const list = byOrg.get(key)
+    if (list === undefined) byOrg.set(key, [p])
+    else list.push(p)
+  }
+  return [...byOrg.entries()]
+    .map(([organization, members]) => ({
+      organization,
+      members: members.slice().sort((a, b) => a.name.localeCompare(b.name, 'zh')),
+    }))
+    .sort((a, b) => {
+      if (a.organization === '') return 1
+      if (b.organization === '') return -1
+      return a.organization.localeCompare(b.organization, 'zh')
+    })
+}
+
 export const MEETING_SETTINGS_DEFAULTS: MeetingSettingsPayload = {
   asrUrl: '',
   asrKey: '',

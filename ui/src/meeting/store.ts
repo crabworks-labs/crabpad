@@ -505,7 +505,11 @@ export const useMeeting = defineStore('meeting', {
       this.chunksDone = msg.chunksDone
       this.chunksTotal = msg.chunksTotal
       this.lastTranscript = msg.lastTranscript
-      if (msg.participants !== undefined) this.participants = msg.participants.map((p) => ({ ...p }))
+      // 新建弹窗/创建在途时参会人是本地草稿（宿主尚无权威副本），不对账——
+      // 否则 5s 状态轮询把用户刚选的参会人清空（冒烟实修：弹窗停留超轮询周期必现）
+      if (msg.participants !== undefined && !this.createDialogOpen && !this.createBusy) {
+        this.participants = msg.participants.map((p) => ({ ...p }))
+      }
       if (msg.createdAt !== undefined) this.createdAt = msg.createdAt
       if (msg.recordings !== undefined) this.recordings = [...msg.recordings]
       // 本地转写引擎状态对账（宿主未上报 = 旧版缺位，保持现值）

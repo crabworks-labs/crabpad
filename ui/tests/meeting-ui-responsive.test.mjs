@@ -18,6 +18,7 @@ const meetingMode = read('components/MeetingMode.vue')
 const meetingHome = read('components/MeetingHome.vue')
 const transcriptStream = read('meeting/TranscriptStream.vue')
 const createDialog = read('components/MeetingCreateDialog.vue')
+const addDialog = read('components/ParticipantAddDialog.vue')
 
 test('dialog token: --dialog-top anchored overlay spec exists', () => {
   assert.match(styles, /--dialog-top:\s*clamp\(40px,\s*14vh,\s*200px\)/)
@@ -69,12 +70,15 @@ test('H4: home search input grows and shrinks', () => {
   assert.match(input, /min-width:0/)
 })
 
-test('H5: create dialog profile row flexes instead of 4-column grid', () => {
-  const block = createDialog.match(/\.mcd-profile\{[^}]+\}/)?.[0] ?? ''
-  assert.match(block, /flex-wrap:wrap/, '弹窗内资料行须换行布局（720px 弹窗内横滚根因）')
+test('H5: create dialog chips wrap; add-participant form row flexes instead of 4-column grid', () => {
+  // 2026-09-13 重设计：内联资料行迁入 ParticipantAddDialog，新建弹窗只留 chips
+  const chips = createDialog.match(/\.mcd-chips\{[^}]+\}/)?.[0] ?? ''
+  assert.match(chips, /flex-wrap:wrap/, '已选参会人 chips 须换行布局')
+  const block = addDialog.match(/\.pad-new-row\{[^}]+\}/)?.[0] ?? ''
+  assert.match(block, /flex-wrap:wrap/, '弹窗内新建表单行须换行布局（720px 弹窗内横滚根因）')
   assert.doesNotMatch(block, /repeat\(4/)
-  const inputRule = createDialog.match(/\.mcd-profile input\{[^}]+\}/)?.[0] ?? ''
-  assert.match(inputRule, /flex:1 1 130px/)
+  const inputRule = addDialog.match(/\.pad-new-row input\{[^}]+\}/)?.[0] ?? ''
+  assert.match(inputRule, /flex:1 1 110px/)
   assert.match(inputRule, /min-width:0/)
 })
 

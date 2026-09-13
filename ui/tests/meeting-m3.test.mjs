@@ -18,7 +18,7 @@ const { parseHostMessage } = await import('../src/bridge/protocol.ts')
 const { sendMeetingCreateDraft, sendMeetingSearch, sendMeetingStartDraft, sendMeetingStorageMigrate, sendMeetingUpdateParticipants } = await import('../src/bridge/client.ts')
 const { SEARCH_FALLBACK_MS, groupMeetingsByProject, participantTooltip, recordingForTranscript, searchMeetingHistory, useMeeting } = await import('../src/meeting/store.ts')
 const { useSettings } = await import('../src/stores/settings.ts')
-const { useMeetingConfig } = await import('../src/stores/meetingConfig.ts')
+const { groupProfilesByOrg, useMeetingConfig } = await import('../src/stores/meetingConfig.ts')
 const sent = []
 globalThis.window = { chrome: { webview: { postMessage: (msg) => sent.push(structuredClone(msg)) } }, setTimeout, clearTimeout }
 beforeEach(() => { setActivePinia(createPinia()); sent.length = 0 })
@@ -249,6 +249,49 @@ test('openCreateDialog 带 project 实参 = 首页项目分组入口：预填项
   store.openCreateDialog()
   assert.equal(store.project, '')
   assert.equal(store.projectLocked, false, '缺省入口项目可编辑')
+})
+
+test('groupProfilesByOrg 按单位分组：组按 zh 序排列、空单位组排最后、组内按姓名排序', () => {
+  const profiles = [
+    { name: '赵六', organization: '市府办', title: '', contact: '' },
+    { name: '李红', organization: '  ', title: '科员', contact: '1234' },
+    { name: '王建国', organization: '市府办', title: '主任', contact: '' },
+    { name: '张伟', organization: '组织部', title: '', contact: '' },
+  ]
+  const groups = groupProfilesByOrg(profiles)
+  assert.deepEqual(groups.map((g) => [g.organization, g.members.map((m) => m.name)]), [
+    ['市府办', ['王建国', '赵六']],
+    ['组织部', ['张伟']],
+    ['', ['李红']],
+  ])
+})
+
+test('groupProfilesByOrg 过滤：大小写不敏感子串匹配姓名/单位/职务/联系方式；组结构保持', () => {
+  const profiles = [
+    { name: '王建国', organization: '市府办', title: '主任', contact: '' },
+    { name: 'Alice', organization: '市府办', title: 'Lead', contact: 'a@x' },
+    { name: '李红', organization: '组织部', title: '科员', contact: '1234' },
+  ]
+  assert.deepEqual(groupProfilesByOrg(profiles, 'alice').map((g) => g.members.map((m) => m.name)), [['Alice']])
+  assert.deepEqual(groupProfilesByOrg(profiles, '1234').map((g) => g.members.map((m) => m.name)), [['李红']])
+  assert.deepEqual(groupProfilesByOrg(profiles, '府').map((g) => [g.organization, g.members.map((m) => m.name)]), [
+    ['市府办', ['王建国', 'Alice']],
+  ])
+  assert.deepEqual(groupProfilesByOrg(profiles, '  '), groupProfilesByOrg(profiles))
+})
+
+test('新建草稿期状态轮询不清空已选参会人（弹窗开/创建在途不对账，回包后恢复权威对账）', () => {
+  const store = useMeeting()
+  store.openCreateDialog()
+  store.addParticipantProfile({ name: '王建国', organization: 'XX局', title: '', contact: '' })
+  store.handleStatusResult({ t: 'meetingStatusResult', state: 'idle', seconds: 0, chunksDone: 0, chunksTotal: 0, participants: [] })
+  assert.equal(store.participants.length, 1, '弹窗开着：5s 轮询不清空草稿参会人')
+  store.createDraft(true)
+  store.handleStatusResult({ t: 'meetingStatusResult', state: 'idle', seconds: 0, chunksDone: 0, chunksTotal: 0, participants: [] })
+  assert.equal(store.participants.length, 1, '创建在途：同样不对账')
+  store.handleCreateResult({ t: 'meetingCreateResult', ok: true, meetingId: 'd1', dir: 'D', phase: 'draft' })
+  store.handleStatusResult({ t: 'meetingStatusResult', state: 'draft', seconds: 0, chunksDone: 0, chunksTotal: 0, participants: [{ name: '张三', organization: '', title: '', contact: '' }] })
+  assert.deepEqual(store.participants.map((p) => p.name), ['张三'], '宿主有权威副本后恢复对账')
 })
 
 test('Task 5 participant profiles search, select, edit, tooltip and persist by name', () => {

@@ -296,6 +296,26 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     **真 bug 收缴**：ensure_meeting_config_db 曾漏登记 MEETING_CONFIG_DB 句柄
     （cache 有值、落库必败「设置已生效但落库失败」——单测两侧一致仍全绿的
     又一实例，冒烟才能暴露）
+- **P7-M6 后迭代一（会议首页项目分组「新建会议」按钮）**：组头直入新建弹窗并
+  预填项目名锁定只读（`openCreateDialog(project?)` + `projectLocked`；默认分组
+  项目留空落「默认会议」）；分组头 button→div（HTML 禁按钮嵌套，Enter/Space 键盘
+  折叠保留）。**注意英文界面 `meeting.defaultProject` 是展示文案不能当项目名预填**
+- **P7-M6 后迭代二（参会人组件重设计 + 独立管理界面）**：
+  - 独立 `ParticipantManagerDialog`（首页「参会人管理」入口）：档案库按单位分组
+    （`meetingConfig.groupProfilesByOrg` 纯函数——query 过滤姓名/单位/职务/联系方式
+    大小写不敏感、组按 zh 序、空单位「未填写单位」排最后）+ 组头「添加」预填单位 +
+    行内编辑/删除；设置弹窗的档案管理块整体迁出（会议存储页签回归纯存储）
+  - 新建会议「添加」弹窗化：`ParticipantAddDialog`（档案分单位点选、已选置灰标
+    「已添加」、新建表单一步完成入库+入会、Escape 只关子弹窗）；常驻内联输入行与
+    历史搜索块删除，参会人区 = chips + 添加按钮
+  - **真 bug 收缴（状态轮询清空草稿参会人）**：`handleStatusResult` 无条件用宿主
+    participants 覆盖本地——新建弹窗开着时 5s 状态轮询把用户刚选的参会人清空（宿主
+    此刻无权威副本）；修复为 `createDialogOpen || createBusy` 时跳过参会人对账，
+    单测 + 冒烟「停留 6.5s chips 不丢」双覆盖（冒烟脚本断言跑得快不暴露、需停留
+    超轮询周期，又一实例）
+  - 冒烟实证（CDP 便携沙箱，ui/smoke-participants.mjs 20 断言全绿）：分单位分组/
+    搜索（姓名+联系方式）/组头预填/新增落组/行内编辑/删除广播对账 → 新建弹窗
+    点选回填 chips/置灰/新建一步入库+入会/Escape 层级 → 轮询回归
 
 ## 目录速览
 
