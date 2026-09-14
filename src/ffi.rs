@@ -88,14 +88,6 @@ pub(crate) fn local_timestamp() -> String {
 pub(crate) const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 pub(crate) const DWMWCP_ROUND: i32 = 2;
 
-/// 用默认浏览器/关联程序打开 URL
-pub(crate) fn shell_open_url(url: &str) {
-    let file: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        ShellExecuteW(0, std::ptr::null(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
-    }
-}
-
 /// 资源管理器中定位文件（explorer /select；路径由调用方校验后传入）
 pub(crate) fn reveal_in_explorer(path: &str) {
     let exe: Vec<u16> = "explorer.exe".encode_utf16().chain(std::iter::once(0)).collect();

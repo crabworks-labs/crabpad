@@ -103,6 +103,16 @@ pub(crate) struct TranscriptPara {
     pub ok: bool,
 }
 
+impl TranscriptPara {
+    /// 序列化单点：meeting.json transcripts / status·open 回包 / transcript 事件载荷同形状
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "seq": self.seq, "speaker": self.speaker, "text": self.text,
+            "t0": self.t0, "t1": self.t1, "ok": self.ok,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Participant {
     pub name: String,
@@ -149,7 +159,7 @@ impl Participant {
                 .to_string(),
         })
     }
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({"name": self.name, "organization": self.organization, "title": self.title, "contact": self.contact})
     }
 }
@@ -264,10 +274,7 @@ impl MeetingSession {
             "chunksDone": self.chunks_done,
             "chunksTotal": self.chunks_total,
             "chunkSeq": self.chunk_seq,
-            "transcripts": self.transcripts.iter().map(|p| json!({
-                "seq": p.seq, "speaker": p.speaker, "text": p.text,
-                "t0": p.t0, "t1": p.t1, "ok": p.ok,
-            })).collect::<Vec<_>>(),
+            "transcripts": self.transcripts.iter().map(TranscriptPara::to_json).collect::<Vec<_>>(),
             "lastTranscript": self.last_transcript,
         })
     }

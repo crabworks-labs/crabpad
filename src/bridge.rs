@@ -1,5 +1,5 @@
 //! 桥协议：JS ↔ Rust 的 postMessage JSON 消息（规格 §4，P1 扩展）。
-//! P0 子集：ready/windowMin/windowMax/windowClose/windowDrag/shellOpen/echo。
+//! P0 子集：ready/windowMin/windowMax/windowClose/windowDrag。
 //! P1 新增：fileOpen/fileSave/fileSaveAs/settingsGet/settingsPut/recentFiles。
 //! P2 新增：sessionSave（会话快照落盘）/ sessionRestore（启动期会话下发）。
 //! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）
@@ -41,12 +41,6 @@ pub(crate) enum Inbound {
     WindowMax,
     WindowClose,
     WindowDrag,
-    ShellOpen {
-        url: String,
-    },
-    Echo {
-        text: String,
-    },
     /// 打开文件；None = 宿主弹系统对话框
     FileOpen {
         path: Option<String>,
@@ -207,15 +201,7 @@ pub(crate) enum Inbound {
     MemInfo,
     /// 修剪工作集释放内存（主进程 + webhost 子进程）→ memReleaseResult 回包
     MemRelease,
-    /* ---------- 会议纪要（M1，设计 v1.1：9 入站 + 4 出站） ---------- */
-    /// 进入会议模式建会（无载荷字段必填：title/participants/project 全可省）；
-    /// 宿主建会话目录 <存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\
-    /// → meetingStartResult 回包
-    MeetingStart {
-        title: Option<String>,
-        participants: Vec<String>,
-        project: Option<String>,
-    },
+    /* ---------- 会议纪要（M1 起；M6 起建会走 CreateDraft→StartDraft 两段式） ---------- */
     /// 创建仅落盘的草稿，不启动计时、录音或 ASR。
     MeetingCreateDraft {
         project: String,
@@ -343,14 +329,11 @@ impl MeetingSearchMode {
 }
 
 pub(crate) enum HostAction {
-    None,
     Init,
     WindowMin,
     WindowMax,
     WindowClose,
     WindowDrag,
-    ShellOpen(String),
-    EchoReply(String),
     FileOpen(Option<String>),
     FileSave {
         path: String,
@@ -444,11 +427,6 @@ pub(crate) enum HostAction {
     PluginUninstall(String),
     MemInfo,
     MemRelease,
-    MeetingStart {
-        title: Option<String>,
-        participants: Vec<String>,
-        project: Option<String>,
-    },
     MeetingCreateDraft {
         project: String,
         title: String,
@@ -520,11 +498,6 @@ pub(crate) enum HostAction {
     MeetingProfileDelete {
         name: String,
     },
-}
-
-/// 仅 http/https（防 md 注入/脚本协议跳转）
-pub(crate) fn is_safe_url(u: &str) -> bool {
-    u.starts_with("http://") || u.starts_with("https://")
 }
 
 /// base64 形状校验（P3 imagePaste 桥层拦截；完整解码在 host::base64_decode）：
@@ -605,27 +578,6 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
         "windowMax" => Ok(Inbound::WindowMax),
         "windowClose" => Ok(Inbound::WindowClose),
         "windowDrag" => Ok(Inbound::WindowDrag),
-        "shellOpen" => {
-            let url = v
-                .get("url")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "shellOpen 缺少 url".to_string())?;
-            if !is_safe_url(url) {
-                return Err(format!("不安全的 url: {url}"));
-            }
-            Ok(Inbound::ShellOpen {
-                url: url.to_string(),
-            })
-        }
-        "echo" => {
-            let text = v
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "echo 缺少 text".to_string())?;
-            Ok(Inbound::Echo {
-                text: text.to_string(),
-            })
-        }
         "fileOpen" => Ok(Inbound::FileOpen {
             path: v.get("path").and_then(Value::as_str).map(str::to_string),
         }),
@@ -1067,20 +1019,6 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
         "memInfo" => Ok(Inbound::MemInfo),
         "memRelease" => Ok(Inbound::MemRelease),
         /* ---------- 会议纪要（M1） ---------- */
-        "meetingStart" => Ok(Inbound::MeetingStart {
-            title: v.get("title").and_then(Value::as_str).map(str::to_string),
-            participants: v
-                .get("participants")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            project: v.get("project").and_then(Value::as_str).map(str::to_string),
-        }),
         "meetingCreateDraft" => {
             let project = v
                 .get("project")
@@ -1305,14 +1243,6 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::WindowMax => HostAction::WindowMax,
         Inbound::WindowClose => HostAction::WindowClose,
         Inbound::WindowDrag => HostAction::WindowDrag,
-        Inbound::ShellOpen { url } => {
-            if is_safe_url(&url) {
-                HostAction::ShellOpen(url)
-            } else {
-                HostAction::None
-            }
-        }
-        Inbound::Echo { text } => HostAction::EchoReply(text),
         Inbound::FileOpen { path } => HostAction::FileOpen(path),
         Inbound::FileSave {
             path,
@@ -1437,15 +1367,6 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::PluginUninstall { id } => HostAction::PluginUninstall(id),
         Inbound::MemInfo => HostAction::MemInfo,
         Inbound::MemRelease => HostAction::MemRelease,
-        Inbound::MeetingStart {
-            title,
-            participants,
-            project,
-        } => HostAction::MeetingStart {
-            title,
-            participants,
-            project,
-        },
         Inbound::MeetingCreateDraft {
             project,
             title,
@@ -1523,10 +1444,6 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
 
 pub(crate) fn outbound_init() -> String {
     r#"{"t":"init","ok":true}"#.to_string()
-}
-
-pub(crate) fn outbound_echo_reply(text: &str) -> String {
-    serde_json::json!({ "t": "echoReply", "text": text }).to_string()
 }
 
 /// 文件打开成功（text/encoding/format 供 Monaco 建模）
@@ -1931,24 +1848,6 @@ pub(crate) fn outbound_meeting_create_result(
     .to_string()
 }
 
-/// 建会结果（meetingStart 回包）：成功携带 meetingId/会话目录/计时起点（UNIX 秒，
-/// 前端本地计时锚点）；失败 ok=false + error
-pub(crate) fn outbound_meeting_start_result(
-    meeting_id: Option<&str>,
-    dir: Option<&str>,
-    started_unix: Option<i64>,
-    error: Option<&str>,
-) -> String {
-    match error {
-        Some(e) => serde_json::json!({ "t": "meetingStartResult", "ok": false, "error": e }),
-        None => serde_json::json!({
-            "t": "meetingStartResult", "ok": true,
-            "meetingId": meeting_id, "dir": dir, "startedUnix": started_unix,
-        }),
-    }
-    .to_string()
-}
-
 /// 会话动作结果（pause/resume/stop/cancel/notes/recordOn/recordOff 共用回包）：
 /// action = 动作名；state/seconds 随包携带（前端据此对账本地计时）
 pub(crate) fn outbound_meeting_action_result(
@@ -2244,14 +2143,6 @@ mod tests {
             parse_inbound(r#"{"t":"windowDrag"}"#).unwrap(),
             Inbound::WindowDrag
         ));
-        match parse_inbound(r#"{"t":"echo","text":"你好"}"#).unwrap() {
-            Inbound::Echo { text } => assert_eq!(text, "你好"),
-            _ => panic!("echo 解析错误"),
-        }
-        match parse_inbound(r#"{"t":"shellOpen","url":"https://a.com"}"#).unwrap() {
-            Inbound::ShellOpen { url } => assert_eq!(url, "https://a.com"),
-            _ => panic!("shellOpen 解析错误"),
-        }
     }
 
     #[test]
@@ -2259,14 +2150,6 @@ mod tests {
         assert!(parse_inbound(r#"{"t":"hack"}"#).is_err());
         assert!(parse_inbound("not json").is_err());
         assert!(parse_inbound(r#"{}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"echo"}"#).is_err()); // 缺 text
-    }
-
-    #[test]
-    fn rejects_unsafe_urls() {
-        assert!(parse_inbound(r#"{"t":"shellOpen","url":"javascript:alert(1)"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"shellOpen","url":"file:///C:/x"}"#).is_err());
-        assert!(parse_inbound(r#"{"t":"shellOpen","url":"http://ok.com"}"#).is_ok());
     }
 
     #[test]
@@ -2276,18 +2159,11 @@ mod tests {
             handle(Inbound::WindowClose),
             HostAction::WindowClose
         ));
-        assert!(
-            matches!(handle(Inbound::Echo { text: "x".into() }), HostAction::EchoReply(t) if t == "x")
-        );
     }
 
     #[test]
     fn outbound_json_shapes() {
         assert_eq!(outbound_init(), r#"{"t":"init","ok":true}"#);
-        assert_eq!(
-            outbound_echo_reply("hi"),
-            r#"{"t":"echoReply","text":"hi"}"#
-        );
     }
 
     #[test]
@@ -3352,21 +3228,6 @@ mod tests {
 
     #[test]
     fn parses_meeting_inbound_messages() {
-        // meetingStart：全字段可选（空参建会合法）/ participants 非字符串元素过滤
-        match parse_inbound(
-            r#"{"t":"meetingStart","title":"周会","participants":["张三",42,"李四"],"project":"智慧党建"}"#,
-        ).unwrap() {
-            Inbound::MeetingStart { title, participants, project } => {
-                assert_eq!(title.as_deref(), Some("周会"));
-                assert_eq!(participants, vec!["张三".to_string(), "李四".to_string()]);
-                assert_eq!(project.as_deref(), Some("智慧党建"));
-            }
-            _ => panic!("meetingStart 解析错误"),
-        }
-        assert!(matches!(
-            parse_inbound(r#"{"t":"meetingStart"}"#).unwrap(),
-            Inbound::MeetingStart { title: None, participants, project: None } if participants.is_empty()
-        ));
         // 无载荷六命令 + 录音开关两命令
         assert!(matches!(
             parse_inbound(r#"{"t":"meetingPause"}"#).unwrap(),
@@ -3515,14 +3376,6 @@ mod tests {
         ));
         // handle 映射透传
         assert!(matches!(
-            handle(Inbound::MeetingStart {
-                title: None,
-                participants: vec![],
-                project: None
-            }),
-            HostAction::MeetingStart { .. }
-        ));
-        assert!(matches!(
             handle(Inbound::MeetingStatus),
             HostAction::MeetingStatus
         ));
@@ -3534,28 +3387,6 @@ mod tests {
 
     #[test]
     fn outbound_meeting_shapes() {
-        // meetingStartResult：成功携带 id/目录/起点；失败 ok=false + error
-        let v: Value = serde_json::from_str(&outbound_meeting_start_result(
-            Some("20260909-101000"),
-            Some(r"D:\m\默认会议\20260909\20260909-101000"),
-            Some(1_000),
-            None,
-        ))
-        .unwrap();
-        assert_eq!(v["t"], "meetingStartResult");
-        assert_eq!(v["ok"], true);
-        assert_eq!(v["meetingId"], "20260909-101000");
-        assert_eq!(v["startedUnix"], 1_000);
-        let v: Value = serde_json::from_str(&outbound_meeting_start_result(
-            None,
-            None,
-            None,
-            Some("已在会议中"),
-        ))
-        .unwrap();
-        assert_eq!(v["ok"], false);
-        assert_eq!(v["error"], "已在会议中");
-
         // meetingActionResult：action/state/seconds 齐全；错误分支
         let v: Value =
             serde_json::from_str(&outbound_meeting_action_result("pause", "paused", 95, None))

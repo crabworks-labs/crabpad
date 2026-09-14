@@ -46,7 +46,6 @@ import type {
   MeetingSearchItem,
   MeetingSearchMode,
   MeetingSearchResultMessage,
-  MeetingStartResultMessage,
   MeetingStatusResultMessage,
   MeetingStorageMigrateResultMessage,
   MeetingStorageMigrationSource,
@@ -368,7 +367,7 @@ export const useMeeting = defineStore('meeting', {
       this.dir = msg.dir ?? null
       this.phase = msg.phase ?? 'draft'
       // 新会话事件水位归零：防止上一会话残留的 seq 水位丢弃新会话早期事件
-      // （与 handleStartResult 对齐；草稿事件晚于回包到达时不丢）
+      // （草稿事件晚于回包到达时不丢）
       this.seqLast = 0
       this.invalidateFullAudio()
       this.createdAt = Math.floor(Date.now() / 1000)
@@ -478,22 +477,6 @@ export const useMeeting = defineStore('meeting', {
     },
 
     /* ---------- 回包/事件处理（App.vue onHostMessage 转发） ---------- */
-
-    handleStartResult(msg: MeetingStartResultMessage): void {
-      if (!msg.ok) {
-        this.lastError = msg.error ?? '建会失败'
-        return
-      }
-      this.view = 'workbench'
-      this.phase = 'recording'
-      this.meetingId = msg.meetingId ?? null
-      this.dir = msg.dir ?? null
-      this.seconds = 0
-      this.localTick = 0
-      this.seqLast = 0
-      this.lastError = null
-      this.invalidateFullAudio()
-    },
 
     /** 会话动作回包：state/seconds 重锚本地计时；recordOn/Off 成功翻转开关 */
     applyState(action: string | null, state: MeetingPhase, seconds: number, error?: string): void {

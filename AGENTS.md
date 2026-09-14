@@ -417,7 +417,8 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
    `com.rs` 的槽位数量契约测试（字节数=8×槽位数）不得删除。
 3. **单消息循环**：主窗口 GetMessageW 循环唯一；WebHost 回调经消息循环派发，创建期泵用 PeekMessageW。
 4. **桥协议白名单**：`src/bridge.rs` 与 `ui/src/bridge/protocol.ts` 必须镜像；未知 `t` 忽略；
-   `shellOpen` 只允许 http/https；资源路径拒绝 `..`/`localhost`（readImage/workspace 路径校验同策略）。
+   资源路径拒绝 `..`/`localhost`（readImage/workspace 路径校验同策略）。
+   （P0 期探针消息 `echo`/`shellOpen` 与 M1 旧建会入口 `meetingStart` 已随死路径清扫移除。）
 5. **前端资源内嵌**：release 产物是单文件 exe；`ui/dist/` 为本地构建产物**不入库**（.gitignore
    排除，禁止 force-add）——前端改动后先 `cd ui && npm run build` 再 cargo build，build.rs
    构建时从磁盘内嵌；全新 clone 需先构建前端（Node 22+），否则回退 assets/ui 静态页。

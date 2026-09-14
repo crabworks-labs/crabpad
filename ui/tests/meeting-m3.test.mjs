@@ -25,7 +25,7 @@ beforeEach(() => { setActivePinia(createPinia()); sent.length = 0 })
 const segment = { seq: 1, speaker: 'A', text: 'Original', t0: 2, ok: true }
 function meeting() {
   const store = useMeeting()
-  store.handleStartResult({ t: 'meetingStartResult', ok: true, meetingId: 'm1', dir: 'test-only' })
+  store.handleCreateResult({ t: 'meetingCreateResult', ok: true, meetingId: 'm1', dir: 'test-only' })
   store.phase = 'done'
   store.handleEvent({ t: 'meetingEvent', seq: 1, kind: 'transcript', payload: segment })
   return store

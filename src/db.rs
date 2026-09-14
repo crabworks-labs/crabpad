@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 fn scan_all_sessions(
     root: &Path,
@@ -120,16 +120,16 @@ pub(crate) struct ParticipantProfile {
     pub contact: String,
 }
 
-/// memory 条目（仅版本化 CRUD/状态，不生成 embedding）
-#[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
-pub(crate) struct MemoryItem {
-    pub id: String,
-    pub meeting_id: Option<String>,
-    pub kind: String,
-    pub content: String,
-    pub created_unix: i64,
-    pub revision: i64,
+/// 档案 → 会内参会人：JSON 线形经 meeting::Participant::to_json 单点输出
+impl From<ParticipantProfile> for crate::meeting::Participant {
+    fn from(p: ParticipantProfile) -> Self {
+        crate::meeting::Participant {
+            name: p.name,
+            organization: p.organization,
+            title: p.title,
+            contact: p.contact,
+        }
+    }
 }
 
 pub(crate) struct DbStore {
@@ -301,19 +301,6 @@ impl DbStore {
         }
     }
 
-    /// 语义检索：能力未启用。宿主不伪造向量结果，由前端既有降级路径承接。
-    #[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
-    pub(crate) fn search_semantic(
-        &self,
-        _query: &str,
-        _filters: &SearchFilters,
-        _limit: usize,
-    ) -> Result<Vec<SearchItem>, CapabilityUnavailable> {
-        Err(CapabilityUnavailable(
-            "CapabilityUnavailable: semantic index not built (no embedding model); lexical search remains available",
-        ))
-    }
-
     fn search_fts(
         &self,
         query: &str,
@@ -425,122 +412,6 @@ impl DbStore {
             });
         }
         Ok(items)
-    }
-
-    /// 版本化写入 memory 条目：expected_revision=None 仅新建（键已存在报错）；
-    /// Some(r) 须与当前版本一致（乐观并发），成功后版本 +1。
-    #[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
-    pub(crate) fn memory_put(
-        &self,
-        item: &MemoryItem,
-        expected_revision: Option<i64>,
-    ) -> Result<MemoryItem, String> {
-        self.with_write(|connection| {
-            let current: Option<i64> = connection
-                .query_row(
-                    "SELECT revision FROM memory_items WHERE id=?1",
-                    params![item.id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("读取 memory 条目失败: {e}"))?;
-            match (current, expected_revision) {
-                (None, None) => {
-                    connection
-                        .execute(
-                            "INSERT INTO memory_items (id,meeting_id,kind,content,created_unix,revision) VALUES (?1,?2,?3,?4,?5,1)",
-                            params![item.id, item.meeting_id, item.kind, item.content, item.created_unix],
-                        )
-                        .map_err(|e| format!("写入 memory 条目失败: {e}"))?;
-                    Ok(MemoryItem {
-                        revision: 1,
-                        ..item.clone()
-                    })
-                }
-                (None, Some(_)) => Err(format!("memory 条目 {} 不存在", item.id)),
-                (Some(_), None) => {
-                    Err(format!("memory 条目 {} 已存在，新建拒绝（用版本更新）", item.id))
-                }
-                (Some(current), Some(expected)) => {
-                    if current != expected {
-                        return Err(format!(
-                            "memory 条目 {} 版本冲突: 期望 {expected} 实际 {current}",
-                            item.id
-                        ));
-                    }
-                    connection
-                        .execute(
-                            "UPDATE memory_items SET meeting_id=?2,kind=?3,content=?4,revision=?5 WHERE id=?1",
-                            params![item.id, item.meeting_id, item.kind, item.content, current + 1],
-                        )
-                        .map_err(|e| format!("更新 memory 条目失败: {e}"))?;
-                    Ok(MemoryItem {
-                        revision: current + 1,
-                        ..item.clone()
-                    })
-                }
-            }
-        })
-    }
-
-    /// 版本化删除：版本不符报冲突；条目不存在返回 false。
-    #[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
-    pub(crate) fn memory_delete(&self, id: &str, expected_revision: i64) -> Result<bool, String> {
-        self.with_write(|connection| {
-            let current: Option<i64> = connection
-                .query_row(
-                    "SELECT revision FROM memory_items WHERE id=?1",
-                    params![id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("读取 memory 条目失败: {e}"))?;
-            let Some(current) = current else {
-                return Ok(false);
-            };
-            if current != expected_revision {
-                return Err(format!(
-                    "memory 条目 {id} 版本冲突: 期望 {expected_revision} 实际 {current}"
-                ));
-            }
-            connection
-                .execute("DELETE FROM memory_items WHERE id=?1", params![id])
-                .map(|n| n > 0)
-                .map_err(|e| format!("删除 memory 条目失败: {e}"))
-        })
-    }
-
-    /// 状态接口：全量/按会话列出 memory 条目（含版本），不生成 embedding。
-    #[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
-    pub(crate) fn memory_list(&self, meeting_id: Option<&str>) -> Result<Vec<MemoryItem>, String> {
-        let connection = self.connection.lock().map_err(|_| "数据库锁已损坏".to_string())?;
-        let mut statement = connection
-            .prepare(if meeting_id.is_some() {
-                "SELECT id,meeting_id,kind,content,created_unix,revision FROM memory_items WHERE meeting_id=?1 ORDER BY created_unix, id"
-            } else {
-                "SELECT id,meeting_id,kind,content,created_unix,revision FROM memory_items ORDER BY created_unix, id"
-            })
-            .map_err(|e| format!("准备 memory 查询失败: {e}"))?;
-        let map = |row: &rusqlite::Row| {
-            Ok(MemoryItem {
-                id: row.get(0)?,
-                meeting_id: row.get(1)?,
-                kind: row.get(2)?,
-                content: row.get(3)?,
-                created_unix: row.get(4)?,
-                revision: row.get(5)?,
-            })
-        };
-        let rows = match meeting_id {
-            Some(mid) => statement
-                .query_map(params![mid], map)
-                .map_err(|e| format!("查询 memory 条目失败: {e}"))?,
-            None => statement
-                .query_map([], map)
-                .map_err(|e| format!("查询 memory 条目失败: {e}"))?,
-        };
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("读取 memory 条目失败: {e}"))
     }
 
     pub(crate) fn sync_session(
@@ -956,6 +827,63 @@ mod tests {
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("crabpad_db_{name}_{}", std::process::id()))
     }
+    #[test]
+    fn open_failure_leaves_no_database_product() {
+        let root = temp_path("failed_open");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let parent = root.join("not-a-directory");
+        fs::write(&parent, "x").unwrap();
+        let path = parent.join("history.sqlite3");
+        assert!(DbStore::open(&path).is_err());
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rebuild_from_files_is_idempotent() {
+        let root = temp_path("rebuild");
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("项目/20260911/20260911-100000");
+        let mut s = MeetingSession::new(
+            "20260911-100000".into(),
+            "项目".into(),
+            "周会".into(),
+            vec!["张三".into()],
+            1,
+        );
+        s.transcripts.push(TranscriptPara {
+            seq: 1,
+            speaker: "张三".into(),
+            text: "确认发布计划".into(),
+            t0: 0,
+            t1: 10,
+            ok: true,
+        });
+        save_session_atomic(&dir, &s).unwrap();
+        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
+        let a = db.rebuild_from_files(&root).unwrap();
+        let b = db.rebuild_from_files(&root).unwrap();
+        assert_eq!(
+            a,
+            IndexStats {
+                meetings: 1,
+                documents: 3, // 元数据 + notes + 1 段非空转写
+                skipped: 0
+            }
+        );
+        assert_eq!(a, b);
+        let count = db
+            .with_write(|c| {
+                c.query_row("SELECT COUNT(*) FROM meetings", [], |r| r.get::<_, i64>(0))
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(db);
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn sync_session_upserts_full_metadata_and_replaces_participants() {
         let root = temp_path("sync_session");
@@ -1431,77 +1359,6 @@ mod tests {
     }
 
     #[test]
-    fn search_semantic_reports_capability_unavailable() {
-        let root = temp_path("search_sem");
-        let _ = fs::remove_dir_all(&root);
-        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
-        let error = db
-            .search_semantic("任何查询", &SearchFilters::default(), 10)
-            .unwrap_err();
-        assert!(
-            error.0.contains("CapabilityUnavailable"),
-            "语义检索未启用必须显式报 CapabilityUnavailable: {error:?}"
-        );
-        drop(db);
-        let _ = fs::remove_dir_all(root);
-    }
-    #[test]
-    fn open_failure_leaves_no_database_product() {
-        let root = temp_path("failed_open");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let parent = root.join("not-a-directory");
-        fs::write(&parent, "x").unwrap();
-        let path = parent.join("history.sqlite3");
-        assert!(DbStore::open(&path).is_err());
-        assert!(!path.exists());
-        let _ = fs::remove_dir_all(root);
-    }
-    #[test]
-    fn rebuild_from_files_is_idempotent() {
-        let root = temp_path("rebuild");
-        let _ = fs::remove_dir_all(&root);
-        let dir = root.join("项目/20260911/20260911-100000");
-        let mut s = MeetingSession::new(
-            "20260911-100000".into(),
-            "项目".into(),
-            "周会".into(),
-            vec!["张三".into()],
-            1,
-        );
-        s.transcripts.push(TranscriptPara {
-            seq: 1,
-            speaker: "张三".into(),
-            text: "确认发布计划".into(),
-            t0: 0,
-            t1: 10,
-            ok: true,
-        });
-        save_session_atomic(&dir, &s).unwrap();
-        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
-        let a = db.rebuild_from_files(&root).unwrap();
-        let b = db.rebuild_from_files(&root).unwrap();
-        assert_eq!(
-            a,
-            IndexStats {
-                meetings: 1,
-                documents: 3, // 元数据 + notes + 1 段非空转写
-                skipped: 0
-            }
-        );
-        assert_eq!(a, b);
-        let count = db
-            .with_write(|c| {
-                c.query_row("SELECT COUNT(*) FROM meetings", [], |r| r.get::<_, i64>(0))
-                    .map_err(|e| e.to_string())
-            })
-            .unwrap();
-        assert_eq!(count, 1);
-        drop(db);
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn migration_failure_preserves_existing_database() {
         let root = temp_path("migration_failure");
         let _ = fs::remove_dir_all(&root);
@@ -1801,44 +1658,6 @@ mod tests {
             .search_lexical("周会", &SearchFilters::default(), 10)
             .unwrap();
         assert!(!hits.is_empty());
-        drop(db);
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn memory_items_crud_is_versioned() {
-        let root = temp_path("memory_items");
-        let _ = fs::remove_dir_all(&root);
-        let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
-        let item = MemoryItem {
-            id: "k1".into(),
-            meeting_id: Some("m1".into()),
-            kind: "decision".into(),
-            content: "v1".into(),
-            created_unix: 5,
-            revision: 0,
-        };
-        let stored = db.memory_put(&item, None).unwrap();
-        assert_eq!(stored.revision, 1);
-        // 二次新建拒绝（防覆盖已有键）
-        assert!(db.memory_put(&item, None).is_err());
-        // 乐观并发：版本不匹配拒绝写入
-        let mut updated = stored.clone();
-        updated.content = "v2".into();
-        assert!(db.memory_put(&updated, Some(99)).is_err());
-        let v2 = db.memory_put(&updated, Some(1)).unwrap();
-        assert_eq!((v2.revision, v2.content.as_str()), (2, "v2"));
-        // 状态接口：列表带版本，可按会话过滤
-        let all = db.memory_list(None).unwrap();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].revision, 2);
-        assert_eq!(db.memory_list(Some("m1")).unwrap()[0].id, "k1");
-        assert!(db.memory_list(Some("m2")).unwrap().is_empty());
-        // 删除同样版本化：旧版本拒绝、当前版本成功、再删报不存在
-        assert!(db.memory_delete("k1", 1).is_err());
-        assert!(db.memory_delete("k1", 2).unwrap());
-        assert!(!db.memory_delete("k1", 2).unwrap());
-        assert!(db.memory_list(None).unwrap().is_empty());
         drop(db);
         let _ = fs::remove_dir_all(root);
     }

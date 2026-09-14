@@ -98,7 +98,7 @@ export interface EditorSettings {
   /** 插件主题 id（P-C：'' = 无插件主题；插件 themes 声明，View 菜单「插件主题」选择） */
   pluginTheme?: string
   /** 会议存储目录（M1 会议纪要：会议记录落盘根目录；空 = 数据根\meetings。
-   * 宿主每次 meetingStart 读取，改后即建会生效，无需重启） */
+   * 宿主每次建会读取，改后即建会生效，无需重启） */
   meetingStorageDir?: string
 }
 
@@ -136,9 +136,6 @@ export interface WindowMinMessage { t: 'windowMin' }
 export interface WindowMaxMessage { t: 'windowMax' }
 export interface WindowCloseMessage { t: 'windowClose' }
 export interface WindowDragMessage { t: 'windowDrag' }
-/** 仅 http/https（宿主侧同样校验） */
-export interface ShellOpenMessage { t: 'shellOpen'; url: string }
-export interface EchoMessage { t: 'echo'; text: string }
 /** 无 path = 宿主弹系统打开对话框 */
 export interface FileOpenMessage { t: 'fileOpen'; path?: string }
 /** encoding 省略 = UTF-8 无 BOM；force = 原路径文件丢失确认后重建（宿主对未带 force
@@ -259,8 +256,6 @@ export interface Participant { name: string; organization: string; title: string
 /** 会话阶段（与宿主 meeting.rs Phase 字符串镜像） */
 export type MeetingPhase = 'idle' | 'draft' | 'recording' | 'paused' | 'stopping' | 'done' | 'cancelled'
 
-/** 进入会议模式建会（旧兼容入口） */
-export interface MeetingStartMessage { t: 'meetingStart'; title?: string; participants?: string[]; project?: string }
 export interface MeetingCreateDraftMessage { t: 'meetingCreateDraft'; project: string; title: string; participants: Participant[] }
 export interface MeetingStartDraftMessage { t: 'meetingStartDraft'; meetingId: string }
 export interface MeetingUpdateParticipantsMessage { t: 'meetingUpdateParticipants'; meetingId: string; participants: Participant[] }
@@ -501,15 +496,6 @@ export interface MeetingCreateResultMessage {
   phase?: MeetingPhase | null
   error?: string
 }
-/** 建会结果：成功携带 meetingId/会话目录/计时起点（UNIX 秒）；失败 ok=false + error */
-export interface MeetingStartResultMessage {
-  t: 'meetingStartResult'
-  ok: boolean
-  meetingId?: string | null
-  dir?: string | null
-  startedUnix?: number | null
-  error?: string
-}
 /** 会话动作结果（pause/resume/stop/cancel/notes/recordOn/recordOff 共用）：
  * state/seconds 随包携带（本地计时对账源） */
 export interface MeetingActionResultMessage {
@@ -559,7 +545,6 @@ export interface MeetingEventMessage {
 
 export type ClientMessage =
   | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
-  | ShellOpenMessage | EchoMessage
   | FileOpenMessage | FileSaveMessage | FileSaveAsMessage
   | SettingsGetMessage | SettingsPutMessage | RecentFilesMessage
   | SessionSaveMessage
@@ -575,7 +560,7 @@ export type ClientMessage =
   | SearchInFilesMessage | ReplaceInFilesMessage | RunCommandMessage | DiffPickMessage
   | PluginListMessage | PluginSetEnabledMessage | PluginUninstallMessage
   | MemInfoMessage | MemReleaseMessage
-  | MeetingStartMessage | MeetingCreateDraftMessage | MeetingStartDraftMessage | MeetingUpdateParticipantsMessage
+  | MeetingCreateDraftMessage | MeetingStartDraftMessage | MeetingUpdateParticipantsMessage
   | MeetingPauseMessage | MeetingResumeMessage | MeetingStopMessage
   | MeetingCancelMessage | MeetingStatusMessage | MeetingNotesMessage
   | MeetingRecordOnMessage | MeetingRecordOffMessage
@@ -594,7 +579,6 @@ export type ClientMessage =
 /* ---------- Host → Client ---------- */
 
 export interface InitMessage { t: 'init'; ok: boolean }
-export interface EchoReplyMessage { t: 'echoReply'; text: string }
 /** 文件打开成功（format 为宿主识别名，如 "JSON"/"Markdown"/"纯文本"） */
 export interface FileOpenedMessage { t: 'fileOpened'; path: string; text: string; encoding: string; format: string }
 /** 打开对话框被取消 */
@@ -762,7 +746,7 @@ export interface MemReleaseResultMessage {
 }
 
 export type HostMessage =
-  | InitMessage | EchoReplyMessage
+  | InitMessage
   | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileSaveMissingMessage
   | FileIOErrorMessage
   | SettingsLoadedMessage | RecentFilesListMessage
@@ -780,7 +764,7 @@ export type HostMessage =
   | DiffLoadedMessage | DiffCancelledMessage
   | PluginListResultMessage | PluginSetEnabledResultMessage | PluginUninstallResultMessage
   | MemInfoResultMessage | MemReleaseResultMessage
-  | MeetingCreateResultMessage | MeetingStartResultMessage | MeetingActionResultMessage
+  | MeetingCreateResultMessage | MeetingActionResultMessage
   | MeetingStatusResultMessage | MeetingEventMessage | MeetingSummaryResultMessage
   | MeetingAudioMergeResultMessage
   | MeetingListResultMessage | MeetingOpenResultMessage | MeetingStorageMigrateResultMessage
@@ -791,7 +775,7 @@ export type HostMessage =
 /* ---------- 类型守卫 / 解析 ---------- */
 
 const HOST_TYPES: ReadonlySet<string> = new Set([
-  'init', 'echoReply',
+  'init',
   'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileSaveMissing', 'fileIOError',
   'settingsLoaded', 'recentFiles', 'recentWorkspacesList',
   'sessionRestore',
@@ -806,7 +790,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set([
   'diffLoaded', 'diffCancelled',
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
   'memInfoResult', 'memReleaseResult',
-  'meetingCreateResult', 'meetingStartResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
+  'meetingCreateResult', 'meetingActionResult', 'meetingStatusResult', 'meetingEvent', 'meetingSummaryResult',
   'meetingAudioMergeResult',
   'meetingListResult', 'meetingOpenResult', 'meetingStorageMigrateResult', 'meetingSearchResult',
   'meetingSettingsResult', 'meetingProfilesResult',
@@ -863,8 +847,6 @@ export function parseHostMessage(v: unknown): HostMessage | null {
   switch (o.t) {
     case 'init':
       return typeof o.ok === 'boolean' ? { t: 'init', ok: o.ok } : null
-    case 'echoReply':
-      return typeof o.text === 'string' ? { t: 'echoReply', text: o.text } : null
     case 'fileOpened':
       return typeof o.path === 'string' && typeof o.text === 'string'
         && typeof o.encoding === 'string' && typeof o.format === 'string'
@@ -1128,16 +1110,6 @@ export function parseHostMessage(v: unknown): HostMessage | null {
         ? { t: 'meetingCreateResult', ok: o.ok, meetingId: o.meetingId ?? null,
           dir: o.dir ?? null, phase: (o.phase as MeetingPhase | null | undefined) ?? null,
           ...(o.error !== undefined ? { error: o.error } : {}) }
-        : null
-    case 'meetingStartResult':
-      return typeof o.ok === 'boolean' && (o.error === undefined || typeof o.error === 'string')
-        && (o.meetingId === undefined || o.meetingId === null || typeof o.meetingId === 'string')
-        && (o.dir === undefined || o.dir === null || typeof o.dir === 'string')
-        && (o.startedUnix === undefined || o.startedUnix === null || typeof o.startedUnix === 'number')
-        ? {
-            t: 'meetingStartResult', ok: o.ok, meetingId: o.meetingId ?? null,
-            dir: o.dir ?? null, startedUnix: o.startedUnix ?? null, error: o.error,
-          }
         : null
     case 'meetingActionResult':
       return typeof o.action === 'string' && typeof o.ok === 'boolean'

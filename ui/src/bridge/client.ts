@@ -62,14 +62,6 @@ export function sendWindowDrag(): void {
   send({ t: 'windowDrag' })
 }
 
-export function sendShellOpen(url: string): void {
-  send({ t: 'shellOpen', url })
-}
-
-export function sendEcho(text: string): void {
-  send({ t: 'echo', text })
-}
-
 /** 无 path = 宿主弹系统打开对话框 */
 export function sendFileOpen(path?: string): void {
   send(path === undefined ? { t: 'fileOpen' } : { t: 'fileOpen', path })

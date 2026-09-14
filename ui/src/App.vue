@@ -444,9 +444,6 @@ onHostMessage((msg) => {
     case 'meetingCreateResult':
       meeting.handleCreateResult(msg)
       break
-    case 'meetingStartResult':
-      meeting.handleStartResult(msg)
-      break
     case 'meetingActionResult':
       meeting.handleActionResult(msg)
       break
@@ -482,7 +479,7 @@ onHostMessage((msg) => {
       meetingConfig.handleProfilesResult(msg)
       break
     default:
-      break // init/echoReply：P0 兼容消息，暂不处理
+      break // init：P0 兼容消息，暂不处理
   }
 })
 

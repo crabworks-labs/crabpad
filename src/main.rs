@@ -80,7 +80,7 @@ static MEETING_SETTINGS: std::sync::Mutex<Option<serde_json::Value>> =
     std::sync::Mutex::new(None);
 /// 当前会话目录（meetingNotes 落盘与状态查询定位；None = 无会话）
 static MEETING_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
-/// 会议事件序号（meetingEvent seq，会话内单调递增防乱序；meetingStart 归零）
+/// 会议事件序号（meetingEvent seq，会话内单调递增防乱序；建会归零）
 static MEETING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 会议录音采集句柄（None = 未开录音；M2 meetingRecordOn/Off 驱动）
 static MEETING_AUDIO: std::sync::Mutex<Option<meeting_audio::CaptureHandle>> =
@@ -979,10 +979,6 @@ fn main() {
                     ReleaseCapture();
                     SendMessageW(main_hwnd(), WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
                 }
-                bridge::HostAction::ShellOpen(url) => ffi::shell_open_url(&url),
-                bridge::HostAction::EchoReply(t) => {
-                    webhost::with_instance(|wv| wv.post_json(&bridge::outbound_echo_reply(&t)));
-                }
                 bridge::HostAction::FileOpen(path) => {
                     let reply = flow_open(path.as_deref());
                     webhost::with_instance(|wv| wv.post_json(&reply));
@@ -1032,8 +1028,14 @@ fn main() {
                         })
                     };
                     if changed {
-                        let reply = flow_meeting_storage_migrate();
-                        webhost::with_instance(|wv| wv.post_json(&reply));
+                        // 会议存储根变更 = 跨根目录复制（潜在 GB 级），与
+                        // MeetingStorageMigrate 命令同约定：绝不可在 UI 线程同步跑
+                        let _ = std::thread::Builder::new()
+                            .name("meeting-migrate".into())
+                            .spawn(|| {
+                                let reply = flow_meeting_storage_migrate();
+                                post_to_ui(reply);
+                            });
                     }
                 }
                 bridge::HostAction::RecentFiles => {
@@ -1403,7 +1405,6 @@ fn main() {
                     };
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
-                bridge::HostAction::None => {}
                 bridge::HostAction::MemInfo => {
                     let reply = flow_mem_info();
                     webhost::with_instance(|wv| wv.post_json(&reply));
@@ -1413,20 +1414,6 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 /* ---------- 会议纪要（M1） ---------- */
-                bridge::HostAction::MeetingStart {
-                    title,
-                    participants,
-                    project,
-                } => {
-                    // 建会写盘+索引：IO 型后台化（UI 线程只渲染约定；同步跑会与
-                    // 后台 list 的 DB 写锁互等成环——AppHang 根因）
-                    let _ = std::thread::Builder::new()
-                        .name("meeting-start".into())
-                        .spawn(move || {
-                            let reply = flow_meeting_start(title, participants, project);
-                            post_to_ui(reply);
-                        });
-                }
                 bridge::HostAction::MeetingCreateDraft {
                     project,
                     title,
@@ -3476,70 +3463,6 @@ fn flow_meeting_update_participants(
     meeting_reply_action("updateParticipants", true, None)
 }
 
-/// meetingStart：建会话目录（<存储根>\<项目|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\）
-/// + meeting.json 落盘 + stateChanged 事件；活动会话存在时拒绝重复建会
-fn flow_meeting_start(
-    title: Option<String>,
-    participants: Vec<String>,
-    project: Option<String>,
-) -> String {
-    let active = MEETING
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|s| s.phase.is_active())
-        .unwrap_or(false);
-    if active {
-        return bridge::outbound_meeting_start_result(
-            None,
-            None,
-            None,
-            Some("已有进行中的会议，请先结束或取消"),
-        );
-    }
-    let Some(root) = meeting_storage_root() else {
-        return bridge::outbound_meeting_start_result(
-            None,
-            None,
-            None,
-            Some("无法定位会议存储目录（LOCALAPPDATA 环境缺失）"),
-        );
-    };
-    let (y, m, d, hh, mm, ss) = meeting::local_now_parts();
-    let id = meeting::stamp_str(y, m, d, hh, mm, ss);
-    let date = meeting::date_str(y, m, d);
-    let project_clean = meeting::sanitize_component(project.as_deref().unwrap_or(""));
-    let (dir, id) =
-        match meeting::allocate_session_dir(&root, project.as_deref().unwrap_or(""), &date, &id) {
-            Ok(value) => value,
-            Err(e) => return bridge::outbound_meeting_start_result(None, None, None, Some(&e)),
-        };
-    let s = meeting::MeetingSession::new(
-        id.clone(),
-        project_clean,
-        title.unwrap_or_default(),
-        participants,
-        meeting::now_unix(),
-    );
-    if let Err(e) = meeting::save_session_atomic(&dir, &s) {
-        return bridge::outbound_meeting_start_result(None, None, None, Some(&e));
-    }
-    MEETING_SEQ.store(0, std::sync::atomic::Ordering::Release);
-    *MEETING.lock().unwrap() = Some(s.clone());
-    *MEETING_DIR.lock().unwrap() = Some(dir.clone());
-    let started = s.started_unix;
-    meeting_push_event(
-        "stateChanged",
-        serde_json::json!({ "state": s.phase.as_str(), "meetingId": id }),
-    );
-    bridge::outbound_meeting_start_result(
-        Some(&id),
-        Some(dir.to_string_lossy().as_ref()),
-        Some(started),
-        None,
-    )
-}
-
 /// pause/resume/stop/cancel 共用：状态机转移 → meeting.json 落盘 → stateChanged 事件。
 /// M1 无转写队列，Stop 后立即 Finish 转 done（M2 起由转写收尾驱动）
 fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
@@ -3725,14 +3648,9 @@ fn flow_meeting_status() -> String {
             let transcripts: Vec<Value> = s
                 .transcripts
                 .iter()
-                .map(|p| {
-                    serde_json::json!({
-                        "seq": p.seq, "speaker": p.speaker, "text": p.text,
-                        "t0": p.t0, "t1": p.t1, "ok": p.ok,
-                    })
-                })
+                .map(meeting::TranscriptPara::to_json)
                 .collect();
-            let participants=serde_json::json!(s.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>());
+            let participants=serde_json::json!(s.participants.iter().map(meeting::Participant::to_json).collect::<Vec<_>>());
             let recordings = MEETING_DIR
                 .lock()
                 .unwrap()
@@ -4009,13 +3927,7 @@ fn flow_meeting_update_transcript(seq: u32, speaker: &str, text: &str) -> String
                 }
                 sync_meeting_index(&d, &updated);
                 if let Some(p) = updated.transcripts.iter().find(|p| p.seq == seq) {
-                    meeting_push_event(
-                        "transcript",
-                        serde_json::json!({
-                            "seq": p.seq, "speaker": p.speaker, "text": p.text,
-                            "t0": p.t0, "t1": p.t1, "ok": p.ok,
-                        }),
-                    );
+                    meeting_push_event("transcript", p.to_json());
                 }
                 Ok(())
             }
@@ -4306,7 +4218,7 @@ fn flow_meeting_list() -> String {
                 "project": s.project, "startedUnix": s.started_unix,
                 "endedUnix": s.ended_unix,
                 "chunksDone": s.chunks_done, "chunksTotal": s.chunks_total,
-                "participants": s.participants.iter().map(|p| serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})).collect::<Vec<_>>(),
+                "participants": s.participants.iter().map(meeting::Participant::to_json).collect::<Vec<_>>(),
                 "recordings": meeting_recordings(dir),
                 "hasMinutes": dir.join("minutes.md").is_file(),
                 "dir": dir.to_string_lossy(),
@@ -4395,12 +4307,7 @@ fn flow_meeting_open(id: &str) -> String {
     let transcripts: Vec<Value> = s
         .transcripts
         .iter()
-        .map(|p| {
-            serde_json::json!({
-                "seq": p.seq, "speaker": p.speaker, "text": p.text,
-                "t0": p.t0, "t1": p.t1, "ok": p.ok,
-            })
-        })
+        .map(meeting::TranscriptPara::to_json)
         .collect();
     let notes = std::fs::read_to_string(dir.join("notes.md")).unwrap_or_default();
     let minutes = std::fs::read_to_string(dir.join("minutes.md")).ok();
@@ -4480,9 +4387,7 @@ fn flow_meeting_open(id: &str) -> String {
                 s.phase.as_str().to_string(),
                 s.participants
                     .iter()
-                    .map(|p| {
-                        serde_json::json!({"name":p.name,"organization":p.organization,"title":p.title,"contact":p.contact})
-                    })
+                    .map(meeting::Participant::to_json)
                     .collect::<Vec<_>>(),
                 s.created_at,
             ),
@@ -4647,14 +4552,7 @@ fn meeting_profiles_json() -> serde_json::Value {
             .and_then(|store| store.profiles_list().ok())
             .unwrap_or_default()
             .into_iter()
-            .map(|p| {
-                serde_json::json!({
-                    "name": p.name,
-                    "organization": p.organization,
-                    "title": p.title,
-                    "contact": p.contact,
-                })
-            })
+            .map(|p| meeting::Participant::from(p).to_json())
             .collect(),
     )
 }
@@ -5081,37 +4979,14 @@ fn flow_meeting_mode_on() -> String {
     MEETING_ASR_FALLBACK.store(false, std::sync::atomic::Ordering::Release);
     *MEETING_LOCAL_ASR_KIND.lock().unwrap() = None;
     if !meeting_asr_cfg_online_configured() {
-        let cfg = meeting_local_asr_cfg();
-        let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
-        match resolve_local_asr(
-            cfg.enabled,
-            cfg.engine,
-            cfg.sherpa_model,
-            &cfg.exe,
-            &cfg.model,
-            &base_dirs,
-            cfg.port,
-        )
-        {
-            None => {
+        return match activate_local_engine() {
+            Ok(Some(_)) => meeting_reply_action("modeOn", true, None),
+            Ok(None) => {
                 webhost::diag("meeting: local ASR on but no usable engine (manual paths missing / bundle absent), cloud not configured");
-                return meeting_reply_action("modeOn", true, None);
+                meeting_reply_action("modeOn", true, None)
             }
-            Some(engine) => match engine.kind {
-                LocalAsrKind::Whisper => {
-                    return spawn_local_asr_child(&engine.exe, &engine.model, engine.port);
-                }
-                LocalAsrKind::Sherpa => {
-                    *MEETING_LOCAL_ASR_KIND.lock().unwrap() = Some(LocalAsrKind::Sherpa);
-                    webhost::diag(&format!(
-                        "meeting: local ASR (sherpa-onnx) ready exe={} model={} (per-chunk CLI, no daemon)",
-                        engine.exe.display(),
-                        engine.model.display()
-                    ));
-                    return meeting_reply_action("modeOn", true, None);
-                }
-            },
-        }
+            Err(e) => meeting_reply_action("modeOn", false, Some(&e)),
+        };
     }
     webhost::diag("meeting: cloud ASR configured, local engine not started (fallback on demand)");
     meeting_reply_action("modeOn", true, None)
@@ -5166,21 +5041,47 @@ fn spawn_whisper_child(
     }
 }
 
-/// modeOn 路径的 spawn 包装（保持既有受理回包形状：失败带原因）
-fn spawn_local_asr_child(
-    exe_path: &std::path::Path,
-    model_path: &std::path::Path,
-    port: u16,
-) -> String {
-    {
-        if MEETING_LOCAL_ASR.lock().unwrap().is_some() {
-            return meeting_reply_action("modeOn", true, None); // 幂等
+/// 解析并激活本地引擎（modeOn 与在线失败回退共用单点）：
+/// Ok(Some(route)) = 已激活（whisper 常驻 server 在跑 / sherpa 按片 CLI 置位）；
+/// Ok(None) = 无可用引擎；Err = 引擎在但 spawn 失败（两侧均已 diag 留痕）
+fn activate_local_engine() -> Result<Option<AsrRoute>, String> {
+    let cfg = meeting_local_asr_cfg();
+    let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
+    let Some(engine) = resolve_local_asr(
+        cfg.enabled,
+        cfg.engine,
+        cfg.sherpa_model,
+        &cfg.exe,
+        &cfg.model,
+        &base_dirs,
+        cfg.port,
+    ) else {
+        return Ok(None);
+    };
+    match engine.kind {
+        LocalAsrKind::Whisper => {
+            // 幂等：常驻进程已在跑直接复用（modeOn 重入/回退重复触发）
+            if MEETING_LOCAL_ASR.lock().unwrap().is_some()
+                || spawn_whisper_child(&engine.exe, &engine.model, engine.port)
+            {
+                Ok(Some(AsrRoute::LocalWhisper { port: engine.port }))
+            } else {
+                Err("本地转写进程启动失败（详见 diag 日志）".to_string())
+            }
         }
-    }
-    if spawn_whisper_child(exe_path, model_path, port) {
-        meeting_reply_action("modeOn", true, None)
-    } else {
-        meeting_reply_action("modeOn", false, Some("本地转写进程启动失败（详见 diag 日志）"))
+        LocalAsrKind::Sherpa => {
+            *MEETING_LOCAL_ASR_KIND.lock().unwrap() = Some(LocalAsrKind::Sherpa);
+            webhost::diag(&format!(
+                "meeting: local ASR (sherpa-onnx) ready exe={} model={} (per-chunk CLI, no daemon)",
+                engine.exe.display(),
+                engine.model.display()
+            ));
+            Ok(Some(AsrRoute::LocalSherpa {
+                exe: engine.exe.clone(),
+                paths: meeting_asr_route_paths(&engine),
+                hotwords: cfg.hotwords,
+            }))
+        }
     }
 }
 
@@ -5549,41 +5450,13 @@ fn try_fallback_to_local(
     if MEETING_LOCAL_ASR_KIND.lock().unwrap().is_some() {
         return false; // 本地已激活却全败：本地引擎自身故障，不回环
     }
-    let cfg = meeting_local_asr_cfg();
-    let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
-    let Some(engine) =
-        resolve_local_asr(
-            cfg.enabled,
-            cfg.engine,
-            cfg.sherpa_model,
-            &cfg.exe,
-            &cfg.model,
-            &base_dirs,
-            cfg.port,
-        )
-    else {
-        webhost::diag("meeting: cloud ASR failed but no local engine available");
-        return false;
-    };
-    let route = match engine.kind {
-        LocalAsrKind::Whisper => {
-            if !spawn_whisper_child(&engine.exe, &engine.model, engine.port) {
-                return false;
-            }
-            AsrRoute::LocalWhisper { port: engine.port }
+    let route = match activate_local_engine() {
+        Ok(Some(route)) => route,
+        Ok(None) => {
+            webhost::diag("meeting: cloud ASR failed but no local engine available");
+            return false;
         }
-        LocalAsrKind::Sherpa => {
-            *MEETING_LOCAL_ASR_KIND.lock().unwrap() = Some(LocalAsrKind::Sherpa);
-            webhost::diag(&format!(
-                "meeting: local ASR (sherpa-onnx) activated via fallback model={}",
-                engine.model.display()
-            ));
-            AsrRoute::LocalSherpa {
-                exe: engine.exe.clone(),
-                paths: meeting_asr_route_paths(&engine),
-                hotwords: cfg.hotwords,
-            }
-        }
+        Err(_) => return false, // 引擎在但 spawn 失败（spawn_whisper_child 已 diag）
     };
     MEETING_ASR_FALLBACK.store(true, Ordering::Release);
     webhost::diag("meeting: cloud ASR failed, switching to local engine for this session");
@@ -5847,6 +5720,14 @@ fn finalize_chunk(
     } else {
         format!("识别失败：{text}")
     };
+    let para = meeting::TranscriptPara {
+        seq,
+        speaker,
+        text: display,
+        t0,
+        t1,
+        ok,
+    };
     let updated = {
         let g = MEETING.lock().unwrap();
         let Some(current) = g.as_ref() else { return };
@@ -5855,16 +5736,9 @@ fn finalize_chunk(
         }
         let mut updated = current.clone();
         updated.chunks_done += 1;
-        updated.transcripts.push(meeting::TranscriptPara {
-            seq,
-            speaker: speaker.clone(),
-            text: display.clone(),
-            t0,
-            t1,
-            ok,
-        });
+        updated.transcripts.push(para.clone());
         if ok {
-            updated.last_transcript = Some(display.clone());
+            updated.last_transcript = Some(para.text.clone());
         }
         updated
     };
@@ -5881,13 +5755,7 @@ fn finalize_chunk(
     }
     // meeting.json is authoritative; index failure is diagnostic-only.
     sync_meeting_index(&dir, &updated);
-    meeting_push_event(
-        "transcript",
-        serde_json::json!({
-            "seq": seq, "speaker": speaker, "text": display,
-            "t0": t0, "t1": t1, "ok": ok,
-        }),
-    );
+    meeting_push_event("transcript", para.to_json());
 }
 
 /// 关闭时保存窗口几何（还原态矩形 + 最大化标志）与设置

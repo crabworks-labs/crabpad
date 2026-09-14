@@ -23,7 +23,7 @@ beforeEach(() => { setActivePinia(createPinia()); sent.length = 0 })
 
 /** 宿主线形：打开的 done 会话 + 若干切片 */
 function doneMeeting(store) {
-  store.handleStartResult({ t: 'meetingStartResult', ok: true, meetingId: 'm1', dir: 'test-only' })
+  store.handleCreateResult({ t: 'meetingCreateResult', ok: true, meetingId: 'm1', dir: 'test-only' })
   store.phase = 'done'
   store.chunksTotal = 2
   store.recordings = ['chunk-001.wav', 'chunk-002.wav']
