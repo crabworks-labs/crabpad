@@ -386,9 +386,10 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
 
 | 路径 | 用途 |
 |---|---|
-| `src/main.rs` | 窗口外壳：wndproc（NCCALCSIZE/CHITTEST/SIZE）、消息循环、桥接线 |
+| `src/main.rs` | 窗口外壳：wndproc（NCCALCSIZE/CHITTEST/SIZE）、消息循环、桥 dispatch（会议域臂兜底移交 meeting_host）、文件 IO/设置 flow |
 | `src/webhost/` | COM 手写 FFI：`com.rs`（IID/vtable）、`handlers.rs`（回调+资源拦截）、`loader.rs`（dll 释放装载）、`mod.rs`（环境创建封装） |
 | `src/bridge.rs` | 桥协议：postMessage JSON 解析/白名单分发（与 ui/src/bridge/protocol.ts/ 镜像） |
+| `src/meeting_host.rs`（2026-09-14 域拆分） | 会议域宿主编排：会话状态/配置库（meeting.sqlite3）/存储根/录音切片/ASR 转写管线/本地引擎管理 + HostAction 会议域 dispatch_action |
 | `src/host.rs`（P1） | 文件 IO/编码检测/格式化/备份/最近文件/工作区列目录/跨文件查找替换/运行命令等宿主服务 |
 | `src/settings.rs`（P1） | 设置持久化（窗口几何/最近文件/最近工作区/editor 子树/cache 子树） |
 | `src/lang.rs` | JSON/SQL/Markdown/XML 格式化、格式识别、编码检测（纯函数，测试覆盖） |
@@ -398,6 +399,7 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
 | `src/find.rs`（P3） | 查找条件模型（多条件组合，大文件流式查找与前端 engine.ts 共享语义） |
 | `src/plugins.rs`（P5） | 插件清单扫描/校验/删除（id/engines/路径安全/贡献数量与长度上限，纯函数） |
 | `src/meeting.rs`（P7-M1） | 会议纪要状态机/存储树目录构建/meeting.json·notes.md 原子读写（纯函数，测试覆盖） |
+| `ui/src/bridge/protocol/`（2026-09-14 域拆分） | 桥协议前端按域分文件：shared/chrome/editor/plugins/meeting（消息接口+域解析器），protocol.ts 仅作组合层 |
 | `ui/src/meeting/`（P7-M1） | 会议前端模块：store.ts 状态/计时/节流 + NotesPane.vue（Monaco 第二实例）+ TranscriptStream.vue |
 | `ui/src/plugins/`（P5） | 前端插件模块：registry.ts 贡献注册表 + host.ts 装载编排/ctx + types.ts 镜像 |
 | `examples/plugins/`（P5） | 示例插件（crabpad-lang-toml：拷入 data_root\plugins\ 重启生效） |
