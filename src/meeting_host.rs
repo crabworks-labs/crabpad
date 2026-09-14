@@ -3091,6 +3091,219 @@ fn finalize_chunk(
     meeting_push_event("transcript", para.to_json());
 }
 
+
+/// HostAction 会议域分派（2026-09-14 自 main.rs dispatch 域拆分）：main() 的 match
+/// 兜底臂转入本函数。回包纪律不变：轻量同步动作经 webhost::with_instance 直发
+/// （UI 线程），耗时 IO 一律后台线程 + post_to_ui（UI 线程只渲染约定）。
+/// 兜底臂：非会议域变体不应到达（main.rs 已显式匹配），diag 留痕后忽略——
+/// 与桥「未知 t 忽略」语义一致；新增非会议变体漏接时以此日志为排查线索。
+pub(crate) fn dispatch_action(action: bridge::HostAction) {
+    match action {
+        bridge::HostAction::MeetingCreateDraft {
+            project,
+            title,
+            participants,
+        } => {
+            let _ = std::thread::Builder::new()
+                .name("meeting-create".into())
+                .spawn(move || {
+                    let reply =
+                        flow_meeting_create_draft(&project, &title, participants);
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingStartDraft { meeting_id } => {
+            let _ = std::thread::Builder::new()
+                .name("meeting-start-draft".into())
+                .spawn(move || {
+                    let reply = flow_meeting_start_draft(&meeting_id);
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingUpdateParticipants {
+            meeting_id,
+            participants,
+        } => {
+            let reply = flow_meeting_update_participants(&meeting_id, participants);
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingPause => {
+            let reply = flow_meeting_ev(meeting::MeetingEv::Pause, "pause");
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingResume => {
+            let reply = flow_meeting_ev(meeting::MeetingEv::Resume, "resume");
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingStop => {
+            let reply = flow_meeting_ev(meeting::MeetingEv::Stop, "stop");
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingCancel => {
+            let reply = flow_meeting_ev(meeting::MeetingEv::Cancel, "cancel");
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingStatus => {
+            // 轮询对账含 recordings 目录枚举 + bundled 引擎文件探测：
+            // IO 型，后台化（UI 线程只渲染约定）
+            let _ = std::thread::Builder::new()
+                .name("meeting-status".into())
+                .spawn(|| {
+                    let reply = flow_meeting_status();
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingNotes { text } => {
+            let reply = flow_meeting_notes(&text);
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingRecordOn => {
+            let reply = flow_meeting_record_on();
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingRecordOff => {
+            let reply = flow_meeting_record_off();
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingUpdateTranscript { seq, speaker, text } => {
+            let reply = flow_meeting_update_transcript(seq, &speaker, &text);
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingSummarize {
+            text,
+            title,
+            participants,
+        } => {
+            let reply = flow_meeting_summarize(&text, title, participants);
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingList => {
+            // 列表 = 多根文件扫描 + 索引增量对账（短写锁逐会话 upsert，不再
+            // DROP/重建虚表）：UI 线程只渲染，业务逻辑一律后台线程执行，回包
+            // 经 post_to_ui 队列回 UI（AppHang 回归：后台长持 DB 写锁 → UI 线程
+            // 建会同步等锁成环，拖死消息泵）
+            let _ = std::thread::Builder::new()
+                .name("meeting-list".into())
+                .spawn(|| {
+                    let reply = flow_meeting_list();
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingOpen { id } => {
+            // 打开会话 = 定位目录 + 载入全量转写/纪要 + 可能重转入队，同上后台化
+            let _ = std::thread::Builder::new()
+                .name("meeting-open".into())
+                .spawn(move || {
+                    let reply = flow_meeting_open(&id);
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingRename { title } => {
+            let reply = flow_meeting_rename(&title);
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingModeOn => {
+            let reply = flow_meeting_mode_on();
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingModeOff => {
+            let reply = flow_meeting_mode_off();
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingArchive { id } => {
+            // 归档 = 多根定位 + 落盘 + 索引同步，后台化（与 list/open 同约定）
+            let _ = std::thread::Builder::new()
+                .name("meeting-archive".into())
+                .spawn(move || {
+                    let reply = flow_meeting_archive(&id);
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingStorageMigrate => {
+            // 存储迁移 = 跨根目录复制（潜在 GB 级），绝不可在 UI 线程同步跑
+            let _ = std::thread::Builder::new()
+                .name("meeting-migrate".into())
+                .spawn(|| {
+                    let reply = flow_meeting_storage_migrate();
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingReveal { name } => {
+            let reply = flow_meeting_reveal(&name);
+            webhost::with_instance(|wv| wv.post_json(&reply));
+        }
+        bridge::HostAction::MeetingAudioMerge => {
+            // 完整录音合并 = 读全部切片 + 写盘（潜在百 MB 级 IO），后台化
+            let _ = std::thread::Builder::new()
+                .name("meeting-audio-merge".into())
+                .spawn(|| {
+                    let reply = flow_meeting_audio_merge();
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingSearch {
+            query,
+            mode,
+            project,
+            limit,
+        } => {
+            // FTS 查询 + 本地回退扫描：IO 型，后台化（UI 线程只渲染约定）
+            let _ = std::thread::Builder::new()
+                .name("meeting-search".into())
+                .spawn(move || {
+                    let reply = flow_meeting_search(&query, mode, project, limit);
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingSettingsGet => {
+            // 配置库 IO：后台化（UI 线程只渲染约定）
+            let _ = std::thread::Builder::new()
+                .name("meeting-settings".into())
+                .spawn(|| {
+                    post_to_ui(flow_meeting_settings_get());
+                });
+        }
+        bridge::HostAction::MeetingSettingsSet { patch } => {
+            let _ = std::thread::Builder::new()
+                .name("meeting-settings".into())
+                .spawn(move || {
+                    post_to_ui(flow_meeting_settings_set(&patch));
+                });
+        }
+        bridge::HostAction::MeetingProfilesGet => {
+            let _ = std::thread::Builder::new()
+                .name("meeting-profiles".into())
+                .spawn(|| {
+                    post_to_ui(flow_meeting_profiles_get());
+                });
+        }
+        bridge::HostAction::MeetingProfileSave {
+            name,
+            organization,
+            title,
+            contact,
+        } => {
+            let _ = std::thread::Builder::new()
+                .name("meeting-profiles".into())
+                .spawn(move || {
+                    post_to_ui(flow_meeting_profile_save(
+                        &name, &organization, &title, &contact,
+                    ));
+                });
+        }
+        bridge::HostAction::MeetingProfileDelete { name } => {
+            let _ = std::thread::Builder::new()
+                .name("meeting-profiles".into())
+                .spawn(move || {
+                    post_to_ui(flow_meeting_profile_delete(&name));
+                });
+        }
+        other => {
+            let _ = &other; // 非会议域变体（main.rs 漏接排查线索）
+            webhost::diag("meeting_host::dispatch_action: 非会议变体落入兜底（忽略）");
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     #![allow(unused_imports)]
