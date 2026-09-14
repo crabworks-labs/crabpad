@@ -563,7 +563,7 @@ fn plugin_asset_at(plugins_root: Option<&std::path::Path>, path: &str) -> Option
 /// → 当前打开会话目录；文件名严格校验 + 大小上限在 crate::meeting_audio_asset
 fn meeting_audio_asset(path: &str) -> Option<(Vec<u8>, &'static str)> {
     let name = path.strip_prefix("meeting-audio/")?;
-    crate::meeting_audio_asset(name)
+    crate::meeting_host::meeting_audio_asset(name)
 }
 
 /// 当前数据根下的插件资源查找（wrr_invoke 消费）

@@ -426,6 +426,10 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
 6. **窗口边距契约**：非最大化时 WebHost 四边内缩 5px（可调边框带）；最大化铺满工作区。
 7. **bridge 是唯一命令/文件接口**：前端不经网络/bridge 直达内核；底 layer 的 `::deploy` 仅在 WebHost 兼容层。
 8. 未经确认不重构 `webhost/` 模块边界与桥协议消息表。
+9. **新代码按模块域归位**（2026-09-14 域拆分起）：会议域宿主逻辑一律进 `src/meeting_host.rs`
+   （main.rs 只留窗口壳/启动/dispatch/文件 IO/设置 flow）；桥协议新消息按域进
+   `ui/src/bridge/protocol/` 对应域文件（chrome/editor/plugins/meeting），不再往
+   protocol.ts 堆——protocol.ts 只做组合导出。新增宿主命令沿用「后台线程 + post_to_ui」约定。
 
 ## 关键函数/位置索引
 
