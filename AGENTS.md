@@ -401,11 +401,14 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   ③ ~~编辑器域命令仍同步跑在 UI 消息循环线程~~（2026-09-15 已整改，见下方
   「编辑器域命令后台化」条目）；
   ④ 查找历史/运行命令历史/diag 开关走 localStorage 不经桥（轻量 UI 偏好，容忍）。
-- **编辑器域命令后台化（2026-09-15，体检偏离③整改）**：10+2 个同步命令全部移出
+- **编辑器域命令后台化（2026-09-15，体检偏离③整改）**：13 个同步命令全部移出
   UI 消息循环线程——`fileOpen`/`fileSave`/`fileSaveAs`/`diffPick`/`formatTextReq`/
   `readImage`/`readLines`/`writeSlice`/`pluginList`/`workspaceList`/`searchInFiles`/
-  `replaceInFiles` 统一经 `spawn_bg(name, work)`（main.rs 单点：线程命名 spawn +
-  post_to_ui 回包）后台执行。要点：
+  `replaceInFiles`/`cacheInfo`（dir_size_capped 遍历缓存目录上限 5 万文件 metadata，
+  慢盘秒级）统一经 `spawn_bg(name, work)`（main.rs 单点：线程命名 spawn +
+  post_to_ui 回包）后台执行。有意保留同步：`sessionSave`（退出路径
+  「先落盘后关窗」依赖 postMessage 有序性，后台化需改关窗链式结构）、
+  `imagePaste`（百 KB 级毫秒耗时无收益）。要点：
   - **对话框留 UI 线程**（rfd 弹窗须随消息循环）：fileOpen/fileSaveAs/diffPick 拆为
     「臂内先弹窗取路径 → 后台线程读盘」，flow_open/flow_save_as_to/flow_diff_pick_from
     改纯路径入参（协议线形零改动，前端零改动）

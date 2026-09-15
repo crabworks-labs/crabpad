@@ -1139,8 +1139,9 @@ fn main() {
                     SEARCH_SEQ.store(0, std::sync::atomic::Ordering::Release);
                 }
                 bridge::HostAction::CacheInfo => {
-                    let reply = flow_cache_info();
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 后台化：dir_size_capped 遍历缓存目录（上限 5 万文件 metadata），
+                    // 慢盘/大缓存上秒级；无回包顺序依赖
+                    spawn_bg("cache-info", flow_cache_info);
                 }
                 bridge::HostAction::CacheSetUdf(path) => {
                     let reply = flow_cache_set_udf(&path);
