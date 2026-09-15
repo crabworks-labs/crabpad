@@ -424,6 +424,19 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     （UI 线程未阻塞的直接证据）→ replaceInFiles 计数/落盘/.bak 留底 →
     fileOpened/pluginList/workspaceEntries 回包正常；--shot 截图实证 CLI 启动
     文件经后台链路正常开标签；宿主单测 298（+spawn_bg 回包投递契约）全绿
+- **文件拖放接管（2026-09-15）**：此前窗口零拖放拦截，把文件拖进 CrabPad 落入
+  WebView2 默认行为——可渲染类型直接导航走丢应用，天然不可渲染的文档类型
+  （docx/xlsx 等）新打开浏览器/系统默认程序窗口。新增 `ui/src/filedrop.ts`：
+  全局捕获期拦截 dragover/drop，仅当 dataTransfer.types 含 `Files`（OS 文件拖放）
+  才 preventDefault + stopPropagation（Monaco 选区拖放等应用内 DnD 的
+  text/plain 载荷不受影响）；文件完整路径取 WebView2 非标准 `File.path` 扩展
+  （标准 Chromium File 不暴露路径；缺 path 静默跳过），经既有 fileOpen 桥命令
+  打开——未知扩展名由 langIdFromPath 兜底 plaintext（即「txt 模式」，零宿主改动），
+  目录项经 webkitGetAsEntry 剔除。纯函数 collectDroppedPaths 单测 5（前端 56 全绿）；
+  冒烟实证（CDP 便携沙箱，ui/smoke-filedrop.mjs 12 断言全绿）：合成 drop 默认行为
+  被抑制且不导航、text/plain 拖拽不拦、真实桥 fileOpen 二进制 .docx 按文本开标签。
+  真实 OS 拖放的 File.path 注入无法合成，留人工回归（拖一个 .docx 进窗口应在
+  标签内按纯文本打开）
 
 ## 目录速览
 

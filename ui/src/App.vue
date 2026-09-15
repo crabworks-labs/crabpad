@@ -40,6 +40,7 @@ import {
 } from './bridge/client'
 import type { FileOpenedMessage, KeyAction } from './bridge/protocol'
 import { matchesBinding } from './keys'
+import { installFileDrop } from './filedrop'
 import { loadMonaco } from './monaco'
 import { previewKind } from './preview'
 import { initPlugins } from './plugins/host'
@@ -70,6 +71,10 @@ const monacoReady = ref(false)
 const editorReady = ref(false)
 const pluginsReady = ref(false)
 let shellReadySent = false
+
+/* 文件拖放接管（filedrop.ts）：拦截 OS 文件拖放防 WebView2 默认导航/外开浏览器，
+ * 拖入文件走既有 fileOpen（未知扩展名 plaintext 兜底 = txt 模式） */
+let uninstallFileDrop: (() => void) | null = null
 
 function onEditorReady(): void {
   editorReady.value = true
@@ -487,6 +492,7 @@ onMounted(() => {
   window.addEventListener('keydown', onFindKeyCapture, true) // 捕获期：先于 Monaco 内置 Ctrl+F
   window.addEventListener('keydown', onEditKeyCapture, true) // 捕获期：先于 Monaco 内置行操作/列选键
   window.addEventListener('keydown', onKeydown)
+  uninstallFileDrop = installFileDrop((path) => sendFileOpen(path))
   restartAutosave()
   restartMeetingTick()
   // 两段式 ready 第一段：Vue chrome 挂载完成即发 —— 宿主收到即 reveal 显示窗口，
@@ -522,6 +528,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onFindKeyCapture, true)
   window.removeEventListener('keydown', onEditKeyCapture, true)
   window.removeEventListener('keydown', onKeydown)
+  uninstallFileDrop?.()
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
   if (meetingTickTimer !== undefined) window.clearInterval(meetingTickTimer)
 })
