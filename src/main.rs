@@ -69,6 +69,14 @@ static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::
 /// with_instance 语义约束 UI 线程独占，后台线程不得直调 WebHost COM）
 static HOST_POST_QUEUE: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
+/// 跨文件查找/替换互斥锁（后台化后两命令共享，等价旧 UI 线程串行语义）：
+/// 替换写文件期间查找不得并发扫同一棵目录树
+static SEARCH_IN_FILES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// fileOpen 后台线程串行锁：保留「先请求先回包」顺序（= 前端标签打开顺序）
+static FILE_OPEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// 崩溃备份 IO 互斥锁：后台化后 backupSave 写 .bak 与 fileSave 成功后的
+/// clear_for 不得并发（同路径竞态会让已保存文件的陈旧备份复活）
+static BACKUP_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 后台线程投递回包：入队 + PostMessageW 唤醒 UI 线程派发（单消息循环约定）
 pub(crate) fn post_to_ui(json: String) {
@@ -77,6 +85,18 @@ pub(crate) fn post_to_ui(json: String) {
     let hwnd = main_hwnd();
     if !hwnd.is_null() {
         unsafe { PostMessageW(hwnd, WM_APP, 0, 0) };
+    }
+}
+
+/// 编辑器域命令后台化统一入口（前后端职责边界体检整改）：耗时 IO/计算移出
+/// UI 消息循环线程，回包经 post_to_ui（WM_APP 队列）回 UI 线程投递——与会议域
+/// 「后台线程 + post_to_ui」同约定。spawn 失败仅 diag 留痕（极端资源耗尽）
+fn spawn_bg(name: &'static str, work: impl FnOnce() -> String + Send + 'static) {
+    let r = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || post_to_ui(work()));
+    if let Err(e) = r {
+        webhost::diag(&format!("spawn {name} 失败: {e}"));
     }
 }
 
@@ -771,9 +791,14 @@ fn main() {
                             wv.post_json(&bridge::outbound_recovery_candidates(&cands));
                         }
                         // 启动文件（关联双击/命令行）：紧随 init 下发，复用 fileOpen 全链路
-                        //（含大文件 fileLarge 通道与 recent 记录，前端零特判）
-                        if let Some(p) = STARTUP_OPEN.lock().unwrap().take() {
-                            wv.post_json(&flow_open(Some(&p)));
+                        //（含大文件 fileLarge 通道与 recent 记录，前端零特判）；
+                        // 读盘移后台线程（FILE_OPEN_LOCK 保回包顺序），不阻塞 init 后首帧
+                        let startup = STARTUP_OPEN.lock().unwrap().take();
+                        if let Some(p) = startup {
+                            spawn_bg("file-open", move || {
+                                let _g = FILE_OPEN_LOCK.lock().unwrap();
+                                flow_open(&p)
+                            });
                         }
                     });
                 }
@@ -795,8 +820,21 @@ fn main() {
                     SendMessageW(main_hwnd(), WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
                 }
                 bridge::HostAction::FileOpen(path) => {
-                    let reply = flow_open(path.as_deref());
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 对话框留 UI 线程（rfd 弹窗须随消息循环）；读盘+编码检测移后台，
+                    // FILE_OPEN_LOCK 保「先请求先回包」= 前端标签打开顺序
+                    let picked = match path {
+                        Some(p) => Some(p),
+                        None => host::prompt_open().map(|p| p.to_string_lossy().into_owned()),
+                    };
+                    match picked {
+                        None => webhost::with_instance(|wv| {
+                            wv.post_json(&bridge::outbound_file_open_cancelled())
+                        }),
+                        Some(p) => spawn_bg("file-open", move || {
+                            let _g = FILE_OPEN_LOCK.lock().unwrap();
+                            flow_open(&p)
+                        }),
+                    }
                 }
                 bridge::HostAction::FileSave {
                     path,
@@ -804,16 +842,35 @@ fn main() {
                     encoding,
                     force,
                 } => {
-                    let reply = flow_save(&path, &text, encoding.as_deref(), force);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    spawn_bg("file-save", move || {
+                        flow_save(&path, &text, encoding.as_deref(), force)
+                    });
                 }
                 bridge::HostAction::FileSaveAs { text, encoding } => {
-                    let reply = flow_save_as(&text, encoding.as_deref());
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 对话框留 UI 线程；写盘+记 recent 移后台
+                    let picked =
+                        host::prompt_save("未命名.txt").map(|p| p.to_string_lossy().into_owned());
+                    match picked {
+                        None => webhost::with_instance(|wv| {
+                            wv.post_json(&bridge::outbound_file_open_cancelled())
+                        }),
+                        Some(path) => spawn_bg("file-save-as", move || {
+                            flow_save_as_to(&path, &text, encoding.as_deref())
+                        }),
+                    }
                 }
                 bridge::HostAction::DiffPick => {
-                    let reply = flow_diff_pick();
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 对话框留 UI 线程；读盘移后台
+                    let picked =
+                        host::prompt_open().map(|p| p.to_string_lossy().into_owned());
+                    match picked {
+                        None => webhost::with_instance(|wv| {
+                            wv.post_json(&bridge::outbound_diff_cancelled())
+                        }),
+                        Some(path) => {
+                            spawn_bg("diff-pick", move || flow_diff_pick_from(&path))
+                        }
+                    }
                 }
                 bridge::HostAction::SettingsGet => {
                     let reply = match SETTINGS.lock().unwrap().as_ref() {
@@ -924,12 +981,13 @@ fn main() {
                     action,
                     text,
                 } => {
-                    let reply = flow_format(req_id, &format, &action, &text);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 大文本格式化是 CPU 重活：移后台，reqId 关联回包顺序无关
+                    spawn_bg("format-text", move || {
+                        flow_format(req_id, &format, &action, &text)
+                    });
                 }
                 bridge::HostAction::ReadImage(path) => {
-                    let reply = flow_read_image(&path);
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    spawn_bg("read-image", move || flow_read_image(&path));
                 }
                 bridge::HostAction::ImagePaste {
                     data_base64,
@@ -939,19 +997,29 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::BackupSave(tabs) => {
-                    // 自动保存 tick 附带（P3 Task 5）；写失败静默（下一 tick 重试）
-                    for t in &tabs {
-                        backup::write_backup(&t.path, &t.text);
-                    }
+                    // 自动保存 tick 附带（P3 Task 5）；写失败静默（下一 tick 重试）。
+                    // 后台化（无回包）：BACKUP_IO_LOCK 与 fileSave 的 clear_for 互斥
+                    let _ = std::thread::Builder::new()
+                        .name("backup-save".into())
+                        .spawn(move || {
+                            let _g = BACKUP_IO_LOCK.lock().unwrap();
+                            for t in &tabs {
+                                backup::write_backup(&t.path, &t.text);
+                            }
+                        });
                 }
                 bridge::HostAction::ReadBackup(path) => {
-                    let reply = match backup::read_backup(&path) {
-                        Ok(text) => bridge::outbound_backup_content(&path, &text, None),
-                        Err(e) => bridge::outbound_backup_content(&path, "", Some(&e)),
+                    let reply = {
+                        let _g = BACKUP_IO_LOCK.lock().unwrap();
+                        match backup::read_backup(&path) {
+                            Ok(text) => bridge::outbound_backup_content(&path, &text, None),
+                            Err(e) => bridge::outbound_backup_content(&path, "", Some(&e)),
+                        }
                     };
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::ClearBackups => {
+                    let _g = BACKUP_IO_LOCK.lock().unwrap();
                     backup::clear_all();
                 }
                 bridge::HostAction::ReadLines {
@@ -960,36 +1028,36 @@ fn main() {
                     start_line,
                     count,
                 } => {
-                    // 诊断（CRABPAD_DIAG）：分支进入 + 读取结果 + 回包投递三段留痕
-                    webhost::diag(&format!(
-                        "readLines: recv path={path} start={start_line} count={count}"
-                    ));
-                    let reply = match host::read_lines(
-                        &path,
-                        encoding.as_deref(),
-                        start_line.max(1) as u64,
-                        count.max(1) as u64,
-                    ) {
-                        Ok(w) => {
-                            webhost::diag(&format!(
-                                "readLines: served start={} count={} total={}",
-                                w.start_line, w.count, w.total_lines
-                            ));
-                            bridge::outbound_lines_read(
-                                &path,
-                                w.start_line,
-                                w.count,
-                                w.total_lines,
-                                &w.text,
-                            )
-                        }
-                        Err(e) => {
-                            webhost::diag(&format!("readLines: ERR {e}"));
-                            bridge::outbound_file_io_error("readLines", &e)
-                        }
-                    };
-                    webhost::with_instance(|wv| wv.post_json(&reply));
-                    webhost::diag("readLines: reply posted");
+                    // 后台化：大文件换窗读取（整文件行扫描）不得阻塞 UI 线程；
+                    // 前端 pending 互斥保证同标签在途仅一个请求，回包按 path 对账
+                    spawn_bg("read-lines", move || {
+                        // 诊断（CRABPAD_DIAG）：读取结果留痕（入站留痕在 sink 入口）
+                        let reply = match host::read_lines(
+                            &path,
+                            encoding.as_deref(),
+                            start_line.max(1) as u64,
+                            count.max(1) as u64,
+                        ) {
+                            Ok(w) => {
+                                webhost::diag(&format!(
+                                    "readLines: served start={} count={} total={}",
+                                    w.start_line, w.count, w.total_lines
+                                ));
+                                bridge::outbound_lines_read(
+                                    &path,
+                                    w.start_line,
+                                    w.count,
+                                    w.total_lines,
+                                    &w.text,
+                                )
+                            }
+                            Err(e) => {
+                                webhost::diag(&format!("readLines: ERR {e}"));
+                                bridge::outbound_file_io_error("readLines", &e)
+                            }
+                        };
+                        reply
+                    });
                 }
                 bridge::HostAction::WriteSlice {
                     path,
@@ -999,18 +1067,20 @@ fn main() {
                     total_lines_before,
                     text,
                 } => {
-                    let reply = match host::write_slice(
-                        &path,
-                        encoding.as_deref(),
-                        start_line.max(1) as u64,
-                        end_line.max(1) as u64,
-                        total_lines_before.max(1) as u64,
-                        &text,
-                    ) {
-                        Ok(new_total) => bridge::outbound_slice_saved(&path, new_total),
-                        Err(e) => bridge::outbound_file_io_error("slice", &e),
-                    };
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 后台化：write_slice 两遍全文件扫描 + 原子重写，大文件上是秒级
+                    spawn_bg("write-slice", move || {
+                        match host::write_slice(
+                            &path,
+                            encoding.as_deref(),
+                            start_line.max(1) as u64,
+                            end_line.max(1) as u64,
+                            total_lines_before.max(1) as u64,
+                            &text,
+                        ) {
+                            Ok(new_total) => bridge::outbound_slice_saved(&path, new_total),
+                            Err(e) => bridge::outbound_file_io_error("slice", &e),
+                        }
+                    });
                 }
                 bridge::HostAction::SearchFile {
                     seq,
@@ -1109,11 +1179,11 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::WorkspaceList(path) => {
-                    let reply = match host::list_dir(&path) {
+                    // 后台化：网络盘/大目录列目录可能秒级阻塞
+                    spawn_bg("workspace-list", move || match host::list_dir(&path) {
                         Ok(entries) => bridge::outbound_workspace_entries(&path, &entries, None),
                         Err(e) => bridge::outbound_workspace_entries(&path, &[], Some(&e)),
-                    };
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    });
                 }
                 bridge::HostAction::PickFolder => {
                     let picked =
@@ -1128,23 +1198,29 @@ fn main() {
                     whole_word,
                     filters,
                 } => {
-                    let reply = match host::search_in_files(
-                        &root,
-                        &pattern,
-                        case_sensitive,
-                        whole_word,
-                        &filters,
-                    ) {
-                        Ok(r) => bridge::outbound_search_in_files(
-                            &r.results,
-                            r.truncated,
-                            r.scanned,
-                            r.skipped,
-                            None,
-                        ),
-                        Err(e) => bridge::outbound_search_in_files(&[], false, 0, 0, Some(&e)),
-                    };
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 后台化（全工作区递归扫描是秒级重活）：SEARCH_IN_FILES_LOCK 与
+                    // replaceInFiles 互斥，等价旧 UI 线程串行语义；回包 post_to_ui
+                    spawn_bg("search-in-files", move || {
+                        let _g = SEARCH_IN_FILES_LOCK.lock().unwrap();
+                        match host::search_in_files(
+                            &root,
+                            &pattern,
+                            case_sensitive,
+                            whole_word,
+                            &filters,
+                        ) {
+                            Ok(r) => bridge::outbound_search_in_files(
+                                &r.results,
+                                r.truncated,
+                                r.scanned,
+                                r.skipped,
+                                None,
+                            ),
+                            Err(e) => {
+                                bridge::outbound_search_in_files(&[], false, 0, 0, Some(&e))
+                            }
+                        }
+                    });
                 }
                 bridge::HostAction::ReplaceInFiles {
                     root,
@@ -1154,24 +1230,28 @@ fn main() {
                     whole_word,
                     filters,
                 } => {
-                    let reply = match host::replace_in_files(
-                        &root,
-                        &pattern,
-                        &replacement,
-                        case_sensitive,
-                        whole_word,
-                        &filters,
-                        &backup::write_backup, // 替换前文本留底（崩溃恢复目录可找回）
-                    ) {
-                        Ok(stats) => bridge::outbound_replace_in_files(
-                            stats.files,
-                            stats.replacements,
-                            &stats.errors,
-                            None,
-                        ),
-                        Err(e) => bridge::outbound_replace_in_files(0, 0, &[], Some(&e)),
-                    };
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 后台化：与 searchInFiles 同锁互斥（替换写文件期间不并发扫描）；
+                    // 替换前文本留底（崩溃恢复目录可找回）语义不变
+                    spawn_bg("replace-in-files", move || {
+                        let _g = SEARCH_IN_FILES_LOCK.lock().unwrap();
+                        match host::replace_in_files(
+                            &root,
+                            &pattern,
+                            &replacement,
+                            case_sensitive,
+                            whole_word,
+                            &filters,
+                            &backup::write_backup,
+                        ) {
+                            Ok(stats) => bridge::outbound_replace_in_files(
+                                stats.files,
+                                stats.replacements,
+                                &stats.errors,
+                                None,
+                            ),
+                            Err(e) => bridge::outbound_replace_in_files(0, 0, &[], Some(&e)),
+                        }
+                    });
                 }
                 bridge::HostAction::RunCommand(command) => {
                     let reply = match ffi::run_command_detached(&command) {
@@ -1181,19 +1261,20 @@ fn main() {
                     webhost::with_instance(|wv| wv.post_json(&reply));
                 }
                 bridge::HostAction::PluginList => {
-                    // 系统插件（内嵌）+ 磁盘插件合并（系统在前）；数据根缺失 = 仅系统
-                    let root = settings::data_root().map(|r| r.join("plugins"));
-                    let enabled = |id: &str| {
-                        SETTINGS
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .map(|s| settings::plugin_enabled(s, id))
-                            .unwrap_or(true)
-                    };
-                    let (items, dir) = plugins::list_payload(root.as_deref(), enabled);
-                    let reply = bridge::outbound_plugin_list(items, dir.as_deref());
-                    webhost::with_instance(|wv| wv.post_json(&reply));
+                    // 后台化：系统插件（内嵌）+ 磁盘插件合并扫描（系统在前）；数据根缺失 = 仅系统
+                    spawn_bg("plugin-list", || {
+                        let root = settings::data_root().map(|r| r.join("plugins"));
+                        let enabled = |id: &str| {
+                            SETTINGS
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .map(|s| settings::plugin_enabled(s, id))
+                                .unwrap_or(true)
+                        };
+                        let (items, dir) = plugins::list_payload(root.as_deref(), enabled);
+                        bridge::outbound_plugin_list(items, dir.as_deref())
+                    });
                 }
                 bridge::HostAction::PluginSetEnabled { id, enabled } => {
                     // 只写状态不卸载贡献（重启生效语义）；落盘失败回包带 error
@@ -1309,9 +1390,42 @@ fn startup_open(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_editor_settings, flow_save, sanitize_window_geom, startup_open};
+    use super::{apply_editor_settings, flow_save, sanitize_window_geom, spawn_bg, startup_open};
     use crate::settings::{Settings, WindowGeom};
     use windows_sys::Win32::Foundation::RECT;
+
+    /// spawn_bg 契约：闭包离开调用线程执行，回包经 HOST_POST_QUEUE 入队投递
+    /// （回包线程 ≠ 调用线程即证明 UI 线程零阻塞；5s 未入队判失败）
+    #[test]
+    fn spawn_bg_delivers_reply_off_caller_thread() {
+        let caller = std::thread::current().id();
+        let marker = format!("spawn_bg_probe_{}", std::process::id());
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_bg("spawn-bg-test", move || {
+            let _ = tx.send(std::thread::current().id());
+            marker
+        });
+        let worker = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("spawn_bg 闭包 5s 内未执行");
+        assert_ne!(worker, caller, "spawn_bg 闭包不得运行在调用线程");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if super::HOST_POST_QUEUE
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| m.starts_with("spawn_bg_probe_"))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "spawn_bg 回包 5s 内未入 HOST_POST_QUEUE"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 
     /// 搭一个临时内置引擎目录：asr\whisper\{whisper-server.exe, 可选模型}
 
@@ -1513,41 +1627,36 @@ fn large_file_threshold_mb() -> u64 {
 
 /// fileOpen：None 路径→弹对话框；超阈值大文件回 fileLarge（只读窗口模式，P3 Task 6）；
 /// 其余常规读入并记录 recent
-fn flow_open(path: Option<&str>) -> String {
-    let path = match path {
-        Some(p) => p.to_string(),
-        None => match host::prompt_open() {
-            Some(p) => p.to_string_lossy().into_owned(),
-            None => return bridge::outbound_file_open_cancelled(),
-        },
-    };
+/// fileOpen 读盘链路（路径由调用方给定——对话框在 UI 线程 dispatch 臂先弹出）。
+/// 在后台线程执行（spawn_bg + FILE_OPEN_LOCK）；含 recent 记录与大文件分流
+fn flow_open(path: &str) -> String {
     let max_bytes = large_file_threshold_mb() * 1024 * 1024;
-    let is_large = std::fs::metadata(&path)
+    let is_large = std::fs::metadata(path)
         .map(|m| m.len() > max_bytes)
         .unwrap_or(false);
     if is_large {
         // 大文件：64KB 嗅探（编码 + 格式），不整体读入；UTF-16 不支持（多字节切行不安全）
-        return match host::sniff_large(&path) {
+        return match host::sniff_large(path) {
             Ok(info) if info.encoding.starts_with("UTF-16") => {
                 bridge::outbound_file_io_error("open", "大文件模式暂不支持 UTF-16 编码")
             }
             Ok(info) => {
                 if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
-                    settings::push_recent(s, &path);
+                    settings::push_recent(s, path);
                     settings::save(s);
                 }
-                bridge::outbound_file_large(&path, info.size_bytes, &info.encoding, &info.format)
+                bridge::outbound_file_large(path, info.size_bytes, &info.encoding, &info.format)
             }
             Err(e) => bridge::outbound_file_io_error("open", &e),
         };
     }
-    match host::read_file_with_cap(&path, max_bytes) {
+    match host::read_file_with_cap(path, max_bytes) {
         Ok(fc) => {
             if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
-                settings::push_recent(s, &path);
+                settings::push_recent(s, path);
                 settings::save(s);
             }
-            bridge::outbound_file_opened(&path, &fc.text, &fc.encoding, &fc.format)
+            bridge::outbound_file_opened(path, &fc.text, &fc.encoding, &fc.format)
         }
         Err(e) => bridge::outbound_file_io_error("open", &e),
     }
@@ -1562,42 +1671,38 @@ fn flow_save(path: &str, text: &str, encoding: Option<&str>, force: bool) -> Str
     }
     match host::write_file(path, text, encoding) {
         Ok(_) => {
-            backup::clear_for(path);
+            // 与后台化的 backupSave 互斥：防同路径竞态复活已清除的陈旧备份
+            {
+                let _g = BACKUP_IO_LOCK.lock().unwrap();
+                backup::clear_for(path);
+            }
             bridge::outbound_file_saved(path)
         }
         Err(e) => bridge::outbound_file_io_error("save", &e),
     }
 }
 
-/// fileSaveAs：弹另存对话框（预填名 = 传入路径的文件名或"未命名.txt"）→ 写入 → 记 recent
-fn flow_save_as(text: &str, encoding: Option<&str>) -> String {
-    let Some(p) = host::prompt_save("未命名.txt") else {
-        return bridge::outbound_file_open_cancelled();
-    };
-    let path = p.to_string_lossy().into_owned();
-    match host::write_file(&path, text, encoding) {
+/// fileSaveAs：路径由调用方给定（UI 线程对话框先弹出）；写盘 + 记 recent（后台线程）
+fn flow_save_as_to(path: &str, text: &str, encoding: Option<&str>) -> String {
+    match host::write_file(path, text, encoding) {
         Ok(_) => {
             if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
-                settings::push_recent(s, &path);
+                settings::push_recent(s, path);
                 settings::save(s);
             }
-            bridge::outbound_file_saved(&path)
+            bridge::outbound_file_saved(path)
         }
         Err(e) => bridge::outbound_file_io_error("saveAs", &e),
     }
 }
 
-/// diffPick（P4 文件对比）：弹打开对话框选对比目标 → 常规读入（编码检测 + 格式识别，
-/// 同 flow_open 读取链路）→ diffLoaded；不记 recent、不触发大文件窗口模式
-/// （超阈值文件直接报错——对比语义要求全文在内存）
-fn flow_diff_pick() -> String {
-    let Some(p) = host::prompt_open() else {
-        return bridge::outbound_diff_cancelled();
-    };
-    let path = p.to_string_lossy().into_owned();
+/// diffPick（P4 文件对比）读盘链路：路径由调用方给定（UI 线程对话框先弹出）；
+/// 常规读入（编码检测 + 格式识别，同 flow_open 读取链路）→ diffLoaded；
+/// 不记 recent、不触发大文件窗口模式（超阈值文件直接报错——对比语义要求全文在内存）
+fn flow_diff_pick_from(path: &str) -> String {
     let max_bytes = large_file_threshold_mb() * 1024 * 1024;
-    match host::read_file_with_cap(&path, max_bytes) {
-        Ok(fc) => bridge::outbound_diff_loaded(&path, &fc.text, &fc.encoding, &fc.format),
+    match host::read_file_with_cap(path, max_bytes) {
+        Ok(fc) => bridge::outbound_diff_loaded(path, &fc.text, &fc.encoding, &fc.format),
         Err(e) => bridge::outbound_file_io_error("diff", &e),
     }
 }

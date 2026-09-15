@@ -381,6 +381,46 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     CLI 转写 ok=true → done → 切回 whisper 对账恢复。本次会话麦克风静音止步于
     电平前置，**宿主转写链路经同构 spawn 复刻实证**（中文路径 → 暂存复制 → CLI
     exit 0 → 简体中文转写正确）；开麦后重跑脚本补全拾音段断言即可
+- **前后端职责边界体检（2026-09-15）**：目标「前端只负责 UI 展示，业务逻辑全部在
+  宿主执行」**总体达成**——桥白名单是唯一命令/文件接口（60+ 入站命令镜像
+  protocol/ 域文件），文件 IO/编码检测/格式化/备份/会话/工作区扫描/跨文件查找替换/
+  插件扫描校验/会议全管线（状态机/存储/录音切片/ASR/LLM/SQLite）均在宿主；
+  前端格式化 = formatUnified 纯查表分发 → formatTextReq RPC；设置宿主权威。
+  **按设计保留的前端例外**（不算偏离，勿上收）：Monaco 编辑内核交互（行操作/
+  列选择/键位分发）；插件 ctx 在 WebView 内执行 JS（P5 完全信任模型）；大文件
+  窗口调度（前端驱动 500 行窗换窗，宿主只做 readLines/writeSlice 原子读写）；
+  会议 store 计时平滑/seq 去重/notes 节流/transcript 草稿对账（宿主权威，前端
+  仅呈现层对账）；未保存标签内容嗅探（P6 起走插件 registerSniffer 注册表）。
+  **已知偏离（后续整改候选）**：
+  ① 查找条件模型双实现——`ui/src/find/engine.ts`（普通文件在 Monaco model 内
+  匹配）与 `src/find.rs`（大文件 searchFile 流式）同一语义两端各一份，改动任
+  一端必须同步另一端并跑双端单测对账；
+  ② Markdown 三处实现——`meeting/markdown.ts` 安全渲染器（M6 有意为之：先全文
+  转义+AMD 竞争教训）、markdown 插件 vendored marked（预览）、`lang.rs` 格式化，
+  职责不同但语法覆盖面各自演进；
+  ③ ~~编辑器域命令仍同步跑在 UI 消息循环线程~~（2026-09-15 已整改，见下方
+  「编辑器域命令后台化」条目）；
+  ④ 查找历史/运行命令历史/diag 开关走 localStorage 不经桥（轻量 UI 偏好，容忍）。
+- **编辑器域命令后台化（2026-09-15，体检偏离③整改）**：10+2 个同步命令全部移出
+  UI 消息循环线程——`fileOpen`/`fileSave`/`fileSaveAs`/`diffPick`/`formatTextReq`/
+  `readImage`/`readLines`/`writeSlice`/`pluginList`/`workspaceList`/`searchInFiles`/
+  `replaceInFiles` 统一经 `spawn_bg(name, work)`（main.rs 单点：线程命名 spawn +
+  post_to_ui 回包）后台执行。要点：
+  - **对话框留 UI 线程**（rfd 弹窗须随消息循环）：fileOpen/fileSaveAs/diffPick 拆为
+    「臂内先弹窗取路径 → 后台线程读盘」，flow_open/flow_save_as_to/flow_diff_pick_from
+    改纯路径入参（协议线形零改动，前端零改动）
+  - **三把互斥锁等价旧 UI 线程串行语义**：`FILE_OPEN_LOCK`（fileOpen 串行保「先请求
+    先回包」= 前端标签打开顺序，含 Init 臂启动文件）、`SEARCH_IN_FILES_LOCK`
+    （searchInFiles 与 replaceInFiles 互斥，替换写盘期间不并发扫同一棵树）、
+    `BACKUP_IO_LOCK`（后台化的 backupSave 写 .bak 与 flow_save 的 clear_for 互斥，
+    防同路径竞态复活已保存文件的陈旧备份；ReadBackup/ClearBackups 同锁）
+  - **免锁依据**：formatTextReq（reqId 对账）/readLines（前端 pending 互斥 + path
+    对账）/writeSlice（sliceModel 对账）/fileSaved（path 对账）回包自带相关性
+  - 冒烟实证（CDP 便携沙箱，ui/smoke-bg-commands.mjs 13 断言全绿）：仓库根
+    数万文件罕见词全量扫描期间 recentFiles 探针**先于** searchInFilesResult 回包
+    （UI 线程未阻塞的直接证据）→ replaceInFiles 计数/落盘/.bak 留底 →
+    fileOpened/pluginList/workspaceEntries 回包正常；--shot 截图实证 CLI 启动
+    文件经后台链路正常开标签；宿主单测 298（+spawn_bg 回包投递契约）全绿
 
 ## 目录速览
 
@@ -432,6 +472,12 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
    （main.rs 只留窗口壳/启动/dispatch/文件 IO/设置 flow）；桥协议新消息按域进
    `ui/src/bridge/protocol/` 对应域文件（chrome/editor/plugins/meeting），不再往
    protocol.ts 堆——protocol.ts 只做组合导出。新增宿主命令沿用「后台线程 + post_to_ui」约定。
+10. **前端只展示，业务在宿主**（2026-09-15 体检确认）：新增业务规则/数据加工/IO/持久化
+    一律落宿主经桥执行，禁止写进 `ui/src/`；前端只留 UI 展示、交互编排与纯 UI 状态。
+    既有豁免（见分期状态「前后端职责边界体检」节，勿扩张）：Monaco 内核交互、插件
+    ctx、大文件窗口调度、会议 store 呈现层对账、插件嗅探注册表。宿主侧耗时命令必须
+    后台线程 + post_to_ui（编辑器域欠账已于 2026-09-15 整改：spawn_bg 单点 +
+    FILE_OPEN/SEARCH_IN_FILES/BACKUP_IO 三锁等价旧串行语义，对话框留 UI 线程）。
 
 ## 关键函数/位置索引
 
