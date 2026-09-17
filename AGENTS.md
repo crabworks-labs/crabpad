@@ -437,6 +437,17 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   被抑制且不导航、text/plain 拖拽不拦、真实桥 fileOpen 二进制 .docx 按文本开标签。
   真实 OS 拖放的 File.path 注入无法合成，留人工回归（拖一个 .docx 进窗口应在
   标签内按纯文本打开）
+- **双击启动文件标签定位修复（2026-09-17）**：文件关联双击 = 新进程 + 会话恢复
+  + fileOpened 并发——restoreFromSession 收尾无条件回填快照 active 索引，把
+  openFromHost 刚激活的启动文件标签抢回旧焦点（多标签恢复慢时必现「打开了但
+  没定位过去」；启动文件插队后快照索引还会错位到别的标签）。修复：恢复收尾改走
+  纯函数仲裁 `stores/sessionFocus.ts::resolveRestoredActiveIndex`——启动窗口
+  （恢复未收尾）内经 fileOpened/fileLarge 显式打开的路径（pendingFocusPath）
+  优先于快照 active；appendTab 改返回所建标签（同族隐患：openLargeFromHost 原按
+  尾部索引取标签，恢复交错时尾部可能已被新恢复标签占据，会误标大文件只读态；
+  切片打开调用同步改用返回值）。前端单测 +6（62 全绿）；CDP 冒烟
+  （ui/smoke-startup-focus.mjs，便携沙箱 5 标签会话 + 启动文件参数）修复前
+  两用例复现 FAIL、修复后 6 断言全绿（在会话中/不在会话中均正确定位且不重复开）
 
 ## 目录速览
 

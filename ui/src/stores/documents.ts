@@ -32,6 +32,7 @@ import type {
 import { loadMonaco } from '../monaco'
 import { langIdFromPath, pluginLangName, pluginFormatterForLang, sniffViaRegistry, executePluginCommand } from '../plugins/registry'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
+import { resolveRestoredActiveIndex } from './sessionFocus'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 
@@ -129,6 +130,11 @@ export const useDocuments = defineStore('documents', {
     pendingBackups: {} as Record<string, string>,
     /** 待定位行（P4 跨文件跳转）：openAndReveal 对未打开文件记录，标签就绪后冲刷 */
     pendingReveals: {} as Record<string, number>,
+    /** 会话恢复是否已收尾（restoreFromSession 执行过）；false 期间 = 启动窗口，
+     * 此窗口内的 fileOpened/fileLarge 视为显式打开请求，焦点优先于快照 active */
+    sessionRestored: false,
+    /** 启动窗口内显式打开请求激活的路径（恢复收尾消费并清空；null = 无请求） */
+    pendingFocusPath: null as string | null,
   }),
   getters: {
     activeTab(state): DocTab | null {
@@ -142,7 +148,8 @@ export const useDocuments = defineStore('documents', {
       void this.appendTab(null, '', 'UTF-8', '纯文本', false)
     },
 
-    /** 建标签并入列（fileOpened 与会话恢复共用）：建模 + dirty 监听 + 激活 */
+    /** 建标签并入列（fileOpened 与会话恢复共用）：建模 + dirty 监听 + 激活。
+     * 返回新建的标签；二次去重命中既有标签时返回 undefined（调用方勿按尾部索引取） */
     async appendTab(
       path: string | null,
       text: string,
@@ -150,14 +157,14 @@ export const useDocuments = defineStore('documents', {
       format: string,
       dirty: boolean,
       plainLang = false,
-    ): Promise<void> {
+    ): Promise<DocTab | undefined> {
       const monaco = await loadMonaco()
       // 异步等待期间可能已打开同路径（快速重复打开/恢复撞车），二次去重防 model URI 冲突
       if (path !== null) {
         const dup = this.tabs.findIndex((t) => t.path === path)
         if (dup >= 0) {
           this.activeIndex = dup
-          return
+          return undefined
         }
       }
       const id = nextTabId++
@@ -219,10 +226,15 @@ export const useDocuments = defineStore('documents', {
         delete this.pendingBackups[path]
         model.setValue(pending)
       }
+      return tab
     },
 
     /** fileOpened → 建标签（同路径去重激活）；Monaco 未就绪时先等单例装载 */
     async openFromHost(msg: FileOpenedMessage): Promise<void> {
+      // 启动窗口（会话恢复未收尾）内的显式打开：登记焦点路径，恢复收尾时优先激活——
+      // 否则 restoreFromSession 末尾回填快照 active 会把它抢回（双击启动文件 +
+      // 多标签慢恢复时必现「打开了但没定位到标签」）
+      if (!this.sessionRestored) this.pendingFocusPath = msg.path
       const dup = this.tabs.findIndex((t) => t.path === msg.path)
       if (dup >= 0) {
         this.activeIndex = dup
@@ -235,14 +247,17 @@ export const useDocuments = defineStore('documents', {
 
     /** fileLarge → 大文件只读标签（P3 Task 6）：不整体载入，先请求首屏窗口 */
     async openLargeFromHost(msg: FileLargeMessage): Promise<void> {
+      // 同 openFromHost：启动窗口内的显式打开登记焦点路径，恢复收尾优先激活
+      if (!this.sessionRestored) this.pendingFocusPath = msg.path
       const dup = this.tabs.findIndex((t) => t.path === msg.path)
       if (dup >= 0) {
         this.activeIndex = dup
         this.flushPendingReveal(msg.path)
         return
       }
-      await this.appendTab(msg.path, t('common.loading'), msg.encoding, msg.format, false, true)
-      const tab = this.tabs[this.tabs.length - 1]
+      // 标签取 appendTab 返回值而非尾部索引——与会话恢复交错时尾部可能已被新恢复的标签占据
+      const tab = await this.appendTab(msg.path, t('common.loading'), msg.encoding, msg.format, false, true)
+      if (tab === undefined) return // 二次去重命中既有标签（上方 dup 已拦，此处仅防御）
       tab.large = true
       tab.largeState = { startLine: 1, windowLines: 0, totalLines: 0, windowSize: LARGE_WINDOW_LINES, pending: true }
       const revealLine = this.pendingReveals[msg.path]
@@ -479,8 +494,8 @@ export const useDocuments = defineStore('documents', {
       }
       // v2：窗口内容即纯文本（无占位行），直接取用
       const text = tab.model.getValue()
-      await this.appendTab(marker, text, tab.encoding, tab.format, false)
-      const slice = this.tabs[this.tabs.length - 1]
+      const slice = (await this.appendTab(marker, text, tab.encoding, tab.format, false))
+        ?? this.tabs[this.tabs.length - 1] // 二次去重命中时保持旧语义（取尾部）
       slice.sliceOf = {
         originalPath: tab.path,
         startLine: ls.startLine,
@@ -496,8 +511,12 @@ export const useDocuments = defineStore('documents', {
         // 未保存标签强制 dirty（其内容只存在于快照中）；空文本的新建标签除外（无内容可丢）
         await this.appendTab(st.path, st.text, st.encoding, st.format, st.path === null ? st.text !== '' || st.dirty : st.dirty)
       }
-      const n = this.tabs.length
-      this.activeIndex = n > 0 ? Math.max(0, Math.min(session.active, n - 1)) : -1
+      // 焦点仲裁（sessionFocus.ts）：启动窗口内的显式打开（双击启动文件经 fileOpened/
+      // fileLarge 到达）优先于快照 active——否则此处回填会把已激活的启动文件标签抢回
+      const focus = this.pendingFocusPath
+      this.pendingFocusPath = null
+      this.sessionRestored = true
+      this.activeIndex = resolveRestoredActiveIndex(this.tabs, focus, session.active)
     },
 
     /** 当前标签全集 → 会话快照载荷（全量文本入快照；超大文本由宿主 2MB 上限截断）。
