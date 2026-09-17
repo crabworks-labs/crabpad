@@ -448,13 +448,30 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   切片打开调用同步改用返回值）。前端单测 +6（62 全绿）；CDP 冒烟
   （ui/smoke-startup-focus.mjs，便携沙箱 5 标签会话 + 启动文件参数）修复前
   两用例复现 FAIL、修复后 6 断言全绿（在会话中/不在会话中均正确定位且不重复开）
+- **文件拖放 OLE 层接管（2026-09-17）**：filedrop.ts 只能抑制默认行为——JS 实测
+  拿不到 File.path（WebView2 无 Electron 的路径扩展），真开文件走
+  `src/webhost/drop.rs`：手写 IDropTarget（oleidl.h 槽序）+ IDataObject 前六槽
+  （objidl.h 槽序），前端 Init 后枚举全部子窗口**先撤后注**覆盖注册。
+  实证要点（两轮 diag 对照）：WebView2 的 Chrome_WidgetWin_1 归浏览器进程，
+  其拖放目标跨公寓撤不掉（RPC_E_WRONG_THREAD），但失败的 RevokeDragDrop 有
+  摘除窗口 OleDropTargetInterface 属性的副作用，随后的 RegisterDragDrop 才能
+  S_OK 接管路由；省略撤销会被 DRAGDROP_E_ALREADYREGISTERED 拒绝。安装时机
+  必须在 Init 后（create 完成时 Chromium 子窗口尚未注册，探针必空）。
+  Drop 经 DragQueryFileW 取 CF_HDROP 全路径（目录剔除、保序去重）→
+  main.rs open_dropped_files → fileOpen 后台链路。取舍：外部文本拖入编辑器
+  失效（原目标指针不可得无法透传）；DragEnter/Over 经 AtomicBool 保持光标
+  判定一致（非文件载荷回 NONE）。windows-sys 增
+  Win32_System_Com_StructuredStorage feature（STGMEDIUM/ReleaseStgMedium
+  双 feature 门控）。实证：便携沙箱真机 OLE 拖拽（Explorer→窗口，物理鼠标
+  注入，target/smoke-drop/drag.ps1 手法）——diag `drop: 1 file(s) -> fileOpen`
+  + drag-me.txt 标签开出激活；smoke-filedrop 12 断言全绿（JS 兜底语义不受影响）
 
 ## 目录速览
 
 | 路径 | 用途 |
 |---|---|
 | `src/main.rs` | 窗口外壳：wndproc（NCCALCSIZE/CHITTEST/SIZE）、消息循环、桥 dispatch（会议域臂兜底移交 meeting_host）、文件 IO/设置 flow |
-| `src/webhost/` | COM 手写 FFI：`com.rs`（IID/vtable）、`handlers.rs`（回调+资源拦截）、`loader.rs`（dll 释放装载）、`mod.rs`（环境创建封装） |
+| `src/webhost/` | COM 手写 FFI：`com.rs`（IID/vtable）、`handlers.rs`（回调+资源拦截）、`loader.rs`（dll 释放装载）、`mod.rs`（环境创建封装）、`drop.rs`（IDropTarget 拖放接管，OLE 层） |
 | `src/bridge.rs` | 桥协议：postMessage JSON 解析/白名单分发（与 ui/src/bridge/protocol.ts/ 镜像） |
 | `src/meeting_host.rs`（2026-09-14 域拆分） | 会议域宿主编排：会话状态/配置库（meeting.sqlite3）/存储根/录音切片/ASR 转写管线/本地引擎管理 + HostAction 会议域 dispatch_action |
 | `src/host.rs`（P1） | 文件 IO/编码检测/格式化/备份/最近文件/工作区列目录/跨文件查找替换/运行命令等宿主服务 |

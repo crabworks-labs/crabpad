@@ -1,6 +1,7 @@
 //! WebHost 集成：COM 手写 FFI（对照 assets/webhost/HostApi.h）、loader 装载、环境创建。
 
 pub(crate) mod com;
+pub(crate) mod drop;
 pub(crate) mod handlers;
 
 /// 启动参数注册（转发 handlers::set_browser_args；create 前调用一次）

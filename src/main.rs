@@ -766,6 +766,12 @@ fn main() {
                 bridge::HostAction::Init => {
                     // 前端 ready（Vue 已挂载、Splash 在屏）：隐藏孵化结束，无缝显示 WebHost
                     reveal_webhost();
+                    // 文件拖放接管（OLE 层）：WebView2 子窗口的缺省拖放目标替换为本宿主
+                    // IDropTarget（webhost/drop.rs）——拖入文件经 fileOpen 链路打开，不再
+                    // 外开浏览器/「打开方式」弹窗。安装时机须在 reveal 后：create 完成时
+                    // Chromium 输入子窗口尚未注册自身拖放目标（探针必空），Init 时窗口树
+                    // 已就绪。安装失败仅 diag 留痕，JS 层抑制兜底仍在
+                    webhost::drop::install(main_hwnd());
                     webhost::with_instance(|wv| {
                         wv.post_json(&bridge::outbound_init());
                         // 会话恢复紧随 init 下发（null = 无会话，前端不必等待恢复）
@@ -1624,6 +1630,18 @@ fn large_file_threshold_mb() -> u64 {
         })
         .map(|f| (f.round().max(1.0).min(2048.0)) as u64)
         .unwrap_or(default_mb)
+}
+
+/// 拖放文件打开（webhost/drop.rs OLE 层 Drop 回调入口）：与桥 fileOpen 同链路——
+/// 每文件一个后台线程 + FILE_OPEN_LOCK 串行（保多文件拖入的标签顺序 = 拖入顺序）。
+/// 目录已由 drop.rs 剔除；未知扩展名前端 langIdFromPath 兜底 plaintext（txt 模式）
+pub(crate) fn open_dropped_files(paths: Vec<String>) {
+    for p in paths {
+        spawn_bg("file-open", move || {
+            let _g = FILE_OPEN_LOCK.lock().unwrap();
+            flow_open(&p)
+        });
+    }
 }
 
 /// fileOpen：None 路径→弹对话框；超阈值大文件回 fileLarge（只读窗口模式，P3 Task 6）；
