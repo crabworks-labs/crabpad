@@ -22,6 +22,7 @@ mod meminfo;
 mod plugins;
 mod session;
 mod settings;
+mod single_instance;
 mod webhost;
 
 use std::ffi::c_void;
@@ -48,8 +49,9 @@ pub(crate) static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::
 static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 /// 命令行待打开文件（shell 关联 "%1" 启动）：前端 ready（Init）后经 flow_open 下发
 static STARTUP_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-/// WebHost 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）
-static WEBHOST_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// WebHost 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）；
+/// pub(crate) 供 single_instance 接收臂判定转发路径是直开还是暂存
+pub(crate) static WEBHOST_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 启动占位主题（settings.editor.theme 启动早期判定）：paint_splash 配色与
 /// 窗口类背景刷共同消费，保证深色/护眼用户无浅色闪变
 static SPLASH_THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -224,6 +226,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 webhost::with_instance(|wv| wv.post_json(&json));
             }
             0
+        }
+        WM_COPYDATA => {
+            // 单实例转发（single_instance.rs）：另一进程把双击文件路径送来或
+            // 仅请求激活。载荷指针仅本条消息返回前有效——接收臂同步处理
+            if single_instance::handle_copydata(hwnd, lp) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
         }
         WM_DESTROY => {
             save_settings_on_close(hwnd);
@@ -591,6 +602,18 @@ fn sanitize_window_geom(
 }
 
 fn main() {
+    // 单实例门控（任何资源创建之前）：同谱系（同 exe 全路径）已有实例 → 双击
+    // 文件经 WM_COPYDATA 转发至其窗口（open_dropped_files → fileOpen 链路开
+    // tab）并激活，本进程即刻退出；无文件启动 = 仅激活既有窗口。
+    // --shot 截图回归跳过门控（多实例并行截图互不干扰）
+    let argv: Vec<String> = std::env::args().collect();
+    let shot_mode = argv.iter().any(|a| a == "--shot");
+    if !shot_mode {
+        let startup: Vec<String> = startup_open(&argv).into_iter().collect();
+        if !single_instance::acquire_or_forward(&startup) {
+            return;
+        }
+    }
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -805,6 +828,12 @@ fn main() {
                                 let _g = FILE_OPEN_LOCK.lock().unwrap();
                                 flow_open(&p)
                             });
+                        }
+                        // 单实例转发（启动孵化期接收的文件）：与启动文件同链路
+                        // 补开（接收臂对未就绪期到达的路径已暂存至此）
+                        let forwarded = single_instance::drain_pending();
+                        if !forwarded.is_empty() {
+                            open_dropped_files(forwarded);
                         }
                     });
                 }

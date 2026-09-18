@@ -448,6 +448,39 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   切片打开调用同步改用返回值）。前端单测 +6（62 全绿）；CDP 冒烟
   （ui/smoke-startup-focus.mjs，便携沙箱 5 标签会话 + 启动文件参数）修复前
   两用例复现 FAIL、修复后 6 断言全绿（在会话中/不在会话中均正确定位且不重复开）
+- **单实例门控（2026-09-18）**：双击不同文件各开一窗（shell 关联 = 每次新进程）
+  改为单窗口语义——`src/single_instance.rs`：命名互斥锁
+  `Local\CrabPad.si.<exe 全路径 FNV-1a>`（锁名含 exe 路径哈希 = 同谱系单实例，
+  便携版/安装版并存互不串扰；Local 命名空间登出即清）+ 同谱系后来者经 WM_COPYDATA
+  把双击文件路径（'\n' join，UTF-16 载荷，tag 'CPD1' 防误寄主）转发给既有实例后
+  即刻退出；接收臂（wndproc WM_COPYDATA 分支）同步处理（载荷指针仅本条消息有效）：
+  SetForegroundWindow 置前（发送方先 AllowSetForegroundWindow(pid) 让渡前台权，
+  双击启动期 shell 未剥夺）+ IsIconic 先 Restore；路径复用 open_dropped_files
+  链路（后台线程 + FILE_OPEN_LOCK → fileOpen 开 tab，前端零改动）。要点：
+  - 目标窗口定位 = EnumWindows 按「类名 CrabPad + 目标进程 image 路径 ≡ 本进程」，
+    不用裸 FindWindowW（防把文件发给异谱系窗口）；进程 image 经
+    QueryFullProcessImageNameW（PROCESS_QUERY_LIMITED_INFORMATION）
+  - 对端启动早期窗口未建好 → 重试 3 次（间隔 300ms；Send 本体
+    SendMessageTimeoutW SMTO_ABORTIFHUNG 5s）仍失败**放行自启**（双击永远有
+    响应优先于严格单例，diag 留痕）；CreateMutexW 失败同样放行
+  - 接收侧 WebHost 未就绪（启动孵化期收到转发）→ 路径入 PENDING 暂存，
+    Init 臂 drain_pending 与 STARTUP_OPEN 同模式补开（真实场景收到过并实证：
+    diag「暂存 Init 消费」）；`--shot` 截图回归模式跳过门控（多实例并行截图）
+  - windows-sys 零新增 feature：COPYDATASTRUCT 手写 24 字节 #[repr(C)]
+    （#[allow(non_snake_case)] 对齐 winuser 字段名）；WM_COPYDATA/
+    SendMessageTimeoutW/AllowSetForegroundWindow 均在已启用 WindowsAndMessaging
+  - 冒烟实证（便携沙箱 + CDP + diag 双端对账，ui/smoke-single-instance.mjs，
+    20 断言全绿）：beta/alpha 两轮转发（接收「转发到达」+ 发送「转发成功」成对
+    diag + tab 直证 + recent 记录三通道交叉）→ 无参启动仅激活不开新 tab →
+    --shot 跳过门控并行存活 → 异谱系 twin（独立目录 + 独立 Data 副本 exe）
+    自启不转发/其谱系内第二副本正常转发 → 主实例 PID 全程不变。
+    **甄别教训**：① tasklist 轮询 ~300ms 追不上「转发即退」进程，进程级断言
+    要以 diag 成对留痕为准；② 转发激活后旧 CDP page target WS 会失效，每次
+    断言须重新 fetch /json/list；③ 主实例 UDF 被占时并行 --shot 进程 WebView2
+    报 0x8007139F → create Err → MessageBoxW 阻塞（WebView2 用户数据目录
+    互斥固有行为，与门控正交；--shot 部署态总是独占 UDF，单 UDF 隔离复跑
+    diag「shot: captured」+ 36KB 产物实证）；④ 残留 msedgewebview2 孤儿持
+    UDF 锁会让新 controller 全部中止——冒烟前置须清本沙箱 UDF 的 webview 孤儿
 - **文件拖放 OLE 层接管（2026-09-17）**：filedrop.ts 只能抑制默认行为——JS 实测
   拿不到 File.path（WebView2 无 Electron 的路径扩展），真开文件走
   `src/webhost/drop.rs`：手写 IDropTarget（oleidl.h 槽序）+ IDataObject 前六槽
