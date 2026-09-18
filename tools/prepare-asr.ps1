@@ -250,8 +250,8 @@ foreach ($spec in @(
     @("$Qwen3Base/decoder.int8.onnx",         "decoder.int8.onnx",              "4F6885BE5959AE26AF3089D38EE7972C5FAFBEEB1CF8D5E76EAB6D8B61CA5771"),
     @("$Qwen3Base/conv_frontend.onnx",        "conv_frontend.onnx",             "D22DC4423E0940E49884E903D2EA2F7E5567C14FC1AED97E4E26D6B8F208EF9E"),
     @("$Qwen3Base/tokenizer/merges.txt",      "tokenizer\merges.txt",         "SKIP"),
-    @("$Qwen3Base/tokenizer/tokenizer_config.json", "tokenizer	okenizer_config.json", "SKIP"),
-    @("$Qwen3Base/tokenizer/vocab.json",      "tokenizerocab.json",         "CA10D7E9FB3ED18575DD1E277A2579C16D108E32F27439684AFA0E10B1440910")
+    @("$Qwen3Base/tokenizer/tokenizer_config.json", "tokenizer\tokenizer_config.json", "SKIP"),
+    @("$Qwen3Base/tokenizer/vocab.json",      "tokenizer\vocab.json",         "CA10D7E9FB3ED18575DD1E277A2579C16D108E32F27439684AFA0E10B1440910")
 )) {
     $dst = Join-Path $Qwen3Dir $spec[1]
     if ((Test-Path $dst) -and ($spec[2] -eq "SKIP" -or (Get-FileSha256 $dst) -eq $spec[2])) {
