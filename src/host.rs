@@ -38,15 +38,20 @@ pub(crate) fn read_file_with_cap(path: &str, max_bytes: u64) -> Result<FileConte
     })
 }
 
-/// 写入文件：按指定编码（保码写回，带 BOM 的编码保留 BOM）。
-/// encoding 省略（None）= 纯 UTF-8 无 BOM（新文件默认语义）。返回实际写入字节数。
-pub(crate) fn write_file(path: &str, text: &str, encoding: Option<&str>) -> Result<usize, String> {
+/// 写入文件：按指定编码写回，是否带 BOM 由第 4 参显式决定（None = 旧语义缺省）。
+/// encoding 省略（None）= UTF-8（bom 位为 true 时带 BOM，缺省无 BOM）。返回实际写入字节数。
+pub(crate) fn write_file(
+    path: &str,
+    text: &str,
+    encoding: Option<&str>,
+    bom: Option<bool>,
+) -> Result<usize, String> {
     let (enc, with_bom) = match encoding {
         Some(name) => (
             Encoding::from_name(name).ok_or_else(|| format!("不支持的编码: {name}"))?,
-            true, // 显式指定编码 = 打开时带了 BOM 的场景，保留
+            bom.unwrap_or(true), // 位缺省 = 旧语义：显式编码视为打开时带了 BOM，保留
         ),
-        None => (Encoding::Utf8, false),
+        None => (Encoding::Utf8, bom.unwrap_or(false)),
     };
     let mut bytes = enc.encode(text);
     if with_bom {
@@ -875,7 +880,7 @@ mod tests {
         for (i, enc) in ["UTF-8", "GBK", "UTF-16LE", "UTF-16BE"].iter().enumerate() {
             let p = dir.join(format!("rt{i}.txt"));
             let ps = p.to_string_lossy().into_owned();
-            write_file(&ps, text, Some(enc)).expect("写入");
+            write_file(&ps, text, Some(enc), None).expect("写入");
             let fc = read_file_with_cap(&ps, MAX_FILE_BYTES_DEFAULT).expect("读回");
             assert_eq!(fc.text, text, "{enc} 往返文本不一致");
             assert_eq!(fc.encoding, *enc, "{enc} 往返编码名不一致");
@@ -884,20 +889,55 @@ mod tests {
         // 无 encoding 参数 = UTF-8 无 BOM
         let p = dir.join("noenc.txt");
         let ps = p.to_string_lossy().into_owned();
-        write_file(&ps, text, None).unwrap();
+        write_file(&ps, text, None, None).unwrap();
         let raw = std::fs::read(&p).unwrap();
         assert_ne!(raw[0], 0xEF, "无 encoding 参数不应写 BOM");
         let fc = read_file_with_cap(&ps, MAX_FILE_BYTES_DEFAULT).unwrap();
         assert_eq!(fc.text, text);
 
         // 不支持的编码名
-        assert!(write_file(&ps, text, Some("Latin-1")).is_err());
+        assert!(write_file(&ps, text, Some("Latin-1"), None).is_err());
 
         // 超上限拒绝（1 字节上限 + 2 字节文件）
         assert!(read_file_with_cap(&ps, 1).is_err());
 
         // 读不存在文件
         assert!(read_file_with_cap("Z:/definitely/not/exist.txt", MAX_FILE_BYTES_DEFAULT).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// write_file 显式 BOM 位矩阵：Some(enc)×Some(bom) 按位写；None(enc)=UTF-8 可显式带 BOM；
+    /// encoding 省略时位缺省 = 旧语义（显式编码带 BOM / UTF-8 无 BOM）；GBK 无 BOM 概念恒不写。
+    #[test]
+    fn write_file_explicit_bom_flag_matrix() {
+        let dir = std::env::temp_dir().join(format!("crabpad_host_bom_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "内容";
+        let head = |name: &str| std::fs::read(dir.join(name)).unwrap()[0];
+
+        // 显式编码 × 显式位
+        write_file(dir.join("a.txt").to_str().unwrap(), text, Some("UTF-8"), Some(true)).unwrap();
+        assert_eq!(head("a.txt"), 0xEF, "UTF-8×Some(true) 应有 BOM");
+        write_file(dir.join("b.txt").to_str().unwrap(), text, Some("UTF-8"), Some(false)).unwrap();
+        assert_ne!(head("b.txt"), 0xEF, "UTF-8×Some(false) 不应有 BOM");
+
+        // 显式编码 × 位缺省 = 旧语义（带 BOM 编码保留 BOM）
+        write_file(dir.join("c.txt").to_str().unwrap(), text, Some("UTF-16LE"), None).unwrap();
+        assert_eq!(head("c.txt"), 0xFF, "UTF-16LE×None 应保留 BOM");
+
+        // encoding 省略 × 显式位（UTF-8 也允许显式带 BOM 写出）
+        write_file(dir.join("d.txt").to_str().unwrap(), text, None, Some(true)).unwrap();
+        assert_eq!(head("d.txt"), 0xEF, "None×Some(true) 应写 UTF-8 BOM");
+        write_file(dir.join("e.txt").to_str().unwrap(), text, None, None).unwrap();
+        assert_ne!(head("e.txt"), 0xEF, "None×None = UTF-8 无 BOM");
+
+        // GBK 无 BOM 概念：位为 true 也不写
+        write_file(dir.join("f.txt").to_str().unwrap(), text, Some("GBK"), Some(true)).unwrap();
+        assert_ne!(head("f.txt"), 0xEF, "GBK 无 BOM 可写");
+
+        // 不支持的编码名仍拒绝
+        assert!(write_file(dir.join("g.txt").to_str().unwrap(), text, Some("Latin-1"), Some(true)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

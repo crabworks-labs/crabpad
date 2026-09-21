@@ -1734,7 +1734,7 @@ fn flow_save(path: &str, text: &str, encoding: Option<&str>, force: bool) -> Str
     if !force && !std::path::Path::new(path).exists() {
         return bridge::outbound_file_save_missing(path);
     }
-    match host::write_file(path, text, encoding) {
+    match host::write_file(path, text, encoding, None) {
         Ok(_) => {
             // 与后台化的 backupSave 互斥：防同路径竞态复活已清除的陈旧备份
             {
@@ -1749,7 +1749,7 @@ fn flow_save(path: &str, text: &str, encoding: Option<&str>, force: bool) -> Str
 
 /// fileSaveAs：路径由调用方给定（UI 线程对话框先弹出）；写盘 + 记 recent（后台线程）
 fn flow_save_as_to(path: &str, text: &str, encoding: Option<&str>) -> String {
-    match host::write_file(path, text, encoding) {
+    match host::write_file(path, text, encoding, None) {
         Ok(_) => {
             if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
                 settings::push_recent(s, path);
