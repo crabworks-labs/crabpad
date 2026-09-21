@@ -554,6 +554,24 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     ② 快盘 1.2GB 全扫 <1s，不能先 sleep 再轮询——改条件后 t=0 起轮询且放大文件留
     出窗口；③ CDP 端口须空闲（残留实例会误驱旧进程，B/C 窗口断言全错），冒烟前置
     校验 9228 端口已加门控
+- **BOM 可见可控（2026-09-21）**：IDEA 式状态栏编码项（`.sb-enc`）点击弹 BOM 菜单
+  ——「移除 BOM / 添加 BOM」双操作（设计规格
+  `docs/superpowers/specs/2026-09-21-bom-toggle-design.md`）。
+  语义：BOM 变更 = 内存标志 + 置脏，随下次保存落盘（不立即写盘、不进 undo 栈），
+  不做编码转换；可用性规则 `ui/src/stores/bomRules.ts`（仅 UTF-8 可移除/UTF-8 无 BOM
+  可添加，GBK 等无 BOM 概念双禁用；大文件/切片标签禁用）。链路：`DocTab.bom` 字段
+  ← fileOpened/fileLarge 回包带 `bom`（协议容缺省 = 旧语义兜底）→ fileSave 显式 `bom`
+  位 → 宿主 `write_file` 按显式位写头（**顺手修复缺陷**：打开无 BOM 的 UTF-8 原样
+  保存曾被塞 BOM，f856759）→ session 往返逐标签带 `bom` 不漂移。验证：宿主单测
+  （写头口径/GBK/无 BOM 兜底）+ 前端单测 `ui/tests/bom.test.mjs` + CDP 冒烟
+  `ui/smoke-bom.mjs` 四阶段 17 断言全绿（移除落盘/缺陷回归+添加/GBK 双禁用+点外
+  收起/杀进程会话往返标志一致+再保存无漂移）。**冒烟手法两教训**：① 桥消息必须
+  **对象形态**发送——`postMessage(JSON.stringify(..))` 的字符串载荷会被 WebView2
+  再编码为 JSON 字符串，宿主 parse_inbound 白名单外静默忽略（页面里正确姿势 =
+  模板串插对象字面量 `postMessage(${JSON.stringify(obj)})`；宿主→前端回包倒是
+  已解析对象）；② 保存完成真实信号 = 宿主 `fileSaved` 桥回包（挂原生 message
+  监听按 path 过滤），**dirty 位轮询不可靠**——从未脏过的标签发出瞬间即通过，
+  且迟到回包会清掉之后菜单刚置的脏位（曾致 P2/P4 三处假失败）
 
 ## 目录速览
 
