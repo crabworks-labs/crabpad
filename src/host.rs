@@ -18,6 +18,8 @@ pub(crate) struct FileContent {
     pub text: String,
     pub encoding: String,
     pub format: String,
+    /// 文件头部是否检出 BOM（读写往返的关键位：保存时按此决定是否写回 BOM）
+    pub bom: bool,
 }
 
 /// 读取文件：编码自动检测 + 解码 + 格式识别（超过 max_bytes 拒绝——大文件改走只读窗口模式）
@@ -28,13 +30,14 @@ pub(crate) fn read_file_with_cap(path: &str, max_bytes: u64) -> Result<FileConte
         return Err(format!("文件 {}MB 超过 {}MB 上限", meta.len() / 1024 / 1024, max_bytes / 1024 / 1024));
     }
     let bytes = std::fs::read(p).map_err(|e| format!("无法读取: {e}"))?;
-    let (enc, _bom) = Encoding::detect(&bytes);
+    let (enc, bom) = Encoding::detect(&bytes);
     let text = enc.decode(&bytes);
     let format = lang::detect(Some(p)).name();
     Ok(FileContent {
         text,
         encoding: enc.name().to_string(),
         format: format.to_string(),
+        bom,
     })
 }
 
@@ -222,11 +225,12 @@ const MAX_WINDOW_LINES: u64 = 2000;
 /// 流式查找命中上限（超限置 truncated 提前停扫）
 const MAX_SEARCH_HITS: usize = 10000;
 
-/// 大文件信息（fileLarge 回包载荷）：大小 + 嗅探编码 + 扩展名格式
+/// 大文件信息（fileLarge 回包载荷）：大小 + 嗅探编码 + 扩展名格式 + 头部 BOM 位
 pub(crate) struct LargeInfo {
     pub size_bytes: u64,
     pub encoding: String,
     pub format: String,
+    pub bom: bool,
 }
 
 /// 大文件嗅探：只读前 64KB 检测编码（BOM 优先 + chardetng 启发式）+ 扩展名识别格式
@@ -245,11 +249,12 @@ pub(crate) fn sniff_large(path: &str) -> Result<LargeInfo, String> {
         }
     }
     buf.truncate(n);
-    let (enc, _) = Encoding::detect(&buf);
+    let (enc, bom) = Encoding::detect(&buf);
     Ok(LargeInfo {
         size_bytes: meta.len(),
         encoding: enc.name().to_string(),
         format: lang::detect(Some(p)).name().to_string(),
+        bom,
     })
 }
 
@@ -938,6 +943,35 @@ mod tests {
 
         // 不支持的编码名仍拒绝
         assert!(write_file(dir.join("g.txt").to_str().unwrap(), text, Some("Latin-1"), Some(true)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BOM 标志往返：写入带/不带 BOM → read_file_with_cap 报告的 bom 位与文本、编码名一致
+    #[test]
+    fn bom_flag_round_trip() {
+        let dir = std::env::temp_dir().join(format!("crabpad_host_bomrt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "内容";
+        let read = |name: &str| {
+            read_file_with_cap(dir.join(name).to_str().unwrap(), MAX_FILE_BYTES_DEFAULT).unwrap()
+        };
+
+        write_file(dir.join("on.txt").to_str().unwrap(), text, Some("UTF-8"), Some(true)).unwrap();
+        let fc = read("on.txt");
+        assert!(fc.bom, "带 BOM 写入后读回 bom 应为 true");
+        assert_eq!(fc.text, text);
+        assert_eq!(fc.encoding, "UTF-8");
+
+        write_file(dir.join("off.txt").to_str().unwrap(), text, Some("UTF-8"), Some(false)).unwrap();
+        let fc = read("off.txt");
+        assert!(!fc.bom, "无 BOM 写入后读回 bom 应为 false");
+        assert_eq!(fc.text, text);
+
+        write_file(dir.join("u16.txt").to_str().unwrap(), text, Some("UTF-16BE"), None).unwrap();
+        let fc = read("u16.txt");
+        assert!(fc.bom, "UTF-16BE 缺省带 BOM，读回 bom 应为 true");
+        assert_eq!(fc.encoding, "UTF-16BE");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -876,12 +876,13 @@ fn main() {
                     text,
                     encoding,
                     force,
+                    bom,
                 } => {
                     spawn_bg("file-save", move || {
-                        flow_save(&path, &text, encoding.as_deref(), force)
+                        flow_save(&path, &text, encoding.as_deref(), force, bom)
                     });
                 }
-                bridge::HostAction::FileSaveAs { text, encoding } => {
+                bridge::HostAction::FileSaveAs { text, encoding, bom } => {
                     // 对话框留 UI 线程；写盘+记 recent 移后台
                     let picked =
                         host::prompt_save("未命名.txt").map(|p| p.to_string_lossy().into_owned());
@@ -890,7 +891,7 @@ fn main() {
                             wv.post_json(&bridge::outbound_file_open_cancelled())
                         }),
                         Some(path) => spawn_bg("file-save-as", move || {
-                            flow_save_as_to(&path, &text, encoding.as_deref())
+                            flow_save_as_to(&path, &text, encoding.as_deref(), bom)
                         }),
                     }
                 }
@@ -1641,19 +1642,43 @@ mod tests {
         let ps = p.to_string_lossy().into_owned();
 
         // 文件不存在且未 force：不写盘，回 fileSaveMissing（前端确认场景）
-        let reply = flow_save(&ps, "a", None, false);
+        let reply = flow_save(&ps, "a", None, false, None);
         assert!(reply.contains(r#""t":"fileSaveMissing""#));
         assert!(!p.exists());
 
         // force：确认后在原路径重建，回 fileSaved
-        let reply = flow_save(&ps, "a", None, true);
+        let reply = flow_save(&ps, "a", None, true, None);
         assert!(reply.contains(r#""t":"fileSaved""#));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a");
 
         // 文件存在：正常写回，不需要 force
-        let reply = flow_save(&ps, "b", None, false);
+        let reply = flow_save(&ps, "b", None, false, None);
         assert!(reply.contains(r#""t":"fileSaved""#));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "b");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// flow_save bom 显式位透传：Some(true) 写 UTF-8 BOM、Some(false) 不写
+    /// （此前「打开无 BOM 的 UTF-8 保存被塞 BOM」缺陷的桥层回归锚）
+    #[test]
+    fn flow_save_bom_passthrough() {
+        let dir = std::env::temp_dir().join(format!("crabpad_flow_bom_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let on = dir.join("on.txt");
+        let off = dir.join("off.txt");
+        let ps = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        // 预建文件：BOM 切换发生在已存在的打开文件上（不存在会触发 fileSaveMissing 守卫）
+        std::fs::write(&on, "x").unwrap();
+        std::fs::write(&off, "x").unwrap();
+
+        assert!(flow_save(&ps(&on), "x", Some("UTF-8"), false, Some(true))
+            .contains(r#""t":"fileSaved""#));
+        assert_eq!(std::fs::read(&on).unwrap()[0], 0xEF, "bom=true 应写 BOM");
+
+        assert!(flow_save(&ps(&off), "x", Some("UTF-8"), false, Some(false))
+            .contains(r#""t":"fileSaved""#));
+        assert_ne!(std::fs::read(&off).unwrap()[0], 0xEF, "bom=false 不应写 BOM");
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1710,7 +1735,7 @@ fn flow_open(path: &str) -> String {
                     settings::push_recent(s, path);
                     settings::save(s);
                 }
-                bridge::outbound_file_large(path, info.size_bytes, &info.encoding, &info.format)
+                bridge::outbound_file_large(path, info.size_bytes, &info.encoding, &info.format, info.bom)
             }
             Err(e) => bridge::outbound_file_io_error("open", &e),
         };
@@ -1721,7 +1746,7 @@ fn flow_open(path: &str) -> String {
                 settings::push_recent(s, path);
                 settings::save(s);
             }
-            bridge::outbound_file_opened(path, &fc.text, &fc.encoding, &fc.format)
+            bridge::outbound_file_opened(path, &fc.text, &fc.encoding, &fc.format, fc.bom)
         }
         Err(e) => bridge::outbound_file_io_error("open", &e),
     }
@@ -1730,11 +1755,17 @@ fn flow_open(path: &str) -> String {
 /// fileSave：写回既有路径（保码）；成功后清除该文件的崩溃备份（文件已比 bak 新）。
 /// 原路径文件不存在（被外部移动/删除）且未带 force：不写盘，回 fileSaveMissing
 /// 交前端确认（避免静默在原路径重建）；force = 确认后重建
-fn flow_save(path: &str, text: &str, encoding: Option<&str>, force: bool) -> String {
+fn flow_save(
+    path: &str,
+    text: &str,
+    encoding: Option<&str>,
+    force: bool,
+    bom: Option<bool>,
+) -> String {
     if !force && !std::path::Path::new(path).exists() {
         return bridge::outbound_file_save_missing(path);
     }
-    match host::write_file(path, text, encoding, None) {
+    match host::write_file(path, text, encoding, bom) {
         Ok(_) => {
             // 与后台化的 backupSave 互斥：防同路径竞态复活已清除的陈旧备份
             {
@@ -1748,8 +1779,8 @@ fn flow_save(path: &str, text: &str, encoding: Option<&str>, force: bool) -> Str
 }
 
 /// fileSaveAs：路径由调用方给定（UI 线程对话框先弹出）；写盘 + 记 recent（后台线程）
-fn flow_save_as_to(path: &str, text: &str, encoding: Option<&str>) -> String {
-    match host::write_file(path, text, encoding, None) {
+fn flow_save_as_to(path: &str, text: &str, encoding: Option<&str>, bom: Option<bool>) -> String {
+    match host::write_file(path, text, encoding, bom) {
         Ok(_) => {
             if let Some(s) = SETTINGS.lock().unwrap().as_mut() {
                 settings::push_recent(s, path);

@@ -29,6 +29,7 @@ fn normalize_tab(tab: &Value, index: usize) -> Value {
         "encoding": tab.get("encoding").and_then(Value::as_str).unwrap_or("UTF-8"),
         "format": tab.get("format").and_then(Value::as_str).unwrap_or("纯文本"),
         "dirty": if oversize { false } else { tab.get("dirty").and_then(Value::as_bool).unwrap_or(false) },
+        "bom": tab.get("bom").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -109,6 +110,26 @@ mod tests {
         assert_eq!(v["tabs"][1]["dirty"], true);
         clear();
         assert!(load().is_none());
+        restore_appdata(&dir, old);
+    }
+
+    /// bom 位往返：显式 true/false 原样保留；缺省（旧快照）归 false
+    #[test]
+    fn bom_flag_roundtrip_and_default() {
+        let _env = APPDATA_ENV_LOCK.lock().unwrap();
+        let (dir, old) = with_temp_appdata();
+        save(&json!({
+            "tabs": [
+                { "path": "C:/on.md", "text": "a", "encoding": "UTF-8", "format": "Markdown", "dirty": false, "bom": true },
+                { "path": "C:/off.md", "text": "b", "encoding": "UTF-8", "format": "Markdown", "dirty": false, "bom": false },
+                { "path": "C:/old.md", "text": "c", "encoding": "UTF-8", "format": "Markdown", "dirty": false },
+            ],
+            "active": 0,
+        }));
+        let v = load().unwrap();
+        assert_eq!(v["tabs"][0]["bom"], true);
+        assert_eq!(v["tabs"][1]["bom"], false);
+        assert_eq!(v["tabs"][2]["bom"], false, "旧快照缺 bom 键应归 false");
         restore_appdata(&dir, old);
     }
 

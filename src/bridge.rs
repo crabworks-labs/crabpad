@@ -46,17 +46,19 @@ pub(crate) enum Inbound {
     FileOpen {
         path: Option<String>,
     },
-    /// 保存到既有路径（encoding 省略 = UTF-8 无 BOM）
+    /// 保存到既有路径（encoding 省略 = UTF-8；bom 显式决定是否写 BOM，缺省保旧语义）
     FileSave {
         path: String,
         text: String,
         encoding: Option<String>,
         force: bool,
+        bom: Option<bool>,
     },
     /// 另存为（弹对话框）
     FileSaveAs {
         text: String,
         encoding: Option<String>,
+        bom: Option<bool>,
     },
     /// 请求 editor 设置子树
     SettingsGet,
@@ -349,10 +351,12 @@ pub(crate) enum HostAction {
         text: String,
         encoding: Option<String>,
         force: bool,
+        bom: Option<bool>,
     },
     FileSaveAs {
         text: String,
         encoding: Option<String>,
+        bom: Option<bool>,
     },
     SettingsGet,
     SettingsPut(Value),
@@ -612,6 +616,7 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 force: v.get("force").and_then(Value::as_bool).unwrap_or(false),
+                bom: v.get("bom").and_then(Value::as_bool),
             })
         }
         "fileSaveAs" => {
@@ -625,6 +630,7 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                     .get("encoding")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                bom: v.get("bom").and_then(Value::as_bool),
             })
         }
         "settingsGet" => Ok(Inbound::SettingsGet),
@@ -1283,13 +1289,17 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
             text,
             encoding,
             force,
+            bom,
         } => HostAction::FileSave {
             path,
             text,
             encoding,
             force,
+            bom,
         },
-        Inbound::FileSaveAs { text, encoding } => HostAction::FileSaveAs { text, encoding },
+        Inbound::FileSaveAs { text, encoding, bom } => {
+            HostAction::FileSaveAs { text, encoding, bom }
+        }
         Inbound::SettingsGet => HostAction::SettingsGet,
         Inbound::SettingsPut { editor } => HostAction::SettingsPut(editor),
         Inbound::RecentFiles => HostAction::RecentFiles,
@@ -1489,9 +1499,16 @@ pub(crate) fn outbound_init() -> String {
     r#"{"t":"init","ok":true}"#.to_string()
 }
 
-/// 文件打开成功（text/encoding/format 供 Monaco 建模）
-pub(crate) fn outbound_file_opened(path: &str, text: &str, encoding: &str, format: &str) -> String {
-    serde_json::json!({ "t": "fileOpened", "path": path, "text": text, "encoding": encoding, "format": format }).to_string()
+/// 文件打开成功（text/encoding/format 供 Monaco 建模；bom = 头部检出 BOM，
+/// 前端挂 DocTab 决定保存是否写回 + 状态栏 BOM 菜单可用性）
+pub(crate) fn outbound_file_opened(
+    path: &str,
+    text: &str,
+    encoding: &str,
+    format: &str,
+    bom: bool,
+) -> String {
+    serde_json::json!({ "t": "fileOpened", "path": path, "text": text, "encoding": encoding, "format": format, "bom": bom }).to_string()
 }
 
 /// 文件打开取消（对话框被关掉）
@@ -1618,10 +1635,11 @@ pub(crate) fn outbound_file_large(
     size_bytes: u64,
     encoding: &str,
     format: &str,
+    bom: bool,
 ) -> String {
     serde_json::json!({
         "t": "fileLarge", "path": path, "sizeBytes": size_bytes,
-        "encoding": encoding, "format": format,
+        "encoding": encoding, "format": format, "bom": bom,
     })
     .to_string()
 }
@@ -2240,18 +2258,20 @@ mod tests {
             Inbound::FileOpen { path: Some(p) } => assert_eq!(p, "C:/a.md"),
             _ => panic!("fileOpen 解析错误"),
         }
-        // fileSave 完整 + 可选 encoding（force 缺省 false）
+        // fileSave 完整 + 可选 encoding（force/bom 缺省 None/false）
         match parse_inbound(r#"{"t":"fileSave","path":"C:/a.md","text":"x"}"#).unwrap() {
             Inbound::FileSave {
                 path,
                 text,
                 encoding,
                 force,
+                bom,
             } => {
                 assert_eq!(path, "C:/a.md");
                 assert_eq!(text, "x");
                 assert!(encoding.is_none());
                 assert!(!force);
+                assert!(bom.is_none());
             }
             _ => panic!("fileSave 解析错误"),
         }
@@ -2263,6 +2283,15 @@ mod tests {
         assert!(matches!(
             parse_inbound(r#"{"t":"fileSave","path":"C:/a","text":"x","force":true}"#).unwrap(),
             Inbound::FileSave { force: true, .. }
+        ));
+        // fileSave bom 显式位（BOM 菜单切换后保存）
+        assert!(matches!(
+            parse_inbound(r#"{"t":"fileSave","path":"C:/a","text":"x","bom":true}"#).unwrap(),
+            Inbound::FileSave { bom: Some(true), .. }
+        ));
+        assert!(matches!(
+            parse_inbound(r#"{"t":"fileSaveAs","text":"x","bom":false}"#).unwrap(),
+            Inbound::FileSaveAs { bom: Some(false), .. }
         ));
         // fileSave 缺字段拒绝
         assert!(parse_inbound(r#"{"t":"fileSave","path":"C:/a"}"#).is_err());
@@ -2727,13 +2756,14 @@ mod tests {
     #[test]
     fn outbound_p3_task6_large_file_shapes() {
         let v: Value =
-            serde_json::from_str(&outbound_file_large("C:/big.log", 104857600, "GBK", "Log"))
+            serde_json::from_str(&outbound_file_large("C:/big.log", 104857600, "GBK", "Log", false))
                 .unwrap();
         assert_eq!(v["t"], "fileLarge");
         assert_eq!(v["path"], "C:/big.log");
         assert_eq!(v["sizeBytes"], 104857600u64);
         assert_eq!(v["encoding"], "GBK");
         assert_eq!(v["format"], "Log");
+        assert_eq!(v["bom"], false);
 
         let v: Value =
             serde_json::from_str(&outbound_lines_read("C:/big.log", 101, 500, 50000, "a\nb"))
@@ -2866,11 +2896,12 @@ mod tests {
     #[test]
     fn outbound_p1_shapes() {
         // serde_json 的 json! 输出键序不稳定，一律解析回 Value 比较
-        let opened = outbound_file_opened("C:/a.md", "内容", "UTF-8", "markdown");
+        let opened = outbound_file_opened("C:/a.md", "内容", "UTF-8", "markdown", true);
         let v: Value = serde_json::from_str(&opened).unwrap();
         assert_eq!(v["t"], "fileOpened");
         assert_eq!(v["encoding"], "UTF-8");
         assert_eq!(v["format"], "markdown");
+        assert_eq!(v["bom"], true);
 
         let v: Value = serde_json::from_str(&outbound_file_open_cancelled()).unwrap();
         assert_eq!(v["t"], "fileOpenCancelled");
