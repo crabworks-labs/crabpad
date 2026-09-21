@@ -53,6 +53,12 @@ export interface LargeState {
   pending: boolean
   /** 换窗完成后的定位行（滚动触发=衔接旧行；跳转=命中行；undefined=窗口首行） */
   revealLine?: number
+  /** pending 期间被合并的换窗请求（起点；回包落地即补发，保持「同标签在途仅一个」）。
+   * 宿主 readLines 每请求一个后台线程扫全文件，并发请求的回包顺序不定——旧窗口
+   * 后到将覆写新窗口（跳转目标行落出最终窗口，命中永不亮） */
+  queuedStart?: number
+  /** 与 queuedStart 配对的定位行（undefined = 落窗后定位窗口首行） */
+  queuedReveal?: number
 }
 
 /** 切片标签的映射信息（P3 Task 6）：path 为「原路径#L起-止」标记，写回走 writeSlice */
@@ -419,6 +425,18 @@ export const useDocuments = defineStore('documents', {
           }
         })
       }
+      // pending 期间被合并的换窗请求立即补发（保持 pending 锁，不经下方 50ms 解锁——
+      // 否则解锁间隙会放进新并发请求，破坏「同标签在途仅一个」不变式）
+      if (tab.largeState.queuedStart !== undefined) {
+        const qs = tab.largeState.queuedStart
+        const qr = tab.largeState.queuedReveal
+        tab.largeState.queuedStart = undefined
+        tab.largeState.queuedReveal = undefined
+        tab.largeState.revealLine = qr
+        tab.largeState.pending = true
+        sendReadLines(msg.path, tab.encoding, qs, tab.largeState.windowSize)
+        return
+      }
       // pending 解锁延后两帧：让 reveal 引发的 scroll 事件先被（pending=true 状态下的）
       // ensureVisibleWindow 直接忽略，防止换窗-定位-再换窗的回声
       window.setTimeout(() => {
@@ -459,7 +477,11 @@ export const useDocuments = defineStore('documents', {
       sendReadLines(tab.path, tab.encoding, start, ls.windowSize)
     },
 
-    /** 以 centerLine 为中心加载大文件窗口（查找命中跳转/编辑此区域刷新共用） */
+    /** 以 centerLine 为中心加载大文件窗口（查找命中跳转/编辑此区域刷新共用）。
+     * pending 在途期间不直发新请求——coalesce 为最新目标（queuedStart/queuedReveal），
+     * 回包落地（handleLinesRead）即补发：宿主 readLines 每请求一个后台线程扫全文件，
+     * 并发请求回包乱序时旧窗口后到会覆写新窗口，跳转目标行落出最终窗口永不亮
+     * （大文件查找「最后一条没有高亮」根因） */
     loadLargeWindow(centerLine: number): void {
       const tab = this.activeTab
       if (tab === null || tab.large !== true || tab.largeState === undefined || tab.path === null) return
@@ -470,10 +492,15 @@ export const useDocuments = defineStore('documents', {
       } catch {
         /* 存储禁用 */
       }
-      if (diag) console.info(`[doc:loadWindow] center=${centerLine} pending=${ls.pending} total=${ls.totalLines}`)
       const half = Math.floor(ls.windowSize / 2)
       const maxStart = Math.max(1, ls.totalLines - ls.windowSize + 1)
       const start = Math.min(Math.max(1, centerLine - half), maxStart)
+      if (diag) console.info(`[doc:loadWindow] center=${centerLine} pending=${ls.pending} total=${ls.totalLines}${ls.pending ? ` -> 合并入队 start=${start}` : ''}`)
+      if (ls.pending) {
+        ls.queuedStart = start
+        ls.queuedReveal = centerLine
+        return
+      }
       ls.revealLine = centerLine // 跳转场景：定位到命中行
       ls.pending = true
       sendReadLines(tab.path, tab.encoding, start, ls.windowSize)
@@ -880,12 +907,20 @@ export const useDocuments = defineStore('documents', {
         tab.sliceOf.endLine = tab.sliceOf.startLine + tab.model.getLineCount() - 1
         tab.sliceOf.totalLinesBefore = msg.totalLines
       }
-      // 原文件行数已变：重载大文件标签当前窗口（起点按新总行数收敛）
+      // 原文件行数已变：重载大文件标签当前窗口（起点按新总行数收敛）。
+      // 与 loadLargeWindow 同规：在途换窗未回时不并发直发，coalesce 登记回包后补发
       for (const t of this.tabs) {
         if (t.large === true && t.path === msg.path && t.largeState !== undefined) {
           const ls = t.largeState
           const maxStart = Math.max(1, msg.totalLines - ls.windowSize + 1)
-          sendReadLines(msg.path, t.encoding, Math.min(ls.startLine, maxStart), ls.windowSize)
+          const start = Math.min(ls.startLine, maxStart)
+          if (ls.pending) {
+            ls.queuedStart = start
+            ls.queuedReveal = undefined // 重载语义：落窗定位窗口首行（沿用既有 revealLine 缺省路径）
+            continue
+          }
+          ls.pending = true
+          sendReadLines(msg.path, t.encoding, start, ls.windowSize)
         }
       }
     },

@@ -1,0 +1,266 @@
+// 冒烟：大文件组合条件查找高亮 + 换窗乱序回归
+// 场景：1300 行 × ~1.8KB ≈ 2.3MB（便携沙箱 settings editor.largeFileMB=1 → 大文件窗口模式）；
+// 组合条件「包含 QZAAA 并且 包含 QZBBB」命中行 10/100/200/300/400/700/1300（末行，无尾随换行）。
+// Phase A（对照）：慢速 Enter 导航到 7/7 → 换窗后末行必须高亮 + 当前行标记。
+// Phase B（乱序回归）：拦截 chrome.webview.postMessage 挂起全部 readLines 请求，
+//   连续两次 Enter 触发两个换窗请求后**倒序释放**（新回包先到、旧回包后到）——
+//   无串行化修复时旧窗口覆写新窗口，命中 7 所在行永远不高亮（用户报告现场）；
+//   修复后 pending 期间请求被 coalesce，最终窗口必含命中 7。
+// 用法：node ui/smoke-find-large.mjs
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const SB = path.resolve('target/smoke-find');
+const EXE = path.join(SB, 'crabpad.exe');
+const DIAG = path.join(SB, 'Data', 'diag.log');
+const PORT = 9228;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let pass = 0, fail = 0;
+const ok = (cond, label, extra = '') => {
+  if (cond) { pass++; console.log(`PASS  ${label}`); }
+  else { fail++; console.log(`FAIL  ${label}  ${extra}`); }
+};
+
+// ---------- 沙箱准备（定向清理：只杀本沙箱路径进程，不动用户可能在用的实例） ----------
+const runPs = (script) => new Promise((res) => {
+  const p = spawn('powershell.exe', ['-NoProfile', '-C', script], { shell: false });
+  let s = '';
+  p.stdout.on('data', (c) => (s += c.toString('utf8')));
+  p.on('close', () => res(s));
+});
+const killSandboxProcs = async () => {
+  const sbEsc = SB.replace(/\\/g, '\\\\');
+  const out = await runPs(
+    `Get-CimInstance Win32_Process -Filter "name='crabpad.exe' or name='msedgewebview2.exe'" ` +
+    `| Where-Object { $_.CommandLine -match '${sbEsc}' -or $_.ExecutablePath -match '${sbEsc}' } ` +
+    `| Select-Object -ExpandProperty ProcessId`
+  );
+  for (const pid of [...new Set(out.split(/\r?\n/).map((x) => Number(x.trim())).filter((x) => x > 0))]) {
+    spawn('taskkill.exe', ['/F', '/PID', String(pid)], { stdio: 'ignore' });
+  }
+};
+await killSandboxProcs();
+await sleep(1500);
+// WebView2 子进程退出滞后于主进程，重试等锁释放
+for (let i = 0; i < 12; i++) {
+  try { fs.rmSync(SB, { recursive: true, force: true }); break; }
+  catch { await killSandboxProcs(); await sleep(1000); }
+}
+fs.rmSync(SB, { recursive: true, force: true });
+fs.mkdirSync(path.join(SB, 'Data'), { recursive: true });
+fs.mkdirSync(path.join(SB, 'ws'), { recursive: true });
+fs.copyFileSync('target/release/crabpad.exe', EXE);
+fs.writeFileSync(path.join(SB, 'Data', 'portable.marker'), 'portable');
+fs.writeFileSync(path.join(SB, 'Data', 'settings.json'), JSON.stringify({ editor: { largeFileMB: 1 } }));
+
+// 测试文件：1300 行，命中行 = 10/100/200/300/400/700/1300（末行无尾随换行）
+const HIT_LINES = new Set([10, 100, 200, 300, 400, 700, 1300]);
+const pad = 'p'.repeat(1800);
+const lines = [];
+for (let i = 1; i <= 1300; i++) {
+  lines.push(HIT_LINES.has(i) ? `QZAAA row ${i} QZBBB ${pad}` : `row ${i} ${pad}`);
+}
+const bigPath = path.join(SB, 'ws', 'big.log');
+fs.writeFileSync(bigPath, lines.join('\n')); // 末行无尾随换行
+console.log(`测试文件 ${(fs.statSync(bigPath).size / 1048576).toFixed(2)}MB, 1300 行`);
+
+// ---------- 启动（CDP 9228 + diag） ----------
+try { fs.rmSync(DIAG, { force: true }); } catch {}
+spawn(EXE, [path.join('ws', 'big.log')], {
+  cwd: SB, shell: false, detached: true, stdio: 'ignore',
+  env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, CRABPAD_DIAG: '1' },
+}).unref();
+
+// ---------- CDP 连接 ----------
+let ws = null;
+const t0 = Date.now();
+while (Date.now() - t0 < 40000) {
+  try {
+    const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+    const page = list.find((t) => t.type === 'page' && t.url.includes('app.local'));
+    if (page) {
+      ws = new WebSocket(page.webSocketDebuggerUrl);
+      await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+      break;
+    }
+  } catch {}
+  await sleep(500);
+}
+if (ws === null) { console.log('FAIL  CDP 40s 未就绪'); process.exit(3); }
+
+let seqId = 0;
+const pending = new Map();
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+};
+const send = (method, params = {}) => new Promise((res) => {
+  const id = ++seqId;
+  pending.set(id, res);
+  ws.send(JSON.stringify({ id, method, params }));
+});
+async function evaljs(expr) {
+  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+  if (r.result?.exceptionDetails) throw new Error('eval fail: ' + JSON.stringify(r.result.exceptionDetails));
+  return r.result?.result?.value;
+}
+async function shot(name) {
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  if (r.data) fs.writeFileSync(path.join(SB, name), Buffer.from(r.data, 'base64'));
+}
+
+// 等待 UI ready + 大文件首窗落位（model 500 行）
+let ready = false;
+const tR = Date.now();
+while (Date.now() - tR < 30000 && !ready) {
+  ready = await evaljs(`(() => {
+    const ms = window.monaco?.editor?.getModels?.() ?? [];
+    return ms.some((m) => m.getLineCount() === 500);
+  })()`).catch(() => false);
+  if (!ready) await sleep(500);
+}
+ok(ready, '大文件首窗落位（model 500 行 = 窗口模式生效）');
+
+// diag 埋点捕获（find:* / doc:*）
+await evaljs(`(() => {
+  window.localStorage.setItem('crabpad-diag', '1');
+  window.__logs = [];
+  const orig = console.info;
+  console.info = function (...a) { window.__logs.push(a.map(String).join(' ')); return orig.apply(this, a); };
+  return true;
+})()`);
+
+// 装饰盘点：当前大文件 model 的词级高亮行集合 + 当前行标记 + 末行内容前缀（窗口身份判别）
+const DECO_EXPR = `(() => {
+  const m = (window.monaco?.editor?.getModels?.() ?? []).find((x) => x.getLineCount() > 1);
+  if (!m) return null;
+  const all = m.getAllDecorations();
+  const words = all.filter((d) => d.options.inlineClassName === 'find-word-hit').map((d) => d.range.startLineNumber);
+  const cur = all.filter((d) => d.options.className === 'find-line-current').map((d) => d.range.startLineNumber);
+  return {
+    modelLines: m.getLineCount(),
+    wordLines: [...new Set(words)].sort((a, b) => a - b),
+    cur,
+    lastLine: m.getLineContent(m.getLineCount()).slice(0, 24),
+  };
+})()`;
+
+// ---------- 打开查找面板（Ctrl+F 捕获期拦截） ----------
+await evaljs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true })), true`);
+await sleep(600);
+ok(await evaljs(`!!document.querySelector('.find-panel')`), '查找面板打开');
+
+// ---------- 输入组合条件：包含 QZAAA 并且 包含 QZBBB ----------
+const setInput = async (idx, val) => evaljs(`(() => {
+  const inputs = document.querySelectorAll('.find-cond input[type="text"]');
+  const el = inputs[${idx}];
+  if (!el) return false;
+  el.value = ${JSON.stringify(val)};
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+})()`);
+await setInput(0, 'QZAAA');
+await sleep(500);
+await evaljs(`document.querySelector('.find-add').click(), true`);
+await sleep(300);
+await setInput(1, 'QZBBB');
+
+// 等待查找完成（状态栏「共 7 行命中」）
+let statusText = '';
+const tS = Date.now();
+while (Date.now() - tS < 20000) {
+  statusText = await evaljs(`document.querySelector('.find-status')?.textContent ?? ''`);
+  if (statusText.includes('7') && !statusText.includes('扫描中') && !statusText.includes('…')) break;
+  await sleep(300);
+}
+await sleep(400);
+statusText = await evaljs(`document.querySelector('.find-status')?.textContent ?? ''`);
+console.log(`状态栏: ${statusText}`);
+ok(/7/.test(statusText), '计数 = 共 7 行命中', statusText);
+
+// 首窗高亮盘点：窗口 [1,500] 内命中 10/100/200/300/400 = 5 行
+const deco1 = await evaljs(DECO_EXPR);
+console.log(`首窗高亮: ${JSON.stringify(deco1)}`);
+ok(deco1 !== null && deco1.wordLines.length === 5 && deco1.wordLines.includes(400),
+  '首窗 5 行词级高亮（10/100/200/300/400）', JSON.stringify(deco1?.wordLines));
+await shot('find-1-first-window.png');
+
+const pressEnter = () => evaljs(`(() => {
+  const el = document.querySelector('.find-cond input[type="text"]');
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  return true;
+})()`);
+const pressShiftEnter = () => evaljs(`(() => {
+  const el = document.querySelector('.find-cond input[type="text"]');
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
+  return true;
+})()`);
+
+// ---------- Phase A（对照）：慢速 Enter × 6 到 7/7（末行 1300，窗外交互） ----------
+for (let i = 0; i < 6; i++) { await pressEnter(); await sleep(600); }
+await sleep(1200);
+const posA = await evaljs(`document.querySelector('.find-count')?.textContent ?? ''`);
+ok(posA.trim().startsWith('7/7'), 'A: 导航到第 7/7 条', posA);
+const decoA = await evaljs(DECO_EXPR);
+console.log(`A 末窗: ${JSON.stringify(decoA)}`);
+// 末窗 [801,1300]：命中 1300 → model 行 500
+ok(decoA !== null && decoA.wordLines.includes(500) && decoA.lastLine.startsWith('QZAAA row 1300'),
+  'A: 末行（文件 1300 = model 500）换窗后词级高亮', JSON.stringify(decoA));
+ok(decoA !== null && decoA.cur.includes(500), 'A: 末行有当前命中行标记', JSON.stringify(decoA?.cur));
+await shot('find-2-last-hit.png');
+
+// ---------- Phase B（乱序回归）：挂起 readLines，连续双跳后倒序释放 ----------
+// 回到 5/7（命中 400）：7→6（700，窗外 → 换窗 [450,949]）→ 5（400，窗外 → 换窗 [150,649]）
+await pressShiftEnter(); await sleep(900);
+await pressShiftEnter(); await sleep(900);
+const posB0 = await evaljs(`document.querySelector('.find-count')?.textContent ?? ''`);
+ok(posB0.trim().startsWith('5/7'), 'B: 回退到 5/7 就绪', posB0);
+
+// 挂起全部 readLines 出向消息（武装后），__releaseHeld() 倒序释放制造「新回包先到」
+await evaljs(`(() => {
+  window.__held = [];
+  const orig = window.chrome.webview.postMessage.bind(window.chrome.webview);
+  window.__origPost = orig;
+  window.chrome.webview.postMessage = (msg) => {
+    const s = typeof msg === 'string' ? msg : JSON.stringify(msg);
+    if (s.includes('"readLines"')) { window.__held.push(msg); return; }
+    orig(msg);
+  };
+  window.__releaseHeld = () => {
+    const held = window.__held.splice(0);
+    window.chrome.webview.postMessage = window.__origPost; // 先卸甲，释放走原通道
+    for (const m of held.reverse()) window.__origPost(m);
+    return held.length;
+  };
+  return true;
+})()`);
+
+await pressEnter(); // → 6/7（700，窗外 [150,649] → loadLargeWindow(700)，请求被挂起）
+await sleep(120);
+await pressEnter(); // → 7/7（1300，旧窗外 → loadLargeWindow(1300)，请求被挂起/入队）
+await sleep(400);
+const heldCount = await evaljs(`window.__held.length`);
+console.log(`挂起的 readLines 请求数: ${heldCount}`);
+const released = await evaljs(`window.__releaseHeld()`);
+console.log(`倒序释放: ${released} 个请求（新先旧后）`);
+await sleep(2000); // 等全部回包落地 + 补发链收尾
+
+const posB = await evaljs(`document.querySelector('.find-count')?.textContent ?? ''`);
+const decoB = await evaljs(DECO_EXPR);
+console.log(`B 终态: pos=${posB} ${JSON.stringify(decoB)}`);
+const hlB = await evaljs(`window.__logs.filter((l) => l.includes('[doc:linesRead]') || l.includes('[find:highlight]')).slice(-6)`);
+console.log(`B 日志尾: ${JSON.stringify(hlB)}`);
+ok(posB.trim().startsWith('7/7'), 'B: 导航计数到 7/7', posB);
+ok(decoB !== null && decoB.lastLine.startsWith('QZAAA row 1300'),
+  'B: 最终窗口 = [801,1300]（旧回包不得覆写新窗口）', decoB?.lastLine);
+ok(decoB !== null && decoB.wordLines.includes(500),
+  'B: 乱序后命中 7（文件 1300 = model 500）词级高亮在场', JSON.stringify(decoB?.wordLines));
+ok(decoB !== null && decoB.cur.includes(500),
+  'B: 命中 7 有当前命中行标记', JSON.stringify(decoB?.cur));
+await shot('find-3-inversion.png');
+
+console.log(`\n===== 大文件查找高亮冒烟：PASS=${pass} FAIL=${fail} =====`);
+try { ws.close(); } catch {}
+await killSandboxProcs();
+process.exit(fail ? 1 : 0);

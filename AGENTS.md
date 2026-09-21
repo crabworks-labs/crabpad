@@ -498,6 +498,21 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   双 feature 门控）。实证：便携沙箱真机 OLE 拖拽（Explorer→窗口，物理鼠标
   注入，target/smoke-drop/drag.ps1 手法）——diag `drop: 1 file(s) -> fileOpen`
   + drag-me.txt 标签开出激活；smoke-filedrop 12 断言全绿（JS 兜底语义不受影响）
+- **大文件换窗串行化修复（2026-09-21）**：用户报「组合条件查找到 7 条只有 6 条
+  高亮，最后一条不亮」。根因：`loadLargeWindow`（查找命中跳转换窗）不设
+  `ls.pending` 互斥检查——滚动换窗 ensureVisibleWindow 有守卫而它直连发
+  readLines；宿主每请求一个后台线程扫全文件（totalLines 每次重数），并发请求
+  回包乱序时**旧窗口后到覆写新窗口**，跳转目标 pendingLargeReveal 已被先到的
+  回包消费 → 目标命中行落出最终窗口，词级高亮/当前行标记永远补不上
+  （「最后一条没有高亮」现场）。修复（纯前端，协议零改动）：LargeState 增
+  queuedStart/queuedReveal——pending 期间 loadLargeWindow 与 handleSliceSaved
+  的换窗请求 coalesce 为最新目标，handleLinesRead 落窗后立即补发（保持 pending
+  锁不走 50ms 解锁），恢复「同标签在途仅一个请求」不变式。冒烟实证
+  （ui/smoke-find-large.mjs，便携沙箱 + largeFileMB=1 + CDP）：拦截
+  chrome.webview.postMessage 挂起 readLines 后**倒序释放**制造确定性乱序——
+  修复前 3 FAIL（最终窗口被旧回包覆写、命中 7 无高亮无标记），修复后 12/12 全绿
+  （挂起仅 1 请求、补发链 [450-949]→[801-1300] 有序、末行高亮+标记在场）。
+  前端 62 单测 + 宿主 301 单测全绿
 
 ## 目录速览
 
