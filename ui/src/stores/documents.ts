@@ -33,6 +33,7 @@ import { loadMonaco } from '../monaco'
 import { langIdFromPath, pluginLangName, pluginFormatterForLang, sniffViaRegistry, executePluginCommand } from '../plugins/registry'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
 import { resolveRestoredActiveIndex } from './sessionFocus'
+import { canAddBom, canRemoveBom } from './bomRules'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 
@@ -79,6 +80,8 @@ export interface DocTab {
   encoding: string
   format: string
   dirty: boolean
+  /** 内存 BOM 标志（状态栏菜单切换 + 置脏，随下次保存落盘；打开时来自宿主检出） */
+  bom: boolean
   model: MonacoTextModel
   /** 大文件只读窗口模式（P3 Task 6；true 时编辑器 readOnly、永不置脏、不入会话快照） */
   large?: boolean
@@ -163,6 +166,7 @@ export const useDocuments = defineStore('documents', {
       format: string,
       dirty: boolean,
       plainLang = false,
+      bom = false,
     ): Promise<DocTab | undefined> {
       const monaco = await loadMonaco()
       // 异步等待期间可能已打开同路径（快速重复打开/恢复撞车），二次去重防 model URI 冲突
@@ -204,6 +208,7 @@ export const useDocuments = defineStore('documents', {
         encoding,
         format: displayName,
         dirty,
+        bom,
         model: markRaw(model),
       }
       // 经 store 代理置 dirty，保证标签栏响应式刷新；contentVersion 供预览防抖重渲染；
@@ -247,7 +252,7 @@ export const useDocuments = defineStore('documents', {
         this.flushPendingReveal(msg.path)
         return
       }
-      await this.appendTab(msg.path, msg.text, msg.encoding, msg.format, false)
+      await this.appendTab(msg.path, msg.text, msg.encoding, msg.format, false, false, msg.bom)
       this.flushPendingReveal(msg.path)
     },
 
@@ -262,7 +267,7 @@ export const useDocuments = defineStore('documents', {
         return
       }
       // 标签取 appendTab 返回值而非尾部索引——与会话恢复交错时尾部可能已被新恢复的标签占据
-      const tab = await this.appendTab(msg.path, t('common.loading'), msg.encoding, msg.format, false, true)
+      const tab = await this.appendTab(msg.path, t('common.loading'), msg.encoding, msg.format, false, true, msg.bom)
       if (tab === undefined) return // 二次去重命中既有标签（上方 dup 已拦，此处仅防御）
       tab.large = true
       tab.largeState = { startLine: 1, windowLines: 0, totalLines: 0, windowSize: LARGE_WINDOW_LINES, pending: true }
@@ -536,7 +541,7 @@ export const useDocuments = defineStore('documents', {
     async restoreFromSession(session: SessionPayload): Promise<void> {
       for (const st of session.tabs) {
         // 未保存标签强制 dirty（其内容只存在于快照中）；空文本的新建标签除外（无内容可丢）
-        await this.appendTab(st.path, st.text, st.encoding, st.format, st.path === null ? st.text !== '' || st.dirty : st.dirty)
+        await this.appendTab(st.path, st.text, st.encoding, st.format, st.path === null ? st.text !== '' || st.dirty : st.dirty, false, st.bom)
       }
       // 焦点仲裁（sessionFocus.ts）：启动窗口内的显式打开（双击启动文件经 fileOpened/
       // fileLarge 到达）优先于快照 active——否则此处回填会把已激活的启动文件标签抢回
@@ -562,6 +567,7 @@ export const useDocuments = defineStore('documents', {
           encoding: t.encoding,
           format: t.format,
           dirty: t.dirty,
+          bom: t.bom,
         })),
         active: Math.max(0, active),
       }
@@ -739,7 +745,17 @@ export const useDocuments = defineStore('documents', {
         return
       }
       this.missingConfirmPath = tab.path
-      sendFileSave(tab.path, tab.model.getValue(), tab.encoding)
+      sendFileSave(tab.path, tab.model.getValue(), tab.encoding, undefined, tab.bom)
+    },
+
+    /** BOM 标志切换（状态栏菜单）：仅改内存标志 + 置脏，随下次保存落盘（IDEA 语义，
+     * 不直接写盘、不进 undo 栈）；不可用态（GBK/大文件/切片）静默拒绝 */
+    setBom(target: boolean): void {
+      const tab = this.activeTab
+      if (!tab) return
+      if (target ? !canAddBom(tab) : !canRemoveBom(tab)) return
+      tab.bom = target
+      tab.dirty = true
     },
 
     /** 另存为：fileSaved 回包携带新路径后由 handleFileSaved 替换 */
@@ -747,7 +763,7 @@ export const useDocuments = defineStore('documents', {
       const tab = this.activeTab
       if (!tab) return
       this.saveAsModel = tab.model
-      sendFileSaveAs(tab.model.getValue(), tab.encoding)
+      sendFileSaveAs(tab.model.getValue(), tab.encoding, tab.bom)
     },
 
     /** fileSaved → 清 dirty；另存为场景替换标签路径（model URI 保持不变，P1 可接受） */
@@ -779,7 +795,7 @@ export const useDocuments = defineStore('documents', {
       if (!rebuild) return
       const tab = this.tabs.find((tp) => tp.path === path)
       if (tab === undefined) return // 确认期间标签可能已关闭
-      sendFileSave(path, tab.model.getValue(), tab.encoding, true)
+      sendFileSave(path, tab.model.getValue(), tab.encoding, true, tab.bom)
     },
 
     /** EditorHost 挂载/卸载时注册编辑器实例（markRaw 避免 Vue 代理包裹 Monaco 内部对象） */

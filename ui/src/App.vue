@@ -154,7 +154,7 @@ function autosaveTick(): void {
     sendBackupSave(dirtyTabs.map((t) => ({ path: t.path as string, text: t.text })))
   }
   for (const t of dirtyTabs) {
-    sendFileSave(t.path as string, t.text, t.encoding !== '' ? t.encoding : undefined)
+    sendFileSave(t.path as string, t.text, t.encoding !== '' ? t.encoding : undefined, undefined, t.bom)
   }
 }
 

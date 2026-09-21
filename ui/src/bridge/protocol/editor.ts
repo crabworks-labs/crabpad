@@ -78,13 +78,15 @@ export interface AutosaveSettings {
   intervalSec: number
 }
 
-/** 会话快照单标签（path=null 表示未保存的临时标签，内容只存在于快照中） */
+/** 会话快照单标签（path=null 表示未保存的临时标签，内容只存在于快照中；
+ * bom = 内存 BOM 标志，随保存落盘语义往返） */
 export interface SessionTabPayload {
   path: string | null
   text: string
   encoding: string
   format: string
   dirty: boolean
+  bom: boolean
 }
 
 /** 会话快照（sessionSave 上行 / sessionRestore 下行同形） */
@@ -104,10 +106,11 @@ export type FormatAction = 'format' | 'minify' | 'escape' | 'unescape'
 /** 无 path = 宿主弹系统打开对话框 */
 export interface FileOpenMessage { t: 'fileOpen'; path?: string }
 /** encoding 省略 = UTF-8 无 BOM；force = 原路径文件丢失确认后重建（宿主对未带 force
- * 且文件不存在的保存回 fileSaveMissing，不写盘） */
-export interface FileSaveMessage { t: 'fileSave'; path: string; text: string; encoding?: string; force?: true }
-/** 另存为（宿主弹保存对话框），回包 fileSaved 携带新路径 */
-export interface FileSaveAsMessage { t: 'fileSaveAs'; text: string; encoding?: string }
+ * 且文件不存在的保存回 fileSaveMissing，不写盘）；bom 显式决定是否写 BOM
+ * （省略 = 旧语义：显式编码视为保留打开时 BOM 现状） */
+export interface FileSaveMessage { t: 'fileSave'; path: string; text: string; encoding?: string; force?: true; bom?: boolean }
+/** 另存为（宿主弹保存对话框），回包 fileSaved 携带新路径；bom 语义同 fileSave */
+export interface FileSaveAsMessage { t: 'fileSaveAs'; text: string; encoding?: string; bom?: boolean }
 export interface SettingsGetMessage { t: 'settingsGet' }
 export interface SettingsPutMessage { t: 'settingsPut'; editor: EditorSettings }
 export interface RecentFilesMessage { t: 'recentFiles' }
@@ -231,8 +234,9 @@ export type EditorClientMessage =
 
 /* ---------- Host → Client ---------- */
 
-/** 文件打开成功（format 为宿主识别名，如 "JSON"/"Markdown"/"纯文本"） */
-export interface FileOpenedMessage { t: 'fileOpened'; path: string; text: string; encoding: string; format: string }
+/** 文件打开成功（format 为宿主识别名，如 "JSON"/"Markdown"/"纯文本"；bom = 头部检出 BOM，
+ * 旧宿主缺省归 false） */
+export interface FileOpenedMessage { t: 'fileOpened'; path: string; text: string; encoding: string; format: string; bom: boolean }
 /** 打开对话框被取消 */
 export interface FileOpenCancelledMessage { t: 'fileOpenCancelled' }
 export interface FileSavedMessage { t: 'fileSaved'; path: string }
@@ -287,6 +291,7 @@ export interface FileLargeMessage {
   sizeBytes: number
   encoding: string
   format: string
+  bom: boolean
 }
 /** 行窗口回包（P3 Task 6）：startLine/count 为实际服务值；totalLines 供占位范围计算 */
 export interface LinesReadMessage {
@@ -427,7 +432,8 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
     case 'fileOpened':
       return typeof o.path === 'string' && typeof o.text === 'string'
         && typeof o.encoding === 'string' && typeof o.format === 'string'
-        ? { t: 'fileOpened', path: o.path, text: o.text, encoding: o.encoding, format: o.format }
+        && (o.bom === undefined || typeof o.bom === 'boolean')
+        ? { t: 'fileOpened', path: o.path, text: o.text, encoding: o.encoding, format: o.format, bom: o.bom === true }
         : null
     case 'fileOpenCancelled':
       return { t: 'fileOpenCancelled' }
@@ -503,12 +509,14 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
     case 'fileLarge':
       return typeof o.path === 'string' && typeof o.sizeBytes === 'number'
         && typeof o.encoding === 'string' && typeof o.format === 'string'
+        && (o.bom === undefined || typeof o.bom === 'boolean')
         ? {
             t: 'fileLarge',
             path: o.path,
             sizeBytes: o.sizeBytes,
             encoding: o.encoding,
             format: o.format,
+            bom: o.bom === true,
           }
         : null
     case 'linesRead':
@@ -662,6 +670,7 @@ function parseSessionPayload(v: unknown): SessionPayload | null {
       encoding: tab.encoding,
       format: tab.format,
       dirty: tab.dirty,
+      bom: tab.bom === true,
     })
   }
   return { tabs, active: v.active }

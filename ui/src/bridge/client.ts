@@ -67,17 +67,22 @@ export function sendFileOpen(path?: string): void {
   send(path === undefined ? { t: 'fileOpen' } : { t: 'fileOpen', path })
 }
 
-/** force = 原路径文件丢失确认后重建（宿主对未带 force 且文件不存在的保存回 fileSaveMissing） */
-export function sendFileSave(path: string, text: string, encoding?: string, force?: boolean): void {
-  const msg: { t: 'fileSave'; path: string; text: string; encoding?: string; force?: true } =
+/** force = 原路径文件丢失确认后重建（宿主对未带 force 且文件不存在的保存回 fileSaveMissing）；
+ * bom 显式决定是否写 BOM（省略 = 宿主旧语义缺省） */
+export function sendFileSave(path: string, text: string, encoding?: string, force?: boolean, bom?: boolean): void {
+  const msg: { t: 'fileSave'; path: string; text: string; encoding?: string; force?: true; bom?: boolean } =
     { t: 'fileSave', path, text }
   if (encoding !== undefined) msg.encoding = encoding
   if (force === true) msg.force = true
+  if (bom !== undefined) msg.bom = bom
   send(msg)
 }
 
-export function sendFileSaveAs(text: string, encoding?: string): void {
-  send(encoding === undefined ? { t: 'fileSaveAs', text } : { t: 'fileSaveAs', text, encoding })
+export function sendFileSaveAs(text: string, encoding?: string, bom?: boolean): void {
+  const msg: { t: 'fileSaveAs'; text: string; encoding?: string; bom?: boolean } = { t: 'fileSaveAs', text }
+  if (encoding !== undefined) msg.encoding = encoding
+  if (bom !== undefined) msg.bom = bom
+  send(msg)
 }
 
 export function sendSettingsGet(): void {
