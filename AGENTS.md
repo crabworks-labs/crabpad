@@ -517,6 +517,17 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   （挂起仅 1 请求、补发链 [450-949]→[801-1300] 有序、末行高亮+标记在场+命中行
   落可视视口——gutter 渲染行号 DOM 真值断言；外部追加 4000 行后跳新命中
   自愈重跳落窗正确）。前端 62 单测 + 宿主 301 单测全绿
+- **查找命中行导出（2026-09-21）**：查找面板主行新增「导出命中行」按钮——全部
+  命中行按文件序导出为独立未保存标签（dirty，关闭有保存提示），供大文件某类
+  数据的时间线离线分析。大文件走新桥命令 `searchFileExtract`（宿主
+  `host::extract_matched_lines` 流式复扫、与 search_file 同谓词同口径，收集命中行
+  **全文**而非行号；行数 10000 + 字符 800 万双上限截断，spawn_bg 后台 + post_to_ui，
+  回包 `searchExtractResult{path,text,hits,truncated}`，截断时弹窗告知为部分结果）；
+  普通文件直接取当前 model（matchedLines 即其行号，含未保存编辑，不读盘）。
+  bridge.rs 的 conditions 解析随本命令提炼为 parse_find_conditions 共享（两命令
+  同一白名单语义）。冒烟实证（smoke-find-large Phase D）：导出标签内容精确等于
+  8 条命中行按文件序（含外部追加的新命中），导出后查找状态不受扰。宿主 302 单测
+  全绿（新增提取口径/GBK/末行无换行/截断闸用例）
 
 ## 目录速览
 

@@ -157,6 +157,14 @@ export interface SearchFileMessage {
 }
 /** 取消在途大文件查找（P4 后台化；面板关闭/切标签等不再有新查询的场景）；宿主不回包 */
 export interface SearchCancelMessage { t: 'searchCancel' }
+/** 命中行提取（查找面板「导出命中行」）：条件语义同 searchFile；宿主后台流式复扫，
+ * 收集命中行全文（行数 10000 + 字符 800 万双上限截断）→ searchExtractResult 回包 */
+export interface SearchFileExtractMessage {
+  t: 'searchFileExtract'
+  path: string
+  encoding: string
+  conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[]
+}
 /** 缓存信息查询（P3 Task 7；宿主回 cacheInfoResult） */
 export interface CacheInfoMessage { t: 'cacheInfo' }
 /** 设置缓存位置（P3 Task 7，绝对路径；宿主回 cacheSetDone，重启生效） */
@@ -214,7 +222,7 @@ export type EditorClientMessage =
   | ReadImageMessage
   | ImagePasteMessage
   | BackupSaveMessage | ReadBackupMessage | ClearBackupsMessage
-  | ReadLinesMessage | WriteSliceMessage | SearchFileMessage | SearchCancelMessage
+  | ReadLinesMessage | WriteSliceMessage | SearchFileMessage | SearchCancelMessage | SearchFileExtractMessage
   | CacheInfoMessage | CacheSetUdfMessage | CacheBrowseMessage | CacheCleanMessage | PortableSetMessage
   | WorkspaceOpenMessage | WorkspaceListMessage | PickFolderMessage
   | RecentWorkspacesMessage | WorkspaceOpenPathMessage | WorkspaceRemoveMessage
@@ -307,6 +315,15 @@ export interface SearchResultMessage {
   truncated: boolean
   done: boolean
 }
+/** 命中行提取回包（「导出命中行」）：text = 命中行按文件序拼接（无尾随换行）；
+ * hits = 提取行数；truncated = 达行数/字符上限截断（导出文档为部分结果） */
+export interface SearchExtractResultMessage {
+  t: 'searchExtractResult'
+  path: string
+  text: string
+  hits: number
+  truncated: boolean
+}
 /** 切片写回成功（P3 Task 6）：totalLines = 写回后新总行数（刷新切片映射与只读窗口） */
 export interface SliceSavedMessage {
   t: 'sliceSaved'
@@ -378,6 +395,7 @@ export type EditorHostMessage =
   | ImagePastedMessage | ImagePasteFailedMessage
   | RecoveryCandidatesMessage | BackupContentMessage
   | FileLargeMessage | LinesReadMessage | SearchProgressMessage | SearchResultMessage | SliceSavedMessage
+  | SearchExtractResultMessage
   | CacheInfoResultMessage | CacheSetDoneMessage | CachePickedMessage
   | CacheCleanScheduledMessage | PortableSetDoneMessage
   | WorkspaceRootMessage | WorkspaceEntriesMessage | FolderPickedMessage
@@ -392,7 +410,7 @@ export const EDITOR_HOST_TYPES: readonly string[] = [
   'imageData',
   'imagePasted', 'imagePasteFailed',
   'recoveryCandidates', 'backupContent',
-  'fileLarge', 'linesRead', 'searchProgress', 'searchResult', 'sliceSaved',
+  'fileLarge', 'linesRead', 'searchProgress', 'searchResult', 'sliceSaved', 'searchExtractResult',
   'cacheInfoResult', 'cacheSetDone', 'cachePicked', 'cacheCleanScheduled', 'portableSetDone',
   'workspaceRoot', 'workspaceEntries', 'folderPicked',
   'searchInFilesResult', 'replaceInFilesResult', 'runCommandResult',
@@ -523,6 +541,11 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
     case 'sliceSaved':
       return typeof o.path === 'string' && typeof o.totalLines === 'number'
         ? { t: 'sliceSaved', path: o.path, totalLines: o.totalLines }
+        : null
+    case 'searchExtractResult':
+      return typeof o.path === 'string' && typeof o.text === 'string'
+        && typeof o.hits === 'number' && typeof o.truncated === 'boolean'
+        ? { t: 'searchExtractResult', path: o.path, text: o.text, hits: o.hits, truncated: o.truncated }
         : null
     case 'cacheInfoResult':
       return (o.udfPath === null || typeof o.udfPath === 'string') && typeof o.sizeBytes === 'number'

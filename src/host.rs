@@ -534,6 +534,68 @@ pub(crate) fn search_file(
     Ok(SearchOutcome::Done { rest: pending, truncated })
 }
 
+/// 命中行提取的字符总量上限（防超长行撑爆桥消息/新标签；与行数上限 MAX_SEARCH_HITS 并列）
+const EXTRACT_MAX_CHARS: usize = 8_000_000;
+
+/// 命中行提取结果（大文件查找「导出命中行」）
+pub(crate) struct ExtractResult {
+    /// 命中行按文件序拼接（\n 分隔，无尾随换行）
+    pub text: String,
+    /// 实际提取的命中行数
+    pub hits: usize,
+    /// 达行数/字符上限提前截断
+    pub truncated: bool,
+}
+
+/// 命中行流式提取：复用 find::line_matches 谓词（与 search_file 同语义同扫描口径），
+/// 收集命中行的解码文本而非仅行号——供查找面板「导出命中行」生成独立分析文档。
+/// 与 search_file 的差异：不带进度/批次（一次性回包），上限 = 行数 + 字符总量双闸。
+pub(crate) fn extract_matched_lines(
+    path: &str,
+    encoding: Option<&str>,
+    conditions: &[Condition],
+) -> Result<ExtractResult, String> {
+    let enc = large_encoding(encoding)?;
+    let file = std::fs::File::open(path).map_err(|e| format!("无法读取: {e}"))?;
+    let mut r = BufReader::with_capacity(SNIFF_BYTES, file);
+    let mut out = String::new();
+    let mut hits = 0usize;
+    let mut truncated = false;
+    let mut first = true;
+    loop {
+        let mut buf = Vec::with_capacity(256);
+        let n = r.read_until(b'\n', &mut buf).map_err(|e| format!("无法读取: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        if first {
+            first = false;
+            if enc == Encoding::Utf8 && buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                buf.drain(0..3);
+            }
+        }
+        let line = enc.decode(&buf);
+        if find::line_matches(conditions, &line) {
+            if hits > 0 {
+                out.push('\n');
+            }
+            out.push_str(&line);
+            hits += 1;
+            if hits >= MAX_SEARCH_HITS || out.len() >= EXTRACT_MAX_CHARS {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    Ok(ExtractResult { text: out, hits, truncated })
+}
+
 // ---------- 工作区目录列表（P4 文件夹工作区） ----------
 
 /// 目录条目（一层；dir 优先 + 名称不区分大小写排序）
@@ -1161,6 +1223,97 @@ mod tests {
         assert!(matches!(out, SearchOutcome::Cancelled));
         // 取消发生在首命中（第 1 行）处：进度（65536 行）未到
         assert_eq!(last_progress, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// extract_matched_lines：命中行全文按序提取 + 末行无换行 + GBK + 双闸截断 + 与 search_file 同口径
+    #[test]
+    fn extract_matched_lines_content_and_caps() {
+        let dir = large_test_dir("extr");
+        let p = dir.join("a.log");
+        // 末行命中且无尾随换行；BOM 行命中
+        std::fs::write(
+            &p,
+            b"\xEF\xBB\xBFERROR first\nnoise\nERROR second\n tail\nERROR last(no newline)",
+        )
+        .unwrap();
+        let ps = p.to_string_lossy().into_owned();
+        let cond = vec![Condition {
+            connector: None,
+            rule: find::Rule::Contains,
+            text: "ERROR".into(),
+            case_sensitive: true,
+        }];
+        let r = extract_matched_lines(&ps, Some("UTF-8"), &cond).unwrap();
+        assert_eq!(r.hits, 3);
+        assert!(!r.truncated);
+        assert_eq!(r.text, "ERROR first\nERROR second\nERROR last(no newline)");
+
+        // 与 search_file 行号口径一致（同谓词同扫描）
+        let mut lines: Vec<u64> = Vec::new();
+        let out = search_file(&ps, Some("UTF-8"), &cond, &mut |ev| {
+            if let SearchEvent::Batch(b) = ev {
+                lines.extend(b);
+            }
+            true
+        })
+        .unwrap();
+        if let SearchOutcome::Done { rest, .. } = out {
+            lines.extend(rest);
+        }
+        assert_eq!(lines, vec![1, 3, 5]);
+
+        // GBK 中文条件
+        let g = dir.join("g.log");
+        std::fs::write(&g, Encoding::Gbk.encode(&"正常\n错误甲\n错误乙\n")).unwrap();
+        let r = extract_matched_lines(
+            &g.to_string_lossy(),
+            Some("GBK"),
+            &[Condition {
+                connector: None,
+                rule: find::Rule::Contains,
+                text: "错误".into(),
+                case_sensitive: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(r.text, "错误甲\n错误乙");
+
+        // 行数截断：构造超小上限场景不可行（常量为 10000），改验字符闸语义——
+        // 用整体替换方式验证：1 万+ 行命中触发 truncated
+        let big = dir.join("many.log");
+        let body: String = (0..10_500).map(|i| format!("HIT {i}\n")).collect();
+        std::fs::write(&big, body).unwrap();
+        let r = extract_matched_lines(
+            &big.to_string_lossy(),
+            Some("UTF-8"),
+            &[Condition {
+                connector: None,
+                rule: find::Rule::Contains,
+                text: "HIT".into(),
+                case_sensitive: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(r.hits, MAX_SEARCH_HITS);
+        assert!(r.truncated);
+
+        // UTF-16 拒绝 / 无命中空文本
+        assert!(extract_matched_lines(&ps, Some("UTF-16LE"), &cond).is_err());
+        let r = extract_matched_lines(
+            &ps,
+            Some("UTF-8"),
+            &[Condition {
+                connector: None,
+                rule: find::Rule::Contains,
+                text: "不存在".into(),
+                case_sensitive: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(r.hits, 0);
+        assert!(r.text.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

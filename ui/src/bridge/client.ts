@@ -160,6 +160,16 @@ export function sendSearchCancel(): void {
   send({ t: 'searchCancel' })
 }
 
+/** 命中行提取（查找面板「导出命中行」）：宿主后台流式复扫收集命中行全文，
+ * 回 searchExtractResult（text 按文件序拼接，行数/字符双上限截断） */
+export function sendSearchFileExtract(
+  path: string,
+  encoding: string,
+  conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[],
+): void {
+  send({ t: 'searchFileExtract', path, encoding, conditions })
+}
+
 /** 缓存信息查询（P3 Task 7；宿主回 cacheInfoResult） */
 export function sendCacheInfo(): void {
   send({ t: 'cacheInfo' })

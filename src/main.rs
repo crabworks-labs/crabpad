@@ -1173,6 +1173,23 @@ fn main() {
                     // 失效一切在途查询（扫描线程下个检查点退出，无回包）
                     SEARCH_SEQ.store(0, std::sync::atomic::Ordering::Release);
                 }
+                bridge::HostAction::SearchFileExtract {
+                    path,
+                    encoding,
+                    conditions,
+                } => {
+                    // 命中行导出（查找面板「导出命中行」）：流式复扫收集命中行全文，
+                    // 与 searchFile 同后台线程约定（UI 线程零阻塞，回包 post_to_ui）
+                    spawn_bg("search-extract", move || {
+                        match host::extract_matched_lines(&path, encoding.as_deref(), &conditions)
+                        {
+                            Ok(r) => bridge::outbound_search_extract_result(
+                                &path, &r.text, r.hits, r.truncated,
+                            ),
+                            Err(e) => bridge::outbound_file_io_error("extract", &e),
+                        }
+                    });
+                }
                 bridge::HostAction::CacheInfo => {
                     // 后台化：dir_size_capped 遍历缓存目录（上限 5 万文件 metadata），
                     // 慢盘/大缓存上秒级；无回包顺序依赖

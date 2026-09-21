@@ -5,8 +5,9 @@
 //! P3 新增：readImage（Markdown 预览本地图片读取 → imageData 回包）
 //! / imagePaste（截图粘贴落盘 → imagePasted / imagePasteFailed 回包）
 //! / backupSave·readBackup·clearBackups（定时备份与崩溃恢复 → recoveryCandidates / backupContent 回包）
-//! / readLines·writeSlice·searchFile·searchCancel（大文件只读窗口/切片编辑/流式查找
-//! → fileLarge / linesRead / sliceSaved / searchProgress / searchResult 回包；P4 后台化：
+//! / readLines·writeSlice·searchFile·searchCancel·searchFileExtract（大文件只读窗口/
+//! 切片编辑/流式查找/命中行导出 → fileLarge / linesRead / sliceSaved / searchProgress /
+//! searchResult / searchExtractResult 回包；P4 后台化：
 //! searchFile 带 seq 走后台线程增量回包，searchCancel 使在途查询失效）
 //! / cacheInfo·cacheSetUdf·cacheBrowse·cacheClean·portableSet（P3 Task 7 缓存位置与
 //! 便携模式 → cacheInfoResult / cacheSetDone / cachePicked / cacheCleanScheduled /
@@ -126,6 +127,14 @@ pub(crate) enum Inbound {
     /// 取消在途大文件查找（P4 后台化；面板关闭/切标签等「不再有新查询」场景）；
     /// 使宿主活动序号失效，扫描线程下个检查点退出；无回包
     SearchCancel,
+    /// 命中行提取（查找面板「导出命中行」）：与 searchFile 同条件语义，流式复扫
+    /// 收集命中行**全文**（行数/字符双上限截断）→ searchExtractResult 回包；
+    /// 供前端开独立文档标签做大文件时间线分析
+    SearchFileExtract {
+        path: String,
+        encoding: Option<String>,
+        conditions: Vec<Condition>,
+    },
     /// 缓存信息查询（P3 Task 7）→ cacheInfoResult 回包
     CacheInfo,
     /// 设置缓存位置（P3 Task 7，绝对路径）→ cacheSetDone 回包（重启生效）
@@ -394,6 +403,11 @@ pub(crate) enum HostAction {
         conditions: Vec<Condition>,
     },
     SearchCancel,
+    SearchFileExtract {
+        path: String,
+        encoding: Option<String>,
+        conditions: Vec<Condition>,
+    },
     CacheInfo,
     CacheSetUdf(String),
     CacheBrowse,
@@ -801,42 +815,6 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
             if seq < 1 {
                 return Err("searchFile seq 须 ≥ 1".to_string());
             }
-            let arr = v
-                .get("conditions")
-                .and_then(Value::as_array)
-                .ok_or_else(|| "searchFile 缺少 conditions 数组".to_string())?;
-            if arr.is_empty() {
-                return Err("searchFile conditions 不能为空".to_string());
-            }
-            let mut conditions = Vec::with_capacity(arr.len());
-            for c in arr {
-                let rule = c
-                    .get("rule")
-                    .and_then(Value::as_str)
-                    .and_then(Rule::from_protocol)
-                    .ok_or_else(|| "searchFile 条件 rule 非法".to_string())?;
-                let text = c
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "searchFile 条件缺少 text".to_string())?;
-                let connector = match c.get("connector") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(s)) => Some(
-                        Connector::from_protocol(s)
-                            .ok_or_else(|| "searchFile 条件 connector 非法".to_string())?,
-                    ),
-                    Some(_) => return Err("searchFile 条件 connector 非法".to_string()),
-                };
-                conditions.push(Condition {
-                    connector,
-                    rule,
-                    text: text.to_string(),
-                    case_sensitive: c
-                        .get("caseSensitive")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                });
-            }
             Ok(Inbound::SearchFile {
                 seq,
                 path: path.to_string(),
@@ -844,10 +822,24 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                     .get("encoding")
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                conditions,
+                conditions: parse_find_conditions(&v, "searchFile")?,
             })
         }
         "searchCancel" => Ok(Inbound::SearchCancel),
+        "searchFileExtract" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "searchFileExtract 缺少 path".to_string())?;
+            Ok(Inbound::SearchFileExtract {
+                path: path.to_string(),
+                encoding: v
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                conditions: parse_find_conditions(&v, "searchFileExtract")?,
+            })
+        }
         "cacheInfo" => Ok(Inbound::CacheInfo),
         "cacheSetUdf" => {
             let path = v
@@ -1217,6 +1209,48 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
     }
 }
 
+/// 查找条件链载荷解析（searchFile / searchFileExtract 共用，语义与前端 engine.ts 镜像）：
+/// 非空数组；rule/connector 白名单；text 允许空串（由查找层统一判 false）；caseSensitive 缺省 false
+fn parse_find_conditions(v: &Value, cmd: &str) -> Result<Vec<Condition>, String> {
+    let arr = v
+        .get("conditions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{cmd} 缺少 conditions 数组"))?;
+    if arr.is_empty() {
+        return Err(format!("{cmd} conditions 不能为空"));
+    }
+    let mut conditions = Vec::with_capacity(arr.len());
+    for c in arr {
+        let rule = c
+            .get("rule")
+            .and_then(Value::as_str)
+            .and_then(Rule::from_protocol)
+            .ok_or_else(|| format!("{cmd} 条件 rule 非法"))?;
+        let text = c
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{cmd} 条件缺少 text"))?;
+        let connector = match c.get("connector") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(
+                Connector::from_protocol(s)
+                    .ok_or_else(|| format!("{cmd} 条件 connector 非法"))?,
+            ),
+            Some(_) => return Err(format!("{cmd} 条件 connector 非法")),
+        };
+        conditions.push(Condition {
+            connector,
+            rule,
+            text: text.to_string(),
+            case_sensitive: c
+                .get("caseSensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+    Ok(conditions)
+}
+
 /// filters 载荷解析：字符串数组，逐项 trim、去空（空串模式无意义）；缺省 = 空（全部文件）
 fn parse_filters(v: Option<&Value>) -> Result<Vec<String>, String> {
     match v {
@@ -1324,6 +1358,15 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
             conditions,
         },
         Inbound::SearchCancel => HostAction::SearchCancel,
+        Inbound::SearchFileExtract {
+            path,
+            encoding,
+            conditions,
+        } => HostAction::SearchFileExtract {
+            path,
+            encoding,
+            conditions,
+        },
         Inbound::CacheInfo => HostAction::CacheInfo,
         Inbound::CacheSetUdf { path } => HostAction::CacheSetUdf(path),
         Inbound::CacheBrowse => HostAction::CacheBrowse,
@@ -1624,6 +1667,21 @@ pub(crate) fn outbound_search_result(
     serde_json::json!({
         "t": "searchResult", "path": path, "seq": seq,
         "lines": lines, "truncated": truncated, "done": done,
+    })
+    .to_string()
+}
+
+/// 命中行提取回包（查找面板「导出命中行」）：text = 命中行按文件序拼接（无尾随换行）；
+/// hits = 提取行数；truncated = 达行数/字符上限截断
+pub(crate) fn outbound_search_extract_result(
+    path: &str,
+    text: &str,
+    hits: usize,
+    truncated: bool,
+) -> String {
+    serde_json::json!({
+        "t": "searchExtractResult", "path": path, "text": text,
+        "hits": hits, "truncated": truncated,
     })
     .to_string()
 }

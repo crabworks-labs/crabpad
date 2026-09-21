@@ -20,7 +20,7 @@
  * 编辑器实例复用 documents store 的 docs.editor（EditorHost 注册），不经新访问器。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { onHostMessage, sendSearchCancel, sendSearchFile } from '../bridge/client'
+import { onHostMessage, sendSearchCancel, sendSearchFile, sendSearchFileExtract } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import {
   CONNECTOR_OPTIONS,
@@ -34,6 +34,7 @@ import {
   type Rule,
 } from '../find/engine'
 import { t, tf } from '../i18n'
+import { alertBox } from '../msgbox'
 import { useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
 
@@ -494,6 +495,48 @@ function toggleHighlight(): void {
   refreshHighlight()
 }
 
+/* ---- 导出命中行（时间线分析）：全部命中行按文件序导出为独立文档标签。
+ * 大文件走宿主流式提取（磁盘权威复扫，行数/字符双上限截断）；
+ * 普通文件直接取当前 model（含未保存编辑，matchedLines 即其行号） ---- */
+
+/** 大文件提取在途（防连点重入；回包/错误均复位） */
+let exportPending = false
+
+/** 导出结果落新标签：未保存 + dirty（关闭有保存提示，用户自行择路径落盘） */
+function openExtractTab(text: string, hits: number, truncated: boolean): void {
+  void docs.appendTab(null, text, 'UTF-8', t('find.exportHits'), true)
+  if (truncated) {
+    void alertBox(tf('find.exportTruncated', hits), { kind: 'warn' })
+  }
+}
+
+function exportHits(): void {
+  flushRecompute() // 冲刷防抖重算，保证 matchedLines 与当前条件一致
+  const tab = docs.activeTab
+  if (tab === null || matchedLines.value.length === 0) {
+    void alertBox(t('find.exportEmpty'), { kind: 'info' })
+    return
+  }
+  if (tab.large === true) {
+    if (exportPending || tab.path === null) return
+    exportPending = true
+    sendSearchFileExtract(
+      tab.path,
+      tab.encoding,
+      conditions.map((c) => ({
+        connector: c.connector,
+        rule: c.rule,
+        text: c.text,
+        caseSensitive: c.caseSensitive,
+      })),
+    )
+    return
+  }
+  const model = tab.model
+  const text = matchedLines.value.map((l) => model.getLineContent(l + 1)).join('\n')
+  openExtractTab(text, matchedLines.value.length, false)
+}
+
 /* ---- 命中导航：revealLineInCenter + 选中行内首个可见命中（无则光标落行首） ---- */
 
 /** 大文件跳转的二次定位目标（文件行号，1-based）：gotoMatch 置位；
@@ -749,6 +792,19 @@ function onHostMsg(msg: HostMessage): void {
     progressHits.value = msg.hits
     return
   }
+  if (msg.t === 'fileIOError' && msg.op === 'extract') {
+    // 导出失败（读盘错误等）：复位在途 + 提示
+    exportPending = false
+    void alertBox(msg.error, { kind: 'error' })
+    return
+  }
+  if (msg.t === 'searchExtractResult') {
+    if (!exportPending) return // 非本面板在途的迟到回包（防御）
+    exportPending = false
+    diagLog('export', `hits=${msg.hits} truncated=${msg.truncated} chars=${msg.text.length}`)
+    openExtractTab(msg.text, msg.hits, msg.truncated)
+    return
+  }
   if (msg.t === 'fileIOError' && msg.op === 'search') {
     // 扫描失败（App.vue 弹提示）：终结扫描中状态，保留已到批次可继续跳转
     if (searching.value) {
@@ -868,6 +924,15 @@ onBeforeUnmount(() => {
           @click="toggleHighlight"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3" /><path d="m22 12-4.6 4.6a2 2 0 0 1-2.83 0l-1.4-1.4a2 2 0 0 1 0-2.83L18 8" /></svg>
+        </button>
+        <button
+          type="button"
+          class="find-icon-btn"
+          :title="t('find.exportHitsTitle')"
+          :disabled="hasEmpty || matchedLines.length === 0 || searching"
+          @click="exportHits"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /><path d="M12 18v-6" /><path d="m9 15 3 3 3-3" /></svg>
         </button>
         <button type="button" class="find-icon-btn" :title="t('find.close')" @click="close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>

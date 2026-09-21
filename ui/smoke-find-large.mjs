@@ -308,6 +308,41 @@ await shot('find-3-inversion.png');
   await shot('find-4-selfheal.png');
 }
 
+// ---------- Phase D（导出命中行）：点击导出 → 新标签内容为全部命中行按文件序 ----------
+{
+  // 导出按钮 = 主行第 4 个图标钮（↑ ↓ 高亮笔 [导出] ×）
+  await evaljs(`(() => {
+    const btns = document.querySelectorAll('.find-cond.main .find-icon-btn');
+    btns[3].click();
+    return btns.length;
+  })()`);
+  // 等新标签就绪：出现一个 8 行且首行为命中行的新 model
+  let exported = null;
+  const tD = Date.now();
+  while (Date.now() - tD < 15000) {
+    exported = await evaljs(`(() => {
+      const ms = (window.monaco?.editor?.getModels?.() ?? []);
+      const m = ms.find((x) => x.getLineCount() === 8 && x.getLineContent(1).startsWith('QZAAA row 10 '));
+      if (!m) return null;
+      const lines = [];
+      for (let i = 1; i <= 8; i++) lines.push(m.getLineContent(i).slice(0, 24));
+      return { lines, tabCount: document.querySelectorAll('.tab').length };
+    })()`);
+    if (exported !== null) break;
+    await sleep(300);
+  }
+  console.log(`D 导出内容: ${JSON.stringify(exported)}`);
+  // 带尾随空格的标记防「row 10」误中「row 100」
+  const expectRows = ['QZAAA row 10 ', 'QZAAA row 100 ', 'QZAAA row 200 ', 'QZAAA row 300 ',
+    'QZAAA row 400 ', 'QZAAA row 700 ', 'QZAAA row 1300 ', 'QZAAA row 4900 '];
+  ok(exported !== null && exported.lines.length === 8
+    && exported.lines.every((l, i) => l.startsWith(expectRows[i])),
+    'D: 导出新标签 = 8 条命中行按文件序（含自愈追加的 4900）', JSON.stringify(exported?.lines));
+  const stillThere = await evaljs(`document.querySelector('.find-status')?.textContent ?? ''`);
+  ok(stillThere.includes('8'), 'D: 导出后查找状态不受扰（仍 8 行命中）', stillThere);
+  await shot('find-5-export.png');
+}
+
 console.log(`\n===== 大文件查找高亮冒烟：PASS=${pass} FAIL=${fail} =====`);
 try { ws.close(); } catch {}
 await killSandboxProcs();
