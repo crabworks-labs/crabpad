@@ -500,6 +500,8 @@ function toggleHighlight(): void {
  * 窗口重建（linesRead → setValue → onDidChangeContent）后由 consumeLargeReveal
  * 消费——行内精确选中 + 居中（与普通文件同语义，异步落窗后补齐） */
 let pendingLargeReveal = -1
+/** 落窗不含目标的自愈重跳计数（上限 2：防文件持续被写入时 totalLines 逐跳变化狂奔） */
+let revealRetries = 0
 
 /** 行内首个命中区间（reveal 定位用；无命中返回 null）。
  * 长行折行场景必须 reveal 命中区间而非整行——revealLineInCenter 只保证行首
@@ -543,8 +545,25 @@ function consumeLargeReveal(): void {
   }
   const ls = tab.largeState
   const ml = pendingLargeReveal - ls.startLine + 1
-  if (ml < 1 || ml > model.getLineCount()) return
+  if (ml < 1 || ml > model.getLineCount()) {
+    // 落窗不含目标行的自愈（此前唯一结局是 pendingLargeReveal 永久挂起——
+    // 「跳过去不高亮/不在视口」的残余路径）：文件在查找后被外部追加（totalLines
+    // 随之变大，旧 maxStart 钳出的窗口够不到目标）或首窗未落位即跳转
+    // （totalLines=0 时起点恒钳 1）都会走到这里。本回包已带来最新 totalLines，
+    // 以目标为中心重发换窗（loadLargeWindow 的 pending 合并保证不并发）；
+    // 目标行已随截断消失（> totalLines）则放弃定位。
+    if (pendingLargeReveal <= ls.totalLines && revealRetries < 2) {
+      revealRetries++
+      diagLog('reveal', `落窗 [${ls.startLine}-${ls.startLine + ls.windowLines - 1}] 不含目标 ${pendingLargeReveal}，按最新 totalLines=${ls.totalLines} 重跳（第 ${revealRetries} 次）`)
+      docs.loadLargeWindow(pendingLargeReveal)
+    } else {
+      pendingLargeReveal = -1
+      revealRetries = 0
+    }
+    return
+  }
   pendingLargeReveal = -1
+  revealRetries = 0
   diagLog('reveal', `consume fileLine=${ml + ls.startLine - 1} modelLine=${ml}`)
   editor.setPosition({ lineNumber: ml, column: 1 }) // 光标落行首（词级高亮标记命中）
   // reveal 命中区间（无命中退化整行）：折行长行保证关键字本体进视口
@@ -597,6 +616,7 @@ function gotoMatch(line0: number): void {
     }
     diagLog('goto', `load-window line0=${line0}（当前窗 [${ls.startLine}-${ls.startLine + ls.windowLines - 1}] 不含命中）`)
     pendingLargeReveal = line0 + 1
+    revealRetries = 0
     docs.loadLargeWindow(line0 + 1)
     return
   }

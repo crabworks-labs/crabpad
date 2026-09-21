@@ -507,12 +507,16 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   （「最后一条没有高亮」现场）。修复（纯前端，协议零改动）：LargeState 增
   queuedStart/queuedReveal——pending 期间 loadLargeWindow 与 handleSliceSaved
   的换窗请求 coalesce 为最新目标，handleLinesRead 落窗后立即补发（保持 pending
-  锁不走 50ms 解锁），恢复「同标签在途仅一个请求」不变式。冒烟实证
+  锁不走 50ms 解锁），恢复「同标签在途仅一个请求」不变式；另有自愈守卫——
+  consumeLargeReveal 落窗不含目标行时按该回包带来的最新 totalLines 重跳
+  （上限 2 次，覆盖查找期间文件被外部追加致 totalLines 过期/首窗未落位即跳转
+  两类残余路径；目标行已随截断消失则放弃）。冒烟实证
   （ui/smoke-find-large.mjs，便携沙箱 + largeFileMB=1 + CDP）：拦截
   chrome.webview.postMessage 挂起 readLines 后**倒序释放**制造确定性乱序——
-  修复前 3 FAIL（最终窗口被旧回包覆写、命中 7 无高亮无标记），修复后 12/12 全绿
-  （挂起仅 1 请求、补发链 [450-949]→[801-1300] 有序、末行高亮+标记在场）。
-  前端 62 单测 + 宿主 301 单测全绿
+  修复前 3 FAIL（最终窗口被旧回包覆写、命中 7 无高亮无标记），修复后 19/19 全绿
+  （挂起仅 1 请求、补发链 [450-949]→[801-1300] 有序、末行高亮+标记在场+命中行
+  落可视视口——gutter 渲染行号 DOM 真值断言；外部追加 4000 行后跳新命中
+  自愈重跳落窗正确）。前端 62 单测 + 宿主 301 单测全绿
 
 ## 目录速览
 

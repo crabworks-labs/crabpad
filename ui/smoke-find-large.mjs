@@ -132,19 +132,27 @@ await evaljs(`(() => {
 })()`);
 
 // 装饰盘点：当前大文件 model 的词级高亮行集合 + 当前行标记 + 末行内容前缀（窗口身份判别）
+// + 可视行号区间（读渲染态行号 gutter 的 DOM 真值；大文件模式 renderLineNumber 显示文件行号，
+//   直接回答「跳过去高亮了但不在视觉窗口内」形态）
 const DECO_EXPR = `(() => {
   const m = (window.monaco?.editor?.getModels?.() ?? []).find((x) => x.getLineCount() > 1);
   if (!m) return null;
   const all = m.getAllDecorations();
   const words = all.filter((d) => d.options.inlineClassName === 'find-word-hit').map((d) => d.range.startLineNumber);
   const cur = all.filter((d) => d.options.className === 'find-line-current').map((d) => d.range.startLineNumber);
+  const nums = [...document.querySelectorAll('.monaco-editor .line-numbers')]
+    .map((e) => Number(e.textContent)).filter((n) => Number.isFinite(n) && n > 0);
   return {
     modelLines: m.getLineCount(),
     wordLines: [...new Set(words)].sort((a, b) => a - b),
     cur,
     lastLine: m.getLineContent(m.getLineCount()).slice(0, 24),
+    visMin: nums.length ? Math.min(...nums) : 0,
+    visMax: nums.length ? Math.max(...nums) : 0,
   };
 })()`;
+/** 目标文件行是否落在可视视口（渲染出的行号区间）内 */
+const fileLineInView = (d, fileLine) => d !== null && d.visMin > 0 && fileLine >= d.visMin && fileLine <= d.visMax;
 
 // ---------- 打开查找面板（Ctrl+F 捕获期拦截） ----------
 await evaljs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true })), true`);
@@ -208,6 +216,7 @@ console.log(`A 末窗: ${JSON.stringify(decoA)}`);
 ok(decoA !== null && decoA.wordLines.includes(500) && decoA.lastLine.startsWith('QZAAA row 1300'),
   'A: 末行（文件 1300 = model 500）换窗后词级高亮', JSON.stringify(decoA));
 ok(decoA !== null && decoA.cur.includes(500), 'A: 末行有当前命中行标记', JSON.stringify(decoA?.cur));
+ok(fileLineInView(decoA, 1300), 'A: 命中行 1300 在可视视口内', `vis=[${decoA?.visMin}-${decoA?.visMax}]`);
 await shot('find-2-last-hit.png');
 
 // ---------- Phase B（乱序回归）：挂起 readLines，连续双跳后倒序释放 ----------
@@ -258,7 +267,46 @@ ok(decoB !== null && decoB.wordLines.includes(500),
   'B: 乱序后命中 7（文件 1300 = model 500）词级高亮在场', JSON.stringify(decoB?.wordLines));
 ok(decoB !== null && decoB.cur.includes(500),
   'B: 命中 7 有当前命中行标记', JSON.stringify(decoB?.cur));
+ok(fileLineInView(decoB, 1300), 'B: 乱序后命中行 1300 在可视视口内', `vis=[${decoB?.visMin}-${decoB?.visMax}]`);
 await shot('find-3-inversion.png');
+
+// ---------- Phase C（自愈回归）：查找后文件被外部追加，totalLines 过期 → 落窗不含目标 → 重跳 ----------
+// 追加 4000 行（新命中在行 4900），文件 1300 → 5300 行；应用无文件监听，largeState.totalLines 保持 1300。
+// 换条件（Aa 大小写）触发重查 → 8 命中；跳到新命中 4900 时旧 totalLines 钳出的窗口够不到目标，
+// consumeLargeReveal 自愈分支按最新 totalLines 重跳（修复前：永久挂起，「跳过去不高亮」）。
+{
+  const extra = [];
+  for (let i = 1301; i <= 5300; i++) {
+    extra.push(i === 4900 ? `QZAAA row ${i} QZBBB ${pad}` : `row ${i} ${pad}`);
+  }
+  fs.appendFileSync(bigPath, '\n' + extra.join('\n'));
+  console.log(`外部追加后 ${(fs.statSync(bigPath).size / 1048576).toFixed(2)}MB, 5300 行（新命中 @4900）`);
+  await evaljs(`document.querySelector('.find-cond .find-inbtn').click(), true`); // Aa：触发新查询
+  let statusC = '';
+  const tC = Date.now();
+  while (Date.now() - tC < 20000) {
+    statusC = await evaljs(`document.querySelector('.find-status')?.textContent ?? ''`);
+    if (statusC.includes('8') && !statusC.includes('…')) break;
+    await sleep(300);
+  }
+  await sleep(400);
+  statusC = await evaljs(`document.querySelector('.find-status')?.textContent ?? ''`);
+  console.log(`C 状态栏: ${statusC}`);
+  ok(statusC.includes('8'), 'C: 追加后重查 = 共 8 行命中', statusC);
+  for (let i = 0; i < 7; i++) { await pressEnter(); await sleep(600); }
+  await sleep(2500); // 落空窗 + 自愈重跳两次回包
+  const posC = await evaljs(`document.querySelector('.find-count')?.textContent ?? ''`);
+  const decoC = await evaljs(DECO_EXPR);
+  console.log(`C 终态: pos=${posC} ${JSON.stringify(decoC)}`);
+  const hlC = await evaljs(`window.__logs.filter((l) => l.includes('不含目标') || l.includes('[doc:linesRead]')).slice(-4)`);
+  console.log(`C 自愈日志: ${JSON.stringify(hlC)}`);
+  // 自愈后窗口 [4650,5149]：命中 4900 → model 行 251
+  ok(posC.trim().startsWith('8/8'), 'C: 导航到第 8/8 条（追加的新命中）', posC);
+  ok(decoC !== null && decoC.wordLines.includes(251), 'C: 自愈重跳后命中 4900（= model 251）词级高亮在场', JSON.stringify(decoC?.wordLines));
+  ok(decoC !== null && decoC.cur.includes(251), 'C: 命中 4900 有当前命中行标记', JSON.stringify(decoC?.cur));
+  ok(fileLineInView(decoC, 4900), 'C: 命中行 4900 在可视视口内', `vis=[${decoC?.visMin}-${decoC?.visMax}]`);
+  await shot('find-4-selfheal.png');
+}
 
 console.log(`\n===== 大文件查找高亮冒烟：PASS=${pass} FAIL=${fail} =====`);
 try { ws.close(); } catch {}
