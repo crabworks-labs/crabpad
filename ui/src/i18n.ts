@@ -298,6 +298,10 @@ const ZH: Dict = {
   'sb.column': '列',
   'sb.range': '第 {0}–{1} / 共 {2} 行',
   'sb.pos': '行 {0}，列 {1}',
+  // ---- BOM 菜单（状态栏编码项点击） ----
+  'bom.currentLabel': '当前编码：{0}',
+  'bom.remove': '移除 BOM',
+  'bom.add': '添加 BOM',
   // ---- 查找面板 ----
   'find.placeholder': '条件文本',
   'find.caseSensitive': '区分大小写',
@@ -842,6 +846,10 @@ const EN: Dict = {
   'sb.column': 'Col',
   'sb.range': 'Lines {0}–{1} / {2}',
   'sb.pos': 'Ln {0}, Col {1}',
+  // ---- BOM menu (status bar encoding item click) ----
+  'bom.currentLabel': 'Encoding: {0}',
+  'bom.remove': 'Remove BOM',
+  'bom.add': 'Add BOM',
   'find.placeholder': 'Condition text',
   'find.caseSensitive': 'Match case',
   'find.add': '+ Add condition',

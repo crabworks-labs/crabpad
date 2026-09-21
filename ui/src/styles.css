@@ -425,6 +425,24 @@ button, input, select, textarea { font-family: inherit; }
 .statusbar .sb-plugin { white-space: nowrap; }
 .statusbar .sb-plugin.clickable { cursor: pointer; }
 .statusbar .sb-plugin.clickable:hover { color: var(--accent); }
+
+/* ---- 状态栏编码项 + BOM 菜单（IDEA 式） ---- */
+.statusbar .sb-enc-wrap { position: relative; display: flex; height: 100%; }
+.statusbar .sb-enc { display: inline-flex; align-items: center; padding: 0 8px; cursor: pointer; color: inherit; }
+.statusbar .sb-enc:hover, .statusbar .sb-enc.open { color: var(--accent); }
+.sb-bom-menu {
+  position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 170px;
+  padding: 4px; z-index: 60; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-menu);
+}
+.sb-bom-head { padding: 4px 8px 6px; font-size: 11px; color: var(--text2); border-bottom: 1px solid var(--border); margin-bottom: 4px; white-space: nowrap; }
+.sb-bom-item {
+  display: block; width: 100%; padding: 6px 8px; text-align: left;
+  border: none; background: none; color: var(--text); font: inherit;
+  border-radius: 6px; cursor: pointer; white-space: nowrap;
+}
+.sb-bom-item:hover:not(:disabled) { background: var(--hover); }
+.sb-bom-item:disabled { color: var(--text2); opacity: 0.45; cursor: default; }
 .toml-preview-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .toml-preview-table th, .toml-preview-table td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
 .toml-preview-table th { background: var(--bg-soft, rgba(127, 127, 127, 0.08)); font-weight: 600; }

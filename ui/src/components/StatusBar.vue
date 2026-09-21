@@ -3,9 +3,10 @@
  * + M1 会议最小化内置项）右（行,列）。插件项来自 ctx.ui.statusBarItem 注册
  * （registry reactive 数组）。 */
 
-import { computed } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { t, tf } from '../i18n'
 import { pluginStatusItems } from '../plugins/registry'
+import { canAddBom, canRemoveBom } from '../stores/bomRules'
 import { useDocuments } from '../stores/documents'
 import { useMeeting } from '../meeting/store'
 import { useSettings } from '../stores/settings'
@@ -27,6 +28,40 @@ const largeRange = computed<string>(() => {
 
 /** M1 会议最小化内置项：工作台隐藏且会话进行中显示（点击回到工作台） */
 const meetingMinimized = computed(() => meeting.isActive && meeting.minimized)
+
+/** BOM 菜单（状态栏编码项点击；Escape/点外部/切标签收起） */
+const bomMenuOpen = ref(false)
+const encLabel = computed(() => {
+  const tab = docs.activeTab
+  if (!tab) return ''
+  return tab.bom ? `${tab.encoding} BOM` : tab.encoding
+})
+const canRemove = computed(() => (docs.activeTab ? canRemoveBom(docs.activeTab) : false))
+const canAdd = computed(() => (docs.activeTab ? canAddBom(docs.activeTab) : false))
+function applyBom(target: boolean): void {
+  docs.setBom(target)
+  bomMenuOpen.value = false
+}
+function onDocPointerDown(ev: PointerEvent): void {
+  if (!(ev.target instanceof Element) || !ev.target.closest('.sb-enc-wrap')) bomMenuOpen.value = false
+}
+function onBomKeydown(ev: KeyboardEvent): void {
+  if (ev.key === 'Escape') bomMenuOpen.value = false
+}
+watch(bomMenuOpen, (open) => {
+  if (open) {
+    document.addEventListener('pointerdown', onDocPointerDown, true)
+    document.addEventListener('keydown', onBomKeydown)
+  } else {
+    document.removeEventListener('pointerdown', onDocPointerDown, true)
+    document.removeEventListener('keydown', onBomKeydown)
+  }
+})
+watch(() => docs.activeTab, () => { bomMenuOpen.value = false })
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', onDocPointerDown, true)
+  document.removeEventListener('keydown', onBomKeydown)
+})
 </script>
 
 <template>
@@ -34,7 +69,14 @@ const meetingMinimized = computed(() => meeting.isActive && meeting.minimized)
     <template v-if="docs.activeTab">
       <span class="sb-path" :title="docs.activeTab.path ?? t('doc.untitled')">{{ docs.activeTab.path ?? t('doc.untitled') }}</span>
       <span>{{ docs.activeTab.format }}</span>
-      <span>{{ docs.activeTab.encoding }}</span>
+      <div class="sb-enc-wrap">
+        <span class="sb-enc" :class="{ open: bomMenuOpen }" @click="bomMenuOpen = !bomMenuOpen">{{ encLabel }}</span>
+        <div v-if="bomMenuOpen" class="sb-bom-menu">
+          <div class="sb-bom-head">{{ tf('bom.currentLabel', encLabel) }}</div>
+          <button class="sb-bom-item" type="button" :disabled="!canRemove" @click="applyBom(false)">{{ t('bom.remove') }}</button>
+          <button class="sb-bom-item" type="button" :disabled="!canAdd" @click="applyBom(true)">{{ t('bom.add') }}</button>
+        </div>
+      </div>
       <span v-if="docs.activeTab.large" class="sb-large">{{ t('sb.large') }}</span>
       <span v-if="settings.editor.columnMode" class="sb-column">{{ t('sb.column') }}</span>
       <span v-if="largeRange !== ''">{{ largeRange }}</span>
