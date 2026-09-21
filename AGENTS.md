@@ -528,6 +528,32 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   同一白名单语义）。冒烟实证（smoke-find-large Phase D）：导出标签内容精确等于
   8 条命中行按文件序（含外部追加的新命中），导出后查找状态不受扰。宿主 302 单测
   全绿（新增提取口径/GBK/末行无换行/截断闸用例）
+- **大文件后台扫描进度行重做（2026-09-21）**：用户反馈原「后台扫描中 · 已扫 N 行」
+  单行灰字提示太小不显眼、让人不知道在搜索；参照主流进度条惯例（NNg/GM material
+  determinate/indeterminate + VS Code/IDEA 的 spinner+百分比+取消）重做：
+  - 前端 FindPanel：searching 期间渲染 `.find-progress`（spinner + 「扫描中 N% · 命中
+    M」/「后台扫描中 · 已扫 N 行 · 命中 M」标签 + 右侧百分比 + 停止钮(rect) + 进度条）；
+    totalBytes>0 且 scannedBytes>0 → 确定态（宽度=百分比），否则不定态滑条；停止钮
+    cancelPendingSearch（sendSearchCancel + 本地复位含字节归零）；模板 `.find-status`
+    改 `v-if="!searching"`（扫描中由进度行取代灰字）
+  - 宿主 search_file：`SearchEvent::Progress` 增 `scanned_bytes/total_bytes`（total 取
+    `std::fs::metadata().len()`，逐 read 累加）；进度节律由 65536 行改**双闸 8192 行或
+    350ms**（大行文件下行闸过稀，时间闸兜底可感知节律；纯函数单测同步 6 参契约）
+  - 桥：`searchProgress` 增 `scannedBytes?/totalBytes?`（旧宿主缺省容忍，前端解析器
+    仅在 number 时透传）。**真 bug 收缴**：首版解析器返回对象字面量漏传这两个字节
+    字段 → 前端 totalBytes 恒 0、进度条永远不定态；宿主明明发了 10 事件、前端却 0
+    确定态采样，两端契约单测都绿仍全绿（又一「单端补字段、镜像端漏透传」实例，
+    只有 GB 级真扫冒烟能暴露）
+  - i18n：find.scanningProgress / find.cancelSearch（中英）；styles.css `.find-progress*`
+    （spinner 旋转 + 不定态滑动 keyframes，全走主题变量）
+  - 冒烟实证（smoke-find-large Phase E 拆 E.1 自然跑完 / E.2 停止钮，累计 28 断言全
+    绿）：文件放大 ~0.9GB（32KB 行 × 28000，全扫 ~3s）→ 进度行+停止钮在场 → 首字节
+    进度前不定态 → 确定态百分比推进（11%→31%→40%→62%→69%…98%）→ 扫描中段点停止
+    钮宿主记 cancelled、进度行消失。**冒烟三坑**：① Phase D 导出后活动标签切到普通
+    标签，不先点回 big.log 则改条件重查的是普通标签（不发 searchFile、无扫描）；
+    ② 快盘 1.2GB 全扫 <1s，不能先 sleep 再轮询——改条件后 t=0 起轮询且放大文件留
+    出窗口；③ CDP 端口须空闲（残留实例会误驱旧进程，B/C 窗口断言全错），冒烟前置
+    校验 9228 端口已加门控
 
 ## 目录速览
 

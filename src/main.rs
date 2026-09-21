@@ -1133,9 +1133,9 @@ fn main() {
                                 return false;
                             }
                             match ev {
-                                host::SearchEvent::Progress { scanned, hits } => {
+                                host::SearchEvent::Progress { scanned, hits, scanned_bytes, total_bytes } => {
                                     post_to_ui(bridge::outbound_search_progress(
-                                        &path, seq, scanned, hits,
+                                        &path, seq, scanned, hits, scanned_bytes, total_bytes,
                                     ));
                                 }
                                 host::SearchEvent::Batch(lines) => {

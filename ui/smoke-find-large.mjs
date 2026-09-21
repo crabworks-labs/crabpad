@@ -54,6 +54,21 @@ fs.copyFileSync('target/release/crabpad.exe', EXE);
 fs.writeFileSync(path.join(SB, 'Data', 'portable.marker'), 'portable');
 fs.writeFileSync(path.join(SB, 'Data', 'settings.json'), JSON.stringify({ editor: { largeFileMB: 1 } }));
 
+// CDP 端口必须空闲：若被残留实例占用，新实例绑定不到 9228，CDP 会误驱旧实例（B/C 窗口断言会全错）
+const portFree = () => runPs(
+  `(Get-NetTCPConnection -LocalPort ${PORT} -State Listen -ErrorAction SilentlyContinue) -eq $null`
+).then((o) => o.trim() === 'True');
+for (let i = 0; i < 10; i++) {
+  if (await portFree()) break;
+  console.log(`⚠ CDP 端口 ${PORT} 被占用，清理残留进程后重试…`);
+  await killSandboxProcs();
+  await sleep(1500);
+}
+if (!(await portFree())) {
+  console.log(`FAIL  CDP 端口 ${PORT} 被外部进程占用，无法保证驱新实例——中止`);
+  process.exit(4);
+}
+
 // 测试文件：1300 行，命中行 = 10/100/200/300/400/700/1300（末行无尾随换行）
 const HIT_LINES = new Set([10, 100, 200, 300, 400, 700, 1300]);
 const pad = 'p'.repeat(1800);
@@ -296,7 +311,13 @@ await shot('find-3-inversion.png');
   for (let i = 0; i < 7; i++) { await pressEnter(); await sleep(600); }
   await sleep(2500); // 落空窗 + 自愈重跳两次回包
   const posC = await evaljs(`document.querySelector('.find-count')?.textContent ?? ''`);
-  const decoC = await evaljs(DECO_EXPR);
+  // 视口判定对渲染时序敏感（单点读可能撞在换窗/重渲中间帧 gutter 未出），轮询读到稳定视口
+  let decoC = await evaljs(DECO_EXPR);
+  const tV = Date.now();
+  while (!fileLineInView(decoC, 4900) && Date.now() - tV < 4000) {
+    await sleep(200);
+    decoC = await evaljs(DECO_EXPR);
+  }
   console.log(`C 终态: pos=${posC} ${JSON.stringify(decoC)}`);
   const hlC = await evaljs(`window.__logs.filter((l) => l.includes('不含目标') || l.includes('[doc:linesRead]')).slice(-4)`);
   console.log(`C 自愈日志: ${JSON.stringify(hlC)}`);
@@ -341,6 +362,107 @@ await shot('find-3-inversion.png');
   const stillThere = await evaljs(`document.querySelector('.find-status')?.textContent ?? ''`);
   ok(stillThere.includes('8'), 'D: 导出后查找状态不受扰（仍 8 行命中）', stillThere);
   await shot('find-5-export.png');
+}
+
+// ---------- Phase E（扫描进度行）：观测一次真实大文件全扫期间的进度行
+// （spinner + 字节比例进度条 + 百分比 + 停止钮）：
+//  1. 扫描中（searching=true）.find-progress 在场 + 停止钮
+//  2. 首个字节进度到达前为不定态滑条；到达后确定态百分比推进（首 < 末，证 scannedBytes/totalBytes 链路）
+//  3. 扫描进行中点停止钮 → cancelPendingSearch → 进度行消失
+// 根因教训：Phase D 导出后活动标签切到「导出命中行」普通标签，改条件触发的是普通标签重查
+// （不发 searchFile、无扫描、无进度行）——Phase E 必须先点回 big.log 标签。
+// 观测教训：快盘上 1.2GB 全扫可 <1s，不能先 sleep 1s 再轮询——改条件后从 t=0（30ms）起轮询。
+// 文件放大到 ~0.9GB（32KB 行 → 逐行匹配吃 CPU，全扫 ~3-5s）使观测窗口稳定。
+{
+  // 先点回 big.log 标签（Phase D 的导出标签此刻是活动的）
+  const tabBack = await evaljs(`(() => {
+    const tabs = [...document.querySelectorAll('.tab')];
+    const t = tabs.find((e) => (e.querySelector('.tab-name')?.textContent ?? '') === 'big.log');
+    if (t) t.click();
+    return { found: t !== undefined, status: document.querySelector('.find-status')?.textContent ?? '' };
+  })()`);
+  await sleep(1200); // 激活稳定 + 大文件窗口 model 就绪 + 该标签一次快扫（小文件，~50ms）收尾
+  console.log(`E 点回 big.log 标签: ${JSON.stringify(tabBack)}`);
+
+  // 放大 big.log 到 ~0.9GB（32KB 行 × 28000；分块 append 避免一次性建 0.9GB 大字符串）
+  const bigPad = 'p'.repeat(32 * 1024);
+  const chunkE = Array.from({ length: 2_000 }, (_, i) => `row ${i} ${bigPad}`).join('\n') + '\n';
+  for (let k = 0; k < 14; k++) fs.appendFileSync(bigPath, chunkE); // ~0.9GB
+  const bigE = fs.statSync(bigPath).size;
+  console.log(`E 追加后 ${(bigE / 1073741824).toFixed(2)}GB`);
+
+  // 改第二条件文本（v-model 走 input 事件触发防抖重查）
+  const setCond = (val) => evaljs(`(() => {
+    const el = document.querySelectorAll('.find-cond input[type="text"]')[1];
+    if (!el) return false;
+    el.value = ${JSON.stringify(val)};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  const readProg = () => evaljs(`(() => {
+      const pctEl = document.querySelector('.find-progress-pct');
+      const fill = document.querySelector('.find-progress-fill');
+      return {
+        row: !!document.querySelector('.find-progress'),
+        stop: !!document.querySelector('.find-progress-stop'),
+        indet: fill ? fill.classList.contains('indeterminate') : false,
+        pct: pctEl ? Number(String(pctEl.textContent).replace(/[^0-9.]/g, '')) : null,
+        status: document.querySelector('.find-status')?.textContent ?? '',
+        count: document.querySelector('.find-count')?.textContent ?? '',
+      };
+    })()`);
+
+  // E.1 观测扫描：触发一次 0 命中全扫，**自然跑完**（不点停止），采集完整字节百分比序列
+  const tagA = 'QZBBB' + String(Date.now());
+  const changedA = await setCond(tagA);
+  console.log(`E 改第二条件=${changedA}（E.1 观测扫描，~0.9GB 全扫自然跑完）`);
+  let sawRow = false, sawStop = false, sawIndet = false, pctSeen = [], diag = [];
+  const tA = Date.now();
+  while (Date.now() - tA < 25000) {
+    const s = await readProg().catch(() => null);
+    if (s === null) { await sleep(120); continue; }
+    if (s.row) {
+      sawRow = true;
+      if (s.stop) sawStop = true;
+      if (s.indet) sawIndet = true;
+      if (s.pct !== null) pctSeen.push(s.pct);
+      if (diag.length < 6) diag.push(`ROW c=${s.count}|st=${s.status}|pct=${s.pct}|indet=${s.indet}`);
+    } else if (sawRow) {
+      break; // 进度行消失 = 扫描自然完成
+    } else if (diag.length < 6) {
+      diag.push(`NOROW c=${s.count}|st=${s.status}`);
+    }
+    await sleep(40);
+  }
+  const lastPct = pctSeen.length ? pctSeen[pctSeen.length - 1] : 0;
+  console.log(`E.1 轮询: sawRow=${sawRow} sawStop=${sawStop} sawIndet=${sawIndet} pctSeen=${JSON.stringify(pctSeen.slice(0, 24))} max=${Math.max(0, ...pctSeen)}`);
+  console.log(`E.1 诊断: ${JSON.stringify(diag)}`);
+  ok(sawRow, 'E.1: 扫描中进度行在场（spinner+进度条）');
+  ok(sawStop, 'E.1: 停止钮在场');
+  ok(sawIndet, 'E.1: 首个字节进度前为不定态滑条', '未观测到不定态采样');
+  ok(pctSeen.length >= 2, 'E.1: 观测到字节百分比进度（≥2 个采样点）', JSON.stringify(pctSeen));
+  ok(pctSeen.length >= 2 && pctSeen[0] < lastPct, 'E.1: 百分比随扫描推进（首 < 末）', `first=${pctSeen[0]} last=${lastPct}`);
+
+  // E.2 停止钮：再触发一次扫描，扫描进行中点停止钮 → 进度行消失（宿主记 cancelled）
+  const tagB = 'QZBBB' + String(Date.now()) + 'x';
+  const changedB = await setCond(tagB);
+  console.log(`E 改第二条件=${changedB}（E.2 停止钮验证）`);
+  let stopClicked = false;
+  const tB = Date.now();
+  while (Date.now() - tB < 15000) {
+    const s = await readProg().catch(() => null);
+    if (s === null) { await sleep(100); continue; }
+    if (s.row && s.stop) {
+      await evaljs(`document.querySelector('.find-progress-stop')?.click(), true`);
+      stopClicked = true;
+      break;
+    }
+    await sleep(40);
+  }
+  await sleep(500);
+  const afterStop = await evaljs(`({ prog: !!document.querySelector('.find-progress') })`);
+  ok(stopClicked, 'E.2: 扫描进行中点击了停止钮', '进度行未再出现/停止钮缺席');
+  ok(afterStop.prog === false, 'E.2: 停止后进度行消失', JSON.stringify(afterStop));
 }
 
 console.log(`\n===== 大文件查找高亮冒烟：PASS=${pass} FAIL=${fail} =====`);

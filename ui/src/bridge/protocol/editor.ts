@@ -297,13 +297,17 @@ export interface LinesReadMessage {
   totalLines: number
   text: string
 }
-/** 流式查找进度（P4 后台化）：scannedLines = 已扫行数；hits = 累计命中数 */
+/** 流式查找进度（P4 后台化，2026-09-21 进度条重做）：scannedLines = 已扫行数；
+ * hits = 累计命中数；scannedBytes/totalBytes = 已扫字节/文件总字节（旧宿主缺省容忍，
+ * 前端进度条按字节比例画真实百分比） */
 export interface SearchProgressMessage {
   t: 'searchProgress'
   path: string
   seq: number
   scannedLines: number
   hits: number
+  scannedBytes?: number
+  totalBytes?: number
 }
 /** 流式查找回包（P3 Task 6，P4 后台化增量）：lines = 本批新增命中行号（1-based 升序）；
  * done=false 为增量批次（先到先跳）；done=true 为终包（truncated = 超 10000 截断） */
@@ -520,11 +524,19 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
             text: o.text,
           }
         : null
-    case 'searchProgress':
-      return typeof o.path === 'string' && typeof o.seq === 'number'
-        && typeof o.scannedLines === 'number' && typeof o.hits === 'number'
-        ? { t: 'searchProgress', path: o.path, seq: o.seq, scannedLines: o.scannedLines, hits: o.hits }
-        : null
+    case 'searchProgress': {
+      // scannedBytes/totalBytes = 已扫字节/文件总字节（2026-09-21 扫描进度条；
+      // 旧宿主缺省合法——非 number 时不置键，保持容错不整条拒绝）
+      if (typeof o.path !== 'string' || typeof o.seq !== 'number'
+        || typeof o.scannedLines !== 'number' || typeof o.hits !== 'number') return null
+      const sp: SearchProgressMessage = {
+        t: 'searchProgress', path: o.path, seq: o.seq,
+        scannedLines: o.scannedLines, hits: o.hits,
+      }
+      if (typeof o.scannedBytes === 'number') sp.scannedBytes = o.scannedBytes
+      if (typeof o.totalBytes === 'number') sp.totalBytes = o.totalBytes
+      return sp
+    }
     case 'searchResult':
       return typeof o.path === 'string' && typeof o.seq === 'number' && Array.isArray(o.lines)
         && o.lines.every((l) => typeof l === 'number')

@@ -1641,16 +1641,20 @@ pub(crate) fn outbound_lines_read(
     .to_string()
 }
 
-/// 流式查找进度回包（P4 后台化）：scannedLines = 已扫行数；hits = 累计命中数
+/// 流式查找进度回包（P4 后台化，2026-09-21 进度条重做）：scannedBytes/totalBytes
+/// 供前端画真实字节比例进度条（行数对 KB/MB 级行密集文件无感）
 pub(crate) fn outbound_search_progress(
     path: &str,
     seq: i64,
     scanned_lines: u64,
     hits: usize,
+    scanned_bytes: u64,
+    total_bytes: u64,
 ) -> String {
     serde_json::json!({
         "t": "searchProgress", "path": path, "seq": seq,
         "scannedLines": scanned_lines, "hits": hits,
+        "scannedBytes": scanned_bytes, "totalBytes": total_bytes,
     })
     .to_string()
 }
@@ -2755,12 +2759,16 @@ mod tests {
         assert_eq!(v["truncated"], false);
         assert_eq!(v["done"], true);
 
-        let v: Value =
-            serde_json::from_str(&outbound_search_progress("C:/big.log", 7, 131072, 45)).unwrap();
+        let v: Value = serde_json::from_str(
+            &outbound_search_progress("C:/big.log", 7, 131072, 45, 256_000_000, 300_000_000),
+        )
+        .unwrap();
         assert_eq!(v["t"], "searchProgress");
         assert_eq!(v["seq"], 7);
         assert_eq!(v["scannedLines"], 131072);
         assert_eq!(v["hits"], 45);
+        assert_eq!(v["scannedBytes"], 256_000_000);
+        assert_eq!(v["totalBytes"], 300_000_000);
 
         let v: Value = serde_json::from_str(&outbound_slice_saved("C:/big.log", 49950)).unwrap();
         assert_eq!(v["t"], "sliceSaved");

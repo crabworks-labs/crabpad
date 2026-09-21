@@ -193,11 +193,14 @@ const matchedLines = ref<number[]>([])
 const matchIndex = ref(-1)
 /** 流式查找被 10000 上限截断（searchResult 终包写入） */
 const searchTruncated = ref(false)
-/** 宿主后台扫描中（大文件）：true 期间状态栏显示进度，批次到达即可先跳转 */
+/** 宿主后台扫描中（大文件）：true 期间进度行显示，批次到达即可先跳转 */
 const searching = ref(false)
 /** searchProgress 累计已扫行数 / 已知命中数（扫描中展示） */
 const scannedLines = ref(0)
 const progressHits = ref(0)
+/** 已扫字节 / 文件总字节（宿主 2026-09-21 进度条重做新增；旧宿主回包缺字段 = 0 → 不定态滑条兜底） */
+const scannedBytes = ref(0)
+const totalBytes = ref(0)
 /** 本组件发出的查询序号（宿主侧失效判定；回包 seq 不等即丢弃）；每查询 +1 */
 let searchSeq = 0
 /** 首批自动定位已触发（一次查询仅首跳；用户先导航则不抢跳） */
@@ -210,13 +213,15 @@ let autoJumpTimer: number | undefined
 const highlightAll = ref(true)
 const rootEl = ref<HTMLElement | null>(null)
 
-/** 取消在途宿主扫描（「不再有新查询」场景：条件清空/切普通标签/卸载面板）；
+/** 取消在途宿主扫描（「不再有新查询」场景：条件清空/切普通标签/卸载面板/进度行停止钮）；
  * 新查询场景不必显式取消——新 seq 落宿主即失效旧扫描线程 */
 function cancelPendingSearch(): void {
   if (!searching.value) return
   searching.value = false
   scannedLines.value = 0
   progressHits.value = 0
+  scannedBytes.value = 0
+  totalBytes.value = 0
   sendSearchCancel()
 }
 
@@ -298,6 +303,8 @@ function recompute(): void {
     searching.value = true
     scannedLines.value = 0
     progressHits.value = 0
+    scannedBytes.value = 0
+    totalBytes.value = 0
     autoJumped = false
     sendSearchFile(
       ++searchSeq,
@@ -720,6 +727,19 @@ const countText = computed(() => {
 })
 const countZero = computed(() => !hasEmpty.value && !searching.value && matchedLines.value.length === 0)
 
+/** 扫描进度百分比（按已扫字节/文件总字节；旧宿主无字节字段或尚无进度 → null = 不定态滑条） */
+const scanProgressPct = computed((): number | null => {
+  if (totalBytes.value <= 0 || scannedBytes.value <= 0) return null
+  return Math.min(99.9, (scannedBytes.value / totalBytes.value) * 100)
+})
+/** 进度行文案：有字节进度显示百分比，否则回退行数口径（旧宿主兼容） */
+const scanningText = computed(() => {
+  const hits = Math.max(progressHits.value, matchedLines.value.length)
+  const pct = scanProgressPct.value
+  if (pct !== null) return tf('find.scanningProgress', pct.toFixed(0), hits)
+  return tf('find.scanning', scannedLines.value.toLocaleString(), hits)
+})
+
 const statusText = computed(() => {
   if (hasEmpty.value) return t('find.emptyPrompt')
   if (searching.value) {
@@ -790,6 +810,8 @@ function onHostMsg(msg: HostMessage): void {
     if (msg.seq !== searchSeq) return
     scannedLines.value = msg.scannedLines
     progressHits.value = msg.hits
+    scannedBytes.value = msg.scannedBytes ?? 0
+    totalBytes.value = msg.totalBytes ?? 0
     return
   }
   if (msg.t === 'fileIOError' && msg.op === 'extract') {
@@ -806,11 +828,13 @@ function onHostMsg(msg: HostMessage): void {
     return
   }
   if (msg.t === 'fileIOError' && msg.op === 'search') {
-    // 扫描失败（App.vue 弹提示）：终结扫描中状态，保留已到批次可继续跳转
+    // 扫描失败（App.vue 弹提示）：终结扫描中状态 + 复位字节进度，保留已到批次可继续跳转
     if (searching.value) {
       searching.value = false
       scannedLines.value = 0
       progressHits.value = 0
+      scannedBytes.value = 0
+      totalBytes.value = 0
     }
     return
   }
@@ -830,6 +854,8 @@ function onHostMsg(msg: HostMessage): void {
     searching.value = false
     scannedLines.value = 0
     progressHits.value = 0
+    scannedBytes.value = 0
+    totalBytes.value = 0
     searchTruncated.value = msg.truncated
   }
   refreshHighlight()
@@ -951,8 +977,30 @@ onBeforeUnmount(() => {
 
     <button type="button" class="find-add" @click="addCondition">{{ t('find.add') }}</button>
 
+    <!-- 大文件后台扫描进度行（2026-09-21 重做：spinner + 字节比例进度条 + 百分比 + 停止钮，
+         替代原单行灰字呼吸提示——扫描状态一眼可辨；批次到达即可先行跳转） -->
+    <div v-if="searching" class="find-progress">
+      <div class="find-progress-head">
+        <span class="find-progress-spinner"></span>
+        <span class="find-progress-label">{{ scanningText }}</span>
+        <span v-if="scanProgressPct !== null" class="find-progress-pct">{{ scanProgressPct.toFixed(0) }}%</span>
+        <button
+          type="button"
+          class="find-progress-stop"
+          :title="t('find.cancelSearch')"
+          @click="cancelPendingSearch"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg>
+        </button>
+      </div>
+      <div class="find-progress-track">
+        <div v-if="scanProgressPct !== null" class="find-progress-fill" :style="{ width: scanProgressPct + '%' }"></div>
+        <div v-else class="find-progress-fill indeterminate"></div>
+      </div>
+    </div>
+
     <div class="find-meta">
-      <span class="find-status" :class="{ scanning: searching }">{{ statusText }}</span>
+      <span v-if="!searching" class="find-status">{{ statusText }}</span>
       <span v-if="!hasEmpty" class="find-summary" :title="summaryText">{{ summaryText }}</span>
       <span class="find-hint">{{ t('find.hint') }}</span>
     </div>

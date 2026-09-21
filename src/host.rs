@@ -448,13 +448,17 @@ pub(crate) fn write_slice(
 /// 流式查找命中上限（超限置 truncated 提前停扫）——见 MAX_SEARCH_HITS
 /// 命中批次大小：满批先上送（行号升序，先到批次即可用），不必等全扫完
 const SEARCH_BATCH_HITS: usize = 500;
-/// 进度回报行间隔（65536 行 ≈ 一次回报；GB 级文件数百次，UI 粒度足够）
-const SEARCH_PROGRESS_EVERY_LINES: u64 = 65536;
+/// 进度回报行间隔（原 65536 行一报——稀疏命中的大文件上久不更新造成「已扫 0 行」
+/// 观感；现仅保留作算力节流下限，实际以时间闸 SEARCH_PROGRESS_EVERY_MS 兜底）
+const SEARCH_PROGRESS_EVERY_LINES: u64 = 8192;
+/// 进度回报时间间隔：超此时长即强制上报（用户可感知的进度条节律）
+const SEARCH_PROGRESS_EVERY_MS: u64 = 350;
 
 /// 流式查找事件（后台线程驱动；回调返回 false = 上层已取消，立即停扫）
 pub(crate) enum SearchEvent {
-    /// 进度：scanned = 已扫行数；hits = 累计命中数
-    Progress { scanned: u64, hits: usize },
+    /// 进度：scanned = 已扫行数；hits = 累计命中数；scanned_bytes = 已扫字节偏移
+    /// （配合 total_bytes 供前端按真实字节比例画进度条）
+    Progress { scanned: u64, hits: usize, scanned_bytes: u64, total_bytes: u64 },
     /// 命中批次上送（行号 1-based 升序）：首命中单条急送（前端立即跳转定位），
     /// 其后每满 SEARCH_BATCH_HITS 条一批
     Batch(Vec<u64>),
@@ -487,6 +491,11 @@ pub(crate) fn search_file(
     let mut truncated = false;
     let mut first = true;
     let mut flushed = false; // 首命中已单条急送
+    // 进度节律：行闸（8192 行）或时间闸（350ms）任一满足即报；scanned_bytes 供字典节
+    let total_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut scanned_bytes: u64 = 0;
+    let mut last_progress_line: u64 = 0;
+    let mut last_progress_at = std::time::Instant::now();
     loop {
         let mut buf = Vec::with_capacity(256);
         let n = r.read_until(b'\n', &mut buf).map_err(|e| format!("无法读取: {e}"))?;
@@ -494,6 +503,7 @@ pub(crate) fn search_file(
             break;
         }
         line_no += 1;
+        scanned_bytes += n as u64;
         if buf.last() == Some(&b'\n') {
             buf.pop();
             if buf.last() == Some(&b'\r') {
@@ -525,10 +535,27 @@ pub(crate) fn search_file(
                 break;
             }
         }
-        if line_no % SEARCH_PROGRESS_EVERY_LINES == 0
-            && !on_event(SearchEvent::Progress { scanned: line_no, hits: total_hits })
+        // 进度节律：行闸（算力节流下限）或时间闸（可感知节律）任一满足即报；
+        // scanned_bytes 供前端按真实字节比例画进度条
+        let due_line = line_no - last_progress_line >= SEARCH_PROGRESS_EVERY_LINES;
+        let due_time = last_progress_at.elapsed().as_millis() as u64 >= SEARCH_PROGRESS_EVERY_MS;
+        if (due_line || due_time)
+            && !on_event(SearchEvent::Progress {
+                scanned: line_no,
+                hits: total_hits,
+                scanned_bytes,
+                total_bytes,
+            })
         {
             return Ok(SearchOutcome::Cancelled);
+        }
+        if due_line || due_time {
+            last_progress_line = line_no;
+            last_progress_at = std::time::Instant::now();
+            // 时间闸兜底的行号复位（贴齐 8192 网格，防行闸过期纪念日久悬）
+            if !due_line {
+                last_progress_line = (line_no / SEARCH_PROGRESS_EVERY_LINES) * SEARCH_PROGRESS_EVERY_LINES;
+            }
         }
     }
     Ok(SearchOutcome::Done { rest: pending, truncated })
@@ -1212,7 +1239,7 @@ mod tests {
         let mut last_progress: Option<(u64, usize)> = None;
         let out = search_file(&p2.to_string_lossy(), Some("UTF-8"), &cond2, &mut |ev| {
             match ev {
-                SearchEvent::Progress { scanned, hits } => {
+                SearchEvent::Progress { scanned, hits, .. } => {
                     last_progress = Some((scanned, hits));
                     true
                 }
@@ -1221,7 +1248,7 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(out, SearchOutcome::Cancelled));
-        // 取消发生在首命中（第 1 行）处：进度（65536 行）未到
+        // 取消发生在首命中（第 1 行）处：进度（行闸/时间闸均未到）未到
         assert_eq!(last_progress, None);
 
         let _ = std::fs::remove_dir_all(&dir);
