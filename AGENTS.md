@@ -572,6 +572,15 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   已解析对象）；② 保存完成真实信号 = 宿主 `fileSaved` 桥回包（挂原生 message
   监听按 path 过滤），**dirty 位轮询不可靠**——从未脏过的标签发出瞬间即通过，
   且迟到回包会清掉之后菜单刚置的脏位（曾致 P2/P4 三处假失败）
+- **BOM 右键菜单入口（2026-09-22）**：用户反馈状态栏入口不可发现（文件信息区看不出
+  有无 BOM、不知从哪操作）——编辑器右键菜单（ContextMenu.vue editor 分支尾部）追加
+  BOM 组：「移除 BOM / 添加 BOM」与状态栏菜单同一套 bomRules，**不可用置灰可见**
+  （GBK 无 BOM 概念/大文件/切片标签双灰仍在场 = 可发现性），动作 = setBom 内存
+  标志+置脏随下次保存落盘；i18n 复用 bom.remove/bom.add 既有键。冒烟 smoke-bom.mjs
+  增 Phase 5（7 断言累计 24）：右键 = 向 `.editor-host-split` 派发冒泡 contextmenu
+  事件（容器自身监听，Monaco contextmenu:false 不拦），菜单项按 textContent 含
+  'BOM' 语言无关匹配（[0]=移除 [1]=添加）→ 移除/添加往返 + 磁盘逐字节对账 +
+  GBK 双灰可见
 
 ## 目录速览
 

@@ -1,9 +1,11 @@
-// 冒烟：BOM 可见可控（状态栏编码项菜单）四阶段
+// 冒烟：BOM 可见可控（状态栏编码项菜单 + 编辑器右键菜单）五阶段
 // Phase 1 移除：带 BOM 文件 → 菜单「移除 BOM」→ dirty → 保存 → 磁盘头无 EF BB BF。
 // Phase 2 添加 + 缺陷回归：无 BOM 文件原样保存字节不变（旧版此步被塞 BOM）→
 //   「添加 BOM」→ 保存 → 磁盘头出现 EF BB BF。
 // Phase 3 GBK：BOM 不可用（移除无 BOM 可去、添加 GBK 无 BOM 概念）→ 菜单双禁用。
 // Phase 4 会话往返：sessionSave → 强杀 → 重启恢复 → bom 标志逐标签不漂移 → 再保存仍带 BOM。
+// Phase 5 右键菜单：编辑器右键 → BOM 组（移除/添加，同一套 bomRules）→ 移除 →
+//   再右键添加还原 → 保存落盘；GBK 标签双禁用但仍可见（置灰可见 = 可发现性）。
 // 用法：node ui/smoke-bom.mjs
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -160,6 +162,19 @@ const menuState = `(() => {
   };
 })()`;
 const openMenu = `document.querySelector('.sb-enc').click(), true`;
+// 右键菜单：容器自身监听 @contextmenu（Monaco contextmenu:false），向容器派发
+// 冒泡事件即触发 openContextMenu；BOM 项按 textContent 含 'BOM' 语言无关匹配
+const openCtx = `document.querySelector('.editor-host-split').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), true`;
+const ctxBomItems = `[...document.querySelectorAll('.ctx-menu .menu-item')].filter(b => b.textContent.includes('BOM'))`;
+const ctxState = `(() => {
+  const items = ${ctxBomItems};
+  return {
+    open: !!document.querySelector('.ctx-menu'),
+    bomItems: items.length,
+    removeDisabled: items[0]?.disabled,
+    addDisabled: items[1]?.disabled,
+  };
+})()`;
 
 // ---------- Phase 1：移除 BOM ----------
 launch([path.join('ws', 'bom.md')]);
@@ -259,6 +274,37 @@ await evaljs(`window.__docs.saveActive(), true`);
 await waitForSaved();
 const disk4 = fs.readFileSync(plainPath);
 ok(disk4.equals(disk3), 'P4: 再保存无漂移（磁盘仍恰一次 BOM）', disk4.length + ' vs ' + disk3.length);
+
+// ---------- Phase 5：编辑器右键菜单 BOM 组（与状态栏同一套 bomRules） ----------
+// P4 收尾时 activeIndex 已是 1 = plain.md（bom=true）
+await evaljs(openCtx);
+let ct = await evaljs(ctxState);
+ok(ct.open && ct.bomItems === 2 && ct.removeDisabled === false && ct.addDisabled === true,
+  'P5: 右键菜单开——BOM 组在场，移除可用/添加禁用（带 BOM 文件）', JSON.stringify(ct));
+await evaljs(`${ctxBomItems}[0].click(), true`);
+const ctAfter = await evaljs(`({ bom: window.__docs.activeTab.bom, dirty: window.__docs.activeTab.dirty, menu: !!document.querySelector('.ctx-menu') })`);
+ok(ctAfter.bom === false && ctAfter.dirty === true && ctAfter.menu === false,
+  'P5: 右键「移除 BOM」→ bom 翻 false + 置脏 + 菜单收起', JSON.stringify(ctAfter));
+st = await evaljs(menuState);
+ok(st.enc === 'UTF-8', 'P5: 状态栏回落 UTF-8', st.enc);
+await evaljs(openCtx);
+ct = await evaljs(ctxState);
+ok(ct.open && ct.removeDisabled === true && ct.addDisabled === false,
+  'P5: 再右键——移除禁用/添加可用', JSON.stringify(ct));
+await evaljs(`${ctxBomItems}[1].click(), true`);
+const ctBack = await evaljs(`({ bom: window.__docs.activeTab.bom, dirty: window.__docs.activeTab.dirty })`);
+ok(ctBack.bom === true && ctBack.dirty === true, 'P5: 右键「添加 BOM」→ bom 还原 true + 置脏', JSON.stringify(ctBack));
+await evaljs(`window.__docs.saveActive(), true`);
+await waitForSaved();
+const disk5 = fs.readFileSync(plainPath);
+ok(disk5.equals(disk3), 'P5: 保存落盘仍恰一次 BOM（与 P2 产物逐字节一致）', disk5.length + ' vs ' + disk3.length);
+// GBK 标签：双禁用但仍可见（置灰可见 = 可发现性，与状态栏菜单同语义）
+await evaljs(`window.__docs.activeIndex = 2, true`);
+await evaljs(openCtx);
+ct = await evaljs(ctxState);
+ok(ct.open && ct.bomItems === 2 && ct.removeDisabled === true && ct.addDisabled === true,
+  'P5: GBK 右键菜单双禁用但仍可见', JSON.stringify(ct));
+await evaljs(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })), true`);
 
 console.log(`\n===== BOM 可见可控冒烟：PASS=${pass} FAIL=${fail} =====`);
 try { ws.close(); } catch {}

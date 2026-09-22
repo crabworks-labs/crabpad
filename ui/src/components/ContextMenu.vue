@@ -4,7 +4,8 @@
  * - editor：接管 Monaco 内置英文菜单（create options contextmenu:false），
  *   条目分两组：剪贴板组（剪切/复制/粘贴/全选，Monaco 内置 actions，仅可编辑标签）
  *   + 格式化项（formatUnified 统一入口）+ 插件命令组（menu:'context' 贡献，
- *   commands[].lang 按当前标签有效语言过滤、titleKey 走 i18n）。
+ *   commands[].lang 按当前标签有效语言过滤、titleKey 走 i18n）+ BOM 组（IDEA 式
+ *   移除/添加，不可用置灰可见，与状态栏菜单同一套 bomRules）。
  * - tab：标签右键（TabBar 驱动）：关闭/关闭左侧/关闭右侧/关闭其他/全部关闭；
  *   按 tabId 于点击瞬间重查（菜单存续期间标签开关会使索引失效），
  *   全部文案走 i18n 随界面语言。 */
@@ -12,6 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { pluginCommandDefs, commandLabel, sniffViaRegistry } from '../plugins/registry'
+import { canAddBom, canRemoveBom } from '../stores/bomRules'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -83,6 +85,11 @@ const entries = computed<CtxEntry[]>(() => {
         out.push({ kind: 'item', label: commandLabel(c.def), disabled: !editable.value, action: () => void docs.formatPluginCommand(c.id) })
       }
     }
+    // BOM 组（IDEA 式文件级操作；不可用置灰可见——GBK 无 BOM 概念、大文件/切片
+    // 禁用，与状态栏菜单同一套 bomRules；动作 = setBom 内存标志+置脏随下次保存落盘）
+    out.push({ kind: 'sep' })
+    out.push({ kind: 'item', label: t('bom.remove'), disabled: !canRemoveBom(active), action: () => docs.setBom(false) })
+    out.push({ kind: 'item', label: t('bom.add'), disabled: !canAddBom(active), action: () => docs.setBom(true) })
   }
   return out
 })
