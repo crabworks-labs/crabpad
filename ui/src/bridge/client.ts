@@ -85,6 +85,11 @@ export function sendFileSaveAs(text: string, encoding?: string, bom?: boolean): 
   send(msg)
 }
 
+/** 按指定编码重读文件（编码转换「以…重读」；宿主回 fileReopened） */
+export function sendFileReinterpret(path: string, encoding: string): void {
+  send({ t: 'fileReinterpret', path, encoding })
+}
+
 export function sendSettingsGet(): void {
   send({ t: 'settingsGet' })
 }
@@ -364,6 +369,16 @@ export function sendMeetingSummarize(text: string, title?: string, participants?
 /** 转写段确认整理（M3：按 seq 改说话人/文本；宿主落盘后回 transcript 事件确认） */
 export function sendMeetingUpdateTranscript(seq: number, speaker: string, text: string): void {
   send({ t: 'meetingUpdateTranscript', seq, speaker, text })
+}
+
+/** 段级翻译（LLM 短超时；译文经 transcript 事件对账） */
+export function sendMeetingTranslateSeg(meetingId: string, seq: number): void {
+  send({ t: 'meetingTranslateSeg', meetingId, seq })
+}
+
+/** 单段重转（失败占位段重入 ASR 队列；宿主按 seq upsert） */
+export function sendMeetingRetrySeg(meetingId: string, seq: number): void {
+  send({ t: 'meetingRetrySeg', meetingId, seq })
 }
 
 /** 会议历史列表（全阶段；宿主回 meetingListResult） */
