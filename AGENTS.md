@@ -581,6 +581,90 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   事件（容器自身监听，Monaco contextmenu:false 不拦），菜单项按 textContent 含
   'BOM' 语言无关匹配（[0]=移除 [1]=添加）→ 移除/添加往返 + 磁盘逐字节对账 +
   GBK 双灰可见
+- **编码转换 / 文件名复制 / 标签居中（2026-09-23，用户四点需求）**：
+  - **① 编码转换（Notepad++ 式）**：打开乱码文件可改编码。宿主新增「按指定编码重读」
+    通道——`host::read_file_as(path, encoding, max)`（不做自动检测：`Encoding::from_name`
+    解析，BOM 位按目标编码判定 UTF-8 查 EF BB BF/UTF-16 查 FF FE·FE FF/GBK 恒 false，
+    解码语义与检测通道同源剥 BOM+lossy）；桥 `fileReinterpret{path,encoding}` →
+    出站 `fileReopened{path,text,encoding,format,bom}`（形状同 fileOpened，前端挂既有
+    标签全量替换）；`main.rs flow_reinterpret` = spawn_bg 后台免锁（回包按 path 对账，
+    同 formatTextReq 语义）+ 上限复用 large_file_threshold_mb（大文件纵深防御拒绝）。
+    前端「转为指定编码」纯内存（`convertEncoding`：tab.encoding=target+置脏，随下次
+    保存/自动保存落盘，saveActive/autosaveTick/会话快照/备份全链路自动跟随，宿主零改）；
+    「以指定编码重读」= `reinterpretAs`（脏标签 confirmBox「丢弃未保存修改」确认后发
+    fileReinterpret）→ `applyReopened`（model.setValue 全量替换+encoding/bom/text 更新
+    +置脏；undo 栈随 setValue 重置属 reload 语义）。规则纯函数 `stores/encRules.ts`
+    （ENCODINGS 4 项白名单镜像宿主 lang.rs + canReinterpret：有路径+非大文件/切片+目标≠
+    当前；canConvert：非大文件/切片+目标≠当前，未保存可用随另存生效）+ 单测。
+  - **② 底栏编码项点击切编码**：StatusBar `.sb-enc` 菜单从纯 BOM 扩为三分组——「以指定
+    编码重读」4 项 +「转为（保存时生效）」4 项 + BOM 移除/添加，复用既有弹层/点外收起/
+    切标签收起机制 + encRules 置灰可见。编辑器右键 ContextMenu BOM 组后追加编码组
+    （「以…重读」4 +「转为…」4；未保存隐藏重读组、大文件/切片整组隐藏——它们状态栏侧
+    仍置灰可见保可发现性）。**取舍**：大文件无编辑器右键菜单（EditorHost.onContextMenu
+    对 large 早退 = 既有行为），编码组无从入口即拒绝。i18n 新增 enc.*（rereadSection/
+    convertSection/rereadItem{0}/convertItem{0}/reinterpret op 标签/rereadConfirm{0}）。
+  - **③ 文件名点击复制**：`ui/src/clipboard.ts`（navigator.clipboard.writeText + 隐藏
+    textarea/execCommand('copy') 兜底，纯前端零宿主改动）；底栏 `.sb-path` 点击复制全路径
+    + 成功闪现「已复制」1.2s（未保存标签无路径不响应，CSS cursor:pointer+hover）；
+    标签右键菜单增「复制完整路径/复制文件名」（未保存标签置灰可见）。
+  - **④ 标签居中定位**：`stores/tabScroll.ts::centerScrollLeft` 纯函数（getBoundingClientRect
+    差值法手算目标 scrollLeft，不依赖 offsetParent，钳位 ≥0，未溢出 delta≈0 无副作用）+
+    TabBar `watch(docs.activeIndex)`（flush post 等 DOM 更新后取 `.tab.active` 几何 →
+    scrollTo smooth）。标签条为唯一横滚祖先（外层全 hidden）无侧滚风险；批量打开/切换/
+    关闭补正 activeIndex 全经该 watch 覆盖。**末尾标签居中受右边界钳制**（scrollLeft 到
+    max 即止），冒烟对中间标签断言几何居中（≤半标签宽偏移）、末位只验可见。
+  - 验证：宿主单测（read_file_as 指定编码解码/UTF-8 乱码 FFFD/BOM 位矩阵/上限拒/不支持
+    编码拒 + 桥 parse/shape + flow_reinterpret 回包，累计 308 全绿）+ 前端单测
+    （encRules 矩阵 + centerScrollLeft 边界 + fileReopened 容缺省，node --test 70 全绿）
+    + CDP 冒烟 `ui/smoke-encoding.mjs` 26 断言全绿（转码往返磁盘字节级对账 GBK B2E2/
+    UTF-8 E6B5 / 重读乱码修复往返 + 脏态确认框 / 大文件置灰+右键门控对照 / 底栏+标签
+    复制通道 spy / 连开 20 中间标签居中偏移 5px）
+  - **冒烟三坑**：① 保存回包竞态——`saveActive` 先于 `waitForSaved` 装监听器时 fileSaved
+    早到被漏（小文件宿主后台线程毫秒级完成）；改为「装监听+触发 saveActive+等标志」
+    同一同步块（`saveAndWait`）；② 无头 CDP 剪贴板成败不确定——注入 spy 拦截
+    navigator.clipboard.writeText / document.execCommand 记录调用并强制成功，验证接线
+    而非真实剪贴板内容；③ `getBoundingClientRect()` 无 `clientWidth` 属性（DOMRect 只有
+    width），冒烟 contCenter 误用 `cr.clientWidth` 恒 NaN 致居中断言永假，改用 `cr.width`
+
+- **会议纪要全面体检整改（2026-09-25/26，用户「全面修复」指令，review 双 agent 全量通读）**：
+  - **P0×4**：① Cancel 只落状态机不停采集（`flow_meeting_ev` 仅 Stop 分支停麦）→ 取消后麦克风常开、残留句柄令下一场 recordOn 幂等命中**全程空录**——修复 = Cancel 同步停采集+取消管线令牌（take_meeting_pipelines+reap）；② 最小化活跃会话 `closeMode()` 无条件 `sendMeetingModeOff` **杀掉本地引擎**，录音继续而后续切片全败——修复 = 前端 `isActive` 时不发 modeOff；③ 窗口 ✕/菜单退出对进行中会议无守卫 → App/MenuBar 双入口 confirmBox（`meeting.confirmWindowClose`）；④ 连续保存两段转写编辑、确认事件先清队首草稿又**摘了 editAckQueue**，后一段失败回包落空 → 草稿永久 pending、纪要按钮永久禁用——修复 = 确认事件**不摘队列**（队列与 actionResult 一一对应，草稿已删时回包静默消化）
+  - **宿主 P1/P2**：设备丢失后 Resume 直接重启录音管线（失败回退 paused+明示事件）；崩溃恢复重转判据改 `transcript_needs_retranscribe`（失败占位段也重转）+ 时间轴锚定既有段落最晚 t1；配置库**读失败不再播种**（会拿 settings.json 旧值覆盖 DB 现值）；whisper 存活检查/死句柄 reap/端口占用预检/死亡中途重拉；ASR worker 连续 3 片全败**熔断**（不再逐片 360s 拖死 Finish）；sherpa 早退路径 kill 子进程；Finish 增 `MEETING_ASR_PENDING==0` 门控（双管线并存不提前 done）；Pause→Resume 丢弃 200ms 残音；Stop/Cancel/RecordOn/Off 后台化（join 采集线程不再占消息泵）；finalize 落盘失败**暂存补写**（MEETING_LOST_PARAS 随下次成功落盘 flush）+ 同 seq upsert（重转不重复计数）；minutes prompt 截断（notes 2 万/转写 6 万字符，头 2/3+尾 1/3）；**路由钉死** MEETING_ACTIVE_ROUTE（会中改设置不中途换引擎，modeOff 清除）；legacy 端口 0 钳位、播种补 engine/modelType/hotwords、恢复扫描上限 16→64、bundled 探测与 resolve 同一解析、whisper spawn 端口预检；失败段文案中性化（技术错误串只进 diag）
+  - **语言/翻译专项（用户核心诉求「对话不能自动翻译」——原全链路零翻译能力、零语言配置）**：新设置 `asrLang`（auto/zh/en，云端请求 language 字段 + 本地 whisper spawn `-l` **设置变更热重启**）、`translateLang`（off/zh/en）、`minutesNormalize`（纪要生成方言/外语→规范普通话书面语指令）、`local.itn`（SenseVoice ITN 开关，此前硬编码）；新桥命令 `meetingTranslateSeg`（LLM 60s 短超时段级翻译，译文落 `transcripts[].translation` 随 meeting.json 持久化 + transcript 事件对账；状态回包增 `llmConfigured` 供按钮置灰）与 `meetingRetrySeg`（**单段重转**，此前失败段只能手改文本）；设置面板摘除 speaker 死开关（openai-audio 无分离且宿主无消费点）
+  - **前端**：chunkDone 占位卡不被 5s 轮询对账抹掉（pending 段合并保留）；summarize 300s 超时强解 + meetingOpen 15s 超时（定时器 unref 兼容 node 测试）；成功动作清陈旧 lastError + 手动清除钮 + 最小化期错误上状态栏（⚠ 前缀）；同名档案覆盖确认；迁移死等改仅 busy 态等待；打开会话 chunksTotal 按 recordings 口径 + seqLast 归零；分段回放失败瞬时提示（不再静默）；NotesPane 就绪前插入请求补放；纪要视图引用切回笔记页签；说话人组合框 ↑↓ 键盘导航 + 空候选「新建为参会人」快捷项；检索回退 400→1200ms；卸载钩子去重、lastTranscript 死字段清理、「默认会议」常量化、summaryHint 过期文案修正
+  - **验证**：宿主 316 单测全绿（+8：translation 往返/清译文/重转判据/截断/归一化开关/翻译 prompt/ITN/多语言 multipart）；前端 78 全绿（+8 新增 meeting-fixes.test）；CDP 冒烟 `ui/smoke-meeting-fixes.mjs` 24 断言全绿（设置四控件/回显对账/译文渲染/重转按钮/译按钮置灰/✕ 守卫弹窗/归档）。**冒烟基建教训**：① 异常退出必须清理沙箱进程——残留实例占固定 CDP 端口会让后续轮次**误驱旧实例**（断言跑在陈旧状态上，`meetingId` 现象为上轮会话 id）；改**每轮随机端口**+失败清理守卫；② rmSync 失败必须显式中止（残留会话污染列表）；③ sqlite **WAL 模式**主库文件内容滞后，UI 冒烟勿断言主库文本；④ Git Bash 向 powershell -C 传 `$_` 会被展开，复杂清理写成 .ps1 文件执行
+  - **未做（留后续）**：M-B 说话人分离（CAM++ 声纹）、M-C 降噪、docx 导出（需新增 docx-rs crate，按约定待确认）、回放通道流式化（HostApi.h 冻结，512MB 整读保持）、麦克风相关真机回归（Cancel 停麦实机、sherman 实机转写）
+
+- **预览滚动锚点同步 + 预览全屏 + 文本识别插件化（2026-09-26，用户三需求批次）**：
+  - **滚动卡顿根治（P0 观感）**：双向滚动同步从「像素比例 + 100ms 定时器」重写为
+    **块级锚点映射 + RAF 合并 + 方向锁**——编辑器推「可视首行/总行数」行序比值
+    （ui.previewEditorSync{seq,lineRatio}），PreviewPane 渲染后 rAF 缓存块级子元素
+    offsetTop 锚点、按锚点 O(log n) 插值 scrollTop（`ui/src/preview/anchorSync.ts`
+    纯函数单测 5）；方向锁双保险（程序性写入后 150ms 屏蔽自身回声反推 + 预览用户
+    滚动中屏蔽编辑器推送），渲染期冻结同步。旧比例法在长文档上乒乓拉扯（一哏一哏
+    观感主因），连同「重渲染图片全部打回占位盒再换回」的高度跳变一并修复（已加载
+    本地图重渲染时直接复用 dataURL）。
+  - **预览全屏**：ui.previewFullscreen（视图菜单 checkable 项 + 预览悬浮退出按钮 +
+    Esc 退出；弹窗/查找面板打开时让位）；`.editor-split.preview-fullscreen` 预览独占、
+    编辑器 display:none（Monaco 不销毁，退出即恢复）；预览不可用时自动退出。
+  - **文本识别（高亮）模块化第一期**：monaco.ts 的 LANG_CHUNKS/registerBasicLanguages
+    删除，内置 16 语言 monarch 全部迁入 6 个系统插件（`plugins/crabpad-lang-*/lang/
+    <id>.monarch.json`），走既有 `plugin.json monarch 字段`管线（toml 示例同路径，零
+    新机制）——**语言高亮 100% 由插件承载**，Monaco 退化为纯内核。提取工具
+    `tools/extract-monarch.mjs`（vm 沙箱执行 chunk 捕获 define 导出）。
+  - **两次血训**：① Monarch chunk 里规则数组的正则是 JS RegExp 字面量，
+    `JSON.stringify` 会退化成 `{}`（且 vm 沙箱产物跨 realm，instanceof 不可靠，
+    须 `Object.prototype.toString` 判定）——高亮静默失效且不报任何错误，只能靠
+    「token class 区分度」冒烟断言兜底；② vendor/monaco 是 **git 跟踪的手工裁剪集**
+    （118 文件 7.8MB），裁剪前先写依赖可达性分析器（tools/tree-shake-analyze.mjs，
+    AMD define deps + require + **import() 动态懒加载**都要抓，漏 import() 会把
+    css/html/json/ts 的懒加载链判死误删），**vendor 从此冻结、只增不删**。
+  - 验证：宿主 316 单测 / 前端 83 单测（新增 preview-anchor 5）/ 冒烟
+    `ui/smoke-preview.mjs` 27 断言全绿（滚动跟随/反向/图片复用/全屏/16 语言高亮
+    token 区分度）+ 会议冒烟 24 断言回归绿。
+  - **自研编辑器路线设计文档** `docs/superpowers/specs/2026-09-26-editor-kernel-roadmap-design.md`：
+    四期路线（E1 防腐层 → E2 自研 MVP 兼容 Monarch JSON → E3 Diff/撤销/多光标/大文件
+    虚拟化重写 → E4 摘除 Monaco），用户硬性约束落为验收口径（低内存/单插件驻留/
+    主线程 16ms 预算不卡死/切换顺滑），Diff/IME/撤销栈三座大山与回退策略在案。
 
 ## 目录速览
 

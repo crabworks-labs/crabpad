@@ -1,0 +1,122 @@
+# CrabPad 自研编辑器内核路线设计（2026-09-26）
+
+> 状态：路线规划（本期不实施内核）。本文件回答「废弃 Monaco 全面自研 + 语言能力
+> 插件化」怎么做、分几期、每期验收什么、风险在哪。
+> 用户硬性约束（2026-09-26 补充）：**低内存占用；打开当前文档只加载一种插件；
+> 任何情况不能卡死（插件/大文档不得阻塞主线程）；切换顺滑**。
+
+## 0. 现状盘点（探查结论，2026-09-26）
+
+- 应用对 Monaco 的依赖已高度收敛：`monaco.ts` 装载单例 + `monaco-env.d.ts` 类型契约
+  （274 行，声明了本项目用到的全部 API 面）+ 4 个消费文件（`documents.ts` /
+  `EditorHost.vue` / `FindPanel.vue` / `MergePane.vue`）。插件只触达 monarch 高亮 /
+  嗅探 / 粗粒度编辑 ctx。
+- vendored Monaco 体积 7.8MB（git 跟踪的 118 文件手工裁剪集）：editor 内核 2.3MB +
+  editor.main.css 344KB + assets/ worker 2.7MB + basic-languages 全家 90 语言 chunk ~1MB +
+  toggleHighContrast 1.3MB（死重但静态依赖不可删）。
+- 语言高亮体系：**P6 系统插件的 `languages[].monarch` 管线**（plugin.json 清单 +
+  `registerPluginLanguage` → 内核 `register` + `registerTokensProviderFactory` 惰性 +
+  `onLanguageEncountered` 装 conf）。2026-09-26 起，原 monaco.ts 硬编码的 16 语言
+  monarch 已全部迁入 6 个系统插件（`tools/extract-monarch.mjs` 提取，RegExp→source
+  字符串化；`tools/tree-shake-analyze.mjs` 做依赖可达性分析）——**语言识别/高亮从此
+  100% 由插件管线承载**，Monaco 退化为纯编辑内核。
+- **深依赖三座大山**（自研要重写的）：Diff 引擎（MergePane 完全建立在
+  `getLineChanges`/`onDidUpdateDiff` 上，含字符级对齐）；撤销栈契约
+  （`pushEditOperations` 单步回退被格式化/合并/行操作普遍依赖）；中文 IME + 排版
+  （零代码、纯行为依赖——折行/等宽网格/CJK 字形链）。
+- **90 个 Monarch JSON 语言资产可平移**（Monarch 是纯正则状态机格式）——这是
+  「自研但不丢生态」的关键解耦点。
+
+## 1. 非功能硬性约束（用户定，验收级）
+
+| 约束 | 落地语义 | 验收口径 |
+|---|---|---|
+| 低内存占用 | 单文档内存 ≤ 当前 Monaco 基线的 60%；10 万行文档模型内存有界（分块/虚拟化），不因行数线性膨胀 | 打开 100MB 日志 vs 现版本，tasklist RSS 对比报告 |
+| 打开当前文档只加载一种插件 | 插件**按需激活**：manifest 静态贡献（语言 id/扩展名/图标映射）启动期零成本登记，**插件 main.js 与该语言 tokenizer 仅在首个该类型文档打开时装载**；关闭最后一个该类型文档后插件**可卸载**（dispose 贡献） | 开 .toml 文件，内存里只有 toml 插件装载（Network/定时器断言）；关闭后该插件释放 |
+| 不能卡死 | ① tokenizer 与 diff 计算**全走 Worker**（主线程只做渲染）；② 插件 main.js 执行有超时守卫（5s 不响应 = 隔离失败，弹窗不崩主程序）；③ 大文档 tokenize 分片 + 可中断；④ 主线程任何同步操作 ≤16ms（一帧预算） | 注入「死循环插件」与 100MB 文档，UI 仍 60fps 可交互；崩溃插件被隔离、其他插件不受影响 |
+| 切换顺滑 | 标签切换 ≤50ms 感知（目标编辑器内容立即出，高亮可晚 1 帧到）；语言切换（嗅探升级）无闪白 | 冒烟：连续切 20 标签，帧时延与肉眼无顿 |
+
+## 2. 四期路线
+
+### E0（已完成，2026-09-26）——高亮插件化 + Monaco 收敛
+- 内置 16 语言 monarch 迁入系统插件（`lang/<id>.monarch.json`），monaco.ts 删
+  LANG_CHUNKS/registerBasicLanguages；Monarch 装载走统一插件管线。
+- **教训记录**：RegExp 在跨 realm 序列化里会被打成 `{}`（vm 沙箱 + JSON.stringify）
+  ——提取工具用 `Object.prototype.toString` 判定；vendor 子集是手工裁剪的，
+  再裁剪必须先建「懒加载 404 断言矩阵」（本轮已撞坏两次 vendor 后 git restore 回滚，
+  vendor 从此视为冻结资产，只增不删）。
+- 验收：16 语言 token 区分度冒烟全绿（`ui/smoke-preview.mjs` D 段）。
+
+### E1——内核防腐层（EditorKernel 接口）
+把 4 个消费文件改为只调 kernel 接口，Monaco 作为 kernel 的默认实现：
+
+```
+interface EditorKernel {
+  createModel(text, langId, uri): KernelModel
+  createEditor(host, options): KernelEditor
+  // 装饰（查找高亮/十字阴影/合并差异行）、撤销栈（pushEditOperations）、
+  // 选区/多光标、滚动/可见范围、Diff（getLineChanges 由 kernel.diff 提供）
+}
+```
+
+- 要点：**Diff 抽成 kernel.diff(diffInput) → 行级 changes**（自研期换 Myers/patience，
+  MergePane 只消费 changes）；撤销栈契约以 `pushEditOperations` 语义为准（单步回退）。
+- 验收：全部既有冒烟绿 + kernel 层有 fake 实现跑通只读查看场景。
+- 风险：大文件模式是围绕 Monaco 的 500 行换窗补偿逻辑——kernel 接口改为
+  「虚拟化视口」契约（content provider），大文件逻辑整体重写（见 E3）。
+
+### E2——自研内核 MVP（只读 + 基础编辑）
+- 渲染：绝对定位行渲染（虚拟滚动，只渲染视口±2 屏）；输入：contenteditable 的
+  text/ime 通道 + 自研选区模型；高亮：**自研 Monarch 引擎**（纯 JS 正则状态机，
+  约 600 行，Worker 内跑，行级增量 tokenize 可中断）。
+- **插件格式零改动**：plugin.json `monarch` 字段 + Monarch JSON 直接兼容（90 语言
+  资产 + toml 示例 + 系统 9 插件全平移）。
+- 插件按需激活/卸载（约束 2 落点）：manifest 静态登记 → 首个该类型文档打开时装载
+  main.js+tokenizer → 最后一个关闭时 dispose。
+- 验收：普通文件（≤5 万行）编辑/选择/查找/格式化全冒烟；中文输入（IME 组合态
+  光标不飞）；内存 ≤ Monaco 基线 60%。
+- 风险：IME 中文组合态（compositionstart/end + 光标定位）是本项最大不确定点——
+  E2 先做只读+英文输入，IME 单独立 spike 验证后再进主流程。
+
+### E3——深能力补全
+- Diff 引擎（Myers 行级 + 字符级对齐，Worker 化）替代 MergePane 的隐藏 DiffEditor；
+- 撤销栈（分组/合并相邻输入/游标跟随）；
+- 多光标底层（列选模式的输入/删除在多光标一致性）；
+- 大文件虚拟滚动重写（弃用 500 行换窗补偿，改真虚拟化 content provider——反而比
+  移植 Monaco 契约简单）。
+- 验收：MergePane/FindPanel/大文件全套冒烟绿。
+
+### E4——Monaco 摘除
+- kernel 默认实现切换到自研，Monaco 作为可选回退包（`CRABPAD_KERNEL=monaco`）。
+- 体积收益：7.8MB vendor 全摘 → release 减约 6MB（toggleHighContrast/css/html worker
+  等死重一并消失）。
+
+## 3. 风险清单（按严重度）
+
+| 风险 | 级 | 缓解 |
+|---|---|---|
+| 中文 IME（组合态光标、候选窗定位） | 高 | E2 前置 spike：先做最小 IME 原型验证再定主流程 |
+| Diff 引擎正确性（合并语义/字符级对齐） | 高 | E1 就把 kernel.diff 契约钉死；E3 用 Monaco 输出做黄金对照（diff 差异只读对比工具） |
+| 撤销栈契约（pushEditOperations 单步回退语义） | 高 | E1 契约文档化 + 单测矩阵（格式化/合并/行操作全用例） |
+| 插件生态兼容（用户插件在自研内核上的行为差异） | 中 | Monarch JSON 100% 兼容 + ctx API 不动；E2 起全部插件冒烟沿用 |
+| 大文件模式重写回归 | 中 | E3 前保留 Monaco 大文件路径；E3 后冒烟矩阵（500 万行/GB 级） |
+| 打印/查找面板等周边联动 | 低 | kernel 接口已覆盖这些消费点 |
+
+## 4. 回退与过渡
+
+- 全程 Monaco 可用（E1 起双内核并存，kernel 选择走设置/env）。
+- E4 前任何一期验收不过 → 停在该期，Monaco 继续作为唯一内核，产品不受影响。
+- 每期结束跑既有全套冒烟（预览/查找/大文件/会议）+ 新增 kernel 冒烟。
+
+## 5. 与「插件按需加载/单插件驻留」的衔接设计（约束 2 细化）
+
+- **静态贡献启动期零成本**：plugin.json 只读 manifest（id/extensions/monarch 路径/
+  formatCommand 等），不执行 main.js，不 fetch monarch——**当前已是如此**（P6 起的
+  mergeStaticContributions 语义）。
+- **激活点收敛到三类**：首个该语言文档打开（tokenizer 装载）、用户触发命令
+  （formatCommand 等）、预览打开（previewers）。main.js 仅在以上三点之一首次命中时
+  执行；system 插件的 main.js 装载仍保持**串行**（P6 的 AMD 竞争教训）。
+- **卸载点**：最后一个该语言文档关闭时 dispose（monaco monarch 的
+  registerTokensProviderFactory 无对应 unregister——E1 起在 kernel 层包 disposable；
+  自研期 tokenize worker 直接 terminate）。**Monaco 期只能释放 JS 对象引用，Worker 级
+  卸载留 E2**——如实标注，不假装 Monaco 下已可完全卸载。

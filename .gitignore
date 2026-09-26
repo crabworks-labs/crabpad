@@ -15,3 +15,6 @@ docs
 # 60MB+ 不入库；打包时 build-installer.ps1 调 prepare 脚本落盘）
 /assets/asr/
 .zcode/
+
+# ui 冒烟沙箱（smoke-*.mjs 便携沙箱落盘点）
+/ui/target/
