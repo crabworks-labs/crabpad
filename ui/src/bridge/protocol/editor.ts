@@ -63,6 +63,8 @@ export interface EditorSettings {
   rainbowBrackets?: boolean
   /** 诊断日志（宿主 diag.log 写盘门控；默认关，env CRABPAD_DIAG=1 优先强制开） */
   diagLog?: boolean
+  /** 低内存模式（宿主启动追加 --disable-gpu 禁 GPU 合成，空闲省 ~60MB；滚动改软件光栅。重启生效） */
+  lowMemory?: boolean
   /** 鼠标悬停十字阴影（P4 后迭代：横向整行 + 纵向鼠标所在列字符格底色） */
   crosshair?: boolean
   /** 插件主题 id（P-C：'' = 无插件主题；插件 themes 声明，View 菜单「插件主题」选择） */

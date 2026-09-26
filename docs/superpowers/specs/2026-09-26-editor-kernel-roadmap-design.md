@@ -27,6 +27,38 @@
 - **90 个 Monarch JSON 语言资产可平移**（Monarch 是纯正则状态机格式）——这是
   「自研但不丢生态」的关键解耦点。
 
+## 0.5 内存账本（2026-09-26 实测，`ui/smoke-mem.mjs` 便携沙箱分阶段采样）
+
+任务管理器口径 = 进程树 WorkingSet 合计（专用工作集 Private 在括号内）：
+
+| 场景 | 默认（GPU 开） | 低内存模式（--disable-gpu） |
+|---|---|---|
+| S0 空闲（0 标签） | 440MB（P 236） | **391MB（P 162）** |
+| S1 开 1 个 md | 483MB（P 282） | 418MB（P 183） |
+| S2 开 11 个文件 | 517MB（P 316） | 442MB（P 196） |
+| S3 +20 万行大文件 | 649MB（P 448） | 554MB（P 306） |
+| S6 全关回空闲 | 533MB（P 321） | 469MB（P 222） |
+
+构成拆解（S0，默认）：
+- **WebView2 多进程底盘 ≈ 400MB WS / 220MB Private**（browser 134 + GPU 96 +
+  renderer 105 + network/storage/utility 67）——**占空闲内存的 90%**，与页面 JS 无关；
+- 页面 JS 堆仅 **18MB**（Monaco 实例 + Vue 全家在内）——「重写页面引擎」吃不到大盘；
+- crabpad 宿主 38MB；
+- WS 与 Private 的 ~200MB 差值 = Chromium DLL 共享映像页（多应用共享，边际成本低）。
+
+**结论与杠杆排序**：
+1. **低内存模式开关（已落地）**：`editor.lowMemory` → 宿主启动追加 `--disable-gpu`
+   （GPU 合成进程 96→44MB），空闲 -50~77MB；代价 = 滚动/动画软件光栅。默认关
+   （滚动手感优先），设置面板「存储」分组开启，重启生效。
+2. **大文件虚拟化（E3，重写最大单点收益）**：20 万行文件 renderer +138MB（model
+   只装 500 行窗，放大来自 Monaco 渲染层/行元数据与 V8 不还页）——自研 content
+   provider 免整载后预期降到 <10MB。
+3. **自研内核（E2-E4）对空闲内存的直接收益有限**：Monaco idle 的 JS 堆仅 18MB，
+   全部摘除预计省 30-60MB WS；**底盘 300MB+ 是 WebView2 的地板**，只有
+   `ICoreWebView2.TrySuspend`（最小化时挂起 renderer，需扩 HostApi.h COM——冻结面
+   须用户确认）或换原生渲染才能突破。
+4. 已有 mem-guard（60s 周期、超 editor.jsHeapMB 上限 EmptyWorkingSet 换出）维持现状。
+
 ## 1. 非功能硬性约束（用户定，验收级）
 
 | 约束 | 落地语义 | 验收口径 |

@@ -666,6 +666,17 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
     虚拟化重写 → E4 摘除 Monaco），用户硬性约束落为验收口径（低内存/单插件驻留/
     主线程 16ms 预算不卡死/切换顺滑），Diff/IME/撤销栈三座大山与回退策略在案。
 
+- **内存账本与低内存模式（2026-09-26，用户「空闲 500MB」诉求的数据化回应）**：
+  `ui/smoke-mem.mjs` 分阶段采样（S0 空闲→S6 全关）实测：**空闲 440MB 中 WebView2
+  多进程底盘占 ~400MB（browser 134+GPU 96+renderer 105+utility 67），页面 JS 堆仅
+  18MB**——「重写页面引擎」吃不到大盘，底盘是 WebView2 地板。落地 **低内存模式**
+  （`editor.lowMemory` 设置 → 宿主 main.rs 启动追加 `--disable-gpu`，GPU 进程
+  96→44MB，空闲 -50~77MB；滚动改软件光栅默认关；设置面板「存储」分组，重启生效，
+  命令行链路冒烟实证）；**大文件放大 +138MB/20 万行**（model 只装 500 行窗，放大
+  来自 Monaco 渲染层与 V8 不还页）记录为 E3 虚拟化最大单点动机。完整账本与杠杆
+  排序在设计规格 §0.5。`tools/tree-shake-analyze.mjs`/`extract-monarch.mjs` 随
+  E0 批次入库。
+
 ## 目录速览
 
 | 路径 | 用途 |

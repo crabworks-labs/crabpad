@@ -652,6 +652,24 @@ fn main() {
         if js_heap_mb > 0 {
             args.push_str(&format!("--js-flags=--max-old-space-size={js_heap_mb}"));
         }
+        // 低内存模式（editor.lowMemory，重启生效）：禁用 GPU 合成进程，空闲省
+        // ~50-77MB（实测 GPU 进程 WS 96→44MB；代价 = 滚动/动画走软件光栅）。文本
+        // 编辑器以滚动手感为先，故默认关、用户显式开启
+        let low_memory = cfg
+            .editor
+            .get("lowMemory")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if low_memory {
+            if !args.is_empty() {
+                args.push(' ');
+            }
+            args.push_str("--disable-gpu");
+        }
+        webhost::diag(&format!(
+            "main: browser args len={} lowMemory={low_memory} jsHeapMB={js_heap_mb}",
+            args.len()
+        ));
         webhost::set_browser_args(args);
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,

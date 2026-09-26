@@ -161,6 +161,9 @@ export const useSettings = defineStore('settings', {
       rainbowBrackets: true,
       /** 诊断日志（宿主 diag.log 写盘门控，默认关；排查问题时由设置面板开启） */
       diagLog: false,
+      /** 低内存模式（宿主启动追加 --disable-gpu 禁 GPU 合成，空闲省 ~60MB；
+       * 滚动改软件光栅。重启生效） */
+      lowMemory: false,
       /** 鼠标悬停十字阴影（横向整行 + 纵向鼠标所在列字符格；默认开） */
       crosshair: true,
       /** 插件主题 id（P-C：'' = 无插件主题；View 菜单「插件主题」子菜单选择） */
@@ -258,6 +261,9 @@ export const useSettings = defineStore('settings', {
       }
       if (typeof patch.diagLog === 'boolean') {
         next.diagLog = patch.diagLog
+      }
+      if (typeof patch.lowMemory === 'boolean') {
+        next.lowMemory = patch.lowMemory
       }
       if (typeof patch.crosshair === 'boolean') {
         next.crosshair = patch.crosshair

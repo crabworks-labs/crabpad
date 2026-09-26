@@ -110,6 +110,7 @@ watch(
       rainbowBrackets: d.rainbowBrackets,
       diagLog: d.diagLog,
       crosshair: d.crosshair,
+      lowMemory: d.lowMemory,
     })
   },
   { deep: true },
@@ -834,6 +835,17 @@ onBeforeUnmount(() => {
               @click="draft.diagLog = !draft.diagLog"
             ></button>
             <span class="hint">{{ t('st.diagLogHint') }}</span>
+          </div>
+          <div class="field-row">
+            <label>{{ t('st.lowMemory') }}</label>
+            <button
+              type="button"
+              class="toggle"
+              :class="{ on: draft.lowMemory }"
+              :title="draft.lowMemory ? t('st.on') : t('st.off')"
+              @click="draft.lowMemory = !draft.lowMemory"
+            ></button>
+            <span class="hint">{{ t('st.lowMemoryHint') }}</span>
           </div>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
         </section>
