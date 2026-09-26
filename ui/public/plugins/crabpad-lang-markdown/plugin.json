@@ -19,7 +19,8 @@
           ".md",
           ".markdown"
         ],
-        "formatCommand": "crabpad-lang-markdown.format"
+        "formatCommand": "crabpad-lang-markdown.format",
+        "monarch": "lang/markdown.monarch.json"
       }
     ],
     "fileIcons": [

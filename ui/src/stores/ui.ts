@@ -23,8 +23,13 @@ export const useUi = defineStore('ui', {
     findFocusTick: 0,
     /** Markdown 预览开关（仅当前标签为 Markdown 时生效——分屏条件在 App.vue） */
     previewVisible: false,
-    /** 编辑器 → 预览的滚动比例（0-1；EditorHost 节流写入，PreviewPane 反向消费） */
-    previewScrollRatio: 0,
+    /** 编辑器 → 预览滚动同步载荷：行序比值（可视首行/总行数，0-1）+ 递增序号
+     * （同值不触发 watch）。EditorHost RAF 节流写入；PreviewPane 按块级锚点映射
+     * 消费（旧「像素比例」方案在两端高度分布差异大时乒乓拉扯致滚动卡顿，已废弃） */
+    previewEditorSync: null as { seq: number; lineRatio: number } | null,
+    /** 预览全屏（应用内独占：预览占满编辑区、编辑器隐藏；Esc/工具条/视图菜单退出。
+     * 非系统级 Fullscreen API） */
+    previewFullscreen: false,
     /** P4 同文件双视图分屏开关（EditorHost 副编辑器实例随此创建/销毁） */
     splitView: false,
     /** P4 同文件双视图分栏比例（0.2-0.8；拖柄拖动写入，会话内不持久化） */
@@ -90,6 +95,16 @@ export const useUi = defineStore('ui', {
     /** 视图菜单「Markdown 预览」/ Ctrl+Shift+V：开 ↔ 关（App.vue 据此分屏） */
     togglePreview(): void {
       this.previewVisible = !this.previewVisible
+      if (!this.previewVisible) this.previewFullscreen = false
+    },
+    /** 预览全屏：开 ↔ 关（预览未开先开预览；编辑器隐藏由 App.vue class 消费） */
+    togglePreviewFullscreen(): void {
+      if (!this.previewVisible) this.previewVisible = true
+      this.previewFullscreen = !this.previewFullscreen
+    },
+    /** 退出预览全屏（Esc / 预览工具条按钮） */
+    exitPreviewFullscreen(): void {
+      this.previewFullscreen = false
     },
     /** P4 视图菜单「分屏对照」：开 ↔ 关（EditorHost 副编辑器） */
     toggleSplitView(): void {

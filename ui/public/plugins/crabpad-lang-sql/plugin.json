@@ -18,7 +18,8 @@
         "extensions": [
           ".sql"
         ],
-        "formatCommand": "crabpad-lang-sql.format"
+        "formatCommand": "crabpad-lang-sql.format",
+        "monarch": "lang/sql.monarch.json"
       }
     ],
     "fileIcons": [

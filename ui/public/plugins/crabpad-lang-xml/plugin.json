@@ -18,7 +18,8 @@
         "extensions": [
           ".xml"
         ],
-        "formatCommand": "crabpad-lang-xml.format"
+        "formatCommand": "crabpad-lang-xml.format",
+        "monarch": "lang/xml.monarch.json"
       }
     ],
     "fileIcons": [

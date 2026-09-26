@@ -232,16 +232,33 @@ onMounted(async () => {
 })
 
 /** P3 滚动监听（双职责）：
- * 1) 编辑器 → 预览同步：仅预览开启且 Markdown，比例节流推送（100ms + 微差忽略；
- *    无溢出/回声不推送，PreviewPane 反向守卫共同防回环）
+ * 1) 编辑器 → 预览同步：仅预览开启时推「行序比值」（可视首行/总行数），RAF 合并
+ *    高频滚动事件 + 微差丢弃（PreviewPane 块级锚点映射消费；方向锁在预览侧——
+ *    旧「像素比例 + 100ms 定时器」方案在长文档上乒乓拉扯，是滚动卡顿主因之一）
  * 2) 大文件滚动驱动换窗：当前大文件标签时，可视行接近窗口边界 → 自动请求
  *    相邻窗口（ensureVisibleWindow 内部含 pending 互斥与 200 行守卫阈值） */
-let previewScrollTimer: number | undefined
-let pendingRatio = 0
-let lastPushedRatio = -1
+let previewSyncRaf = 0
+let previewSyncPending = 0
+let previewSyncSeq = 0
 let largeScrollTimer: number | undefined
+/** previewKind 结果缓存（键 = path+语言 id；语言嗅探升级自动换新键；上限防涨） */
+const previewKindCache = new Map<string, boolean>()
 
-function onEditorScroll(e: { scrollTop: number }): void {
+function previewKindCached(tab: ReturnType<typeof useDocuments>['activeTab']): boolean {
+  if (tab === null) return false
+  const key = `${tab.path ?? ''}
+${tab.model.getLanguageId()}`
+  let hit = previewKindCache.get(key)
+  if (hit === undefined) {
+    if (previewKindCache.size > 64) previewKindCache.clear()
+    hit = previewKind(tab) !== null
+    previewKindCache.set(key, hit)
+  }
+  return hit
+}
+
+function onEditorScroll(_e: { scrollTop: number }): void {
+  // 行序比值由 getVisibleRanges 计算（不再用 scrollTop 像素比例），事件载荷无需读取
   const tab = docs.activeTab
   const editor = docs.editor
   if (editor === null) return
@@ -272,21 +289,24 @@ function onEditorScroll(e: { scrollTop: number }): void {
     }
     return
   }
-  // 预览滚动同步（有插件预览器即推；SVG 单图无溢出侧守卫天然跳过）
-  if (!ui.previewVisible || previewKind(tab) === null) return
-  const sh = editor.getScrollHeight()
-  const vh = editor.getLayoutInfo().height
-  if (sh - vh <= 0) return // 编辑器无溢出不同步
-  const ratio = e.scrollTop / (sh - vh)
-  if (Math.abs(ratio - pendingRatio) < 0.002) return
-  pendingRatio = ratio
-  if (previewScrollTimer !== undefined) return
-  previewScrollTimer = window.setTimeout(() => {
-    previewScrollTimer = undefined
-    if (Math.abs(pendingRatio - lastPushedRatio) < 0.002) return
-    lastPushedRatio = pendingRatio
-    ui.previewScrollRatio = pendingRatio
-  }, 100)
+  // 预览滚动同步（有插件预览器即推；SVG 单图无溢出侧守卫天然跳过）。
+  // 推「可视首行/总行数」行序比值（非像素比例）：预览侧块级锚点按块序插值，
+  // 两端内容高度分布不同也能贴合。RAF 合并高频滚动事件，一帧最多一次写 store。
+  if (!ui.previewVisible || !previewKindCached(tab)) return
+  const model = editor.getModel()
+  const total = model !== null ? model.getLineCount() : 0
+  if (total <= 0) return
+  const ranges = editor.getVisibleRanges()
+  const firstLine = ranges[0]?.startLineNumber ?? 1
+  const lineRatio = total > 1 ? (firstLine - 1) / (total - 1) : 0
+  if (Math.abs(lineRatio - previewSyncPending) < 0.002 && previewSyncRaf !== 0) return
+  previewSyncPending = lineRatio
+  if (previewSyncRaf !== 0) return
+  previewSyncRaf = requestAnimationFrame(() => {
+    previewSyncRaf = 0
+    if (Math.abs(previewSyncPending - (ui.previewEditorSync?.lineRatio ?? -1)) < 0.002) return
+    ui.previewEditorSync = { seq: ++previewSyncSeq, lineRatio: previewSyncPending }
+  })
 }
 
 // sync：closeTab 摘除标签后立即切走 model，再 dispose 旧 model；
@@ -806,7 +826,7 @@ onBeforeUnmount(() => {
   splitRoot.value?.removeEventListener('mousedown', onDragColumnDown, true)
   endDragColumn() // 会话在途则摘除 window 级监听
   wheelCol = null
-  if (previewScrollTimer !== undefined) window.clearTimeout(previewScrollTimer)
+  if (previewSyncRaf !== 0) cancelAnimationFrame(previewSyncRaf)
   if (lineCountSub !== null) lineCountSub.dispose()
   lineCountSub = null
   container.value?.removeEventListener('paste', onPaste)

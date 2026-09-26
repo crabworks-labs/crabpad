@@ -20,7 +20,8 @@
           ".cpp",
           ".h",
           ".hpp"
-        ]
+        ],
+        "monarch": "lang/cpp.monarch.json"
       },
       {
         "id": "java",
@@ -29,7 +30,8 @@
         ],
         "extensions": [
           ".java"
-        ]
+        ],
+        "monarch": "lang/java.monarch.json"
       },
       {
         "id": "python",
@@ -38,7 +40,8 @@
         ],
         "extensions": [
           ".py"
-        ]
+        ],
+        "monarch": "lang/python.monarch.json"
       },
       {
         "id": "rust",
@@ -47,7 +50,8 @@
         ],
         "extensions": [
           ".rs"
-        ]
+        ],
+        "monarch": "lang/rust.monarch.json"
       },
       {
         "id": "go",
@@ -56,7 +60,8 @@
         ],
         "extensions": [
           ".go"
-        ]
+        ],
+        "monarch": "lang/go.monarch.json"
       },
       {
         "id": "csharp",
@@ -65,7 +70,8 @@
         ],
         "extensions": [
           ".cs"
-        ]
+        ],
+        "monarch": "lang/csharp.monarch.json"
       },
       {
         "id": "php",
@@ -74,7 +80,8 @@
         ],
         "extensions": [
           ".php"
-        ]
+        ],
+        "monarch": "lang/php.monarch.json"
       },
       {
         "id": "lua",
@@ -83,7 +90,8 @@
         ],
         "extensions": [
           ".lua"
-        ]
+        ],
+        "monarch": "lang/lua.monarch.json"
       }
     ],
     "fileIcons": [

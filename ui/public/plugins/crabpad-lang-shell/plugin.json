@@ -18,7 +18,8 @@
         "extensions": [
           ".bat",
           ".cmd"
-        ]
+        ],
+        "monarch": "lang/bat.monarch.json"
       },
       {
         "id": "powershell",
@@ -27,7 +28,8 @@
         ],
         "extensions": [
           ".ps1"
-        ]
+        ],
+        "monarch": "lang/powershell.monarch.json"
       },
       {
         "id": "shell",
@@ -36,7 +38,8 @@
         ],
         "extensions": [
           ".sh"
-        ]
+        ],
+        "monarch": "lang/shell.monarch.json"
       }
     ],
     "fileIcons": [

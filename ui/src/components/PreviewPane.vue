@@ -7,17 +7,23 @@
  *   （本地经 readImage 桥取 data URL 并缓存；远程点击或 autoLoadRemoteImages 直载）。
  * - img 加载失败（残缺 SVG 等）：容器捕获期 error 委托 → 错误提示盒，不打断输入。
  * - 重渲染：documents.contentVersion / activeIndex 变化 → 300ms 防抖；
- *   渲染代数隔离迟到图片回包；滚动比例跨渲染近似保持。
- * - 滚动同步（Task 2）：编辑器 → ui.previewScrollRatio → 本面板 scrollTo；
- *   本面板滚动 → 反向比例 → editor.setScrollTop。双向各 100ms 节流 + syncing
- *   守卫 + 微差忽略，避免反馈回环；任一侧无溢出则跳过该方向同步。
- * 注意：分栏比例 P3 v1 固定 50/50（不做拖拽分隔条）。 */
+ *   渲染代数隔离迟到图片回包；渲染期冻结滚动同步，完成后块级锚点重测。
+ * - 滚动同步（锚点版）：编辑器推「行序比值」（ui.previewEditorSync，RAF 节流）
+ *   → 本面板按块级锚点插值 scrollTo（anchorSync.ts 纯函数）；本面板滚动 →
+ *   锚点反推行序比值 → editor.setScrollTop。方向锁双保险：程序性写入后 150ms
+ *   屏蔽自身回声反推；预览用户滚动中 150ms 屏蔽编辑器推送——旧「双侧像素比例
+ *   + 100ms 定时器」在长文档上乒乓拉扯（滚动一哏一哏主因），已废弃。
+ * - 图片占位稳定：已加载过的本地图在重渲染时直接复用缓存的 data URL（不再打回
+ *   占位盒再换回），scrollHeight 不跳变。
+ * - 预览全屏：ui.previewFullscreen 时预览独占编辑区（App.vue class），工具条
+ *   按钮/Esc 退出。 */
 
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onHostMessage, sendReadImage } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
 import { pluginPreviewerFor } from '../plugins/registry'
+import { lineRatioToScrollTop, measureAnchors, scrollTopToLineRatio } from '../preview/anchorSync'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -49,14 +55,17 @@ async function render(): Promise<void> {
   const tab = docs.activeTab
   if (tab === null) {
     html.value = ''
+    renderFrozen = false
     return
   }
+  renderFrozen = true // 渲染/换树期间冻结双向滚动同步（防半树状态下的错位回写）
   // 插件预览分支（P-C）：ctx.preview.register 的渲染函数（完全信任模型，不净化；
   // string 按 HTML 走 v-html 管线，HTMLElement 序列化 outerHTML——v-html 单通道
   // 统一渲染，避免 DOM 直挂与 Vue 响应式互相打架；渲染抛错显示错误盒不打断输入）
   const pluginRender = pluginPreviewerFor({ path: tab.path, languageId: tab.model.getLanguageId() })
   if (pluginRender === null) {
     html.value = ''
+    renderFrozen = false
     return
   }
   try {
@@ -72,6 +81,22 @@ async function render(): Promise<void> {
   if (gen !== renderGeneration || body.value === null) return
   consumeImageSlots(gen)
   restoreScroll(ratioBeforeRender())
+  scheduleAnchors() // 新内容块级锚点重测（rAF 合并；img 异步加载后再补测）
+  renderFrozen = false
+}
+
+/* ---- 块级锚点（渲染/图片加载/列表折叠后重测；滚动映射消费） ---- */
+
+let anchors: number[] = [0]
+let anchorsRaf = 0
+
+function scheduleAnchors(): void {
+  if (anchorsRaf !== 0) return
+  anchorsRaf = requestAnimationFrame(() => {
+    anchorsRaf = 0
+    const el = body.value
+    if (el !== null) anchors = measureAnchors(el)
+  })
 }
 
 /** 渲染前快照容器滚动比例（挂载新内容前取旧视位） */
@@ -97,22 +122,43 @@ function transformImages(sanitized: string, basePath: string | null): string {
   for (const img of Array.from(doc.querySelectorAll('img'))) {
     const src = img.getAttribute('src') ?? ''
     if (src.startsWith('data:')) continue // data URL（SVG 预览等）原样保留，不进占位盒管线
-    const box = doc.createElement('div')
     if (src.startsWith('http://') || src.startsWith('https://')) {
+      const box = doc.createElement('div')
       box.className = 'remote-img'
       box.dataset.src = src
       box.textContent = t('pv.remote')
-    } else {
-      const resolved = resolveLocalPath(src, basePath)
-      if (resolved === null) {
+      img.replaceWith(box)
+      continue
+    }
+    const resolved = resolveLocalPath(src, basePath)
+    if (resolved === null) {
+      const box = doc.createElement('div')
+      box.className = 'img-error'
+      box.textContent = t('pv.imgFail')
+      img.replaceWith(box)
+      continue
+    }
+    // 已加载过的本地图直接复用缓存 data URL——重渲染不再打回占位盒再换回
+    // （scrollHeight 剧烈跳变是滚动卡顿主因之一；缓存空串 = 已知错误盒）
+    const cached = imageCache.get(resolved)
+    if (cached !== undefined) {
+      if (cached === '') {
+        const box = doc.createElement('div')
         box.className = 'img-error'
         box.textContent = t('pv.imgFail')
+        img.replaceWith(box)
       } else {
-        box.className = 'img-pending'
-        box.dataset.src = resolved
-        box.textContent = t('pv.imgLoading')
+        const reuse = doc.createElement('img')
+        reuse.src = cached
+        reuse.alt = ''
+        img.replaceWith(reuse)
       }
+      continue
     }
+    const box = doc.createElement('div')
+    box.className = 'img-pending'
+    box.dataset.src = resolved
+    box.textContent = t('pv.imgLoading')
     img.replaceWith(box)
   }
   return doc.body.innerHTML
@@ -180,6 +226,7 @@ function applyImage(slot: HTMLElement, dataUrl: string): void {
   const img = document.createElement('img')
   img.src = dataUrl
   img.alt = ''
+  img.addEventListener('load', scheduleAnchors) // 图片高度落定后锚点补测
   slot.replaceWith(img)
 }
 
@@ -190,7 +237,10 @@ function loadRemote(box: HTMLElement): void {
   box.classList.add('loading')
   box.textContent = t('pv.imgLoading')
   const img = document.createElement('img')
-  img.addEventListener('load', () => box.replaceWith(img))
+  img.addEventListener('load', () => {
+    box.replaceWith(img)
+    scheduleAnchors()
+  })
   img.addEventListener('error', () => {
     box.classList.remove('loading')
     box.classList.add('img-error')
@@ -214,6 +264,7 @@ function onBodyClick(ev: MouseEvent): void {
     const li = t as HTMLLIElement
     if (li.querySelector(':scope > ul, :scope > ol') !== null) {
       li.classList.toggle('collapsed')
+      scheduleAnchors() // 折叠改变内容高度，锚点重测
     }
   }
 }
@@ -229,46 +280,65 @@ function onImgError(ev: Event): void {
   img.replaceWith(box)
 }
 
-/* ---- 滚动同步（Task 2）：双向节流 100ms + syncing 守卫 + 微差忽略 ---- */
+/* ---- 滚动同步（锚点版）：方向锁双保险 + 渲染冻结 + 块级锚点插值 ---- */
 
-/** 同步守卫：本面板程序性滚动后的 scroll 事件回声在此窗口内被忽略 */
-let syncing = false
-let syncTimer: number | undefined
+/** 程序性写入 scrollTop 后的时间窗：屏蔽自身 scroll 回声（不反推编辑器） */
+let programmaticUntil = 0
+/** 预览用户滚动中的时间窗：屏蔽编辑器推送（滚动续滚刷新该窗） */
+let userScrollingUntil = 0
+/** 渲染/换树期间冻结双向同步 */
+let renderFrozen = false
+let reverseRaf = 0
 
-/** 编辑器 → 预览：ui.previewScrollRatio（EditorHost 节流写入） */
+/** 编辑器 → 预览：行序比值 → 块级锚点插值 → 程序性滚动（回声由 programmaticUntil 屏蔽） */
 watch(
-  () => ui.previewScrollRatio,
-  (ratio) => {
+  () => ui.previewEditorSync,
+  (sync) => {
+    if (sync === null || renderFrozen) return
     const el = body.value
-    if (el === null || syncing) return
-    if (el.scrollHeight - el.clientHeight <= 0) return // 本侧无溢出不同步
-    const top = ratio * (el.scrollHeight - el.clientHeight)
+    if (el === null) return
+    const max = el.scrollHeight - el.clientHeight
+    if (max <= 0) return // 本侧无溢出不同步
+    if (Date.now() < userScrollingUntil) return // 预览用户滚动主导，方向锁生效
+    const top = lineRatioToScrollTop(anchors, max, sync.lineRatio)
     if (Math.abs(top - el.scrollTop) < 2) return // 回声/微差忽略，防乒乓
-    syncing = true
+    programmaticUntil = Date.now() + 150
     el.scrollTop = top
-    window.setTimeout(() => {
-      syncing = false
-    }, 100)
   },
 )
 
-/** 预览 → 编辑器：滚动事件 → 反向比例 → editor.setScrollTop（像素比例折算，
- * 等价于按 ratio*行数定位首行；节流 100ms 尾沿应用） */
+/** 预览 → 编辑器：scroll 事件（RAF 合并）→ 锚点反推行序比值 → 编辑器像素折算。
+ * 程序性回声（programmaticUntil 窗内）直接丢弃；用户滚动刷新 userScrollingUntil。 */
 function onPreviewScroll(): void {
-  if (syncing || syncTimer !== undefined) return
-  syncTimer = window.setTimeout(() => {
-    syncTimer = undefined
+  if (renderFrozen) return
+  const now = Date.now()
+  if (now < programmaticUntil) return
+  userScrollingUntil = now + 150
+  if (reverseRaf !== 0) return
+  reverseRaf = requestAnimationFrame(() => {
+    reverseRaf = 0
     const el = body.value
     const editor = docs.editor
     if (el === null || editor === null || editor.getModel() === null) return
-    if (el.scrollHeight - el.clientHeight <= 0) return // 本侧无溢出不同步
+    const max = el.scrollHeight - el.clientHeight
+    if (max <= 0) return // 本侧无溢出不同步
     const esh = editor.getScrollHeight()
     const evh = editor.getLayoutInfo().height
     if (esh - evh <= 0) return // 编辑器无溢出不同步
-    const top = (el.scrollTop / (el.scrollHeight - el.clientHeight)) * (esh - evh)
+    const lineRatio = scrollTopToLineRatio(anchors, max, el.scrollTop)
+    const top = lineRatio * (esh - evh)
     if (Math.abs(top - editor.getScrollTop()) < 2) return // 回声/微差忽略，防乒乓
     editor.setScrollTop(top)
-  }, 100)
+  })
+}
+
+/** 预览全屏：Esc 退出（弹窗/查找面板打开时让位，不抢 Esc） */
+function onGlobalKeydown(ev: KeyboardEvent): void {
+  if (ev.key !== 'Escape' || !ui.previewFullscreen) return
+  if (document.querySelector('.msgbox-overlay') !== null) return
+  if (ui.findPanelVisible) return
+  ui.exitPreviewFullscreen()
+  ev.stopPropagation()
 }
 
 /* ---- 生命周期 ---- */
@@ -277,6 +347,7 @@ let offHost: (() => void) | null = null
 
 onMounted(() => {
   offHost = onHostMessage(onHostMsg)
+  window.addEventListener('keydown', onGlobalKeydown)
   void render() // 首渲染立即（后续走 300ms 防抖）
 })
 
@@ -287,14 +358,24 @@ watch(
 
 onBeforeUnmount(() => {
   offHost?.()
+  window.removeEventListener('keydown', onGlobalKeydown)
   if (renderTimer !== undefined) window.clearTimeout(renderTimer)
-  if (syncTimer !== undefined) window.clearTimeout(syncTimer)
+  if (anchorsRaf !== 0) cancelAnimationFrame(anchorsRaf)
+  if (reverseRaf !== 0) cancelAnimationFrame(reverseRaf)
   pendingSlots.length = 0
 })
 </script>
 
 <template>
   <div class="preview-pane">
+    <!-- 预览全屏悬浮退出按钮（仅全屏态渲染） -->
+    <button
+      v-if="ui.previewFullscreen"
+      type="button"
+      class="preview-exit-fullscreen"
+      :title="t('pv.exitFullscreen')"
+      @click="ui.exitPreviewFullscreen()"
+    >⤡ {{ t('pv.exitFullscreen') }}</button>
     <!-- 插件预览单通道：v-html + img 错误捕获委托（残缺 SVG data URL → 错误盒） -->
     <div
       ref="body"

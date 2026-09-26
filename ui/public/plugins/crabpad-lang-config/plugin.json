@@ -18,7 +18,8 @@
         "extensions": [
           ".yaml",
           ".yml"
-        ]
+        ],
+        "monarch": "lang/yaml.monarch.json"
       },
       {
         "id": "ini",
@@ -27,7 +28,8 @@
         ],
         "extensions": [
           ".ini"
-        ]
+        ],
+        "monarch": "lang/ini.monarch.json"
       }
     ],
     "fileIcons": [

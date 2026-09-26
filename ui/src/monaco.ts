@@ -29,10 +29,10 @@ async function doLoad(): Promise<MonacoApi> {
   const req = window.require
   if (!req) throw new Error('Monaco loader 注入失败')
   req.config({ paths: { vs: base.replace(/\/$/, '') } })
-  const entry = await new Promise<MonacoEditorMainExports>((resolve, reject) => {
+  const entry = await new Promise<unknown>((resolve, reject) => {
     req(
       ['vs/editor/editor.main'],
-      (mod) => resolve(mod as MonacoEditorMainExports),
+      (mod) => resolve(mod),
       (err) => {
         reject(err instanceof Error ? err : new Error(`editor.main 加载失败: ${String(err)}`))
       },
@@ -43,65 +43,11 @@ async function doLoad(): Promise<MonacoApi> {
   // 语言注册必须走 editor.main 模块导出的内核 languages API：本 vendored 构建的
   // window.monaco.languages（editor.api 版）被裁剪，无 registerLanguage——
   // 2026-09-01 空白事故：误用全局版抛 TypeError → loadMonaco 整体失败 → 编辑器不创建
-  registerBasicLanguages(entry.languages, req)
-  stashKernelLanguages(entry.languages)
+  // （2026-09-26 文本识别模块化：内置 16 语言 monarch 已迁入系统插件管线，
+  //  LANG_CHUNKS/registerBasicLanguages 删除——高亮 100% 由插件承载）
+  stashKernelLanguages((entry as { languages?: unknown }).languages)
   installWorkerFallback(base)
   return monaco
-}
-
-/** editor.main 模块导出（AMD 回调首参）：languages 为编辑器内核版（含 registerLanguage） */
-interface MonacoEditorMainExports {
-  languages?: {
-    registerLanguage?: (registration: {
-      id: string
-      extensions?: string[]
-      loader?: () => Promise<{ conf?: unknown; language?: unknown }>
-    }) => void
-  }
-}
-
-/** 基础语法块点亮清单：languageId → vendored chunk 模块名（min/vs/ 下文件名去 .js；
- * 0.56 官方包同源构建，hash 已核对一致）。json/css/html/ts(typescript/javascript) 由
- * editor.main 自带贡献块注册，不在此列。Monaco 按需懒加载 chunk：注册期零成本，
- * 模型 createModel 指定 languageId 后首次 tokenize 才装载。 */
-const LANG_CHUNKS: Readonly<Record<string, string>> = {
-  sql: 'sql-32GpJSV2',
-  markdown: 'markdown-C_rD0bIw',
-  xml: 'xml-cZjNDqDT',
-  yaml: 'yaml-A1fOIdH6',
-  ini: 'ini-CsNwO04R',
-  bat: 'bat-C397hTD6',
-  powershell: 'powershell-B-7ap1zc',
-  shell: 'shell-ClXCKCEW',
-  java: 'java-CI4ZMsH9',
-  python: 'python-CqWUUgfu',
-  rust: 'rust-Bfetafyc',
-  go: 'go-D_hbi-Jt',
-  csharp: 'csharp-CX28MZyh',
-  php: 'php-D_kh-9LK',
-  lua: 'lua-DtygF91M',
-  cpp: 'cpp-CkKPQIni',
-}
-
-/** 注册基础语言：chunk 为标准 Monarch {conf, language} AMD 导出，经 loader 的
- * Promise 交给 Monaco 语言注册表（其内部按需 setLanguageConfiguration/
- * setMonarchTokensProvider）。chunk 模块依赖 editor 内核（已装载），无循环。
- * 防御：registerLanguage 不可用（构建再裁剪）时跳过点亮——仅无语法高亮，不影响核心功能。 */
-function registerBasicLanguages(languages: MonacoEditorMainExports['languages'], req: MonacoAmdRequire): void {
-  const register = languages?.registerLanguage
-  if (typeof register !== 'function') {
-    console.warn('[monaco] languages.registerLanguage 不可用，跳过基础语言点亮')
-    return
-  }
-  for (const [id, chunk] of Object.entries(LANG_CHUNKS)) {
-    register({
-      id,
-      loader: () =>
-        new Promise((resolve, reject) => {
-          req([`vs/${chunk}`], (m) => resolve(m as { conf?: unknown; language?: unknown }), reject)
-        }),
-    })
-  }
 }
 
 /** editor.main 内核 languages 命名空间（monaco.contribution.js 装内置语言的同款装配面）。
@@ -117,13 +63,14 @@ interface MonacoKernelLanguages {
 }
 
 /** editor.main 内核 languages 暂存（插件语言注册用；不可用 = null → 跳过点亮） */
+
 let kernelLanguages: MonacoKernelLanguages | null = null
 
 /** Monaco 未就绪时排队的插件语言装配闭包（doLoad 完成后冲刷） */
 const pendingPluginLanguages: Array<() => void> = []
 
 /** 内核 languages 暂存 + 冲刷排队装配（doLoad 内 registerBasicLanguages 之后调用） */
-function stashKernelLanguages(languages: MonacoEditorMainExports['languages']): void {
+function stashKernelLanguages(languages: unknown): void {
   kernelLanguages = (languages ?? null) as MonacoKernelLanguages | null
   if (kernelLanguages === null) return
   while (pendingPluginLanguages.length > 0) {
