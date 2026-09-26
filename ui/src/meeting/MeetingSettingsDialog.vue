@@ -74,6 +74,7 @@ function resetDir(): void {
 }
 function onMessage(msg: HostMessage): void {
   if (msg.t === 'folderPicked') {
+    if (!picking) return // 只认领本弹窗发起的目录选取（其他来源广播不落地）
     picking = false
     if (msg.path !== null) draft.storageDir = msg.path
   } else if (msg.t === 'meetingActionResult' && msg.action === 'settingsSet') {
@@ -103,7 +104,9 @@ const dirty = computed(() => JSON.stringify(draft) !== JSON.stringify(snap))
 function finishSave(): void {
   snapSealed = true
   Object.assign(snap, snapshotFrom(draft))
-  if (meeting.storageMigrationSources.length > 0 && dirChangedOnSave) {
+  // 仅当确有迁移在途（busy）才等待回包自动关闭——settingsSet 只落库不触发迁移，
+  // 此前仅凭「历史有迁移源 + 目录变更」就进等待态，宿主不迁移时弹窗死等（P1 修复）
+  if (meeting.storageMigrationBusy && dirChangedOnSave) {
     migrationGen = meeting.storageMigrationSources
     migrationPending.value = true
     return
@@ -123,10 +126,14 @@ function save(): void {
   if (draft.llmUrl !== snap.llmUrl) patch.llmUrl = draft.llmUrl.trim()
   if (draft.llmKey !== snap.llmKey) patch.llmKey = draft.llmKey.trim()
   if (draft.llmModel !== snap.llmModel) patch.llmModel = draft.llmModel.trim()
-  if (draft.speaker !== snap.speaker) patch.speaker = draft.speaker
+  // speaker 开关摘除：openai-audio 无说话人分离、宿主无消费点——可设不生效是死配置
+  if (draft.asrLang !== snap.asrLang) patch.asrLang = draft.asrLang
+  if (draft.translateLang !== snap.translateLang) patch.translateLang = draft.translateLang
+  if (draft.minutesNormalize !== snap.minutesNormalize) patch.minutesNormalize = draft.minutesNormalize
   if (
     draft.local.enabled !== snap.local.enabled || draft.local.engine !== snap.local.engine
     || draft.local.modelType !== snap.local.modelType || draft.local.hotwords !== snap.local.hotwords
+    || draft.local.itn !== snap.local.itn
     || draft.local.exe !== snap.local.exe
     || draft.local.model !== snap.local.model || draft.local.port !== snap.local.port
   ) {
@@ -207,6 +214,15 @@ onBeforeUnmount(() => {
               </select>
             </label>
             <p class="ms-hint">{{ t('st.asrFormatHint') }}</p>
+            <label class="ms-row">
+              <span class="ms-label">{{ t('st.asrLang') }}</span>
+              <select v-model="draft.asrLang" class="ms-select">
+                <option value="auto">{{ t('st.asrLangAuto') }}</option>
+                <option value="zh">{{ t('st.asrLangZh') }}</option>
+                <option value="en">{{ t('st.asrLangEn') }}</option>
+              </select>
+            </label>
+            <p class="ms-hint">{{ t('st.asrLangHint') }}</p>
 
             <h4 class="ms-sub">{{ t('st.localAsr') }}</h4>
             <label class="ms-row">
@@ -232,6 +248,17 @@ onBeforeUnmount(() => {
                 <input v-model="draft.local.hotwords" type="text" :placeholder="t('st.sherpaHotwordsPh')" spellcheck="false" />
               </label>
               <p v-if="draft.local.modelType === 'qwen3-asr'" class="ms-hint">{{ t('st.sherpaHotwordsHint') }}</p>
+              <div v-if="draft.local.modelType === 'sense-voice'" class="ms-row">
+                <span class="ms-label">{{ t('st.sherpaItn') }}</span>
+                <button
+                  type="button"
+                  class="toggle"
+                  :class="{ on: draft.local.itn }"
+                  :title="draft.local.itn ? t('st.on') : t('st.off')"
+                  @click="draft.local.itn = !draft.local.itn"
+                ></button>
+              </div>
+              <p v-if="draft.local.modelType === 'sense-voice'" class="ms-hint">{{ t('st.sherpaItnHint') }}</p>
             </template>
             <div class="ms-row">
               <span class="ms-label">{{ t('st.localAsrEnable') }}</span>
@@ -280,17 +307,26 @@ onBeforeUnmount(() => {
               <span class="ms-label">{{ t('st.llmModel') }}</span>
               <input v-model="draft.llmModel" type="text" :placeholder="t('st.llmModelPlaceholder')" spellcheck="false" />
             </label>
+            <label class="ms-row">
+              <span class="ms-label">{{ t('st.translateLang') }}</span>
+              <select v-model="draft.translateLang" class="ms-select">
+                <option value="off">{{ t('st.translateLangOff') }}</option>
+                <option value="zh">{{ t('st.translateLangZh') }}</option>
+                <option value="en">{{ t('st.translateLangEn') }}</option>
+              </select>
+            </label>
+            <p class="ms-hint">{{ t('st.translateLangHint') }}</p>
             <div class="ms-row">
-              <span class="ms-label">{{ t('st.speaker') }}</span>
+              <span class="ms-label">{{ t('st.minutesNormalize') }}</span>
               <button
                 type="button"
                 class="toggle"
-                :class="{ on: draft.speaker }"
-                :title="draft.speaker ? t('st.on') : t('st.off')"
-                @click="draft.speaker = !draft.speaker"
+                :class="{ on: draft.minutesNormalize }"
+                :title="draft.minutesNormalize ? t('st.on') : t('st.off')"
+                @click="draft.minutesNormalize = !draft.minutesNormalize"
               ></button>
             </div>
-            <p class="ms-hint">{{ t('st.speakerHint') }}</p>
+            <p class="ms-hint">{{ t('st.minutesNormalizeHint') }}</p>
           </template>
 
           <!-- 会议存储：目录 + 档案管理 -->

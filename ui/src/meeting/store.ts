@@ -31,8 +31,10 @@ import {
   sendMeetingStartDraft,
   sendMeetingStorageMigrate,
   sendMeetingStatus,
+  sendMeetingRetrySeg,
   sendMeetingStop,
   sendMeetingSummarize,
+  sendMeetingTranslateSeg,
   sendMeetingUpdateParticipants,
   sendMeetingUpdateTranscript,
 } from '../bridge/client'
@@ -54,6 +56,10 @@ import type {
   Participant,
 } from '../bridge/protocol'
 
+/** 宿主默认项目目录名（groupMeetingsByProject/openMeeting 匹配用；与宿主
+ * meeting.rs 目录构建镜像——展示文案 meeting.defaultProject 是 i18n 键不能混用） */
+export const DEFAULT_PROJECT = '默认会议'
+
 /** 会议历史列表条目（全阶段） */
 export type MeetingListItem = MeetingSummary
 
@@ -66,7 +72,7 @@ export interface MeetingProjectGroup {
 export function groupMeetingsByProject(items: MeetingListItem[]): MeetingProjectGroup[] {
   const groups = new Map<string, MeetingListItem[]>()
   for (const item of items) {
-    const key = item.project === '默认会议' ? '' : item.project
+    const key = item.project === DEFAULT_PROJECT ? '' : item.project
     const group = groups.get(key) ?? []
     group.push(item)
     groups.set(key, group)
@@ -142,6 +148,8 @@ export interface TranscriptSegment {
   /** 段起始秒（会议计时） */
   t0: number
   ok: boolean
+  /** LLM 译文（段级「翻译」产物；undefined = 未翻译） */
+  translation?: string
   /** true = chunkDone 占位段（切片已入队，transcript 事件未回；准流式反馈） */
   pending?: boolean
 }
@@ -157,7 +165,7 @@ export const STATUS_POLL_MS = 5000
 
 /** 宿主检索回包等待上限：超时未见 meetingSearchResult 即降级本地历史扫描
  * （宿主检索命令未实现/白名单忽略时必然走到此回退；宿主实现后回包先到则取消） */
-export const SEARCH_FALLBACK_MS = 400
+export const SEARCH_FALLBACK_MS = 1200
 /** 本地回退扫描/宿主缺省返回条数上限 */
 export const SEARCH_DEFAULT_LIMIT = 50
 
@@ -199,7 +207,32 @@ export function searchMeetingHistory(
 /** notes 节流定时器（store 单例，模块级持有即可；不进 $reset 快照） */
 let notesTimer: number | undefined
 
-/** updateTranscript 受理回包 FIFO 队列（保存顺序 = 回包对应顺序；模块级不进快照） */
+/** 纪要生成超时兜底（宿主 LLM 240s 上限 + 投递余量）：回包丢失时强解 summaryBusy，
+ * 否则暂停/停止/取消/复位全被锁死且无出口（P1 修复） */
+const SUMMARY_TIMEOUT_MS = 300_000
+let summaryTimer: number | undefined
+
+/** meetingOpen 回包等待上限（宿主不回包/丢包时强解 openingId，否则后续打开全被挡） */
+const OPEN_TIMEOUT_MS = 15_000
+let openTimer: number | undefined
+
+function clearSummaryTimer(): void {
+  if (summaryTimer !== undefined) {
+    window.clearTimeout(summaryTimer)
+    summaryTimer = undefined
+  }
+}
+
+function clearOpenTimer(): void {
+  if (openTimer !== undefined) {
+    window.clearTimeout(openTimer)
+    openTimer = undefined
+  }
+}
+
+/** updateTranscript 受理回包 FIFO 队列（宿主按提交序回包；模块级不进快照）。
+ * 确认 transcript 事件**不**摘队列——连续保存两段且后一段受理失败时，先到的事件
+ * 会清队首草稿，若同时摘队列会让失败回包错配/落空，草稿永久 pending（P0 修复） */
 const editAckQueue: number[] = []
 
 /** 检索回退定时器（模块级单例；宿主回包/新检索/复位时取消，不进 $reset 快照） */
@@ -282,6 +315,12 @@ export const useMeeting = defineStore('meeting', {
     localEngine: null as { bundled: boolean; running: boolean; kind?: 'whisper' | 'sherpa'; modelType?: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr' } | null,
     /** 麦克风音量（0~1；audioLevel 事件 250ms 对账；录音中断流 = 归零平线） */
     level: 0,
+    /** LLM 已配置（meetingStatusResult.llmConfigured 对账；段级翻译按钮可用性） */
+    llmConfigured: false,
+    /** 段级翻译在途 seq（单飞；actionResult 收口） */
+    translateBusySeq: null as number | null,
+    /** 单段重转在途 seq（transcript 事件收口） */
+    retryBusySeq: null as number | null,
     /** Storage migration state; presentation is intentionally deferred to Task 6. */
     storageMigrationBusy: false,
     storageMigrationRetryable: false,
@@ -426,6 +465,16 @@ export const useMeeting = defineStore('meeting', {
       this.summaryBusy = true
       this.summaryError = null
       this.summaryView = 'result'
+      clearSummaryTimer()
+      summaryTimer = window.setTimeout(() => {
+        summaryTimer = undefined
+        if (this.summaryBusy) {
+          this.summaryBusy = false
+          this.summaryError = t('meeting.summaryTimeout')
+        }
+      }, SUMMARY_TIMEOUT_MS)
+      // node 测试环境句柄是 Timeout 对象（可 unref 防拖住事件循环）；浏览器为 number
+      ;(summaryTimer as unknown as { unref?: () => void })?.unref?.()
       sendMeetingSummarize(this.notes, this.title.trim(), this.participants.map((p) => p.name))
       return true
     },
@@ -433,6 +482,7 @@ export const useMeeting = defineStore('meeting', {
     /** 纪要生成回包（异步线程经 post_to_ui 推送；meetingId 防旧会话迟到包串扰） */
     handleSummaryResult(msg: MeetingSummaryResultMessage): void {
       if (msg.meetingId !== this.meetingId) return
+      clearSummaryTimer()
       this.summaryBusy = false
       if (msg.ok) {
         this.summaryResult = { markdown: msg.markdown ?? '', path: msg.path ?? null }
@@ -484,6 +534,7 @@ export const useMeeting = defineStore('meeting', {
       this.seconds = seconds
       this.localTick = 0
       if (error !== undefined) this.lastError = error
+      else if (action !== null) this.lastError = null
       if (error === undefined && action === 'recordOn') this.recordOn = true
       if (error === undefined && action === 'recordOff') this.recordOn = false
     },
@@ -497,6 +548,8 @@ export const useMeeting = defineStore('meeting', {
       error?: string
     }): void {
       this.applyState(msg.action, msg.state, msg.seconds, msg.ok ? undefined : msg.error)
+      // 成功动作清陈旧错误（此前 lastError 一旦产生永不清除，旧错误永久误导）
+      if (msg.ok && msg.action !== 'updateTranscript') this.lastError = null
       // summarize 受理：受理 ≠ 完成（summaryBusy 保持到 summaryResult）；
       // 仅受理失败（ok=false）即时解锁并落错误
       if (msg.action === 'summarize' && !msg.ok) {
@@ -505,6 +558,14 @@ export const useMeeting = defineStore('meeting', {
       }
       if (msg.action === 'updateTranscript') {
         this.ackTranscriptEdit(msg.ok, msg.ok ? '' : msg.error ?? '保存失败')
+      }
+      if (msg.action === 'translateSeg') {
+        this.translateBusySeq = null
+        if (!msg.ok) this.lastError = msg.error ?? '翻译失败'
+      }
+      if (msg.action === 'retrySeg' && !msg.ok) {
+        this.retryBusySeq = null
+        this.lastError = msg.error ?? '重转失败'
       }
       if (msg.action === 'start' && msg.ok) {
         this.phase = msg.state
@@ -543,11 +604,21 @@ export const useMeeting = defineStore('meeting', {
       if (msg.recordings !== undefined) this.recordings = [...msg.recordings]
       // 本地转写引擎状态对账（宿主未上报 = 旧版缺位，保持现值）
       if (msg.localEngine !== undefined) this.localEngine = { ...msg.localEngine }
-      // M4：transcripts 全量对账（恢复/重连后以宿主为权威；在途编辑草稿保留）
+      // LLM 配置状态对账（旧宿主缺位 = 保持现值）
+      if (msg.llmConfigured !== undefined) this.llmConfigured = msg.llmConfigured
+      // M4：transcripts 全量对账（恢复/重连后以宿主为权威；在途编辑草稿保留）。
+      // chunkDone 占位段（转写进行中）不被对账抹掉——宿主只在 ASR 完成才落段，
+      // 转写耗时跨过 5s 轮询时占位卡曾被清空、事件到达再闪回（P1 修复）
       if (msg.transcripts !== undefined) {
-        this.transcripts = msg.transcripts.map((p) => ({
+        const host = msg.transcripts.map((p) => ({
           seq: p.seq, speaker: p.speaker, text: p.text, t0: p.t0, ok: p.ok,
+          ...(p.translation !== undefined ? { translation: p.translation } : {}),
+          pending: false,
         }))
+        const pendingOnly = this.transcripts.filter(
+          (seg) => seg.pending === true && !host.some((h) => h.seq === seg.seq),
+        )
+        this.transcripts = [...host, ...pendingOnly]
       }
     },
 
@@ -565,9 +636,11 @@ export const useMeeting = defineStore('meeting', {
       useMeetingConfig().load() // 会议设置 + 参会人档案（SQLite 权威）对账
     },
 
-    /** 会议模式关闭：本地 ASR 子进程自动结束 */
+    /** 会议模式关闭：本地 ASR 子进程自动结束。
+     * 活跃会话最小化例外（P0 修复）：录音/计时宿主自治继续，此时杀 whisper
+     * 子进程/清 sherpa 激活位会让后续切片全部转写失败——引擎保留到真正退出 */
     closeMode(): void {
-      sendMeetingModeOff()
+      if (!this.isActive) sendMeetingModeOff()
     },
 
     refreshHistory(): void {
@@ -649,9 +722,18 @@ export const useMeeting = defineStore('meeting', {
       const item = this.history.find((h) => h.id === id)
       if (item !== undefined) {
         this.title = item.title
-        this.project = item.project === '默认会议' ? '' : item.project
+        this.project = item.project === DEFAULT_PROJECT ? '' : item.project
       }
       this.openingId = id
+      clearOpenTimer()
+      openTimer = window.setTimeout(() => {
+        openTimer = undefined
+        if (this.openingId === id) {
+          this.openingId = null
+          this.lastError = t('meeting.openTimeout')
+        }
+      }, OPEN_TIMEOUT_MS)
+      ;(openTimer as unknown as { unref?: () => void })?.unref?.()
       sendMeetingOpen(id)
     },
 
@@ -659,6 +741,9 @@ export const useMeeting = defineStore('meeting', {
     handleOpenResult(msg: MeetingOpenResultMessage): void {
       if (this.openingId === null) return
       this.openingId = null
+      clearOpenTimer()
+      // 事件水位归零：与建会路径同防（上一会话残留水位丢弃新会话早期事件）
+      this.seqLast = 0
       if (!msg.ok) {
         this.lastError = msg.error ?? '打开会话失败'
         return
@@ -673,6 +758,7 @@ export const useMeeting = defineStore('meeting', {
       this.minutes = msg.minutes ?? null
       this.transcripts = (msg.transcripts ?? []).map((p) => ({
         seq: p.seq, speaker: p.speaker, text: p.text, t0: p.t0, ok: p.ok,
+        ...(p.translation !== undefined ? { translation: p.translation } : {}),
       }))
       this.summaryResult =
         this.minutes !== null ? { markdown: this.minutes, path: null } : null
@@ -680,7 +766,10 @@ export const useMeeting = defineStore('meeting', {
       this.participants = msg.participants.map((p) => ({ ...p }))
       this.recordings = [...msg.recordings]
       this.createdAt = msg.createdAt
-      this.chunksTotal = this.transcripts.length
+      // 切片数按 recordings（真实 chunk 文件）口径，段数做下界——转写段数顶替
+      // 会把失败段当切片、多段/片时虚高（此前还漏设 chunksDone）
+      this.chunksTotal = Math.max(this.recordings.length, this.transcripts.length)
+      this.chunksDone = this.transcripts.length
       this.invalidateFullAudio()
       this.history = []
       sendMeetingList() // 打开后回列表页仍需数据（懒刷新）
@@ -801,16 +890,18 @@ export const useMeeting = defineStore('meeting', {
             text: p.text,
             t0: p.t0 ?? 0,
             ok: p.ok ?? true,
+            ...(p.translation !== undefined ? { translation: p.translation } : {}),
           }
           const idx = this.transcripts.findIndex((s) => s.seq === seg.seq)
           if (idx >= 0) this.transcripts.splice(idx, 1, seg)
           else this.transcripts.push(seg)
-          // 确认事件到达：该段编辑收口（清草稿）
+          // 单段重转收口：该段新段落已回（ok=true 或更新后的失败段）
+          if (this.retryBusySeq === seg.seq) this.retryBusySeq = null
+          // 确认事件到达：该段编辑收口（清草稿）。**不摘 editAckQueue**——
+          // 队列与 actionResult 一一对应，摘除会让后续失败回包错配（P0 修复）
           if (this.transcriptEdits[seg.seq]?.pending) {
             // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
             delete this.transcriptEdits[seg.seq]
-            const qi = editAckQueue.indexOf(seg.seq)
-            if (qi >= 0) editAckQueue.splice(qi, 1)
           }
         }
       } else if (msg.kind === 'chunkDone') {
@@ -870,9 +961,11 @@ export const useMeeting = defineStore('meeting', {
       this.requestInsert(`[${formatMMSS(this.displaySeconds)}] ● `)
     },
 
-    /** 「引用到笔记」：转写段以 > [MM:SS] 说话人: 内容 追加（双栏桥接） */
+    /** 「引用到笔记」：转写段以 > [MM:SS] 说话人: 内容 追加（双栏桥接）。
+     * 纪要视图下插入目标编辑器被 v-show 隐藏——先切回笔记页签保插入可见 */
     quoteSegment(seg: TranscriptSegment): void {
       const speaker = seg.speaker === '' ? '?' : seg.speaker
+      if (this.summaryView === 'result') this.summaryView = 'notes'
       this.requestInsert(`\n> [${formatMMSS(seg.t0)}] ${speaker}: ${seg.text}\n`)
     },
 
@@ -917,8 +1010,9 @@ export const useMeeting = defineStore('meeting', {
       return true
     },
 
-    /** 受理回包 FIFO 对账：ok 保持 pending（等宿主确认 transcript 事件收口）；
-     * 失败解锁队首草稿并落错误（transcripts 未动，可直接改后重试） */
+    /** 受理回包 FIFO 对账（宿主按提交序回包）：ok 保持 pending（等确认事件收口）；
+     * 失败解锁对应草稿并落错误（transcripts 未动，可直接改后重试）。
+     * 草稿已不存在 = 确认事件先到已收口，静默消化本条回包 */
     ackTranscriptEdit(ok: boolean, error: string): void {
       const seq = editAckQueue.shift()
       const draft = seq !== undefined ? this.transcriptEdits[seq] : undefined
@@ -927,6 +1021,33 @@ export const useMeeting = defineStore('meeting', {
         draft.pending = false
         draft.error = error
       }
+    },
+
+    /** 陈旧错误手动清除（首页/状态栏错误行的关闭钮） */
+    clearLastError(): void {
+      this.lastError = null
+    },
+
+    /* ---------- 段级翻译 / 单段重转（会议详情操作区） ---------- */
+
+    /** 段级翻译（LLM 未配置/在途/无会话不发；回包 translateSeg 收口 busy） */
+    translateSeq(seq: number): boolean {
+      if (this.meetingId === null || this.translateBusySeq !== null) return false
+      if (!this.llmConfigured) {
+        this.lastError = t('meeting.llmNotConfigured')
+        return false
+      }
+      this.translateBusySeq = seq
+      sendMeetingTranslateSeg(this.meetingId, seq)
+      return true
+    },
+
+    /** 单段重转（失败段专用；transcript 事件收口 busy） */
+    retrySeq(seq: number): boolean {
+      if (this.meetingId === null || this.retryBusySeq !== null) return false
+      this.retryBusySeq = seq
+      sendMeetingRetrySeg(this.meetingId, seq)
+      return true
     },
 
     /** 退出模式复位（会议数据已落盘于会话目录，与前端状态解耦）。
@@ -940,6 +1061,8 @@ export const useMeeting = defineStore('meeting', {
         window.clearTimeout(notesTimer)
         notesTimer = undefined
       }
+      clearSummaryTimer()
+      clearOpenTimer()
       clearSearchFallback()
       editAckQueue.length = 0
       this.$reset()

@@ -224,7 +224,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="btn"
-              :title="t('meeting.summaryHint')"
+              :title="meeting.hasPendingEdits ? t('meeting.summaryPendingHint') : t('meeting.summaryHint')"
               :disabled="meeting.summaryBusy || meeting.meetingId === null || meeting.hasPendingEdits"
               @click="generateSummary"
             >{{ meeting.summaryBusy ? t('meeting.summarizing') : t('meeting.summary') }}</button>

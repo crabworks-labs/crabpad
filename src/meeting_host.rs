@@ -165,6 +165,23 @@ static MEETING_LOCAL_ASR_KIND: std::sync::Mutex<Option<LocalAsrKind>> =
 /// 配置了在线就不启动本地；在线失败才提醒并切本地，置位后本会话内持续用本地）
 static MEETING_ASR_FALLBACK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// 会话内钉死的本地 ASR 路由（activate_local_engine 成功置位 / modeOff 清除）：
+/// 防会中改设置（engine/modelType/hotwords/itn）导致同会话中途换模型、输出风格漂移
+static MEETING_ACTIVE_ROUTE: std::sync::Mutex<Option<AsrRoute>> = std::sync::Mutex::new(None);
+/// 暂停恢复残音丢弃（毫秒）：Pause 不排空采集缓冲，恢复后先丢弃 200ms 旧 PCM，
+/// 防跨暂停语句粘连与时间轴漂移（Resume 置位，管线线程消费清零）
+static MEETING_RESUME_DISCARD_MS: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+/// 落盘失败被暂存的转写段（磁盘满等瞬时故障）：随下一次成功落盘一并补写，不丢段
+/// （此前 finalize 落盘失败仅发事件，段落内存/磁盘双丢且 ASR 任务已消费）
+static MEETING_LOST_PARAS: std::sync::Mutex<Vec<meeting::TranscriptPara>> =
+    std::sync::Mutex::new(Vec::new());
+/// 段级翻译 busy 门控（LLM 调用进行中防重复提交）
+static MEETING_TRANSLATE_BUSY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// 本轮成功落盘后待推送 transcript 事件的补写段落（finalize 内部编排用）
+static MEETING_LOST_PARAS_NOTIFY: std::sync::Mutex<Vec<meeting::TranscriptPara>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// 当前会话目录下的音频切片资源（webhost handlers 回放通道消费；None = 拒绝）。
 /// 除切片外放行合并产物 recording-full.wav（会议详情「总录音回放」，上限放宽到
@@ -311,8 +328,11 @@ fn ensure_meeting_config_db() -> bool {
             .filter(|v| v.is_object()),
         Ok(None) => None,
         Err(error) => {
-            webhost::diag(&format!("meeting config db read failed: {error}"));
-            None
+            // 读失败 ≠ 空库：此时播种会用 settings.json 旧值覆盖 DB 现值（用户在
+            // 库里改过、settings.json 未同步的配置被一次瞬时 IO 错误回滚）。
+            // 降级本会话走 legacy 读（零功能损失），绝不写库
+            webhost::diag(&format!("meeting config db read failed, legacy fallback without seeding: {error}"));
+            return false;
         }
     };
     let doc = match doc {
@@ -372,11 +392,18 @@ fn legacy_meeting_settings_doc() -> serde_json::Value {
         "llmModel": m.get("llmModel").and_then(serde_json::Value::as_str).unwrap_or(""),
         "speaker": m.get("speaker").and_then(serde_json::Value::as_bool).unwrap_or(false),
         "storageDir": storage_dir,
+        "asrLang": m.get("asrLang").and_then(serde_json::Value::as_str).unwrap_or("auto"),
+        "translateLang": m.get("translateLang").and_then(serde_json::Value::as_str).unwrap_or("off"),
+        "minutesNormalize": m.get("minutesNormalize").and_then(serde_json::Value::as_bool).unwrap_or(true),
         "local": {
             "enabled": local.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true),
             "exe": local.get("exe").and_then(serde_json::Value::as_str).unwrap_or(""),
             "model": local.get("model").and_then(serde_json::Value::as_str).unwrap_or(""),
             "port": local.get("port").and_then(serde_json::Value::as_u64).unwrap_or(18930),
+            "engine": local.get("engine").and_then(serde_json::Value::as_str).unwrap_or("whisper"),
+            "modelType": local.get("modelType").and_then(serde_json::Value::as_str).unwrap_or("sense-voice"),
+            "hotwords": local.get("hotwords").and_then(serde_json::Value::as_str).unwrap_or(""),
+            "itn": local.get("itn").and_then(serde_json::Value::as_bool).unwrap_or(true),
         },
     })
 }
@@ -434,6 +461,19 @@ fn merge_meeting_settings(current: &serde_json::Value, patch: &serde_json::Value
     if let Some(v) = patch.get("speaker").and_then(serde_json::Value::as_bool) {
         next["speaker"] = serde_json::Value::Bool(v);
     }
+    if let Some(v) = patch.get("asrLang").and_then(serde_json::Value::as_str) {
+        if matches!(v, "auto" | "zh" | "en") {
+            next["asrLang"] = serde_json::Value::String(v.to_string());
+        } // 非法值保持现值（缺省 auto）
+    }
+    if let Some(v) = patch.get("translateLang").and_then(serde_json::Value::as_str) {
+        if matches!(v, "off" | "zh" | "en") {
+            next["translateLang"] = serde_json::Value::String(v.to_string());
+        } // 非法值保持现值（缺省 off）
+    }
+    if let Some(v) = patch.get("minutesNormalize").and_then(serde_json::Value::as_bool) {
+        next["minutesNormalize"] = serde_json::Value::Bool(v);
+    }
     if let Some(local) = patch.get("local").filter(|v| v.is_object()) {
         let entry = next
             .as_object_mut()
@@ -461,6 +501,9 @@ fn merge_meeting_settings(current: &serde_json::Value, patch: &serde_json::Value
         if let Some(v) = local.get("hotwords").and_then(serde_json::Value::as_str) {
             entry["hotwords"] =
                 serde_json::Value::String(v.chars().take(512).collect::<String>());
+        }
+        if let Some(v) = local.get("itn").and_then(serde_json::Value::as_bool) {
+            entry["itn"] = serde_json::Value::Bool(v);
         }
         if let Some(v) = local.get("port").and_then(serde_json::Value::as_u64) {
             if (1..=65535).contains(&v) {
@@ -825,9 +868,45 @@ pub(crate) fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
                     h.pause();
                 } else if action == "resume" {
                     h.resume();
+                    // Pause 不排空采集缓冲：恢复后丢弃 200ms 暂停前残音，
+                    // 防跨暂停语句粘连（管线线程消费置位）
+                    MEETING_RESUME_DISCARD_MS.store(200, std::sync::atomic::Ordering::Release);
                 }
             }
             drop(audio);
+            // 设备丢失后「继续」（P1 修复）：采集句柄已随 DeviceLost 置 None，
+            // 此前只把状态机推回 Recording——UI 显示录音中却零数据落盘。
+            // 这里直接重启录音管线（recordOn 同链路）；重启失败回退暂停态并明示
+            if action == "resume" && MEETING_AUDIO.lock().unwrap().is_none() {
+                let _ = flow_meeting_record_on();
+                if MEETING_AUDIO.lock().unwrap().is_none() {
+                    let now = meeting::now_unix();
+                    let reverted = {
+                        let mut g = MEETING.lock().unwrap();
+                        matches!(
+                            g.as_mut()
+                                .map(|s| meeting::advance(s, meeting::MeetingEv::Pause, now))
+                                .unwrap_or(meeting::MeetingOut::Error("无会话".into())),
+                            meeting::MeetingOut::StateChanged(_)
+                        )
+                    };
+                    if reverted {
+                        let dir = MEETING_DIR.lock().unwrap().clone();
+                        let session = MEETING.lock().unwrap().clone();
+                        if let (Some(dir), Some(s)) = (dir, session) {
+                            let _ = meeting::save_session_atomic(&dir, &s);
+                        }
+                        meeting_push_event(
+                            "stateChanged",
+                            serde_json::json!({ "state": meeting::Phase::Paused.as_str() }),
+                        );
+                    }
+                    meeting_push_event(
+                        "error",
+                        serde_json::json!({ "error": "麦克风恢复失败：采集设备不可用，会议已回到暂停状态" }),
+                    );
+                }
+            }
             // 结束会议的收尾（设计 §2：停止录音后转写继续后台跑完，不丢段）：
             // 录音在开 → 停采集并关闭切片队列，Finish 由 ASR worker 排空后触发；
             // 纯手工记录（无录音且队列空）→ 立即 Finish（M1 行为）
@@ -838,6 +917,18 @@ pub(crate) fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
                 } else {
                     finish_meeting_now();
                 }
+            }
+            // 取消会议（P0 修复）：与 Stop 同样停采集+关队列，并取消管线令牌——
+            // 否则采集线程继续跑（切片被 Cancelled 检查静默丢弃、麦克风常开），
+            // 残留句柄还会让下一场会议 recordOn 幂等命中 → 显示录音中却全程空录
+            if phase == meeting::Phase::Cancelled && ev == meeting::MeetingEv::Cancel {
+                let meeting_id = MEETING.lock().unwrap().as_ref().map(|s| s.id.clone());
+                if let Some(id) = meeting_id {
+                    let pipelines = take_meeting_pipelines(Some(&id));
+                    cancel_pipelines(&pipelines);
+                    reap_pipelines_async(None, pipelines);
+                }
+                stop_meeting_audio();
             }
             meeting_reply_action(action, true, None)
         }
@@ -916,6 +1007,150 @@ fn cancel_latest_pipeline_blocking() {
     join_pipelines(pipelines);
 }
 
+/// 恢复重转 / 单段重转共用：ASR-only 管线（worker + 队列）入队
+fn enqueue_asr_jobs(meeting_id: &str, jobs: Vec<AsrJob>) {
+    if jobs.is_empty() {
+        return;
+    }
+    let pending = jobs.len() as u32;
+    let id = meeting_id.to_string();
+    let generation =
+        MEETING_PIPELINE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let token = MeetingPipelineToken::new(generation);
+    let (asr_tx, asr_rx) = std::sync::mpsc::channel::<AsrJob>();
+    let asr_sender = PipelineSender::new(asr_tx);
+    let asr_join = spawn_asr_worker(asr_rx, token.clone(), id.clone());
+    MEETING_PIPELINES.lock().unwrap().push(MeetingPipeline {
+        meeting_id: id,
+        token,
+        asr_sender: asr_sender.clone(),
+        pipeline_join: None,
+        asr_join: Some(asr_join),
+    });
+    MEETING_ASR_PENDING.fetch_add(pending, std::sync::atomic::Ordering::AcqRel);
+    for job in jobs {
+        let _ = asr_sender.send(job);
+    }
+    close_sender_for_asr_only(&asr_sender);
+}
+
+/// 单段重转（会议详情失败段「重试」按钮）：同 seq 重新入队，finalize 按 seq
+/// upsert 替换失败段（协议此前无 per-seq 重转命令，失败只能手改文本）
+pub(crate) fn flow_meeting_retry_seg(meeting_id: &str, seq: u32) -> String {
+    let dir = MEETING_DIR.lock().unwrap().clone();
+    let Some(dir) = dir else {
+        return meeting_reply_action("retrySeg", false, Some("无打开的会议"));
+    };
+    let path = dir.join(meeting::chunk_name(seq));
+    if !path.is_file() {
+        return meeting_reply_action("retrySeg", false, Some("音频切片不存在，无法重转"));
+    }
+    let (t0, t1, blocked) = {
+        let g = MEETING.lock().unwrap();
+        let Some(cur) = g.as_ref() else {
+            return meeting_reply_action("retrySeg", false, Some("无打开的会议"));
+        };
+        if cur.id != meeting_id {
+            return meeting_reply_action("retrySeg", false, Some("打开的会议已变化"));
+        }
+        match cur.transcripts.iter().find(|p| p.seq == seq) {
+            Some(p) if p.ok => (p.t0, p.t1, true),
+            Some(p) => (p.t0, p.t1, false),
+            None => (0, 0, false),
+        }
+    };
+    if blocked {
+        return meeting_reply_action("retrySeg", false, Some("该段已转写成功"));
+    }
+    enqueue_asr_jobs(
+        meeting_id,
+        vec![AsrJob {
+            path: path.to_string_lossy().into_owned(),
+            seq,
+            t0,
+            t1,
+        }],
+    );
+    meeting_reply_action("retrySeg", true, None)
+}
+
+/// 段级翻译（会议详情「译」按钮）：LLM 短超时（60s）→ 译文落 para.translation
+/// → transcript 事件对账 + actionResult 收口按钮 busy。译文随 meeting.json 持久化
+pub(crate) fn flow_meeting_translate_seg(meeting_id: &str, seq: u32) -> String {
+    use std::sync::atomic::Ordering;
+    if MEETING_TRANSLATE_BUSY.swap(true, Ordering::AcqRel) {
+        return meeting_reply_action("translateSeg", false, Some("已有译文在生成中，请稍候"));
+    }
+    let result = (|| -> Result<String, String> {
+        let target = meeting_setting_str(&meeting_settings_doc(), "translateLang", "off");
+        if target != "zh" && target != "en" {
+            return Err("未开启翻译（会议设置 → 纪要生成 → 译文语言）".to_string());
+        }
+        let dir = MEETING_DIR
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "无打开的会议".to_string())?;
+        let text = {
+            let g = MEETING.lock().unwrap();
+            let cur = g.as_ref().ok_or_else(|| "无打开的会议".to_string())?;
+            if cur.id != meeting_id {
+                return Err("打开的会议已变化".to_string());
+            }
+            let p = cur
+                .transcripts
+                .iter()
+                .find(|p| p.seq == seq)
+                .ok_or_else(|| "转写段不存在".to_string())?;
+            if !p.ok {
+                return Err("该段转写失败，请先重试转写".to_string());
+            }
+            if p.text.trim().is_empty() {
+                return Err("该段无正文可翻译".to_string());
+            }
+            p.text.clone()
+        };
+        let cfg = meeting_llm_cfg();
+        let prompt = meeting::translate_prompt(&text, &target);
+        let translated = http::llm_translate(&cfg, &prompt)?;
+        let updated = {
+            let g = MEETING.lock().unwrap();
+            let cur = g.as_ref().ok_or_else(|| "无打开的会议".to_string())?;
+            if cur.id != meeting_id {
+                return Err("打开的会议已变化".to_string());
+            }
+            let mut u = cur.clone();
+            let slot = u
+                .transcripts
+                .iter_mut()
+                .find(|p| p.seq == seq)
+                .ok_or_else(|| "转写段不存在".to_string())?;
+            slot.translation = Some(translated.clone());
+            u
+        };
+        meeting::save_session_atomic(&dir, &updated)?;
+        {
+            let mut g = MEETING.lock().unwrap();
+            if g.as_ref().map(|s| s.id.as_str()) == Some(meeting_id) {
+                *g = Some(updated.clone());
+            }
+        }
+        sync_meeting_index(&dir, &updated);
+        if let Some(p) = updated.transcripts.iter().find(|p| p.seq == seq) {
+            meeting_push_event("transcript", p.to_json());
+        }
+        Ok(translated)
+    })();
+    MEETING_TRANSLATE_BUSY.store(false, Ordering::Release);
+    meeting_reply_action("translateSeg", result.is_ok(), result.err().as_deref())
+}
+
+/// LLM 是否已配置（状态回包 llmConfigured：前端据此置灰翻译按钮并给引导提示）
+fn meeting_llm_ready() -> bool {
+    let cfg = meeting_llm_cfg();
+    !cfg.url.trim().is_empty() && !cfg.model.trim().is_empty()
+}
+
 /// Stopping → Finish（无待转写时的直落路径）
 fn finish_meeting_now() {
     let now = meeting::now_unix();
@@ -962,7 +1197,7 @@ fn local_engine_status_json() -> serde_json::Value {
         .lock()
         .unwrap()
         .unwrap_or(cfg.engine);
-    let running = MEETING_LOCAL_ASR.lock().unwrap().is_some();
+    let running = matches!(kind, LocalAsrKind::Whisper) && whisper_child_alive();
     serde_json::json!({
         "bundled": bundled_asr_present(kind, cfg.sherpa_model),
         "running": running,
@@ -1002,6 +1237,7 @@ pub(crate) fn flow_meeting_status() -> String {
                 s.created_at,
                 &serde_json::json!(recordings),
                 &local_engine,
+                meeting_llm_ready(),
             )
         }
         None => {
@@ -1017,6 +1253,7 @@ pub(crate) fn flow_meeting_status() -> String {
                 0,
                 &serde_json::json!([]),
                 &local_engine,
+                meeting_llm_ready(),
             )
         }
     }
@@ -1039,6 +1276,7 @@ pub(crate) fn flow_meeting_notes(text: &str) -> String {
 /// Cloud/LocalWhisper 经 HTTP（openai-audio 模板 / whisper-cpp 模板 /inference）；
 /// LocalSherpa 按片 spawn sherpa-onnx-offline.exe 解析 stdout（无 C++ HTTP
 /// server 可用，设计规格 §2/§4）
+#[derive(Clone)]
 enum AsrRoute {
     Cloud(http::AsrConfig),
     LocalWhisper { port: u16 },
@@ -1046,7 +1284,35 @@ enum AsrRoute {
         exe: std::path::PathBuf,
         paths: crate::meeting_asr_local::SherpaModelPaths,
         hotwords: String,
+        itn: bool,
     },
+}
+
+/// 识别语言 → whisper spawn -l 实参（"zh"/"en" 钉死；其余 = auto）
+fn whisper_lang_arg() -> String {
+    let lang = meeting_setting_str(&meeting_settings_doc(), "asrLang", "auto");
+    match lang.as_str() {
+        "zh" | "en" => lang,
+        _ => "auto".to_string(),
+    }
+}
+
+/// whisper 子进程存活检查：死亡则回收句柄（此前死亡句柄被幂等判定复用，
+/// 后续切片 3 连败全落占位段），返回是否存活
+fn whisper_child_alive() -> bool {
+    let mut guard = MEETING_LOCAL_ASR.lock().unwrap();
+    if let Some(child) = guard.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return true;
+        }
+    }
+    if guard.is_some() {
+        if let Some(mut c) = guard.take() {
+            let _ = c.wait();
+        }
+        webhost::diag("meeting: local whisper child exited (reaped)");
+    }
+    false
 }
 
 /// whisper.cpp 本地子进程固定请求配置（127.0.0.1 + /inference 模板）
@@ -1056,6 +1322,8 @@ fn whisper_local_asr_config(port: u16) -> http::AsrConfig {
         key: String::new(),
         format: "whisper-cpp".to_string(),
         model: String::new(),
+        // whisper-cpp 模板不带 per-request 语言：钉死语种经 spawn -l 生效
+        language: String::new(),
     }
 }
 
@@ -1083,6 +1351,7 @@ fn resolve_local_asr_route() -> Option<AsrRoute> {
             exe: engine.exe.clone(),
             paths: meeting_asr_route_paths(&engine),
             hotwords: cfg.hotwords,
+            itn: cfg.itn,
         },
     })
 }
@@ -1131,6 +1400,11 @@ fn meeting_asr_route_paths(
 /// 本地引擎激活（kind 置位/在线失败回退位）优先；在线未配置且本地可用也走
 /// 本地（首次开启且未配云端的场景）
 fn meeting_asr_route() -> AsrRoute {
+    // 会话内钉死路由优先：激活后设置变更（engine/modelType/hotwords/itn）不影响
+    // 本会话后续切片，换引擎自下次 modeOn 生效
+    if let Some(pinned) = MEETING_ACTIVE_ROUTE.lock().unwrap().as_ref() {
+        return pinned.clone();
+    }
     let local_active = MEETING_LOCAL_ASR_KIND.lock().unwrap().is_some()
         || MEETING_ASR_FALLBACK.load(std::sync::atomic::Ordering::Acquire);
     if local_active {
@@ -1147,6 +1421,7 @@ fn meeting_asr_route() -> AsrRoute {
             if f.is_empty() { "openai-audio".to_string() } else { f }
         },
         model: meeting_setting_str(&m, "asrModel", ""),
+        language: meeting_setting_str(&m, "asrLang", "auto"),
     };
     if cloud.url.trim().is_empty() {
         if let Some(route) = resolve_local_asr_route() {
@@ -1316,7 +1591,11 @@ pub(crate) fn flow_meeting_summarize(
             return meeting_reply_action("summarize", false, Some(&e));
         }
     };
-    let prompt = meeting::minutes_prompt(&session, notes);
+    let normalize = meeting_settings_doc()
+        .get("minutesNormalize")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let prompt = meeting::minutes_prompt_with(&session, notes, normalize);
     let notes = notes.to_string();
     let cfg = meeting_llm_cfg();
     let spawned = std::thread::Builder::new()
@@ -1649,7 +1928,10 @@ pub(crate) fn flow_meeting_open(id: &str) -> String {
     // 累计秒级时间窗重转入队；已结束会话不重转（历史查看语义）
     let mut jobs: Vec<AsrJob> = Vec::new();
     if s.phase.is_active() {
-        let mut t0: i64 = 0;
+        // 时间轴锚定（P1 修复）：从既有段落的最晚 t1 起算，而非 0——先录后开麦
+        // 的会话恢复重转后段标签整体前移、与崩溃前段落重叠（续录 anchor 修复
+        // 不覆盖恢复重转路径）
+        let mut t0: i64 = s.transcripts.iter().map(|p| p.t1).max().unwrap_or(0);
         let mut max_seq: u32 = 0;
         if let Ok(entries) = std::fs::read_dir(&dir) {
             let mut wavs: Vec<(u32, std::path::PathBuf)> = entries
@@ -1662,7 +1944,9 @@ pub(crate) fn flow_meeting_open(id: &str) -> String {
             wavs.sort_unstable_by_key(|(seq, _)| *seq);
             for (seq, path) in wavs {
                 max_seq = max_seq.max(seq);
-                let done = s.transcripts.iter().any(|p| p.seq == seq);
+                // 失败占位段（ok=false）同样重转（此前 any(seq==) 把失败段当
+                // 已完成，恢复后永不重试）
+                let done = !meeting::transcript_needs_retranscribe(&s, seq);
                 let dur = std::fs::read(&path)
                     .ok()
                     .and_then(|bytes| meeting::wav_duration_ms(&bytes))
@@ -1685,26 +1969,8 @@ pub(crate) fn flow_meeting_open(id: &str) -> String {
     *MEETING.lock().unwrap() = Some(s);
     *MEETING_DIR.lock().unwrap() = Some(dir.clone());
     if !jobs.is_empty() {
-        let pending = jobs.len() as u32;
         let meeting_id = MEETING.lock().unwrap().as_ref().unwrap().id.clone();
-        let generation =
-            MEETING_PIPELINE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-        let token = MeetingPipelineToken::new(generation);
-        let (asr_tx, asr_rx) = std::sync::mpsc::channel::<AsrJob>();
-        let asr_sender = PipelineSender::new(asr_tx);
-        let asr_join = spawn_asr_worker(asr_rx, token.clone(), meeting_id.clone());
-        MEETING_PIPELINES.lock().unwrap().push(MeetingPipeline {
-            meeting_id,
-            token,
-            asr_sender: asr_sender.clone(),
-            pipeline_join: None,
-            asr_join: Some(asr_join),
-        });
-        MEETING_ASR_PENDING.fetch_add(pending, std::sync::atomic::Ordering::AcqRel);
-        for job in jobs {
-            let _ = asr_sender.send(job);
-        }
-        close_sender_for_asr_only(&asr_sender);
+        enqueue_asr_jobs(&meeting_id, jobs);
     }
     meeting_push_event(
         "stateChanged",
@@ -1822,6 +2088,8 @@ struct MeetingLocalAsrCfg {
     sherpa_model: crate::meeting_asr_local::SherpaModelKind,
     /// qwen3-asr 热词（逗号分隔；空 = 不启用）
     hotwords: String,
+    /// SenseVoice 数字规范 ITN 开关（local.itn，缺省开）
+    itn: bool,
     exe: String,
     model: String,
     port: u16,
@@ -1859,16 +2127,23 @@ fn meeting_local_asr_cfg() -> MeetingLocalAsrCfg {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("")
         .to_string();
+    // 0 = 缺省端口（此前 legacy 路径 .min(65535) 放行 0：spawn 绑随机端口而请求
+    // 打 127.0.0.1:0 全败；白名单路径反而正确——两路统一钳位）
     let port = local
         .get("port")
         .and_then(serde_json::Value::as_u64)
-        .unwrap_or(18930)
-        .min(65535) as u16;
+        .filter(|p| (1..=65535).contains(p))
+        .unwrap_or(18930) as u16;
+    let itn = local
+        .get("itn")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
     MeetingLocalAsrCfg {
         enabled,
         engine,
         sherpa_model,
         hotwords,
+        itn,
         exe,
         model,
         port,
@@ -1899,6 +2174,10 @@ pub(crate) fn flow_meeting_settings_get() -> String {
 pub(crate) fn flow_meeting_settings_set(patch: &serde_json::Value) -> String {
     let next = merge_meeting_settings(&meeting_settings_doc(), patch);
     let persisted = persist_meeting_settings(next.clone());
+    // 识别语言变更即时生效：whisper 常驻进程热重启（新 -l 随新进程生效）
+    if patch.get("asrLang").is_some() || patch.get("local").is_some() {
+        restart_whisper_if_running();
+    }
     post_to_ui(bridge::outbound_meeting_settings_result(&next));
     if persisted {
         meeting_reply_action("settingsSet", true, None)
@@ -1960,32 +2239,10 @@ fn bundled_asr_present(
     kind: LocalAsrKind,
     sherpa_model: crate::meeting_asr_local::SherpaModelKind,
 ) -> bool {
-    local_asr_base_dirs(settings::exe_dir().as_deref()).iter().any(|base| {
-        let dir = base.join("asr").join(match kind {
-            LocalAsrKind::Whisper => "whisper",
-            LocalAsrKind::Sherpa => "sherpa",
-        });
-        match kind {
-            LocalAsrKind::Whisper => dir.join("whisper-server.exe").is_file(),
-            LocalAsrKind::Sherpa => {
-                use crate::meeting_asr_local::SherpaModelKind;
-                if !dir.join("sherpa-onnx-offline.exe").is_file() {
-                    return false;
-                }
-                match sherpa_model {
-                    SherpaModelKind::SenseVoice => {
-                        find_sherpa_model_in_dir(&dir).is_some()
-                            && dir.join("tokens.txt").is_file()
-                    }
-                    SherpaModelKind::FireRedCtc => {
-                        let m = dir.join("fire-red");
-                        find_sherpa_model_in_dir(&m).is_some() && m.join("tokens.txt").is_file()
-                    }
-                    SherpaModelKind::Qwen3Asr => find_sherpa_qwen3(&dir.join("qwen3-asr")).is_some(),
-                }
-            }
-        }
-    })
+    // 与 resolve_local_asr 同一解析（此前探测不认嵌套解压布局：引擎实际可用
+    // 设置面板却显示「未找到」）；手填路径传空 = 只探随包候选
+    let base_dirs = local_asr_base_dirs(settings::exe_dir().as_deref());
+    resolve_local_asr(true, kind, sherpa_model, "", "", &base_dirs, 18930).is_some()
 }
 
 /// sherpa-onnx 模型定位（纯目录约定，供 resolve 与状态探测共用）：
@@ -2338,15 +2595,25 @@ fn spawn_whisper_child(
     exe_path: &std::path::Path,
     model_path: &std::path::Path,
     port: u16,
+    lang: &str,
 ) -> bool {
     use std::os::windows::process::CommandExt;
+    // 端口占用预检（P1 修复）：孤儿 whisper-server 占住端口时新进程会静默退出
+    // （bind 失败即退），此后所有切片 3 连败全落失败段且无诊断分流
+    if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+        webhost::diag(&format!(
+            "meeting: local ASR port {port} occupied (orphan server?), spawn aborted"
+        ));
+        return false;
+    }
+    // 语言钉死：默认 en 会把中文语音按英文解码（真机冒烟实证）；短切片逐片 auto
+    // 误检的防护 = 设置 asrLang 显式指定
     match std::process::Command::new(exe_path)
         .args([
             "-m",
             &model_path.to_string_lossy(),
-            // 自动检测语言：默认 en 会把中文语音按英文解码（真机冒烟实证）
             "-l",
-            "auto",
+            lang,
             "--host",
             "127.0.0.1",
             "--port",
@@ -2361,7 +2628,7 @@ fn spawn_whisper_child(
             *MEETING_LOCAL_ASR.lock().unwrap() = Some(c);
             *MEETING_LOCAL_ASR_KIND.lock().unwrap() = Some(LocalAsrKind::Whisper);
             webhost::diag(&format!(
-                "meeting: local ASR spawned port={port} model={} lang=auto",
+                "meeting: local ASR spawned port={port} model={} lang={lang}",
                 model_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
             ));
             spawn_local_asr_probe(port);
@@ -2393,11 +2660,14 @@ fn activate_local_engine() -> Result<Option<AsrRoute>, String> {
     };
     match engine.kind {
         LocalAsrKind::Whisper => {
-            // 幂等：常驻进程已在跑直接复用（modeOn 重入/回退重复触发）
-            if MEETING_LOCAL_ASR.lock().unwrap().is_some()
-                || spawn_whisper_child(&engine.exe, &engine.model, engine.port)
+            // 幂等：常驻进程存活直接复用（modeOn 重入/回退重复触发）；死亡句柄
+            // 由 whisper_child_alive 顺带回收后重 spawn（此前复用死句柄全落失败段）
+            if whisper_child_alive()
+                || spawn_whisper_child(&engine.exe, &engine.model, engine.port, &whisper_lang_arg())
             {
-                Ok(Some(AsrRoute::LocalWhisper { port: engine.port }))
+                let route = AsrRoute::LocalWhisper { port: engine.port };
+                *MEETING_ACTIVE_ROUTE.lock().unwrap() = Some(route.clone());
+                Ok(Some(route))
             } else {
                 Err("本地转写进程启动失败（详见 diag 日志）".to_string())
             }
@@ -2409,11 +2679,14 @@ fn activate_local_engine() -> Result<Option<AsrRoute>, String> {
                 engine.exe.display(),
                 engine.model.display()
             ));
-            Ok(Some(AsrRoute::LocalSherpa {
+            let route = AsrRoute::LocalSherpa {
                 exe: engine.exe.clone(),
                 paths: meeting_asr_route_paths(&engine),
                 hotwords: cfg.hotwords,
-            }))
+                itn: cfg.itn,
+            };
+            *MEETING_ACTIVE_ROUTE.lock().unwrap() = Some(route.clone());
+            Ok(Some(route))
         }
     }
 }
@@ -2422,11 +2695,32 @@ fn activate_local_engine() -> Result<Option<AsrRoute>, String> {
 /// 退出会议模式/应用收尾共用）
 pub(crate) fn flow_meeting_mode_off() -> String {
     *MEETING_LOCAL_ASR_KIND.lock().unwrap() = None;
+    *MEETING_ACTIVE_ROUTE.lock().unwrap() = None;
     if let Some(mut child) = MEETING_LOCAL_ASR.lock().unwrap().take() {
         let _ = child.kill();
         let _ = child.wait();
     }
     meeting_reply_action("modeOff", true, None)
+}
+
+/// 设置变更后 whisper 热重启（识别语言 asrLang 立即生效）：常驻子进程在跑才重启，
+/// 新 -l 随新进程生效；sherpa 无常驻进程无需处理
+fn restart_whisper_if_running() {
+    if !matches!(
+        MEETING_LOCAL_ASR_KIND.lock().unwrap().as_ref(),
+        Some(LocalAsrKind::Whisper)
+    ) {
+        return;
+    }
+    let child = MEETING_LOCAL_ASR.lock().unwrap().take();
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+        webhost::diag("meeting: whisper restarted for asrLang change");
+        if let Err(e) = activate_local_engine() {
+            webhost::diag(&format!("meeting: whisper restart failed: {e}"));
+        }
+    }
 }
 
 /// meetingArchive：未完结会话直接落 cancelled（数据/目录保留），不载入不重转
@@ -2732,6 +3026,11 @@ fn finish_meeting_pipeline(token: &MeetingPipelineToken, meeting_id: &str) {
     {
         return;
     }
+    // 恢复型 ASR-only 管线与续录新管线并存时共享 MEETING_ASR_PENDING：
+    // 只校验 phase 会让先排空的一方把仍在转写的会话提前置 done
+    if MEETING_ASR_PENDING.load(std::sync::atomic::Ordering::Acquire) > 0 {
+        return; // 另一管线仍在途，由最后排空的 worker 触发 Finish
+    }
     finish_meeting_now();
 }
 
@@ -2745,21 +3044,49 @@ fn spawn_asr_worker(
     std::thread::Builder::new()
         .name("meeting-asr".into())
         .spawn(move || {
+            // 引擎级故障熔断：连续 3 片三次重试全败（引擎损坏/端口被占/路径失效
+            // 等不可自愈故障）→ 余下队列直接落失败占位，不再逐片 360s 拖死 Finish
+            // （sherpa 单片最坏 3 次 × 120s 超时）
+            let mut consecutive_failures: u32 = 0;
             for job in rx {
                 if !token.allows(token.generation) {
+                    MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    continue;
+                }
+                if consecutive_failures >= 3 {
+                    finalize_chunk(
+                        &job,
+                        Err("引擎连续失败，已跳过本切片（详见 diag 日志）".to_string()),
+                        &token,
+                        &meeting_id,
+                    );
                     MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                     continue;
                 }
                 // 每任务重读路由：在线失败回退（MEETING_ASR_FALLBACK 置位/本地
                 // 引擎激活）后，后续切片立即走本地引擎，无需重启会话
                 let route = meeting_asr_route();
-                let text = transcribe_with_retry(&route, &job.path);
+                let mut text = transcribe_with_retry(&route, &job.path);
+                // 本地 whisper 子进程死亡（崩溃/OOM）→ 重拉引擎后本切片再试一次
+                // （此前死亡句柄被幂等复用，后续切片全部失败）
+                if text.is_err() && matches!(route, AsrRoute::LocalWhisper { .. }) {
+                    if !whisper_child_alive() {
+                        if let Ok(Some(fresh)) = activate_local_engine() {
+                            webhost::diag("meeting: local whisper respawned mid-session");
+                            text = transcribe_with_retry(&fresh, &job.path);
+                        }
+                    }
+                }
                 // 在线配置 + 三次全败 → 提醒用户并切本地引擎重转本切片（一次性）
                 if text.is_err() && matches!(route, AsrRoute::Cloud(_)) {
                     if try_fallback_to_local(&job, &token, &meeting_id) {
                         MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                         continue;
                     }
+                }
+                match &text {
+                    Ok(_) => consecutive_failures = 0,
+                    Err(_) => consecutive_failures += 1,
                 }
                 finalize_chunk(&job, text, &token, &meeting_id);
                 MEETING_ASR_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
@@ -2826,8 +3153,8 @@ fn transcribe_once(route: &AsrRoute, path: &str) -> Result<String, String> {
         AsrRoute::LocalWhisper { port } => {
             transcribe_http(&whisper_local_asr_config(*port), path)
         }
-        AsrRoute::LocalSherpa { exe, paths, hotwords } => {
-            sherpa_transcribe(exe, paths, hotwords, path)
+        AsrRoute::LocalSherpa { exe, paths, hotwords, itn } => {
+            sherpa_transcribe(exe, paths, hotwords, *itn, path)
         }
     }
 }
@@ -2855,6 +3182,7 @@ fn sherpa_transcribe(
     exe: &std::path::Path,
     paths: &crate::meeting_asr_local::SherpaModelPaths,
     hotwords: &str,
+    itn: bool,
     wav_path: &str,
 ) -> Result<String, String> {
     use std::io::Read;
@@ -2893,7 +3221,7 @@ fn sherpa_transcribe(
         std::fs::copy(wav_src, &dst).map_err(|e| format!("切片暂存复制失败: {e}"))?;
         (dst.clone(), Some(dst))
     };
-    let args = meeting_asr_local::sherpa_args(&safe, &wav_arg.to_string_lossy(), hotwords);
+    let args = meeting_asr_local::sherpa_args(&safe, &wav_arg.to_string_lossy(), hotwords, itn);
     let mut child = std::process::Command::new(exe)
         .args(&args)
         .creation_flags(0x0800_0000)
@@ -2902,6 +3230,8 @@ fn sherpa_transcribe(
         .spawn()
         .map_err(|e| format!("本地引擎启动失败: {e}"))?;
     let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err("本地引擎 stdout 管道不可用".to_string());
     };
     let stdout_reader = std::thread::Builder::new()
@@ -2912,8 +3242,15 @@ fn sherpa_transcribe(
             let _ = pipe.read_to_end(&mut raw);
             String::from_utf8_lossy(&raw).into_owned()
         })
-        .map_err(|e| format!("stdout 读线程启动失败: {e}"))?;
+        .map_err(|e| {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!("stdout 读线程启动失败: {e}")
+        })?;
     let Some(stderr_pipe) = child.stderr.take() else {
+        // 早退必须杀子进程：否则每次重试残留一个活的 sherpa-onnx-offline 进程
+        let _ = child.kill();
+        let _ = child.wait();
         return Err("本地引擎 stderr 管道不可用".to_string());
     };
     let stderr_reader = std::thread::Builder::new()
@@ -3044,22 +3381,22 @@ fn finalize_chunk(
         return;
     };
     let (seq, t0, t1) = (job.seq, job.t0, job.t1);
-    let (speaker, text, ok) = match result {
-        Ok(t) => (String::new(), t, true),
-        Err(e) => (String::new(), e, false),
-    };
-    let display = if ok {
-        text.clone()
-    } else {
-        format!("识别失败：{text}")
+    let (speaker, text, ok) = match &result {
+        Ok(t) => (String::new(), t.clone(), true),
+        Err(e) => {
+            // 技术错误串只进 diag（此前直接拼进转写正文渲染给用户）
+            webhost::diag(&format!("meeting: chunk {seq} transcribe failed: {e}"));
+            (String::new(), "（本段转写失败，可点重试或手动补记）".to_string(), false)
+        }
     };
     let para = meeting::TranscriptPara {
         seq,
         speaker,
-        text: display,
+        text,
         t0,
         t1,
         ok,
+        translation: None,
     };
     let updated = {
         let g = MEETING.lock().unwrap();
@@ -3068,15 +3405,40 @@ fn finalize_chunk(
             return;
         }
         let mut updated = current.clone();
-        updated.chunks_done += 1;
-        updated.transcripts.push(para.clone());
+        // 单段重试（meetingRetrySeg）/恢复重转：同 seq 替换既有（失败）段落，
+        // 不重复计数；新 seq 追加并推进账目
+        let existed = updated.transcripts.iter().any(|p| p.seq == seq);
+        if existed {
+            if let Some(slot) = updated.transcripts.iter_mut().find(|p| p.seq == seq) {
+                *slot = para.clone();
+            }
+        } else {
+            updated.chunks_done += 1;
+            updated.transcripts.push(para.clone());
+        }
         if ok {
             updated.last_transcript = Some(para.text.clone());
+        }
+        // 此前落盘失败被暂存的段落随本次一并补写（磁盘恢复后自动补齐不丢段）
+        let lost: Vec<meeting::TranscriptPara> =
+            std::mem::take(&mut *MEETING_LOST_PARAS.lock().unwrap());
+        if !lost.is_empty() {
+            webhost::diag(&format!("meeting: flushing {} lost paras", lost.len()));
+            updated.chunks_done += lost.len() as u32;
+            updated.transcripts.extend(lost.iter().cloned());
+            MEETING_LOST_PARAS_NOTIFY.lock().unwrap().extend(lost);
         }
         updated
     };
     if let Err(e) = meeting::save_session_atomic(&dir, &updated) {
-        meeting_push_event("error", serde_json::json!({ "error": e }));
+        // 落盘仍失败：段落进暂存队列（此前仅发事件，段落内存/磁盘双丢）
+        let mut pending = vec![para];
+        pending.extend(MEETING_LOST_PARAS.lock().unwrap().drain(..));
+        *MEETING_LOST_PARAS.lock().unwrap() = pending;
+        meeting_push_event(
+            "error",
+            serde_json::json!({ "error": format!("{e}（转写段已暂存，落盘恢复后自动补齐）") }),
+        );
         return;
     }
     {
@@ -3088,6 +3450,10 @@ fn finalize_chunk(
     }
     // meeting.json is authoritative; index failure is diagnostic-only.
     sync_meeting_index(&dir, &updated);
+    // 补写的暂存段落也推送事件（UI 对账）
+    for p in MEETING_LOST_PARAS_NOTIFY.lock().unwrap().drain(..) {
+        meeting_push_event("transcript", p.to_json());
+    }
     meeting_push_event("transcript", para.to_json());
 }
 
@@ -3136,12 +3502,22 @@ pub(crate) fn dispatch_action(action: bridge::HostAction) {
             webhost::with_instance(|wv| wv.post_json(&reply));
         }
         bridge::HostAction::MeetingStop => {
-            let reply = flow_meeting_ev(meeting::MeetingEv::Stop, "stop");
-            webhost::with_instance(|wv| wv.post_json(&reply));
+            // Stop 链 join 采集线程（收尾切片 flush），后台化防消息泵卡顿
+            let _ = std::thread::Builder::new()
+                .name("meeting-stop".into())
+                .spawn(|| {
+                    let reply = flow_meeting_ev(meeting::MeetingEv::Stop, "stop");
+                    post_to_ui(reply);
+                });
         }
         bridge::HostAction::MeetingCancel => {
-            let reply = flow_meeting_ev(meeting::MeetingEv::Cancel, "cancel");
-            webhost::with_instance(|wv| wv.post_json(&reply));
+            // Cancel 现同样停采集+取消管线（P0 修复），join 链路同 Stop 后台化
+            let _ = std::thread::Builder::new()
+                .name("meeting-cancel".into())
+                .spawn(|| {
+                    let reply = flow_meeting_ev(meeting::MeetingEv::Cancel, "cancel");
+                    post_to_ui(reply);
+                });
         }
         bridge::HostAction::MeetingStatus => {
             // 轮询对账含 recordings 目录枚举 + bundled 引擎文件探测：
@@ -3158,12 +3534,40 @@ pub(crate) fn dispatch_action(action: bridge::HostAction) {
             webhost::with_instance(|wv| wv.post_json(&reply));
         }
         bridge::HostAction::MeetingRecordOn => {
-            let reply = flow_meeting_record_on();
-            webhost::with_instance(|wv| wv.post_json(&reply));
+            // 开麦/重启管线（设备丢失恢复复用同一链路）：WASAPI 初始化毫秒~十毫秒级，
+            // 与其余会议命令同约定后台化
+            let _ = std::thread::Builder::new()
+                .name("meeting-record-on".into())
+                .spawn(|| {
+                    let reply = flow_meeting_record_on();
+                    post_to_ui(reply);
+                });
         }
         bridge::HostAction::MeetingRecordOff => {
-            let reply = flow_meeting_record_off();
-            webhost::with_instance(|wv| wv.post_json(&reply));
+            // 停采集 join 采集线程（收尾短切片），后台化
+            let _ = std::thread::Builder::new()
+                .name("meeting-record-off".into())
+                .spawn(|| {
+                    let reply = flow_meeting_record_off();
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingTranslateSeg { meeting_id, seq } => {
+            // LLM 调用最长 60s：绝不可占 UI 线程
+            let _ = std::thread::Builder::new()
+                .name("meeting-translate".into())
+                .spawn(move || {
+                    let reply = flow_meeting_translate_seg(&meeting_id, seq);
+                    post_to_ui(reply);
+                });
+        }
+        bridge::HostAction::MeetingRetrySeg { meeting_id, seq } => {
+            let _ = std::thread::Builder::new()
+                .name("meeting-retry-seg".into())
+                .spawn(move || {
+                    let reply = flow_meeting_retry_seg(&meeting_id, seq);
+                    post_to_ui(reply);
+                });
         }
         bridge::HostAction::MeetingUpdateTranscript { seq, speaker, text } => {
             let reply = flow_meeting_update_transcript(seq, &speaker, &text);

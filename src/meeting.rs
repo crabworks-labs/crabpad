@@ -101,16 +101,28 @@ pub(crate) struct TranscriptPara {
     pub t1: i64,
     /// 识别成功（false = 重试后仍失败，前端显示「识别失败」可手动重转）
     pub ok: bool,
+    /// LLM 译文（会议详情段级「翻译」产物；None = 未翻译。旧文件无此键 = None）
+    pub translation: Option<String>,
 }
 
 impl TranscriptPara {
     /// 序列化单点：meeting.json transcripts / status·open 回包 / transcript 事件载荷同形状
     pub(crate) fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "seq": self.seq, "speaker": self.speaker, "text": self.text,
             "t0": self.t0, "t1": self.t1, "ok": self.ok,
-        })
+        });
+        if let Some(t) = self.translation.as_deref() {
+            v["translation"] = Value::String(t.to_string());
+        }
+        v
     }
+}
+
+/// 崩溃恢复重转判定（纯函数）：该 seq 尚无段落，或仅有失败占位段（ok=false）——
+/// 失败段此前被当作已完成、恢复后永不重转（P1 修复）；手动补记后 ok=true 不再重转
+pub(crate) fn transcript_needs_retranscribe(s: &MeetingSession, seq: u32) -> bool {
+    !s.transcripts.iter().any(|p| p.seq == seq && p.ok)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -322,6 +334,10 @@ impl MeetingSession {
                                 t0: p.get("t0").and_then(Value::as_i64)?,
                                 t1: p.get("t1").and_then(Value::as_i64).unwrap_or(0),
                                 ok: p.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                                translation: p
+                                    .get("translation")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
                             })
                         })
                         .collect()
@@ -849,7 +865,37 @@ pub(crate) fn minutes_title(s: &MeetingSession) -> String {
 
 /// LLM 双源合并 prompt（设计 §6：正文优先手工记录——人工判断更准、已是结构化要点，
 /// 转写用于补充遗漏与引述；两附录分列，Granola 模式：笔记为纲、转写为证）
-pub(crate) fn minutes_prompt(s: &MeetingSession, notes: &str) -> String {
+/// 超长材料截断（纯函数）：保留头 2/3 + 尾 1/3，中段以省略标注替代——
+/// 数小时会议全量转写拼入单条消息会超模型上下文直接 4xx（P1 修复）
+pub(crate) fn clamp_prompt_text(input: &str, max_chars: usize) -> String {
+    let total = input.chars().count();
+    if total <= max_chars {
+        return input.to_string();
+    }
+    let head = max_chars * 2 / 3;
+    let tail = max_chars - head;
+    let head_s: String = input.chars().take(head).collect();
+    let tail_s: String = input.chars().skip(total - tail).collect();
+    format!(
+        "{head_s}
+
+……（中间省略约 {} 字，完整原文见会话目录 meeting.json / notes.md）……
+
+{tail_s}",
+        total - max_chars
+    )
+}
+
+/// minutes_prompt 的可注入形态（normalize 供单测对照）
+pub(crate) fn minutes_prompt_with(s: &MeetingSession, notes: &str, normalize: bool) -> String {
+    let notes = clamp_prompt_text(notes, 20_000);
+    let transcript = clamp_prompt_text(&transcript_plain(s), 60_000);
+    let normalize_rule = if normalize {
+        "（语言规范：转写中若含方言表达或外语内容，正文一律转写为规范普通话书面语；外语内容翻译为中文；人名、机构名、专有名词与 [MM:SS] 时间戳原样保留。附录 B 仍放转写原文）
+"
+    } else {
+        ""
+    };
     format!(
         "你是专业的会议纪要整理助手。请把下面两份原始材料整理成结构化会议纪要，严格按以下 Markdown 结构输出（不要输出结构之外的说明）：
 
@@ -867,7 +913,7 @@ pub(crate) fn minutes_prompt(s: &MeetingSession, notes: &str) -> String {
 ## 附录 B：转写原文
 （原样放入转写）
 
-【会议信息】
+{}【会议信息】
 主题：{}
 项目：{}
 参会人：{}
@@ -877,11 +923,23 @@ pub(crate) fn minutes_prompt(s: &MeetingSession, notes: &str) -> String {
 
 【转写原文】
 {}",
+        normalize_rule,
         minutes_title(s),
         s.project,
         participants_line(s),
         if notes.trim().is_empty() { "（手工记录为空）" } else { notes.trim() },
-        transcript_plain(s),
+        transcript,
+    )
+}
+
+/// 段级翻译 prompt（纯函数）：只输出译文，保留人名/数字/专名
+pub(crate) fn translate_prompt(text: &str, target_lang: &str) -> String {
+    let target = if target_lang == "en" { "英文" } else { "简体中文" };
+    format!(
+        "你是会议转写翻译助手。请把下面的会议发言转写文本翻译成{target}，只输出译文本身，不要任何解释、引号或前后缀；保留人名、数字与专有名词；口语语序可适当理顺：
+
+{}",
+        clamp_prompt_text(text, 8_000)
     )
 }
 
@@ -956,6 +1014,8 @@ pub(crate) fn update_transcript(
             p.speaker = speaker.to_string();
             p.text = text.to_string();
             p.ok = true;
+            // 正文被人工改写后旧译文失效，清空待重新翻译
+            p.translation = None;
             return true;
         }
     }
@@ -978,7 +1038,7 @@ pub(crate) fn format_mmss(total: i64) -> String {
 /* ---------- 崩溃恢复（P7-M4，设计 §7） ---------- */
 
 /// 扫描上限（未完结会话数）：多根聚合排序后统一截断。
-const RECOVERY_SCAN_MAX_SESSIONS: usize = 16;
+const RECOVERY_SCAN_MAX_SESSIONS: usize = 64;
 
 /// WAV 时长毫秒（崩溃恢复重转用）：仅认本宿主 build_wav 产物的规范 44 字节头
 /// （16k/16bit/mono = 32000 B/s）；畸形/截断返回 None（调用方跳过该切片）
@@ -2161,6 +2221,7 @@ mod tests {
             t0: seq as i64 * 30,
             t1: seq as i64 * 30 + 30,
             ok: true,
+            translation: None,
         }
     }
 
@@ -2414,7 +2475,7 @@ mod tests {
             },
         ];
         s.transcripts = vec![seg(1)];
-        let prompt = minutes_prompt(&s, "# 手工要点");
+        let prompt = minutes_prompt_with(&s, "# 手工要点", true);
         // 双源都在场 + 结构约束 + 正文优先手工记录的指令
         assert!(prompt.contains("【手工记录】"));
         assert!(prompt.contains("【转写原文】"));
@@ -2435,6 +2496,7 @@ mod tests {
                 t0: 0,
                 t1: 30,
                 ok: true,
+                translation: None,
             },
             TranscriptPara {
                 seq: 2,
@@ -2443,6 +2505,7 @@ mod tests {
                 t0: 30,
                 t1: 60,
                 ok: true,
+                translation: None,
             },
         ];
         let plain = transcript_plain(&s);
@@ -2457,8 +2520,89 @@ mod tests {
             t0: 0,
             t1: 1,
             ok: true,
+            translation: None,
         }];
         assert!(transcript_plain(&s2).contains("（本次会议无转写内容）"));
+    }
+
+    #[test]
+    fn translation_field_roundtrip_and_absent_key_tolerated() {
+        let mut s = session_at(100);
+        let mut p = seg(1);
+        p.translation = Some("Translated text.".into());
+        s.transcripts = vec![p];
+        let back = MeetingSession::from_json(&s.to_json()).unwrap();
+        assert_eq!(back.transcripts[0].translation.as_deref(), Some("Translated text."));
+        // 旧版 meeting.json（无 translation 键）= None
+        let raw = serde_json::json!({
+            "id": "m1", "startedUnix": 1, "createdAt": 1, "phase": "done",
+            "transcripts": [ { "seq": 1, "speaker": "", "text": "t", "t0": 0, "t1": 1, "ok": true } ]
+        });
+        let old = MeetingSession::from_json(&raw).unwrap();
+        assert_eq!(old.transcripts[0].translation, None);
+    }
+
+    #[test]
+    fn update_transcript_clears_stale_translation() {
+        let mut s = session_at(100);
+        let mut p = seg(1);
+        p.translation = Some("stale".into());
+        s.transcripts = vec![p];
+        assert!(update_transcript(&mut s, 1, "张三", "新正文"));
+        assert_eq!(s.transcripts[0].translation, None, "正文改写后旧译文失效");
+    }
+
+    #[test]
+    fn retranscribe_predicate_ignores_failed_placeholders() {
+        let mut s = session_at(100);
+        let mut failed = seg(1);
+        failed.ok = false;
+        s.transcripts = vec![failed, seg(2)];
+        assert!(transcript_needs_retranscribe(&s, 1), "失败占位段恢复后应重转");
+        assert!(!transcript_needs_retranscribe(&s, 2), "成功段不重转");
+        assert!(transcript_needs_retranscribe(&s, 3), "无段落的切片重转");
+    }
+
+    #[test]
+    fn clamp_prompt_text_keeps_short_and_truncates_long() {
+        let short = "短文本";
+        assert_eq!(clamp_prompt_text(short, 100), short);
+        let long: String = "甲".repeat(10_000);
+        let clamped = clamp_prompt_text(&long, 1_000);
+        let count = clamped.chars().count();
+        assert!(count < 1_600, "截断后长度受控：{count}");
+        assert!(clamped.contains("省略"), "中段省略标注在场");
+        assert!(clamped.starts_with("甲"), "保头");
+        assert!(clamped.ends_with("甲"), "保尾");
+    }
+
+    #[test]
+    fn minutes_prompt_normalize_toggle_and_clamp() {
+        let mut s = session_at(100);
+        s.transcripts = vec![seg(1)];
+        let with = minutes_prompt_with(&s, "", true);
+        assert!(with.contains("规范普通话书面语"), "归一化指令在场");
+        assert!(with.contains("附录 B"));
+        let without = minutes_prompt_with(&s, "", false);
+        assert!(!without.contains("规范普通话书面语"), "关闭时无归一化指令");
+        // 超长转写被截断（60_000 上限）
+        let mut big = session_at(100);
+        let mut p = seg(1);
+        p.text = "乙".repeat(80_000);
+        big.transcripts = vec![p];
+        let prompt = minutes_prompt_with(&big, "", false);
+        assert!(prompt.contains("省略"), "超长转写截断标注在场");
+        assert!(prompt.chars().count() < 70_000);
+    }
+
+    #[test]
+    fn translate_prompt_targets() {
+        let zh = translate_prompt("hello", "zh");
+        assert!(zh.contains("简体中文"));
+        assert!(zh.contains("hello"));
+        let en = translate_prompt("你好", "en");
+        assert!(en.contains("英文"));
+        assert!(en.contains("只输出译文"));
     }
 
     #[test]
@@ -2774,7 +2918,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let old_root = base.join("old");
         let new_root = base.join("new");
-        for n in 0..20 {
+        // 夹具数量须超过扫描上限（上限已 16 → 64：40 个未完结会话曾因上限
+        // 截断永不进恢复横幅）
+        for n in 0..40 {
             let mut old = session_at(n);
             old.id = format!("old-{n:02}");
             old.phase = Phase::Paused;
@@ -2786,7 +2932,9 @@ mod tests {
         }
         let found = find_sessions_in_roots(&[old_root, new_root], true).unwrap();
         assert_eq!(found.len(), RECOVERY_SCAN_MAX_SESSIONS);
-        assert!(found.iter().all(|(_, session)| session.id.starts_with("new-")));
+        // 80 个未完结（新根 40 时间戳更晚）截断到 64：新根全保留，最旧的 old 头部被挤掉
+        assert!(found.iter().take(40).all(|(_, session)| session.id.starts_with("new-")));
+        assert!(!found.iter().any(|(_, session)| session.id == "old-00"));
         let _ = std::fs::remove_dir_all(base);
     }
 

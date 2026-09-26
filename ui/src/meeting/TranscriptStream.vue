@@ -15,6 +15,7 @@ import {
   useMeeting,
   type SpeakerCandidate,
 } from './store'
+import { useMeetingConfig } from '../stores/meetingConfig'
 import { t } from '../i18n'
 
 const meeting = useMeeting()
@@ -25,6 +26,18 @@ const listEl = ref<HTMLElement | null>(null)
  * 宿主资源拦截按当前打开会话目录出文件）。全程一段一音源，切段即换。 */
 const playingSeq = ref<number | null>(null)
 const audioEl = ref<HTMLAudioElement | null>(null)
+/** 瞬时提示（回放失败/无切片源；1.8s 自动消退，不打进持久 lastError） */
+const notice = ref('')
+let noticeTimer: number | undefined
+
+function flashNotice(text: string): void {
+  notice.value = text
+  if (noticeTimer !== undefined) window.clearTimeout(noticeTimer)
+  noticeTimer = window.setTimeout(() => {
+    notice.value = ''
+    noticeTimer = undefined
+  }, 1800)
+}
 
 function chunkNameFor(seg: { seq: number; t0: number }): string | null {
   return recordingForTranscript(seg, meeting.recordings, meeting.chunksTotal)
@@ -36,15 +49,24 @@ function togglePlay(seg: { seq: number; t0: number }): void {
     return
   }
   const name = chunkNameFor(seg)
-  if (name === null) return
+  if (name === null) {
+    flashNotice(t('meeting.segmentMissing'))
+    return
+  }
   stopPlay()
   stopFull() // 整段回放与分段回放互斥
   const audio = new Audio(`https://app.local/meeting-audio/${name}`)
   audioEl.value = audio
   playingSeq.value = seg.seq
   audio.onended = () => stopPlay()
-  audio.onerror = () => stopPlay()
-  void audio.play().catch(() => stopPlay())
+  audio.onerror = () => {
+    stopPlay()
+    flashNotice(t('meeting.audioPlayError'))
+  }
+  void audio.play().catch(() => {
+    stopPlay()
+    flashNotice(t('meeting.audioPlayError'))
+  })
 }
 
 function stopPlay(): void {
@@ -149,6 +171,29 @@ function cancelEdit(seq: number): void {
   meeting.cancelTranscriptEdit(seq)
 }
 
+/* ---- 段级翻译 / 单段重转：LLM 未配置时「译」置灰可见（title 引导设置）；
+ * 失败段出「重转」按钮（宿主重入 ASR 队列按 seq upsert） ---- */
+
+function translateLabel(seq: number): string {
+  return meeting.translateBusySeq === seq ? t('meeting.translating') : t('meeting.translate')
+}
+
+function translateTitle(): string {
+  return meeting.llmConfigured ? t('meeting.translateHint') : t('meeting.llmNotConfigured')
+}
+
+function canTranslate(): boolean {
+  return meeting.llmConfigured && meeting.translateBusySeq === null
+}
+
+function doTranslate(seq: number): void {
+  meeting.translateSeq(seq)
+}
+
+function doRetry(seq: number): void {
+  meeting.retrySeq(seq)
+}
+
 /* ---- 说话人选人（M3 后迭代）：候选 = 参会人优先 + 转写中已出现的说话人，
  * 输入即过滤、点选回填；仍可自由输入不在候选中的名字。候选构建/过滤是
  * store.ts 纯函数（buildSpeakerCandidates/filterSpeakerCandidates），此处只接线。 ---- */
@@ -166,8 +211,9 @@ function filteredCandidates(seq: number): SpeakerCandidate[] {
   return filterSpeakerCandidates(speakerCandidates.value, meeting.transcriptEdits[seq]?.speaker ?? '')
 }
 
-/** 当前展开候选菜单的段 seq（同一时刻至多一个） */
+/** 当前展开候选菜单的段 seq（同一时刻至多一个）+ 键盘高亮位 */
 const speakerMenuSeq = ref<number | null>(null)
+const speakerNavIdx = ref(0)
 
 function toggleSpeakerMenu(seq: number): void {
   speakerMenuSeq.value = speakerMenuSeq.value === seq ? null : seq
@@ -179,18 +225,48 @@ function pickSpeaker(seq: number, name: string): void {
   speakerMenuSeq.value = null
 }
 
+/** 候选为空且输入非空 → 「新建为参会人」快捷项：档案入库 + 回填 */
+function quickAddParticipant(seq: number): void {
+  const draft = meeting.transcriptEdits[seq]
+  const name = draft?.speaker.trim() ?? ''
+  if (name === '') return
+  void useMeetingConfig().saveProfile({ name, organization: '', title: '', contact: '' })
+  pickSpeaker(seq, name)
+}
+
 function speakerKeydown(e: KeyboardEvent, seq: number): void {
   if (e.key === 'Escape' && speakerMenuSeq.value === seq) {
     speakerMenuSeq.value = null
     e.stopPropagation()
-  } else if (e.key === 'Enter' && speakerMenuSeq.value === seq) {
-    const first = filteredCandidates(seq)[0]
-    if (first !== undefined) {
-      pickSpeaker(seq, first.name)
+    return
+  }
+  if (speakerMenuSeq.value !== seq) return
+  const list = filteredCandidates(seq)
+  const creatable = list.length === 0 && (meeting.transcriptEdits[seq]?.speaker.trim() ?? '') !== ''
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (list.length > 0) {
+      const delta = e.key === 'ArrowDown' ? 1 : -1
+      speakerNavIdx.value = (speakerNavIdx.value + delta + list.length) % list.length
+    }
+    e.preventDefault()
+  } else if (e.key === 'Enter') {
+    if (list.length > 0) {
+      const pick = list[speakerNavIdx.value] ?? list[0]
+      if (pick !== undefined) {
+        pickSpeaker(seq, pick.name)
+        e.preventDefault()
+      }
+    } else if (creatable) {
+      quickAddParticipant(seq)
       e.preventDefault()
     }
   }
 }
+
+/** 展开菜单时重置高亮；输入变化（过滤结果变化）也重置 */
+watch(speakerMenuSeq, () => {
+  speakerNavIdx.value = 0
+})
 
 /** 点在候选菜单/输入框组合之外时收起菜单（capture 捕获，先于菜单项 click） */
 function onDocPointerDown(e: PointerEvent): void {
@@ -204,8 +280,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocPointerDown, true)
   stopPlay()
   stopFull()
+  if (noticeTimer !== undefined) window.clearTimeout(noticeTimer)
 })
-onBeforeUnmount(stopPlay)
 
 /** 编辑态说话人输入框自动聚焦（v-focus） */
 const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
@@ -244,6 +320,7 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
         </label>
       </span>
     </div>
+    <div v-if="notice !== ''" class="ts-notice">{{ notice }}</div>
     <div
       ref="listEl"
       class="ts-list"
@@ -285,6 +362,22 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
               :title="playingSeq === seg.seq ? t('meeting.playStop') : t('meeting.playHint')"
               @click="togglePlay(seg)"
             >{{ playingSeq === seg.seq ? '⏹' : '▶' }}</button>
+            <button
+              v-if="!seg.ok && !editing(seg.seq)"
+              type="button"
+              class="ts-btn"
+              :disabled="meeting.retryBusySeq !== null && meeting.retryBusySeq !== seg.seq"
+              :title="t('meeting.retranscribeHint')"
+              @click="doRetry(seg.seq)"
+            >{{ meeting.retryBusySeq === seg.seq ? t('meeting.retranscribing') : t('meeting.retranscribe') }}</button>
+            <button
+              v-else-if="seg.ok && seg.text.trim() !== ''"
+              type="button"
+              class="ts-btn"
+              :disabled="!canTranslate()"
+              :title="translateTitle()"
+              @click="doTranslate(seg.seq)"
+            >{{ translateLabel(seg.seq) }}</button>
             <button type="button" class="ts-btn" :title="t('meeting.quoteHint')" @click="quote(seg)">
               {{ t('meeting.quote') }}
             </button>
@@ -326,12 +419,14 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
               >▾</button>
               <div v-if="speakerMenuSeq === seg.seq" class="ts-combo-menu" role="listbox">
                 <button
-                  v-for="c in filteredCandidates(seg.seq)"
+                  v-for="(c, ci) in filteredCandidates(seg.seq)"
                   :key="c.name"
                   type="button"
                   class="ts-combo-item"
+                  :class="{ hl: ci === speakerNavIdx }"
                   role="option"
                   :aria-selected="meeting.transcriptEdits[seg.seq].speaker === c.name"
+                  @mousemove="speakerNavIdx = ci"
                   @mousedown.prevent
                   @click="pickSpeaker(seg.seq, c.name)"
                 >
@@ -339,7 +434,18 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
                   <span class="ts-combo-name">{{ c.name }}</span>
                   <span v-if="c.sub !== ''" class="ts-combo-sub">{{ c.sub }}</span>
                 </button>
-                <div v-if="filteredCandidates(seg.seq).length === 0" class="ts-combo-empty">
+                <button
+                  v-if="filteredCandidates(seg.seq).length === 0 && meeting.transcriptEdits[seg.seq].speaker.trim() !== ''"
+                  type="button"
+                  class="ts-combo-item create"
+                  role="option"
+                  @mousedown.prevent
+                  @click="quickAddParticipant(seg.seq)"
+                >
+                  <span class="ts-combo-dot" :class="speakerClass(meeting.transcriptEdits[seg.seq].speaker)"></span>
+                  <span class="ts-combo-name">{{ t('meeting.speakerCreate').replace('{0}', meeting.transcriptEdits[seg.seq].speaker.trim()) }}</span>
+                </button>
+                <div v-if="filteredCandidates(seg.seq).length === 0 && meeting.transcriptEdits[seg.seq].speaker.trim() === ''" class="ts-combo-empty">
                   {{ t('meeting.speakerNoMatch') }}
                 </div>
               </div>
@@ -372,6 +478,9 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
           <span v-else-if="meeting.transcriptEdits[seg.seq].pending" class="ts-pending">{{ t('meeting.saving') }}</span>
         </div>
         <div v-else class="ts-text">{{ seg.text }}</div>
+        <div v-if="!editing(seg.seq) && seg.translation !== undefined" class="ts-translation">
+          {{ seg.translation }}
+        </div>
         </template>
       </div>
     </div>
@@ -699,5 +808,34 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+}
+/* 回放失败等瞬时提示条 */
+.ts-notice {
+  padding: 4px 12px;
+  font-size: var(--fs-s);
+  color: var(--text2);
+  background: var(--hover);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+/* LLM 译文副行：弱化展示于原文下方 */
+.ts-translation {
+  margin-top: 3px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+  color: var(--text2);
+  font-size: var(--fs-s);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* 键盘高亮项与「新建为参会人」快捷项 */
+.ts-combo-item.hl {
+  background: var(--hover);
+}
+.ts-combo-item.create {
+  color: var(--accent);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 4px 4px;
 }
 </style>

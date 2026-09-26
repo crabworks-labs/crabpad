@@ -859,6 +859,7 @@ mod tests {
             t0: 0,
             t1: 10,
             ok: true,
+            translation: None,
         });
         save_session_atomic(&dir, &s).unwrap();
         let db = DbStore::open(&root.join("history.sqlite3")).unwrap();
@@ -920,6 +921,7 @@ mod tests {
             t0: 0,
             t1: 30,
             ok: true,
+            translation: None,
         });
         db.sync_session(&dir, &s).unwrap();
         let row = db
@@ -965,6 +967,7 @@ mod tests {
             t0: 2,
             t1: 31,
             ok: true,
+            translation: None,
         };
         db.sync_session(&dir, &s).unwrap();
         let transcript = db
@@ -1564,6 +1567,7 @@ mod tests {
             t0: 0,
             t1: 30,
             ok: true,
+            translation: None,
         });
         s.transcripts.push(TranscriptPara {
             seq: 2,
@@ -1572,6 +1576,7 @@ mod tests {
             t0: 30,
             t1: 60,
             ok: false,
+            translation: None,
         });
         save_session_atomic(&dir, &s).unwrap();
         fs::write(dir.join("notes.md"), "笔记：确认发布计划").unwrap();

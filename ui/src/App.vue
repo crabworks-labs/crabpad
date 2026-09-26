@@ -47,7 +47,7 @@ import { initPlugins } from './plugins/host'
 import { executePluginCommand, pluginCommandForEvent, pluginThemeVars } from './plugins/registry'
 import { t, tf } from './i18n'
 import { memState } from './aboutMem'
-import { alertBox } from './msgbox'
+import { alertBox, confirmBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
 import { basename, useDocuments } from './stores/documents'
 import { cjkFamilyCss, useSettings } from './stores/settings'
@@ -106,8 +106,13 @@ function onDragStart(): void {
   sendWindowDrag()
 }
 
-/** 标题栏关闭：先落会话快照再关窗（菜单「退出」同走 docs.closeAllForExit） */
-function requestClose(): void {
+/** 标题栏关闭：先落会话快照再关窗（菜单「退出」同走 closeAllTabsForExit）。
+ * 会议进行中加守卫（P0 修复）：直接关窗灭管线丢会话，确认后才放行 */
+async function requestClose(): Promise<void> {
+  if (meeting.isActive) {
+    const ok = await confirmBox(t('meeting.confirmWindowClose'), { kind: 'warn', danger: true })
+    if (!ok) return
+  }
   docs.closeAllForExit()
 }
 
@@ -213,6 +218,10 @@ function openFile(): void {
 /** P3/P4：预览分屏条件 = 开关开启 && 当前标签有预览种类（Markdown/SVG；
  * 无预览标签下开关状态保留，切回即恢复分屏） */
 const previewOn = computed(() => ui.previewVisible && previewKind(docs.activeTab) !== null)
+// 预览不可用（切到非预览语言/关闭预览）时退出全屏，避免编辑器被隐藏后无出口
+watch(previewOn, (on) => {
+  if (!on && ui.previewFullscreen) ui.exitPreviewFullscreen()
+})
 
 /** 查找键位捕获期拦截（P2 Task 6）：编辑器持焦时 Ctrl+F 先被 Monaco 内置查找消费，
  * 故在 window 捕获期拦下（阻断 Monaco 与本组件冒泡分发）切换多条件查找面板；
@@ -347,6 +356,7 @@ function ioOpLabel(op: string): string {
   const labels: Record<string, string> = {
     open: t('doc.ioOpen'),
     saveAs: t('doc.ioSaveAs'),
+    reinterpret: t('doc.ioReinterpret'),
     readLines: t('doc.ioRead'),
     search: t('doc.ioSearch'),
     slice: t('doc.ioSlice'),
@@ -364,6 +374,9 @@ onHostMessage((msg) => {
       break
     case 'fileLarge':
       void docs.openLargeFromHost(msg)
+      break
+    case 'fileReopened':
+      docs.applyReopened(msg)
       break
     case 'linesRead':
       docs.handleLinesRead(msg)
@@ -567,9 +580,10 @@ onBeforeUnmount(() => {
                 <span>{{ t('main.large') }}</span>
                 <button type="button" class="btn" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</button>
               </div>
-              <div class="editor-split">
+              <div class="editor-split" :class="{ 'preview-fullscreen': ui.previewFullscreen && previewOn }">
                 <EditorHost @ready="onEditorReady" />
-                <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50） -->
+                <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50）；
+                     全屏态预览独占（编辑器 display:none，Esc/工具条/视图菜单退出） -->
                 <PreviewPane v-if="previewOn" />
               </div>
               <div v-if="docs.tabs.length === 0" class="main-area">

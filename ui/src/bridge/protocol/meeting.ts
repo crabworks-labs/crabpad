@@ -60,6 +60,10 @@ export interface MeetingRecordOffMessage { t: 'meetingRecordOff' }
 /** Notes and current metadata; project/storage directory remain unchanged. */
 export interface MeetingSummarizeMessage { t: 'meetingSummarize'; text: string; title?: string; participants?: string[] }
 export interface MeetingUpdateTranscriptMessage { t: 'meetingUpdateTranscript'; seq: number; speaker: string; text: string }
+/** 段级翻译（LLM 短超时；译文落 transcripts[].translation，经 transcript 事件对账） */
+export interface MeetingTranslateSegMessage { t: 'meetingTranslateSeg'; meetingId: string; seq: number }
+/** 单段重转（失败占位段重入 ASR 队列，宿主按 seq upsert 替换） */
+export interface MeetingRetrySegMessage { t: 'meetingRetrySeg'; meetingId: string; seq: number }
 export interface MeetingSummaryResultMessage {
   t: 'meetingSummaryResult'
   meetingId: string
@@ -107,6 +111,13 @@ export interface MeetingSettingsPayload {
   asrKey: string
   asrFormat: 'openai-audio' | 'whisper-cpp'
   asrModel: string
+  /** 识别语言（auto = 逐片自动检测；zh/en 钉死——短切片 auto 误检防护，
+   * 贯通云端请求 language 与本地 whisper spawn -l；sherpa 引擎恒自动） */
+  asrLang: 'auto' | 'zh' | 'en'
+  /** 段级翻译目标语言（off = 关闭；zh/en）——LLM 未配置时按钮置灰 */
+  translateLang: 'off' | 'zh' | 'en'
+  /** 纪要生成语言归一化（方言/外语 → 规范普通话书面语；缺省开） */
+  minutesNormalize: boolean
   /** 纪要生成（大模型）服务 */
   llmUrl: string
   llmKey: string
@@ -123,6 +134,8 @@ export interface MeetingSettingsPayload {
     modelType: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr'
     /** qwen3-asr 热词（逗号分隔，空 = 不启用） */
     hotwords: string
+    /** SenseVoice 数字规范 ITN（缺省开） */
+    itn: boolean
     exe: string
     model: string
     port: number
@@ -235,6 +248,8 @@ export interface MeetingTranscriptPayload {
   text: string
   t0: number
   ok: boolean
+  /** LLM 译文（旧宿主/未翻译缺省缺位） */
+  translation?: string
 }
 
 export type MeetingClientMessage =
@@ -243,6 +258,7 @@ export type MeetingClientMessage =
   | MeetingCancelMessage | MeetingStatusMessage | MeetingNotesMessage
   | MeetingRecordOnMessage | MeetingRecordOffMessage
   | MeetingSummarizeMessage | MeetingUpdateTranscriptMessage
+  | MeetingTranslateSegMessage | MeetingRetrySegMessage
   | MeetingListMessage | MeetingOpenMessage | MeetingRenameMessage
   | MeetingModeOnMessage | MeetingModeOffMessage
   | MeetingArchiveMessage | MeetingStorageMigrateMessage | MeetingRevealMessage
@@ -299,6 +315,8 @@ export interface MeetingStatusResultMessage {
   recordings?: string[]
   /** 本地转写引擎状态（设置面板状态行 / 会议模式诊断） */
   localEngine?: LocalAsrEngineStatus
+  /** LLM 已配置（段级翻译按钮可用性；旧宿主缺省缺位 = 视为未配置） */
+  llmConfigured?: boolean
 }
 /** 宿主事件推送（单向）：seq 会话内单调递增防乱序；
  * kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+） */
@@ -331,6 +349,7 @@ export function isMeetingTranscript(v: unknown): v is MeetingTranscriptPayload {
   return isObject(v) && isNonnegativeNumber(v.seq) && Number.isSafeInteger(v.seq)
     && typeof v.speaker === 'string' && typeof v.text === 'string'
     && isNonnegativeNumber(v.t0) && typeof v.ok === 'boolean'
+    && (v.translation === undefined || typeof v.translation === 'string')
 }
 
 function isParticipant(v: unknown): v is Participant {
@@ -415,6 +434,7 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
         chunksDone: o.chunksDone, chunksTotal: o.chunksTotal, lastTranscript: o.lastTranscript,
         ...(transcripts !== undefined ? { transcripts } : {}), participants, createdAt, recordings,
         ...(localEngine !== undefined ? { localEngine } : {}),
+        ...(typeof o.llmConfigured === 'boolean' ? { llmConfigured: o.llmConfigured } : {}),
       }
     }
     case 'meetingSummaryResult':
@@ -548,6 +568,9 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
         llmKey: str(s.llmKey, ''),
         llmModel: str(s.llmModel, ''),
         speaker: bool(s.speaker, false),
+        asrLang: s.asrLang === 'zh' || s.asrLang === 'en' ? s.asrLang : 'auto',
+        translateLang: s.translateLang === 'zh' || s.translateLang === 'en' ? s.translateLang : 'off',
+        minutesNormalize: bool(s.minutesNormalize, true),
         storageDir: str(s.storageDir, ''),
         local: {
           enabled: bool(localRaw.enabled, true),
@@ -556,6 +579,7 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
             ? localRaw.modelType
             : 'sense-voice',
           hotwords: str(localRaw.hotwords, ''),
+          itn: bool(localRaw.itn, true),
           exe: str(localRaw.exe, ''),
           model: str(localRaw.model, ''),
           port: Math.floor(num(localRaw.port, 18930)),

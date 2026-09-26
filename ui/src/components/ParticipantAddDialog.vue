@@ -8,6 +8,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { MeetingProfilePayload } from '../bridge/protocol'
 import { participantTooltip, useMeeting } from '../meeting/store'
 import { groupProfilesByOrg, useMeetingConfig } from '../stores/meetingConfig'
+import { confirmBox } from '../msgbox'
 import { t } from '../i18n'
 
 const emit = defineEmits<{ close: [] }>()
@@ -25,8 +26,17 @@ function inMeeting(name: string): boolean {
 function pick(profile: MeetingProfilePayload): void {
   meeting.addParticipantProfile(profile)
 }
-function addNew(): void {
+async function addNew(): Promise<void> {
   const profile = { ...form }
+  if (profile.name.trim() === '') return
+  // 同名档案按名唯一 upsert：覆盖前确认（此前旧单位/职务/联系方式被静默清掉）
+  const existing = config.profiles.find((p) => p.name === profile.name.trim())
+  if (existing !== undefined) {
+    const ok = await confirmBox(t('meeting.pmOverwriteConfirm').replace('{0}', existing.name), {
+      kind: 'warn',
+    })
+    if (!ok) return
+  }
   if (!config.saveProfile(profile)) return
   meeting.addParticipantProfile(profile)
   form.name = ''

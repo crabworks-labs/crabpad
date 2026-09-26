@@ -85,9 +85,10 @@ pub fn sherpa_model_flags(p: &SherpaModelPaths, use_itn: bool) -> Vec<String> {
 
 /// 组装完整命令行参数（模型旗标 + WAV 位置参数 + 可选热词）。
 /// hotwords 仅 Qwen3 支持（逗号分隔，UTF-8；空串忽略）——领域术语纠正，
-/// 会议政务名词直接进热词表可显著提升专名准确率
-pub fn sherpa_args(p: &SherpaModelPaths, wav_path: &str, hotwords: &str) -> Vec<String> {
-    let mut args = sherpa_model_flags(p, true);
+/// 会议政务名词直接进热词表可显著提升专名准确率；
+/// use_itn 仅 SenseVoice 生效（local.itn 设置，缺省开）
+pub fn sherpa_args(p: &SherpaModelPaths, wav_path: &str, hotwords: &str, use_itn: bool) -> Vec<String> {
+    let mut args = sherpa_model_flags(p, use_itn);
     let hw = hotwords.trim();
     if !hw.is_empty() && p.kind == SherpaModelKind::Qwen3Asr {
         args.push(format!("--qwen3-asr-hotwords={hw}"));
@@ -145,7 +146,7 @@ mod tests {
 
     #[test]
     fn sherpa_args_sense_voice_order() {
-        let args = sherpa_args(&sv_paths(), "chunk-001.wav", "");
+        let args = sherpa_args(&sv_paths(), "chunk-001.wav", "", true);
         assert_eq!(
             args,
             vec![
@@ -165,7 +166,7 @@ mod tests {
             tokens: "fire/tokens.txt".into(),
             ..Default::default()
         };
-        let args = sherpa_args(&p, "a.wav", "");
+        let args = sherpa_args(&p, "a.wav", "", true);
         assert_eq!(
             args,
             vec![
@@ -188,7 +189,7 @@ mod tests {
             decoder: "qwen/decoder.int8.onnx".into(),
             conv_frontend: "qwen/conv_frontend.onnx".into(),
         };
-        let args = sherpa_args(&p, "a.wav", "乡村振兴,组长选拔");
+        let args = sherpa_args(&p, "a.wav", "乡村振兴,组长选拔", true);
         assert_eq!(
             args,
             vec![
@@ -201,8 +202,17 @@ mod tests {
             ]
         );
         // 非热词档位传入热词不生效
-        let args = sherpa_args(&sv_paths(), "a.wav", "乡村振兴");
+        let args = sherpa_args(&sv_paths(), "a.wav", "乡村振兴", true);
         assert!(!args.iter().any(|a| a.contains("hotwords")));
+    }
+
+    #[test]
+    fn sherpa_args_itn_switch() {
+        // local.itn 设置贯通：关 = 无 ITN 旗标（仅 SenseVoice 生效），开 = 显式旗标
+        let off = sherpa_args(&sv_paths(), "a.wav", "", false);
+        assert!(!off.iter().any(|a| a.contains("itn")));
+        let on = sherpa_args(&sv_paths(), "a.wav", "", true);
+        assert!(on.iter().any(|a| a.contains("--sense-voice-use-itn=1")));
     }
 
     #[test]

@@ -16,12 +16,13 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { sendDiffPick, sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
 import { t, tf } from '../i18n'
-import { alertBox } from '../msgbox'
+import { alertBox, confirmBox } from '../msgbox'
 import { executePluginCommand, pluginCommandDefs, pluginThemes } from '../plugins/registry'
 import { usePlugins } from '../stores/plugins'
 import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
+import { useMeeting } from '../meeting/store'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单）；
  * recentWorkspace=最近工作区（hover 弹子菜单，P4 后迭代）；
@@ -48,6 +49,17 @@ interface MenuDef {
 const emit = defineEmits<{ openSettings: []; openAbout: []; print: []; openMeeting: [] }>()
 
 const docs = useDocuments()
+
+/** 菜单「退出」：会议进行中先确认（与标题栏 ✕ 同守卫，P0 修复） */
+async function exitApp(): Promise<void> {
+  const meeting = useMeeting()
+  if (meeting.isActive) {
+    const ok = await confirmBox(t('meeting.confirmWindowClose'), { kind: 'warn', danger: true })
+    if (!ok) return
+  }
+  docs.closeAllForExit()
+}
+
 const settings = useSettings()
 const ui = useUi()
 const pluginsStore = usePlugins()
@@ -125,7 +137,7 @@ const menus = computed<MenuDef[]>(() => [
       { kind: 'sep' },
       { kind: 'item', label: t('menu.print'), shortcut: 'Ctrl+P', disabled: !docs.activeTab, action: () => emit('print') },
       { kind: 'sep' },
-      { kind: 'item', label: t('menu.exit'), action: () => docs.closeAllForExit() },
+      { kind: 'item', label: t('menu.exit'), action: () => void exitApp() },
     ],
   },
   {
@@ -221,6 +233,15 @@ const menus = computed<MenuDef[]>(() => [
         label: t('menu.preview'),
         shortcut: hint('preview'),
         action: () => ui.togglePreview(), // P3：分屏预览（仅 Markdown 标签生效，App.vue 分屏条件）
+      },
+      {
+        kind: 'item',
+        label: t('menu.previewFullscreen'),
+        checkable: true,
+        checked: ui.previewFullscreen,
+        // 预览未开时先经 togglePreviewFullscreen 自动开预览；无预览语言标签时无意义
+        disabled: docs.activeTab === null,
+        action: () => ui.togglePreviewFullscreen(),
       },
       {
         kind: 'item',

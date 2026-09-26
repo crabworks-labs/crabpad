@@ -57,6 +57,9 @@ onMounted(async () => {
     selectionHighlight: false,
     unicodeHighlight: { ambiguousCharacters: false },
   })
+  // 就绪前到达的插入请求补放（此前 tick 消费即丢，「标记要点/引用到笔记」
+  // 点得过早静默丢失）
+  applyPendingInsert()
 })
 
 onBeforeUnmount(() => {
@@ -87,26 +90,24 @@ watch(
 )
 
 /** store.insertRequest 消费：光标处插入（标记要点 / 引用到笔记共用通道） */
-watch(
-  () => meeting.insertRequest?.tick,
-  () => {
-    const req = meeting.insertRequest
-    if (req === null || editor === null || model === null) return
-    const sel = editor.getSelection()
-    const range: MonacoRange =
-      sel !== null
-        ? {
-            startLineNumber: sel.startLineNumber,
-            startColumn: sel.startColumn,
-            endLineNumber: sel.endLineNumber,
-            endColumn: sel.endColumn,
-          }
-        : { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }
-    editor.executeEdits('meeting-insert', [{ range, text: req.text }])
-    const pos = editor.getPosition()
-    if (pos !== null) editor.revealLineInCenter(pos.lineNumber)
-  },
-)
+function applyPendingInsert(): void {
+  const req = meeting.insertRequest
+  if (req === null || editor === null || model === null) return
+  const sel = editor.getSelection()
+  const range: MonacoRange =
+    sel !== null
+      ? {
+          startLineNumber: sel.startLineNumber,
+          startColumn: sel.startColumn,
+          endLineNumber: sel.endLineNumber,
+          endColumn: sel.endColumn,
+        }
+      : { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }
+  editor.executeEdits('meeting-insert', [{ range, text: req.text }])
+  const pos = editor.getPosition()
+  if (pos !== null) editor.revealLineInCenter(pos.lineNumber)
+}
+watch(() => meeting.insertRequest?.tick, applyPendingInsert)
 </script>
 
 <template>

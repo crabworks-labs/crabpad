@@ -60,6 +60,11 @@ pub(crate) enum Inbound {
         encoding: Option<String>,
         bom: Option<bool>,
     },
+    /// 按指定编码重读文件（编码转换「以…重读」；不做自动检测）→ fileReopened 回包
+    FileReinterpret {
+        path: String,
+        encoding: String,
+    },
     /// 请求 editor 设置子树
     SettingsGet,
     /// 更新 editor 设置子树（合并落盘）
@@ -259,6 +264,16 @@ pub(crate) enum Inbound {
         speaker: String,
         text: String,
     },
+    /// 段级翻译（LLM 短超时；译文落 transcripts[].translation）→ meetingActionResult
+    MeetingTranslateSeg {
+        meeting_id: String,
+        seq: u32,
+    },
+    /// 单段重转（失败占位段重入 ASR 队列，按 seq upsert）→ meetingActionResult
+    MeetingRetrySeg {
+        meeting_id: String,
+        seq: u32,
+    },
     /// 会议历史列表（M4 后迭代：全部阶段会话）→ meetingListResult
     MeetingList,
     /// 打开会话（历史进入/恢复；载入 MEETING + 转写/笔记/纪要）→ meetingOpenResult
@@ -357,6 +372,10 @@ pub(crate) enum HostAction {
         text: String,
         encoding: Option<String>,
         bom: Option<bool>,
+    },
+    FileReinterpret {
+        path: String,
+        encoding: String,
     },
     SettingsGet,
     SettingsPut(Value),
@@ -476,6 +495,14 @@ pub(crate) enum HostAction {
         seq: u32,
         speaker: String,
         text: String,
+    },
+    MeetingTranslateSeg {
+        meeting_id: String,
+        seq: u32,
+    },
+    MeetingRetrySeg {
+        meeting_id: String,
+        seq: u32,
     },
     MeetingList,
     MeetingOpen {
@@ -631,6 +658,20 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 bom: v.get("bom").and_then(Value::as_bool),
+            })
+        }
+        "fileReinterpret" => {
+            let path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "fileReinterpret 缺少 path".to_string())?;
+            let encoding = v
+                .get("encoding")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "fileReinterpret 缺少 encoding".to_string())?;
+            Ok(Inbound::FileReinterpret {
+                path: path.to_string(),
+                encoding: encoding.to_string(),
             })
         }
         "settingsGet" => Ok(Inbound::SettingsGet),
@@ -1106,6 +1147,32 @@ pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
                 text: text.to_string(),
             })
         }
+        "meetingTranslateSeg" | "meetingRetrySeg" => {
+            let seq = v
+                .get("seq")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("{t} 缺少 seq"))?;
+            if seq > u32::MAX as u64 {
+                return Err(format!("{t} seq 越界"));
+            }
+            let meeting_id = v
+                .get("meetingId")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty() && m.chars().count() <= 128)
+                .ok_or_else(|| format!("{t} 缺少 meetingId"))?;
+            let inbound = if t == "meetingTranslateSeg" {
+                Inbound::MeetingTranslateSeg {
+                    meeting_id: meeting_id.to_string(),
+                    seq: seq as u32,
+                }
+            } else {
+                Inbound::MeetingRetrySeg {
+                    meeting_id: meeting_id.to_string(),
+                    seq: seq as u32,
+                }
+            };
+            Ok(inbound)
+        }
         "meetingList" => Ok(Inbound::MeetingList),
         "meetingOpen" => {
             let id = v
@@ -1300,6 +1367,9 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
         Inbound::FileSaveAs { text, encoding, bom } => {
             HostAction::FileSaveAs { text, encoding, bom }
         }
+        Inbound::FileReinterpret { path, encoding } => {
+            HostAction::FileReinterpret { path, encoding }
+        }
         Inbound::SettingsGet => HostAction::SettingsGet,
         Inbound::SettingsPut { editor } => HostAction::SettingsPut(editor),
         Inbound::RecentFiles => HostAction::RecentFiles,
@@ -1492,6 +1562,12 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
             contact,
         },
         Inbound::MeetingProfileDelete { name } => HostAction::MeetingProfileDelete { name },
+        Inbound::MeetingTranslateSeg { meeting_id, seq } => {
+            HostAction::MeetingTranslateSeg { meeting_id, seq }
+        }
+        Inbound::MeetingRetrySeg { meeting_id, seq } => {
+            HostAction::MeetingRetrySeg { meeting_id, seq }
+        }
     }
 }
 
@@ -1514,6 +1590,18 @@ pub(crate) fn outbound_file_opened(
 /// 文件打开取消（对话框被关掉）
 pub(crate) fn outbound_file_open_cancelled() -> String {
     r#"{"t":"fileOpenCancelled"}"#.to_string()
+}
+
+/// 按指定编码重读完成（编码转换「以…重读」）：形状同 fileOpened（text 已按目标编码
+/// 解码；encoding = 目标编码名；bom = 目标编码下的 BOM 判定），前端挂既有标签替换内容
+pub(crate) fn outbound_file_reopened(
+    path: &str,
+    text: &str,
+    encoding: &str,
+    format: &str,
+    bom: bool,
+) -> String {
+    serde_json::json!({ "t": "fileReopened", "path": path, "text": text, "encoding": encoding, "format": format, "bom": bom }).to_string()
 }
 
 /// 对比目标读取完成（P4 文件对比）：形状同 fileOpened，但前端挂活动标签 diffTarget 不建标签
@@ -1976,6 +2064,7 @@ pub(crate) fn outbound_meeting_status_result(
     created_at: i64,
     recordings: &Value,
     local_engine: &Value,
+    llm_ready: bool,
 ) -> String {
     serde_json::json!({
         "t": "meetingStatusResult", "state": state, "seconds": seconds,
@@ -1984,6 +2073,7 @@ pub(crate) fn outbound_meeting_status_result(
         "transcripts": transcripts,
         "participants": participants, "createdAt": created_at, "recordings": recordings,
         "localEngine": local_engine,
+        "llmConfigured": llm_ready,
     })
     .to_string()
 }
@@ -2293,6 +2383,14 @@ mod tests {
             parse_inbound(r#"{"t":"fileSaveAs","text":"x","bom":false}"#).unwrap(),
             Inbound::FileSaveAs { bom: Some(false), .. }
         ));
+        // fileReinterpret（编码转换「以…重读」）：path + encoding 双必填
+        assert!(matches!(
+            parse_inbound(r#"{"t":"fileReinterpret","path":"C:/a.md","encoding":"GBK"}"#).unwrap(),
+            Inbound::FileReinterpret { ref path, ref encoding } if path == "C:/a.md" && encoding == "GBK"
+        ));
+        // fileReinterpret 缺字段拒绝
+        assert!(parse_inbound(r#"{"t":"fileReinterpret","path":"C:/a.md"}"#).is_err());
+        assert!(parse_inbound(r#"{"t":"fileReinterpret","encoding":"GBK"}"#).is_err());
         // fileSave 缺字段拒绝
         assert!(parse_inbound(r#"{"t":"fileSave","path":"C:/a"}"#).is_err());
         assert!(parse_inbound(r#"{"t":"fileSaveAs"}"#).is_err());
@@ -2906,6 +3004,16 @@ mod tests {
         let v: Value = serde_json::from_str(&outbound_file_open_cancelled()).unwrap();
         assert_eq!(v["t"], "fileOpenCancelled");
 
+        // fileReopened（按指定编码重读）：形状同 fileOpened，编码 = 目标编码名
+        let reopened = outbound_file_reopened("C:/a.md", "内容", "GBK", "markdown", false);
+        let v: Value = serde_json::from_str(&reopened).unwrap();
+        assert_eq!(v["t"], "fileReopened");
+        assert_eq!(v["path"], "C:/a.md");
+        assert_eq!(v["text"], "内容");
+        assert_eq!(v["encoding"], "GBK");
+        assert_eq!(v["format"], "markdown");
+        assert_eq!(v["bom"], false);
+
         let v: Value = serde_json::from_str(&outbound_file_saved("C:/a.md")).unwrap();
         assert_eq!(v["t"], "fileSaved");
         assert_eq!(v["path"], "C:/a.md");
@@ -3515,6 +3623,7 @@ mod tests {
             100,
             &serde_json::json!(["chunk-001.wav"]),
             &serde_json::json!({"bundled": true, "running": false}),
+            true,
         ))
         .unwrap();
         assert_eq!(v["t"], "meetingStatusResult");
@@ -3528,6 +3637,7 @@ mod tests {
         assert_eq!(v["recordings"][0], "chunk-001.wav");
         assert_eq!(v["localEngine"]["bundled"], true);
         assert_eq!(v["localEngine"]["running"], false);
+        assert_eq!(v["llmConfigured"], true);
 
         // meetingEvent：seq/kind/payload 三段
         let v: Value = serde_json::from_str(&outbound_meeting_event(

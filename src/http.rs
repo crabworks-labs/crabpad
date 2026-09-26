@@ -22,6 +22,9 @@ pub(crate) struct AsrConfig {
     pub format: String,
     /// openai-audio 模型名（缺省 whisper-1）
     pub model: String,
+    /// 识别语言（"auto"/"" = 自动检测；"zh"/"en" 显式钉死——短切片逐片 auto
+    /// 误检的防护，设置 asrLang 贯通云端与本地 whisper spawn -l）
+    pub language: String,
 }
 
 /// 单次请求超时（60s 音频切片的转写余量）
@@ -42,8 +45,18 @@ pub(crate) struct LlmConfig {
 
 /// JSON POST（LLM 专用：240s 超时）→ 解析 JSON 响应
 pub(crate) fn post_json(url: &str, key: &str, body: &Value) -> Result<Value, String> {
+    post_json_with_timeout(url, key, body, LLM_TIMEOUT_SECS)
+}
+
+/// JSON POST（自定义超时：段级翻译等交互式调用用短超时，不占 240s 总结预算）
+pub(crate) fn post_json_with_timeout(
+    url: &str,
+    key: &str,
+    body: &Value,
+    timeout_secs: u64,
+) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(LLM_TIMEOUT_SECS))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .build();
     let resp = agent
         .post(url)
@@ -126,6 +139,16 @@ pub(crate) fn asr_endpoint(root: &str) -> String {
     format!("{root}/audio/transcriptions")
 }
 
+/// openai-audio multipart 普通字段（纯函数）：language 非 auto/空时显式携带
+pub(crate) fn openai_multipart_fields(model: &str, language: &str) -> Vec<(String, String)> {
+    let mut fields = vec![("model".to_string(), model.to_string())];
+    let lang = language.trim();
+    if !lang.is_empty() && lang != "auto" {
+        fields.push(("language".to_string(), lang.to_string()));
+    }
+    fields
+}
+
 /// ASR 转写（适配层，设计 §3.3）：按 asrFormat 分派请求模板。
 /// 成功返回转写全文（openai-audio 取 resp.text）；失败 Err（调用方重试/标记段落）。
 /// 云端说话人分离（speaker 开关）为厂商方言，openai-audio 无标准参数——响应若带
@@ -137,9 +160,10 @@ pub(crate) fn asr_transcribe(cfg: &AsrConfig, wav: &[u8], file_name: &str) -> Re
     match cfg.format.as_str() {
         "openai-audio" => {
             let model = if cfg.model.trim().is_empty() { "whisper-1" } else { cfg.model.trim() };
+            let fields = openai_multipart_fields(model, &cfg.language);
+            let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let boundary = random_boundary();
-            let fields = [("model", model)];
-            let body = build_multipart(&boundary, &fields, "file", file_name, wav);
+            let body = build_multipart(&boundary, &refs, "file", file_name, wav);
             let resp = post_multipart(&asr_endpoint(&cfg.url), &cfg.key, &boundary, body)?;
             Ok(resp
                 .get("text")
@@ -193,6 +217,20 @@ pub(crate) fn llm_summarize(cfg: &LlmConfig, prompt: &str) -> Result<String, Str
     extract_summary(&resp)
 }
 
+/// LLM 段级翻译（适配层）：未配置直接拒绝；60s 短超时（交互式按钮，不等总结预算）
+pub(crate) fn llm_translate(cfg: &LlmConfig, prompt: &str) -> Result<String, String> {
+    if cfg.url.trim().is_empty() || cfg.model.trim().is_empty() {
+        return Err("LLM 未配置（设置 → 会议纪要，填写服务地址与模型名）".to_string());
+    }
+    let resp = post_json_with_timeout(
+        &llm_endpoint(cfg.url.trim()),
+        &cfg.key,
+        &build_chat_body(cfg.model.trim(), prompt),
+        60,
+    )?;
+    extract_summary(&resp)
+}
+
 fn extract_summary(resp: &Value) -> Result<String, String> {
     resp.get("choices")
         .and_then(|c| c.get(0))
@@ -216,6 +254,7 @@ mod tests {
             key: String::new(),
             format: "whisper-cpp".to_string(),
             model: String::new(),
+            language: String::new(),
         };
         let err = asr_transcribe(&cfg, b"x", "a.wav").unwrap_err();
         assert!(err.contains("ASR 未配置"), "空 url 走统一未配置拒绝");
@@ -308,9 +347,30 @@ mod tests {
             key: "k".into(),
             format: "paraformer".into(),
             model: String::new(),
+            language: String::new(),
         };
         // paraformer 留扩展位：配置齐全也不发请求，格式分派直接拒绝
         assert!(asr_transcribe(&cfg, b"x", "a.wav").unwrap_err().contains("不支持"));
+    }
+
+    #[test]
+    fn openai_language_field_only_when_pinned() {
+        // auto/空 = 不携带 language（服务端自动检测）；zh/en 显式钉死
+        assert_eq!(
+            openai_multipart_fields("whisper-1", "auto"),
+            vec![("model".to_string(), "whisper-1".to_string())]
+        );
+        assert_eq!(
+            openai_multipart_fields("whisper-1", ""),
+            vec![("model".to_string(), "whisper-1".to_string())]
+        );
+        assert_eq!(
+            openai_multipart_fields("whisper-1", "zh"),
+            vec![
+                ("model".to_string(), "whisper-1".to_string()),
+                ("language".to_string(), "zh".to_string())
+            ]
+        );
     }
 
     /* ---------- P7-M3：LLM 适配层 ---------- */
