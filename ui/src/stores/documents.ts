@@ -13,6 +13,7 @@ import { markRaw, nextTick } from 'vue'
 import {
   sendClearBackups,
   sendFileOpen,
+  sendFileReinterpret,
   sendFileSave,
   sendFileSaveAs,
   sendReadBackup,
@@ -24,6 +25,7 @@ import {
 import type {
   FileLargeMessage,
   FileOpenedMessage,
+  FileReopenedMessage,
   LinesReadMessage,
   SessionPayload,
   SessionTabPayload,
@@ -34,6 +36,7 @@ import { langIdFromPath, pluginLangName, pluginFormatterForLang, sniffViaRegistr
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
 import { resolveRestoredActiveIndex } from './sessionFocus'
 import { canAddBom, canRemoveBom } from './bomRules'
+import { canConvert, canReinterpret } from './encRules'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 
@@ -755,6 +758,42 @@ export const useDocuments = defineStore('documents', {
       if (!tab) return
       if (target ? !canAddBom(tab) : !canRemoveBom(tab)) return
       tab.bom = target
+      tab.dirty = true
+    },
+
+    /** 编码转换「以指定编码重读」（状态栏/右键编码菜单）：宿主按目标编码重读字节重新解释
+     * （乱码修复入口）。脏标签先确认（重读丢弃未保存编辑）；成功回包经 applyReopened 落标签 */
+    async reinterpretAs(target: string): Promise<void> {
+      const tab = this.activeTab
+      if (!tab || !canReinterpret(tab, target)) return
+      if (tab.dirty) {
+        const go = await confirmBox(tf('enc.rereadConfirm', target), {
+          kind: 'warn',
+          confirmLabel: t('enc.reinterpret'),
+        })
+        if (!go) return
+      }
+      sendFileReinterpret(tab.path as string, target)
+    },
+
+    /** fileReopened 回包（按 path 对账找标签）：全量替换 model 内容 + 编码/BOM/快照改目标值
+     * + 置脏（重读即内容变更，保存才真正以新编码落盘）；undo 栈随 setValue 重置属 reload 语义 */
+    applyReopened(msg: FileReopenedMessage): void {
+      const tab = this.tabs.find((t0) => t0.path === msg.path)
+      if (!tab || tab.large === true || tab.sliceOf !== undefined) return
+      tab.model.setValue(msg.text)
+      tab.text = msg.text
+      tab.encoding = msg.encoding
+      tab.bom = msg.bom
+      tab.dirty = true
+    },
+
+    /** 编码转换「转为指定编码」（保存时生效）：仅改内存保存编码 + 置脏（IDEA 语义，
+     * 不重解释内容、不直接写盘）；不可用态（同编码/大文件/切片）静默拒绝 */
+    convertEncoding(target: string): void {
+      const tab = this.activeTab
+      if (!tab || !canConvert(tab, target)) return
+      tab.encoding = target
       tab.dirty = true
     },
 

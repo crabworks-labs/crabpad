@@ -895,6 +895,10 @@ fn main() {
                         }),
                     }
                 }
+                bridge::HostAction::FileReinterpret { path, encoding } => {
+                    // 纯读盘无对话框：回包按 path 对账（同 formatTextReq reqId 语义），免锁后台执行
+                    spawn_bg("file-reinterpret", move || flow_reinterpret(&path, &encoding));
+                }
                 bridge::HostAction::DiffPick => {
                     // 对话框留 UI 线程；读盘移后台
                     let picked =
@@ -1444,7 +1448,7 @@ fn startup_open(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_editor_settings, flow_save, sanitize_window_geom, spawn_bg, startup_open};
+    use super::{apply_editor_settings, flow_reinterpret, flow_save, sanitize_window_geom, spawn_bg, startup_open};
     use crate::settings::{Settings, WindowGeom};
     use windows_sys::Win32::Foundation::RECT;
 
@@ -1682,6 +1686,30 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// flow_reinterpret：指定编码重读回包 t=fileReopened（编码名=目标编码）；
+    /// 不支持的编码名回 fileIOError（op=reinterpret）
+    #[test]
+    fn flow_reinterpret_replies_reopened() {
+        let dir = std::env::temp_dir().join(format!("crabpad_flow_interp_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.txt");
+        let ps = p.to_string_lossy().into_owned();
+        std::fs::write(&p, "x").unwrap();
+
+        let r = flow_reinterpret(&ps, "UTF-8");
+        assert!(r.contains(r#""t":"fileReopened""#), "应回 fileReopened: {r}");
+        assert!(r.contains(r#""encoding":"UTF-8""#));
+
+        let bad = flow_reinterpret(&ps, "Latin-1");
+        assert!(bad.contains(r#""t":"fileIOError""#), "不支持编码应回错: {bad}");
+        assert!(bad.contains(r#""op":"reinterpret""#));
+
+        let missing = flow_reinterpret("Z:/definitely/not/there.txt", "UTF-8");
+        assert!(missing.contains(r#""t":"fileIOError""#));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 // ---------- 文件 IO 编排（host 纯文件层 + settings 状态 + 桥回发构造） ----------
@@ -1749,6 +1777,17 @@ fn flow_open(path: &str) -> String {
             bridge::outbound_file_opened(path, &fc.text, &fc.encoding, &fc.format, fc.bom)
         }
         Err(e) => bridge::outbound_file_io_error("open", &e),
+    }
+}
+
+/// fileReinterpret：按指定编码重读文件（编码转换「以…重读」；不做自动检测）。
+/// 纯读盘免锁后台执行（回包按 path 对账）；上限与大文件阈值同源（超限回错，
+/// 大文件标签前端入口已禁用，此为纵深防御）
+fn flow_reinterpret(path: &str, encoding: &str) -> String {
+    let max_bytes = large_file_threshold_mb() * 1024 * 1024;
+    match host::read_file_as(path, encoding, max_bytes) {
+        Ok(fc) => bridge::outbound_file_reopened(path, &fc.text, &fc.encoding, &fc.format, fc.bom),
+        Err(e) => bridge::outbound_file_io_error("reinterpret", &e),
     }
 }
 

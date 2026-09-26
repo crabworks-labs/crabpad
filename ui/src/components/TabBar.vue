@@ -9,15 +9,19 @@
  * （开=睁眼/关=闭眼斜杠），可预览性由 previewKind 按当前标签门控
  * （Markdown/SVG），不可预览置灰；点亮态 = 品牌珊瑚色底横线。 */
 
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { previewKind } from '../preview'
 import { basename, useDocuments } from '../stores/documents'
+import { centerScrollLeft } from '../stores/tabScroll'
 import { useUi } from '../stores/ui'
 import FileIcon from './FileIcon.vue'
 
 const docs = useDocuments()
 const ui = useUi()
+
+/** 标签条容器（活动标签居中滚动的横滚容器；外层全 overflow:hidden，唯一横滚祖先） */
+const tabbarEl = ref<HTMLElement | null>(null)
 
 /** 当前标签是否可预览（统一门控；null = 置灰） */
 const previewable = computed(() => previewKind(docs.activeTab) !== null)
@@ -37,11 +41,31 @@ function onTabContextMenu(ev: MouseEvent, tabId: number): void {
   ev.preventDefault()
   ui.openTabContextMenu(ev.clientX, ev.clientY, tabId)
 }
+
+/** 活动标签自动居中（打开文件多时定位当前文件）：activeIndex 变更全路径
+ * （appendTab/openFromHost/setActive/关闭补正）经单 watch 覆盖；flush post 等 DOM 更新后
+ * 取 .tab.active 几何手算 scrollLeft（未溢出时 delta≈0 无可见滚动） */
+watch(
+  () => docs.activeIndex,
+  () => {
+    const c = tabbarEl.value
+    if (!c) return
+    const el = c.querySelector<HTMLElement>('.tab.active')
+    if (!el) return
+    const cRect = c.getBoundingClientRect()
+    const eRect = el.getBoundingClientRect()
+    c.scrollTo({
+      left: centerScrollLeft(c.scrollLeft, c.clientWidth, cRect.left, eRect.left, eRect.width),
+      behavior: 'smooth',
+    })
+  },
+  { flush: 'post' },
+)
 </script>
 
 <template>
   <div class="tabbar-row">
-    <div class="tabbar">
+    <div class="tabbar" ref="tabbarEl">
       <button
         type="button"
         class="tab-new icon-btn ws-toggle"

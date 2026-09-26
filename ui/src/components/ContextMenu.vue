@@ -11,10 +11,12 @@
  *   全部文案走 i18n 随界面语言。 */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { t } from '../i18n'
+import { t, tf } from '../i18n'
+import { copyText } from '../clipboard'
 import { pluginCommandDefs, commandLabel, sniffViaRegistry } from '../plugins/registry'
 import { canAddBom, canRemoveBom } from '../stores/bomRules'
-import { useDocuments } from '../stores/documents'
+import { ENCODINGS, canConvert, canReinterpret } from '../stores/encRules'
+import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 
@@ -52,6 +54,7 @@ const entries = computed<CtxEntry[]>(() => {
     const i = tab === null ? -1 : docs.tabs.indexOf(tab)
     const noLeft = i <= 0
     const noRight = tab === null || i === docs.tabs.length - 1
+    const copyDisabled = tab === null || tab.path === null
     return [
       { kind: 'item', label: t('tab.close'), disabled: tab === null, action: () => tab !== null && void docs.closeTab(docs.tabs.indexOf(tab)) },
       { kind: 'sep' },
@@ -60,6 +63,10 @@ const entries = computed<CtxEntry[]>(() => {
       { kind: 'item', label: t('tab.closeOthers'), disabled: docs.tabs.length <= 1 || tab === null, action: () => tab !== null && void docs.closeOtherTabs(tab.id) },
       { kind: 'sep' },
       { kind: 'item', label: t('tab.closeAll'), disabled: docs.tabs.length === 0, action: () => void docs.closeAllTabs() },
+      // 复制路径/文件名（未保存标签无路径，置灰可见）
+      { kind: 'sep' },
+      { kind: 'item', label: t('tab.copyPath'), disabled: copyDisabled, action: () => { if (tab !== null && tab.path !== null) void copyText(tab.path) } },
+      { kind: 'item', label: t('tab.copyName'), disabled: copyDisabled, action: () => { if (tab !== null && tab.path !== null) void copyText(basename(tab.path)) } },
     ]
   }
   const out: CtxEntry[] = [
@@ -90,6 +97,20 @@ const entries = computed<CtxEntry[]>(() => {
     out.push({ kind: 'sep' })
     out.push({ kind: 'item', label: t('bom.remove'), disabled: !canRemoveBom(active), action: () => docs.setBom(false) })
     out.push({ kind: 'item', label: t('bom.add'), disabled: !canAddBom(active), action: () => docs.setBom(true) })
+    // 编码组（编码转换：以…重读 + 转为…保存；与状态栏编码菜单同一套 encRules——
+    // 大文件/切片标签整组隐藏（状态栏侧仍置灰可见保可发现性）；未保存标签隐藏
+    // 重读组（无磁盘重读对象）；当前编码置灰防误操作）
+    if (active.sliceOf === undefined && active.large !== true) {
+      out.push({ kind: 'sep' })
+      if (active.path !== null) {
+        for (const enc of ENCODINGS) {
+          out.push({ kind: 'item', label: tf('enc.rereadItem', enc), disabled: !canReinterpret(active, enc), action: () => void docs.reinterpretAs(enc) })
+        }
+      }
+      for (const enc of ENCODINGS) {
+        out.push({ kind: 'item', label: tf('enc.convertItem', enc), disabled: !canConvert(active, enc), action: () => docs.convertEncoding(enc) })
+      }
+    }
   }
   return out
 })

@@ -41,6 +41,38 @@ pub(crate) fn read_file_with_cap(path: &str, max_bytes: u64) -> Result<FileConte
     })
 }
 
+/// 按指定编码读文件（编码转换「以…重读」；不做自动检测）：BOM 位按目标编码判定
+/// （GBK 无 BOM 概念恒 false；UTF-8/UTF-16 查实际 BOM 头，decode 语义与检测通道一致——
+/// 剥 BOM + lossy/兜底）；超 max_bytes 拒绝（大文件走 readLines 窗口通道，不可整体重读）
+pub(crate) fn read_file_as(path: &str, encoding: &str, max_bytes: u64) -> Result<FileContent, String> {
+    let enc = Encoding::from_name(encoding)
+        .ok_or_else(|| format!("不支持的编码: {encoding}"))?;
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p).map_err(|e| format!("无法读取: {e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "文件 {}MB 超过 {}MB 上限",
+            meta.len() / 1024 / 1024,
+            max_bytes / 1024 / 1024
+        ));
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("无法读取: {e}"))?;
+    let bom = match enc {
+        Encoding::Utf8 => bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+        Encoding::Utf16Le => bytes.starts_with(&[0xFF, 0xFE]),
+        Encoding::Utf16Be => bytes.starts_with(&[0xFE, 0xFF]),
+        Encoding::Gbk => false,
+    };
+    let text = enc.decode(&bytes);
+    let format = lang::detect(Some(p)).name();
+    Ok(FileContent {
+        text,
+        encoding: enc.name().to_string(),
+        format: format.to_string(),
+        bom,
+    })
+}
+
 /// 写入文件：按指定编码写回，是否带 BOM 由第 4 参显式决定（None = 旧语义缺省）。
 /// encoding 省略（None）= UTF-8（bom 位为 true 时带 BOM，缺省无 BOM）。返回实际写入字节数。
 pub(crate) fn write_file(
@@ -908,6 +940,55 @@ mod tests {
 
         // 读不存在文件
         assert!(read_file_with_cap("Z:/definitely/not/exist.txt", MAX_FILE_BYTES_DEFAULT).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// read_file_as（指定编码重读）：GBK 字节按 GBK 解出正确文本、按 UTF-8 解出乱码；
+    /// BOM 位按目标编码判定（UTF-8 查实际头 / UTF-16LE 有头 true / GBK 恒 false）；
+    /// 不支持编码与超上限拒绝
+    #[test]
+    fn read_file_as_specified_encoding() {
+        let dir = std::env::temp_dir().join(format!("crabpad_host_asr_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "蟹编辑器 重读测试 ABC";
+
+        // GBK 文件（写入不带 BOM）：按 GBK 重读正确
+        let gbk_p = dir.join("f.txt").to_string_lossy().into_owned();
+        write_file(&gbk_p, text, Some("GBK"), None).unwrap();
+        let fc = read_file_as(&gbk_p, "GBK", MAX_FILE_BYTES_DEFAULT).unwrap();
+        assert_eq!(fc.text, text, "GBK 字节按 GBK 重读应还原");
+        assert_eq!(fc.encoding, "GBK");
+        assert!(!fc.bom, "GBK 无 BOM 概念，bom 恒 false");
+
+        // 同一 GBK 字节按 UTF-8 重读：不报错（lossy），内容 = UTF-8 有损解释
+        let fc8 = read_file_as(&gbk_p, "UTF-8", MAX_FILE_BYTES_DEFAULT).unwrap();
+        assert_eq!(fc8.encoding, "UTF-8");
+        assert!(!fc8.bom);
+        assert_ne!(fc8.text, text, "GBK 字节按 UTF-8 解释与原文不同（乱码语义）");
+
+        // UTF-8 BOM 文件：目标 UTF-8 报 bom=true；目标 GBK 报 bom=false（BOM 字节按 GBK 解释）
+        let u8_p = dir.join("u8.txt").to_string_lossy().into_owned();
+        write_file(&u8_p, text, Some("UTF-8"), Some(true)).unwrap();
+        assert!(read_file_as(&u8_p, "UTF-8", MAX_FILE_BYTES_DEFAULT).unwrap().bom);
+        assert!(!read_file_as(&u8_p, "GBK", MAX_FILE_BYTES_DEFAULT).unwrap().bom);
+
+        // UTF-16LE BOM 文件：目标 UTF-16LE 报 bom=true，重读还原
+        let u16_p = dir.join("u16.txt").to_string_lossy().into_owned();
+        write_file(&u16_p, text, Some("UTF-16LE"), Some(true)).unwrap();
+        let f16 = read_file_as(&u16_p, "UTF-16LE", MAX_FILE_BYTES_DEFAULT).unwrap();
+        assert_eq!(f16.text, text);
+        assert!(f16.bom);
+
+        // 格式识别跟随扩展名
+        let js_p = dir.join("a.json").to_string_lossy().into_owned();
+        write_file(&js_p, "1", None, None).unwrap();
+        assert_eq!(read_file_as(&js_p, "UTF-8", MAX_FILE_BYTES_DEFAULT).unwrap().format, "JSON");
+
+        // 不支持的编码名 / 超上限 / 文件不存在
+        assert!(read_file_as(&u8_p, "Latin-1", MAX_FILE_BYTES_DEFAULT).is_err());
+        assert!(read_file_as(&u8_p, "UTF-8", 1).is_err());
+        assert!(read_file_as("Z:/definitely/not/as.txt", "UTF-8", MAX_FILE_BYTES_DEFAULT).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

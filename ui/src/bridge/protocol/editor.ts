@@ -111,6 +111,9 @@ export interface FileOpenMessage { t: 'fileOpen'; path?: string }
 export interface FileSaveMessage { t: 'fileSave'; path: string; text: string; encoding?: string; force?: true; bom?: boolean }
 /** 另存为（宿主弹保存对话框），回包 fileSaved 携带新路径；bom 语义同 fileSave */
 export interface FileSaveAsMessage { t: 'fileSaveAs'; text: string; encoding?: string; bom?: boolean }
+/** 按指定编码重读文件（编码转换「以…重读」；不做自动检测），回包 fileReopened
+ * （text 已按目标编码解码；encoding = 目标编码名；bom = 目标编码下的 BOM 判定） */
+export interface FileReinterpretMessage { t: 'fileReinterpret'; path: string; encoding: string }
 export interface SettingsGetMessage { t: 'settingsGet' }
 export interface SettingsPutMessage { t: 'settingsPut'; editor: EditorSettings }
 export interface RecentFilesMessage { t: 'recentFiles' }
@@ -218,7 +221,7 @@ export interface RunCommandMessage { t: 'runCommand'; command: string }
 export interface DiffPickMessage { t: 'diffPick' }
 
 export type EditorClientMessage =
-  | FileOpenMessage | FileSaveMessage | FileSaveAsMessage
+  | FileOpenMessage | FileSaveMessage | FileSaveAsMessage | FileReinterpretMessage
   | SettingsGetMessage | SettingsPutMessage | RecentFilesMessage
   | SessionSaveMessage
   | FormatTextReqMessage
@@ -237,6 +240,9 @@ export type EditorClientMessage =
 /** 文件打开成功（format 为宿主识别名，如 "JSON"/"Markdown"/"纯文本"；bom = 头部检出 BOM，
  * 旧宿主缺省归 false） */
 export interface FileOpenedMessage { t: 'fileOpened'; path: string; text: string; encoding: string; format: string; bom: boolean }
+/** 按指定编码重读完成（编码转换「以…重读」）：形状同 fileOpened，但 encoding = 目标编码名、
+ * bom = 目标编码下的 BOM 判定（宿主按目标编码查 BOM 头，GBK 恒 false）；旧宿主缺省归 false */
+export interface FileReopenedMessage { t: 'fileReopened'; path: string; text: string; encoding: string; format: string; bom: boolean }
 /** 打开对话框被取消 */
 export interface FileOpenCancelledMessage { t: 'fileOpenCancelled' }
 export interface FileSavedMessage { t: 'fileSaved'; path: string }
@@ -395,6 +401,7 @@ export interface DiffCancelledMessage { t: 'diffCancelled' }
 
 export type EditorHostMessage =
   | FileOpenedMessage | FileOpenCancelledMessage | FileSavedMessage | FileSaveMissingMessage
+  | FileReopenedMessage
   | FileIOErrorMessage
   | SettingsLoadedMessage | RecentFilesListMessage
   | RecentWorkspacesListMessage
@@ -413,6 +420,7 @@ export type EditorHostMessage =
 
 export const EDITOR_HOST_TYPES: readonly string[] = [
   'fileOpened', 'fileOpenCancelled', 'fileSaved', 'fileSaveMissing', 'fileIOError',
+  'fileReopened',
   'settingsLoaded', 'recentFiles', 'recentWorkspacesList',
   'sessionRestore',
   'formatTextResp',
@@ -434,6 +442,13 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
         && typeof o.encoding === 'string' && typeof o.format === 'string'
         && (o.bom === undefined || typeof o.bom === 'boolean')
         ? { t: 'fileOpened', path: o.path, text: o.text, encoding: o.encoding, format: o.format, bom: o.bom === true }
+        : null
+    case 'fileReopened':
+      // 形状同 fileOpened（编码 = 目标编码名）；bom 缺省归 false（旧宿主兼容口径）
+      return typeof o.path === 'string' && typeof o.text === 'string'
+        && typeof o.encoding === 'string' && typeof o.format === 'string'
+        && (o.bom === undefined || typeof o.bom === 'boolean')
+        ? { t: 'fileReopened', path: o.path, text: o.text, encoding: o.encoding, format: o.format, bom: o.bom === true }
         : null
     case 'fileOpenCancelled':
       return { t: 'fileOpenCancelled' }
