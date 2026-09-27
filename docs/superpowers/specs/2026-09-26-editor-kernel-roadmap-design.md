@@ -59,6 +59,35 @@
    须用户确认）或换原生渲染才能突破。
 4. 已有 mem-guard（60s 周期、超 editor.jsHeapMB 上限 EmptyWorkingSet 换出）维持现状。
 
+## 0.6 引擎评估与跨机器策略（2026-09-26 讨论结论，已用户逐项确认）
+
+**用户决策：C 档（换轻量 web 引擎：Sciter/Ultralight/Servo/CEF）否决，不再考虑。**
+否决理由（留档防重提）：① Sciter/Ultralight 缺 Monaco 依赖的完整 DOM/Range/Web
+Workers——等于强制自研内核，却背上私有脚本语法整体重写 UI；② Sciter 商业许可
+昂贵（HN 报道大厂约 $200k 档）、Ultralight 同为收费授权；③ Servo 官方仍标注
+experimental，仅承诺「受控环境」，JS 重的应用会崩（Monaco 正是天花板场景）；
+④ CEF 内置 Chromium，体积与内存反向更差。**结论：要自研就走 D 档正路，C 档是
+「付出 D 的成本拿残血 HTML」。**
+
+剩余决策树：**A（现状+knobs，已交付）→ B（TrySuspend，待确认扩 HostApi.h）→
+E1-E3（公共前置）→ E4 门口再决策 D 档**。
+
+配套结论：
+- **WebView2 物理阉割不可行**（微软签名系统组件，Fixed Version 也删不动核心）；
+  **行为阉割仅 20~50MB** 且 WebView2 出厂已关大批浏览器功能。Edge 私有 feature
+  名跨版本脆弱（正是「换电脑效果不一样」的来源）——**激进阉割否决**，只用跨
+  版本稳定的标准 flags（--disable-gpu/--js-flags/后台网络类）。
+- **跨机器一致性分两层**：层 1 版本漂移 → Fixed Version 随包固定运行时可解
+  （零 COM 成本——冻结接口 `CreateCoreHostEnvironmentWithOptions` 首参即
+  `browserExecutableFolder`；代价 = 安装包 +100~150MB 压缩级 + 安全更新责任
+  自担；webview 只渲染本地内嵌内容，攻击面小）。层 2 硬件/系统差异（GPU/驱动/
+  字体/DPI）任何架构都有，`--disable-gpu` 已消灭最大差异源，绝对值 ±20% 浮动
+  接受。**Fixed Version 是否随包 = 待用户决策**（可做成便携版带/安装版
+  Evergreen 的可选形态）。
+- 设计保真结论重申：D3 依赖现代 GPU UI 框架可达 ~90% 现代感，但「像素级一致 +
+  迭代速度不变」过不了（用户 2026-08-28 转 WebView2 的原始动因依然成立，且
+  AI agent + Vue/CSS 的迭代闭环是本项目开发模式的命脉）——UI 层保持 Web。
+
 ## 1. 非功能硬性约束（用户定，验收级）
 
 | 约束 | 落地语义 | 验收口径 |
