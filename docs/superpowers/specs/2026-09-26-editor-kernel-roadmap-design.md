@@ -72,6 +72,21 @@ experimental，仅承诺「受控环境」，JS 重的应用会崩（Monaco 正�
 剩余决策树：**A（现状+knobs，已交付）→ B（TrySuspend，待确认扩 HostApi.h）→
 E1-E3（公共前置）→ E4 门口再决策 D 档**。
 
+**E4 门口候选更新（2026-09-26 全网调研，用户发起「手写/搜索渲染引擎」）**：
+- **Blitz（Dioxus Labs）新增为 D3 首选候选**：纯 Rust HTML/CSS 引擎（Stylo CSS +
+  Taffy 布局 + Parley 文字 + Vello GPU 渲染的组装式实现），**无 JS 无多进程**，
+  定位恰为「原生应用 UI/markdown 渲染」。beta（2025 底），production-ready 目标
+  2026。对 D3 的关键改进：跑**真 CSS**——现有 Vue 界面的设计语言（flex/圆角/
+  阴影/CSS 变量主题）可近乎原样平移，设计税远低于 gpui 手搓。代价：beta 成熟度
+  （会议工作台级复杂界面无人验证）、插件 JS ctx 需替代（Rust 插件/内嵌 QuickJS）、
+  内存优势待 PoC 实测。
+- 其余在研引擎均不适配：Ladybird/LibWeb 无嵌入 API（web 平台兼容 44.56%，
+  alpha 目标 2026）；Flow/Vaev 极早期 from-scratch；litehtml 停留 CSS2。
+- **E4 前置 PoC 约定**：用 Blitz 渲染最复杂静态页面（设置面板或会议首页），
+  实测内存与保真度，与 gpui 方案、Fixed Version+WebView2 三选一供数据。
+- 「从零手写引擎」否决：Ladybird 全职团队 2026 年才到 44.56% 兼容佐证工程量；
+  组装式（Blitz 路线）是手写诉求的正解。
+
 配套结论：
 - **WebView2 物理阉割不可行**（微软签名系统组件，Fixed Version 也删不动核心）；
   **行为阉割仅 20~50MB** 且 WebView2 出厂已关大批浏览器功能。Edge 私有 feature
