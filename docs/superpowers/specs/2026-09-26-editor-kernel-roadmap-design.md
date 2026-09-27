@@ -73,13 +73,17 @@ experimental，仅承诺「受控环境」，JS 重的应用会崩（Monaco 正�
 E1-E3（公共前置）→ E4 门口再决策 D 档**。
 
 **E4 门口候选更新（2026-09-26 全网调研，用户发起「手写/搜索渲染引擎」）**：
-- **Blitz（Dioxus Labs）新增为 D3 首选候选**：纯 Rust HTML/CSS 引擎（Stylo CSS +
-  Taffy 布局 + Parley 文字 + Vello GPU 渲染的组装式实现），**无 JS 无多进程**，
-  定位恰为「原生应用 UI/markdown 渲染」。beta（2025 底），production-ready 目标
-  2026。对 D3 的关键改进：跑**真 CSS**——现有 Vue 界面的设计语言（flex/圆角/
-  阴影/CSS 变量主题）可近乎原样平移，设计税远低于 gpui 手搓。代价：beta 成熟度
-  （会议工作台级复杂界面无人验证）、插件 JS ctx 需替代（Rust 插件/内嵌 QuickJS）、
-  内存优势待 PoC 实测。
+- **Blitz（Dioxus Labs）为 D3 候选之一，节奏风险在案（2026-09-27 复核降级，
+  撤「首选」）**：纯 Rust HTML/CSS 引擎（Stylo CSS + Taffy 布局 + Parley 文字 +
+  Vello GPU 渲染的组装式实现），**无 JS 无多进程**，定位恰为「原生应用 UI/
+  markdown 渲染」，跑**真 CSS**（现有 Vue 界面设计语言可近乎原样平移，设计税
+  远低于 gpui）。**复核结论（用户实地观察触发）**：仓库零 GitHub release（版本
+  随 Dioxus/crates.io），crates.io 发布间隔长被生态调研点名；提交持续到
+  2026-06 但成熟度口径在 pre-alpha/beta 间摇摆，社区存在与 Servo 整合的路线
+  讨论；官方 2026 production-ready 目标大概率跳票。**含义：不押 Blitz 时间表；
+  E4 PoC 时若仍是「有提交没发版」状态，实际候选收敛为 gpui 或保 WebView2
+  （Fixed Version）。**其余代价不变：会议工作台级界面无人验证、插件 JS ctx 需
+  替代、内存优势待 PoC。
 - 其余在研引擎均不适配：Ladybird/LibWeb 无嵌入 API（web 平台兼容 44.56%，
   alpha 目标 2026）；Flow/Vaev 极早期 from-scratch；litehtml 停留 CSS2。
 - **E4 前置 PoC 约定**：用 Blitz 渲染最复杂静态页面（设置面板或会议首页），
