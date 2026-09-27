@@ -186,6 +186,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_SIZE => {
             apply_webhost_bounds(hwnd);
+            // 最小化即修剪 webview 进程工作集：任务管理器口径立降（私有页换入
+            // 待命列表，还原时按需软换回），与 mem-guard 同一 PSAPI 机制，
+            // 毫秒级且无数据影响
+            if wp == SIZE_MINIMIZED as WPARAM {
+                let _ = meminfo::release_working_sets();
+            }
             0
         }
         WM_PAINT => {
@@ -652,6 +658,15 @@ fn main() {
         if js_heap_mb > 0 {
             args.push_str(&format!("--js-flags=--max-old-space-size={js_heap_mb}"));
         }
+        // 行为瘦身（跨版本稳定、零风险子集，默认启用）：WebView2 出厂已关大部分
+        // 浏览器功能，这里再关后台网络/组件更新/域名可靠性/指标上报/翻译——
+        // 空闲再省 5~15MB；不碰任何页面渲染路径（app.local 本地资源不受影响）
+        if !args.is_empty() {
+            args.push(' ');
+        }
+        args.push_str(
+            "--disable-background-networking --disable-component-update              --disable-domain-reliability --metrics-recording-off --no-first-run              --disable-features=Translate",
+        );
         // 低内存模式（editor.lowMemory，重启生效）：禁用 GPU 合成进程，空闲省
         // ~50-77MB（实测 GPU 进程 WS 96→44MB；代价 = 滚动/动画走软件光栅）。文本
         // 编辑器以滚动手感为先，故默认关、用户显式开启

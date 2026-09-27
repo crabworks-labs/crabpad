@@ -9,7 +9,7 @@ import path from 'node:path';
 import WebSocket from 'ws';
 
 const ROOT = path.resolve('..');
-const SB = path.join(ROOT, 'target', 'smoke-mem');
+const SB = path.join(ROOT, 'target', 'smoke-mem2');
 const EXE = path.join(SB, 'crabpad.exe');
 const DIAG = path.join(SB, 'Data', 'diag.log');
 const PORT = 9500 + Math.floor(Math.random() * 300);
@@ -54,8 +54,8 @@ await killSandboxProcs();
 await sleep(1500);
 let clean = false;
 for (let i = 0; i < 10; i++) {
-  try { fs.rmSync(SB, { recursive: true, force: true }); clean = !fs.existsSync(SB); if (clean) break; }
-  catch { await killSandboxProcs(); await sleep(1000); }
+  try { fs.rmSync(SB, { recursive: true, force: true }); clean = !fs.existsSync(SB); if (clean) break; else console.log('  rm 后仍存在，重删…'); }
+  catch (e) { console.log(`  rmSync ${i + 1} 次: ${e.code ?? e.message}`); await killSandboxProcs(); await sleep(1000); }
 }
 if (!clean) { console.log('FAIL 沙箱未清净'); process.exit(4); }
 fs.mkdirSync(path.join(SB, 'Data'), { recursive: true });
@@ -145,6 +145,9 @@ await snapshot('S5 +md预览          ');
 await closeAll();
 await sleep(3000);
 await snapshot('S6 全部关闭回到空闲 ');
+await bridgeSend({ t: 'memRelease' });
+await sleep(2000);
+await snapshot('S7 修剪工作集后      ');
 
 // lowMemory 链路证据：沙箱 msedgewebview2 命令行含 --disable-gpu 的进程数
 {
