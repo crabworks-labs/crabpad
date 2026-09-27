@@ -91,6 +91,23 @@ E1-E3（公共前置）→ E4 门口再决策 D 档**。
 - 「从零手写引擎」否决：Ladybird 全职团队 2026 年才到 44.56% 兼容佐证工程量；
   组装式（Blitz 路线）是手写诉求的正解。
 
+**渲染组件分层调研（2026-09-27，用户发起「70%+ 成熟度 GPU 方案」搜索）**：
+- **重要人事信号**：Floem（Lapce 的框架）2025-11-26 归档；Dioxus 核心团队被
+  Cognition（Devin）雇用（2026-09 报道）——Blitz 放缓的人事解释，开源 GUI 框架
+  人事风险再次应验 → E4 决策押「组件成熟」不押「框架承诺」。
+- **分层成熟度清单（≥70% 线）**：光栅基座 = Direct2D+DirectWrite（OS 级 100%，
+  windows-sys feature 零新 crate，与本仓手写 COM 文化契合）/ wgpu（90%+，Zed
+  2026-02 迁移实证）/ Skia（100%，~10MB 二进制代价）；文字 = DirectWrite /
+  cosmic-text（~75-80%，COSMIC 桌面生产在用）；布局 = Taffy（~85%，Zed/Dioxus
+  在用）；整框架过线仅 egui（85%+）与 Slint（85%），gpui ~70%（无内置文本输入
+  控件），iced 70-75%。
+- **「翻版」三条姿势**：P1 = Direct2D+DirectWrite+Taffy+自写控件（零新依赖，
+  自研量最大）；P2（主候选）= wgpu+cosmic-text+Taffy+自写控件，**架构翻版对象
+  = gpui 与 Floem 归档代码**（编辑器场景身经百战）；P3 = egui/Slint 整取
+  （最快，设计语言被锁）。
+- 专栏产出路线（用户提议，顺系统管线分层）：基座→文字→布局→控件/主题→IME，
+  每篇带实测数据（内存账本/CDP 冒烟方法论复用），产出物直接进 CrabPad E4。
+
 配套结论：
 - **WebView2 物理阉割不可行**（微软签名系统组件，Fixed Version 也删不动核心）；
   **行为阉割仅 20~50MB** 且 WebView2 出厂已关大批浏览器功能。Edge 私有 feature
