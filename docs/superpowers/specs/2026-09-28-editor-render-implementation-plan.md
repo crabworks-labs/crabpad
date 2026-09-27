@@ -1,0 +1,265 @@
+# CrabPad 自研渲染工作台 + 自研编辑内核 实现方案（v1.0，2026-09-28）
+
+> **定位**：实施层施工图。上承《渲染路线设计 v1.1》（`2026-09-26-editor-kernel-roadmap-design.md`，
+> 回答 what/why）与《证据复核调研报告》（`2026-09-27-render-roadmap-research-validation.md`，
+> 回答「设计对不对」），本文档回答 **how**：技术路线拍板 + 轮子四分法盘点 + 里程碑分解。
+> 实施分支 `gui/renderer-poc` @ `.worktrees/gui-renderer`。
+> 2026-09-27/28 用户授权隔夜自主完成；§0 决策为本次拍板（标注可推翻项），醒后异议走版本注记回改。
+
+---
+
+## 0. 本次拍板决策一览（醒后可推翻，异议按条回改）
+
+| # | 决策点 | 拍板 | 一句话依据 |
+|---|---|---|---|
+| D1 | 设计文档表述修正 | Floem「归档」→「低活跃」；gpui 补「官方缓滞、gpui-ce 接棒」；Blitz 补「Cognition 收编」；TrySuspend=ICoreWebView2_**3** | 调研报告 §1.2/§1.5，纯事实修正 |
+| D2 | Blitz 候选地位 | **维持候选、不提前除名**（PoC 时刻按判据「有提交没发版即出局」自动执行） | 判据执行零成本，人事信号已在案 |
+| D3 | **内核路线（最大分叉）** | **撤销 E2/E3 的 JS 内核路线；内核一次落 Rust（K 系列）；CM6 降为条件触发的备胎（Z 线）** | §1.1 论证：跨平台端局已定，JS 内核是一次性脚手架，最难件（undo/多光标/diff）不写两遍 |
+| D4 | E4 三候选 → 平台矩阵 | Windows：自研栈 / gpui-ce / WebView2(Fixed)；macOS/Linux：自研栈 / gpui-ce（系统 WebView 系出局） | WebKitGTK 重灾区、WKWebView 锁版本，WebView 保守路线只在 Windows 成立 |
+| D5 | 字体策略 | **全平台随包 Noto Sans SC 子集（SIL OFL 1.1）作确定性兜底**，系统字体（雅黑/苹方）优先链在前 | Linux 无必装 CJK；Windows 的 DengXian/SimHei 是 Feature-on-Demand 不可依赖 |
+| D6 | TrySuspend（B 档） | 接口号修正为 _3；维持「待决策」不预做；产品整合期与「最小化即修剪」合并评估 | 官方语义=只省 renderer、可见自动恢复，与常驻计时场景有冲突面 |
+
+---
+
+## 1. 技术路线总纲
+
+**一句话：一套 Rust 自研栈（winit + wgpu + cosmic-text + Taffy）同时承载渲染工作台与编辑内核
+（rope 事务模型）；WebView2 + Monaco 降级为 Windows 现役产品的兼容宿主，摘除节奏由 M4 数据
+决定；CM6 为条件触发备胎；三平台行为一致性是自研栈的决胜点。**
+
+```
+┌─ 现役产品（Windows，不受影响）───────────────────────────┐
+│ Rust 宿主壳 + WebView2(Evergreen) + Vue3 UI + Monaco 编辑器 │ ← 收益继续收（低内存模式/最小化修剪）
+└──────────────┬────────────────────────────────────────┘
+               │ E1 防腐层（挂起→仅备胎 Z 触发时做）
+┌─ 本分支施工线（gui/renderer-poc）────────────────────────┐
+│ M2 渲染管线 v2 ──→ M3 输入/编辑雏形 ──→ M4 决策门数据包    │
+│   ↕ 并行                    ↕ 整合                        │
+│ SP  IME spike（Win→mac→Linux 分级）                       │
+│ K0 黄金差分 harness ─→ K1 模型 ─→ K2 事务/撤销/多光标      │
+│      ─→ K3 查找/diff ─→ K4 Monarch-Rust ─→ K5 大文件窗调度 │
+└──────────────┬────────────────────────────────────────┘
+               │ M4 数据（内存/保真/工时三轴）
+┌─ E4 决策门（平台矩阵）────────────────────────────────────┐
+│ Windows: 自研栈 vs gpui-ce vs WebView2(Fixed)             │
+│ macOS/Linux: 自研栈 vs gpui-ce                            │
+│ 过门 → E5 产品整合策略（宿主循环/chrome 归宿/分发矩阵）      │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 1.1 D3 论证：为什么撤销 JS 内核、一次落 Rust
+
+1. **端局已变**：跨平台硬约束下，编辑器的终局宿主是原生栈（WebView 系在 macOS/Linux 无
+   一致性可谈，调研 §4.1）。原 E2/E3 是「在 WebView 里先用 JS 内核替换 Monaco」的过渡
+   脚手架——终局是原生的话，undo/多光标/diff 这三座大山要在 JS 写一遍、再在 Rust 写一遍，
+   单兵人力写两遍必拖垮。
+2. **JS 内核的收益本就薄**：设计 §2 杠杆排序已认「E2 自研 JS 内核对空闲收益有限」
+   （Monaco idle JS 堆仅 18MB）；Monaco 内存痛点在大文件渲染层（+138MB/20 万行），而
+   大文件 500 行窗调度在现役 TS 侧已经做了，K5 直接 Rust 化这套已验证逻辑即可。
+3. **Monaco 的替换动机不消失**：调研拿到硬数（50MB 文件 JS 堆 385MB、advanced 换行
+   4-6GB 不还；硬闸 20MB/30 万行）——但解法改为「原生内核 + 大文件窗调度」，不是 JS 内核。
+4. **风险对冲 = 备胎 Z 而非双线并行**：若原生 IME/编辑语义撞墙（触发条件见 §5.1），
+   再启动 Z 线（WebView 内 Monaco→CM6 换核，复用原 E1 防腐层设计）保产品交付。
+   备胎不预做，只把触发条件和入口设计写死在这里。
+5. **E1 的遗产不浪费**：原 E1「EditorKernel 接口清单作业」（装饰/撤销/选区/滚动/Diff 的
+   语义盘点）转为 K1 Rust kernel trait 的设计输入；TS 侧改造挂起至 Z 触发。
+
+### 1.2 路线纪律（五条铁律）
+
+1. **Monaco 全程可用**：K 系列每一步以 Monaco 输出为黄金对照（K0 harness），验收不过
+   停在当期，现役产品零影响。
+2. **数字先行**：每个里程碑带数字 gate（内存/帧时延/PNG 产物），无数字不验收。
+3. **IME 不并线**：spike 独立验证，Windows 结论优先，mac/Linux 分级明示。
+4. **控件不蠕变**：M2.4 不做清单（按钮/菜单/弹层/阴影动效）继续有效，防滑向自研 UI 框架。
+5. **汇报边界**：M/K 系列只背「低内存 + 渲染质量」两条验收；单插件驻留/不卡死/切换
+   ≤50ms 属产品整合期，结论不越界。
+
+---
+
+## 2. 轮子盘点（四分法核心结论）
+
+### 2.1 可用——拿来即用（11 件）
+
+| 轮子 | 版本 | 用途 | 许可 | 备注/风险 |
+|---|---|---|---|---|
+| winit | 0.30.x（钉 0.30.13） | 窗口/输入/IME 事件 | MIT/Apache | 0.31 正重设计 IME API，**钉 0.30 不追新** |
+| wgpu | 30.0.1 | GPU 光栅 | MIT/Apache | 无 1.0，major 升级随 Zed 节奏评估；三平台后端齐 |
+| cosmic-text | 0.19.x | shaping/换行/字体回退/Buffer | MIT/Apache | 发版慢但 main 活跃（harfrust 已纯 Rust 化）；竖排无（编辑器横向场景不涉及）；长行性能 issue #345 在 M2.1 gate 盯 |
+| swash | 0.2.6 | glyph 光栅化（经 SwashCache） | MIT/Apache | CacheKey 按（字体实例+字号）天然分桶 DPI 倍率 |
+| Taffy | 0.14（以 Cargo.lock 为准） | flex 布局 | MIT/Apache | Zed/Dioxus/Blitz 生产 |
+| etagere | 0.3.0 | glyph atlas 分配 | MIT/Apache | 2026-03 复活，Zed gpui_wgpu 同款；guillotiere 0.7 同作者备选，二选一 |
+| ropey | 1.6.x | rope 文本模型 | MIT/Apache | 1218 万下载；**2.0 长期 beta → 钉 1.6**，不追 2.0 |
+| imara-diff | 0.2.0 | 行+字符两相 diff | MIT/Apache | Helix 钉死依赖，3276 万下载 |
+| similar | 3.2.0 | diff 黄金对照 oracle | MIT/Apache | K3 对拍用，不进产品路径 |
+| fontdb | 0.23 | 字体枚举/加载 | MIT/Apache | cosmic-text 依赖，直接复用；`load_fonts_dir` 吃随包字体 |
+| sysinfo | 0.3x | 内存采样（M2.0 harness） | MIT/Apache | Private WS 口径 |
+
+（基建小件 pollster/bytemuck 不单列；**CDP 冒烟基建**是现役自产轮子，K0 黄金 corpus 生成器直接复用。）
+
+### 2.2 翻版——有合法源码/设计文档，照着移植（6 件）
+
+| 源 | 许可 | 翻版什么 | 落点 | 红线 |
+|---|---|---|---|---|
+| vscode `monarchCommon/monarchCompile/monarchLexer`（3 文件 TS） | **MIT** | Monarch 求值器 TS→Rust 移植，插件 monarch JSON 直接吃 | K4 | 保留版权声明；语义 100% 等价，以 token 流差分为准 |
+| CodeMirror 6 `history/selection/merge` 源码 | **MIT** | 撤销分组/多 range 选区/Myers diff+降级 的**语义**移植到 Rust（非 JS 依赖） | K2/K3 | 移植语义并写差异说明；Z 备胎触发时才直接 npm 依赖 |
+| xi-editor《Rope Science》00-12 + CRDT 事务文档 | Apache-2.0 | 事务（transaction）+ undo group 形式化 → K2 契约文档 | K2 | 设计翻版，非代码 |
+| Zed gpui_wgpu 的 atlas+实例化 quad 管线 | 仓库 GPL/gpui crate Apache | **只翻版思路自写实现**（swash 光栅 → etagere 分配 → 实例化渲染） | M2.1 | **不拷 GPL 文件**，架构对照合法、代码复制违 |
+| Floem 归档代码 | Apache-2.0 | 编辑器场景架构教材（model-view 分层） | M4 对照笔记 | 设计既有判断，继续有效 |
+| cosmic-edit（COSMIC 编辑器） | Apache-2.0 | cosmic-text::Editor 的用法示范（光标/选区/IME 接法） | M3 | 同 crate 生态，姿势参考 |
+
+### 2.3 自研——无现成轮子，必须自己写（9 件）
+
+| 件 | 为什么没有轮子 | 落点 |
+|---|---|---|
+| 撤销栈（CrabPad 契约：pushEditOperations 单步回退对齐 + undo group） | CM6 语义可参考，但「与 Monaco 行为逐条对齐」的契约只有我们自己钉 | K2 |
+| 多光标/列选择 | cosmic-text::Editor 无、winit 无；CM6 有但需 Rust 落地 + Alt+滚轮/Ctrl+Shift+Alt 拖拽等 CrabPad 特有交互 | K2 |
+| 大文件窗调度 + 乱序自愈 | 500 行窗/挂起读/请求合并/落窗校验重跳是本项目原创已验证逻辑，无开源等价 | K5 |
+| 查找条件模型统一 | 多条件汉字规则组合是 CrabPad 特有语义（find.rs 与前端 engine.ts 双实现的 Rust 收敛） | K3 |
+| 脏区/分层合成策略 | 简单场景（背景层+文本层+行级 dirty）自写比引框架便宜 | M2.1 |
+| IME preedit 状态机 | winit 只给事件；组合态显示/候选窗锚定/焦点切换清理的编排自写 | SP+M3 |
+| 行号栏/滚动条/选区高亮/光标闪烁 | M2.4 最小控件，小件自写 | M2.4 |
+| 黄金差分 harness（K0） | 跨内核（Monaco/原生）操作脚本回放+规范化对拍的测试基建，自研 | K0 |
+| 宿主整合桥（winit loop × 现役 Win32 loop） | 产品化期整合件，三选项在 §4.2 | E5 |
+
+### 2.4 创新型点子——专利候选（5 件，附交底建议）
+
+| # | 点子 | 状态 | 新颖点（交底书核心） | 建议 |
+|---|---|---|---|---|
+| P1 | **块级锚点双向滚动同步**（锚点缓存 O(log n) 插值 + 方向锁 + 回声抑制 + 渲染期冻结 + 图片复用防高度跳变） | **已实现**（2db350a，冒烟 27 断言） | 现有比例法在长文档乒乓拉扯；块级锚点+双保险方向锁是可复现的技术效果差异 | **交底优先级 1**（素材最全：代码+数据+对比实验） |
+| P2 | **大文件流式窗调度的乱序自愈**（在途互斥 + 请求合并 coalesce + 落窗校验重跳 + 截断放弃 + 挂起读倒序释放复现法） | **已实现**（smoke-find-large 28 断言） | 异步分片回包乱序时「旧窗口覆写新窗口」的确定性收敛方法 | 交底优先级 2；与 P1 可组「文档流式渲染管线」专利族 |
+| P3 | **异构编辑内核黄金差分回归系统**（一套操作脚本 JSON 驱动 Monaco/CM6/原生内核，输出规范化对拍：文本+选区+undo 深度+token 流） | 将建（K0） | 测试系统类发明；三内核差分是本项目独有方法论 | K0 落地即交底；与 P4 可合案 |
+| P4 | **Monarch 单源跨运行时差分高亮**（一份插件 JSON 喂 TS 与 Rust 两个求值器，token 流差分防漂移） | 将建（K4） | 「资产单源+双求值器+差分回归」的语法高亮资产复用方法 | 同上 |
+| P5 | **混合渲染应用内存自管**（最小化事件→工作集修剪 + WebView TrySuspend 叠加 + 还原软换回 + 低内存 GPU 关断档位） | **已实现**（bf59493 等） | 组合发明；单件授权率中等但交底成本低 | 顺手交底，不占优先级 |
+
+**⚠️ 发表顺序警告（重要）**：中国专利新颖性宽限仅限法定窄情形（指定展会/学术会议等），
+**技术专栏公开发表即构成自我披露、毁掉在后申请的新颖性**。已实现的 P1/P2/P5 必须
+**先提交专利交底书、拿到申请号，再写专栏对应章节**；P3/P4 待 K0/K4 落地后同样先交底。
+专栏连载计划需与交底排序绑定（建议：专栏写「过程与数字」，专利写「方法权利要求」，
+交底前专栏不出现 P1/P2/P5 的方法细节）。
+*注：专利申请是商务决策，本文只给技术素材与优先级，不构成法律意见；建议交底书起草时找代理人复核权利要求。*
+
+---
+
+## 3. 里程碑分解（施工顺序与 gate）
+
+### M2 渲染管线 v2 + 测量学（估时 1.5~2 周）
+
+| 任务 | 内容 | Gate |
+|---|---|---|
+| M2.0 测量学 harness | `gui --mem` 子命令：sysinfo 采 Private WS；启动稳定 5s 后 3 次取中位；WebView2 对照按 6 进程总和 | 同场景复跑差异 <±5% |
+| M2.1 管线 v2 | etagere atlas + 字形实例化 quad（拆 M1 整帧 CPU blend/全帧 padded 拷贝）+ 背景层/文本层分层 + 行级 dirty 重铺 | 4K 帧合成 <8ms；960×560 <1ms；CPU 耗时不随文本量线性 |
+| M2.3 DPI+字体 | `Metrics::scale(factor)` 物理像素全链路（M1 写死 scale 1.0 的遗留修复）；ScaleFactorChanged 动态重排；`--shot` 100/125/150% 三档；随包字体加载（fontdb + 子集化脚本 `tools/subset-font.ps1`） | 150% 截图锐度无劣化；禁用系统字体的干净环境回退到随包字体正确 |
+| M2.2 内存对撞表 | gui-poc vs CrabPad 同场景（S0 空闲/开文档）；出数当天填三候选对照表 v0 | 表落档；含「wgpu 底盘 vs 原生后端」诚实注记（Zed 因 wgpu 更吃内存保留 Metal/DX——我们的打赢对象是 WebView2 的 400MB 底盘，不是 Metal） |
+| M2.4 控件最小集 | 光标（闪烁）/选区高亮/行号栏/滚动条；**不做清单继续生效** | 四控件在 demo 窗可交互 |
+
+### SP IME spike（与 M2 并行，1~2 天/平台出结论）
+
+| 任务 | 平台 | 内容 | 产出 |
+|---|---|---|---|
+| SP1 | Windows（★ 2-4 天可达标） | Ime 事件 + `set_ime_cursor_area` + preedit 内联渲染；候选窗四角/多屏/125% 定位；无边框窗专项 | 结论文档 + 截图；不达标即触发备胎评估 |
+| SP2 | macOS（★★ 1-2 周） | 0.30 线四 open bug 复现评估（#3814 标点/#4524 hanja/#4537 dead-key/#4626 teardown）；必要时 vendor winit 补丁（#4651 回移） | mac 支持等级结论 |
+| SP3 | Linux（★★★ 数周+长尾） | Wayland text-input-v3（fcitx5）+ X11 XIM；GNOME 降级记录 | 支持等级三选一：T0 双模 / T1 仅 Wayland / T2 暂不支持（明示） |
+
+### M3 输入/编辑雏形 + IME 整合（估时 2 周）
+
+- cosmic-text::Editor 评估（可用轮子，用法翻版 cosmic-edit）：光标/选区/增删能扛 M3 demo 即用，不硬塞双视图等超纲需求；
+- 键盘输入管线：preedit 外 KeyboardInput 与 preedit 内 Ime 事件归一为命令流；undo v0（快照栈）；
+- 剪贴板：arboard（可用轮子）复制/粘贴；
+- **Gate**：中文 IME 全流程（组合→候选→上屏→undo 一步回退）无卡死；预切片 100MB 文本滚动帧内稳定。
+
+### K 系列 内核（纯 Rust lib，无 wgpu 依赖可 headless 测试；估时 ~6 周）
+
+| 任务 | 内容 | Gate |
+|---|---|---|
+| K0 黄金差分 harness | 操作脚本 JSON（open/edit/breakline/undo/多光标…）→ 驱动内核 → 规范化输出（文本+选区+undo 深度+token 流）；golden corpus 由 CDP 驱动现役 CrabPad(Monaco) 生成（复用冒烟基建） | 3 核心场景 corpus 落地 + 比对器 |
+| K1 模型 | EditorKernelDoc trait（E1 遗产做设计输入）+ ropey 1.6 封装 | trait 冻结文档 |
+| K2 事务/撤销/多光标 | 单步回退契约（对齐 Monaco pushEditOperations）+ undo group（CM6 语义移植）+ xi 事务模型翻版；多光标/列选择 | K0 corpus 全绿 |
+| K3 查找/diff | find.rs 条件模型 Rust 收敛（全内存+流式双路）；imara-diff 行级+字符细化，similar 做 oracle；diff 输出与 Monaco getLineChanges 差分 | 100 组随机文档对规范化差异率 = 0 |
+| K4 Monarch-Rust | vscode MIT 三文件 TS→Rust 移植；吃现有插件 monarch JSON；token 流差分 vs Monaco CDP 采样 | 16 内置语言规范化差异 = 0；monarch 特性支持矩阵明示 |
+| K5 大文件窗调度 | 现役 500 行窗/切片编辑/滚动换窗/乱序自愈三件套 Rust 化（P2 专利逻辑移植） | 20 万行滚动/跳转行为与现役一致；内存增量 <50MB |
+
+### M4 决策门数据包（估时 1 周）
+
+内存对撞表终版 + `--shot` 保真矩阵 + 工时实际 vs 估计 + IME 三平台结论 → 填满三候选平台矩阵 →
+回答唯一问句：「**渲染底座 + 内存地板是否成立、值得产品化投入（E5）**」。
+E5 议题（另立文档，不在本分支）：宿主循环整合三选项（§4.2）、chrome 归宿、分发矩阵（含随包字体）、
+Monaco 摘除节奏。
+
+---
+
+## 4. 架构蓝图
+
+### 4.1 模块边界（gui/ 单 crate 起步，K 系列中期拆 workspace）
+
+```
+gui/src/
+  main.rs          窗口/事件循环/wgpu surface（现状）
+  render/          atlas.rs（M2.1）/ quads.rs（实例化）/ damage.rs（脏区）
+  compose.rs       Taffy 布局 + 绘制编排（现 compose 演进）
+  edit/            内核纯 lib（禁依赖 wgpu/winit，headless 单测）：
+    doc.rs           ropey 封装 + 行索引
+    txn.rs           事务/undo group（K2）
+    cursor.rs        多光标/列选择（K2）
+    find.rs diff.rs  查找/diff（K3）
+    monarch/         Monarch-Rust 求值器（K4）
+    window_sched.rs  大文件窗调度+乱序自愈（K5）
+  ime.rs           Ime 事件归一/preedit 状态机
+  shot.rs          --shot/BMP（现状）   mem.rs  M2.0 采样器
+testdata/golden/    K0 corpus；tools/gen-golden-cdp.mjs 生成器（复用 CDP 冒烟基建）
+```
+
+拆 crate 规则：编译时间或边界腐化才拆（render/edit/text 三件），不为拆而拆。
+
+### 4.2 宿主整合三选项（E5 拍板，本分支不实施）
+
+a) CrabPad 主循环换 winit——动 P0 遗产消息循环，成本大；
+b) **编辑器子窗独立线程 + 自有 winit loop，与宿主 Win32 loop 共存（消息转发）——倾向项**；
+c) gui 以子进程/DLL 形态 PoC 集成——成本最小但进程间通信税重。
+
+---
+
+## 5. 风险登记与回退
+
+| 风险 | 级 | 对策 |
+|---|---|---|
+| 原生 IME（组合态/候选窗） | 高 | SP 前置独立验证；Windows 先行；mac 补丁；Linux 分级明示；**备胎 Z 兜底** |
+| 撤销/多光标语义坑 | 高 | K0 黄金差分（Monaco 为准）+ CM6 语义移植；corpus 不绿不合入 |
+| cosmic-text 长行性能（#345） | 中 | M2.1 gate 盯；恶化则行内再分片或换 parley（评估结论已在调研 §1.1） |
+| wgpu 底盘内存高于原生后端 | 中 | M2.2 如实出数；打赢对象是 WebView2 的 ~400MB，不是 Metal |
+| 单人力多线失焦 | 高 | 主线唯一（原生）；Z 备胎不预做；M2/SP 并行封顶两条线 |
+| 专栏披露毁专利新颖性 | 中 | §2.4 发表顺序警告，交底先于发表 |
+| Blitz/gpui 生态再变 | 低 | 候选只在 E4 门评估，本分支不依赖任何一方 |
+
+### 5.1 备胎 Z（CM6-WebView 换核线）触发条件（任一满足即启动，否则不预做）
+
+1. SP1 Windows IME 两周内达不到「日常可用」（组合态/候选窗致命缺陷无解）；
+2. K2 撤销/多光标 corpus 两周无收敛趋势；
+3. 产品侧提出「3 个月内就要丢 Monaco 的 Windows 收益」硬期。
+
+Z 线内容：TS 侧 EditorKernel 防腐层（原 E1 设计）+ 自持 Monarch 引擎（cm6monarch 先例，
+引擎三文件翻版）+ CM6 底座（118KB gzip，MIT）→ Monaco 摘除。原生线继续，两线在
+EditorKernel 接口会师。
+
+---
+
+## 6. 验证矩阵（每里程碑数字 gate 汇总）
+
+| 里程碑 | 数字 Gate | 产物 |
+|---|---|---|
+| M2.0 | 复现差异 <±5% | harness + 口径文档 |
+| M2.1 | 4K <8ms；960×560 <1ms | 帧时延数据 |
+| M2.2 | 对撞表落档 | 三候选对照表 v0 |
+| M2.3 | 150% 无发虚；干净环境回退正确 | 三档 `--shot` PNG |
+| SP1-3 | 三平台支持等级结论 | spike 报告 |
+| M3 | IME 全流程无卡死；100MB 滚动稳定 | demo + 截图 |
+| K0-K5 | corpus 全绿；diff 差异率 0；token 差异 0；大文件内存 <50MB 增量 | 内核 lib + 测试 |
+| M4 | 三轴数据填满矩阵 | 决策门报告 |
+
+---
+
+## 7. 醒后行动清单（按序）
+
+1. **审 §0 决策表**——尤其 D3（撤销 JS 内核、CM6 转备胎），异议批注即回改；
+2. **专利交底排期**——P1/P2/P5 已实现，先交底后写专栏对应章节（§2.4 警告）；
+3. 批准后第一施工动作：**M2.0 测量学 harness（半天）+ SP1 Windows IME spike（并行 1-2 天）**；
+4. M2.1 动工前把 `gui/` 从单文件拆出 `render/` 模块骨架（半天）。

@@ -676,6 +676,20 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   来自 Monaco 渲染层与 V8 不还页）记录为 E3 虚拟化最大单点动机。完整账本与杠杆
   排序在设计规格 §0.5。`tools/tree-shake-analyze.mjs`/`extract-monarch.mjs` 随
   E0 批次入库。
+- **渲染路线证据复核 + 实现方案拍板（2026-09-27/28 隔夜，gui/renderer-poc 分支）**：
+  - 五路全网调研（GUI 框架/文字栈/三平台 IME/内核先例/WebView2 底盘），报告
+    `docs/superpowers/specs/2026-09-27-render-roadmap-research-validation.md`
+    （95a3d5c）：证实 10 修正 3——Floem 未归档只是低活跃、gpui 官方缓滞 gpui-ce 接棒、
+    Blitz 2026-09 被 Cognition 收编、TrySuspend 在 ICoreWebView2_**3**、Monaco 动机
+    硬数（50MB 文件 JS 堆 385MB/advanced 换行 4-6GB）、**用户新增跨平台硬约束
+    （不只 Win）下 E4 候选 3 仅 Windows 成立**、自研栈成三平台唯一一致路线。
+  - 实现方案（施工图）`docs/superpowers/specs/2026-09-28-editor-render-implementation-plan.md`：
+    技术路线拍板（D1-D6）——**撤销 E2/E3 JS 内核路线、内核一次落 Rust（K 系列）、
+    CM6 降条件触发备胎（触发条件在案）**；轮子四分法（可用 11/翻版 6/自研 9/专利候选 5——
+    P1 块级锚点滚动同步、P2 大文件乱序自愈已实现可交底，P3/P4 差分回归+Monarch 单源
+    将建，**专栏发表必须先于专利交底的后做**）；里程碑 M2(1.5-2 周)→SP IME spike 并行→
+    M3(2 周)→K 系列(~6 周)→M4 决策门；架构蓝图 gui/src/{render,edit,ime}+testdata/golden；
+    备胎 Z（CM6-WebView 换核）三触发条件钉死。设计文档已补 v1.2 版本注记。
 
 ## 目录速览
 
