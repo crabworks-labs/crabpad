@@ -675,7 +675,16 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
   命令行链路冒烟实证）；**大文件放大 +138MB/20 万行**（model 只装 500 行窗，放大
   来自 Monaco 渲染层与 V8 不还页）记录为 E3 虚拟化最大单点动机。完整账本与杠杆
   排序在设计规格 §0.5。`tools/tree-shake-analyze.mjs`/`extract-monarch.mjs` 随
-  E0 批次入库。
+  E0 批次入库。**压缩第二批（2026-09-27，用户「尽力压缩、新框架再研究」）**：
+  ① 行为瘦身安全子集默认启用（`--disable-background-networking
+  --disable-component-update --disable-domain-reliability --metrics-recording-off
+  --no-first-run --disable-features=Translate`——跨版本稳定、不碰渲染路径）；
+  ② **最小化即修剪**：WM_SIZE(SIZE_MINIMIZED) → `meminfo::release_working_sets()`
+  （与 mem-guard 同一 PSAPI 机制，无冻结接口改动；实测修剪后 WS 707→214MB /
+  低内存模式 92MB，还原时按需软换回）；③ 低内存模式实测复核（S0 440→389MB，
+  Priv 236→159）。自研渲染 worktree `.worktrees/gui-renderer`（gui/renderer-poc）
+  M1 端到端达成（wgpu30+cosmic-text0.19+taffy0.14，中文混排 `--shot` 出图实证），
+  wgpu30 API 迁移十则血训在记忆与设计文档 §5，M2 起 glyph atlas/内存底账。
 
 ## 目录速览
 
