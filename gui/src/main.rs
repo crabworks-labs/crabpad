@@ -12,12 +12,14 @@
 //! 按 img.placement 混合 img.data（RGBA 直 alpha）。
 
 use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use ime::ImeState;
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
+mod ime;
 mod mem;
 
 fn main() {
@@ -435,7 +437,7 @@ const SAMPLE: &str = "CrabPad GUI 自研渲染 PoC — 第 M1 步\n\
                       中文 shaping 与字体回退验证：等宽代码 const x = 42; 与正文混排。\n\
                       The quick brown fox jumps over the lazy dog 0123456789 —— 2026。";
 
-fn compose(frame: &mut Frame, font: &mut FontSystem, swash: &mut SwashCache) {
+fn compose(frame: &mut Frame, font: &mut FontSystem, swash: &mut SwashCache, ime: &ImeState) {
     // Taffy 分栏：左栏固定 220px，右栏自适应
     let mut tree = TaffyTree::<()>::new();
     let sidebar = tree
@@ -517,6 +519,70 @@ fn compose(frame: &mut Frame, font: &mut FontSystem, swash: &mut SwashCache) {
             });
         }
     }
+
+    // SP1 IME spike 行：样张下方，组合段（preedit）加下划线内联渲染
+    let ime_baseline = oy + 34.0 * 3.0 + 40.0;
+    let line = if ime.preedit.is_empty() {
+        ime.prefix_line()
+    } else {
+        format!("{}▸{}◂", ime.prefix_line(), ime.preedit)
+    };
+    let mut buf2 = Buffer::new(font, Metrics { font_size: 24.0, line_height: 34.0 });
+    buf2.set_size(Some(mainl.size.width - 48.0), Some(68.0));
+    buf2.set_text(&line, &Attrs::new().weight(Weight::NORMAL), Shaping::Advanced, None);
+    buf2.shape_until_scroll(font, false);
+    for run in buf2.layout_runs() {
+        for glyph in run.glyphs {
+            let color = glyph.color_opt.unwrap_or(default_color);
+            let physical = glyph.physical((ox, ime_baseline + run.line_y - 34.0), 1.0);
+            swash.with_pixels(font, physical.cache_key, color, |px, py, c| {
+                frame.blend_rect(physical.x + px, physical.y + py, 1, 1, c);
+            });
+        }
+    }
+    if !ime.preedit.is_empty() {
+        let w_pre = measure(font, &format!("{}▸", ime.prefix_line()));
+        let w_mid = measure(font, &ime.preedit);
+        frame.fill_rect(
+            (ox + w_pre) as i32,
+            (ime_baseline + 4.0) as i32,
+            w_mid as u32,
+            2,
+            [0x6A, 0x9F, 0xFF, 0xFF],
+        );
+    }
+}
+
+/// 文本宽度测量（shaping 后逐字形 advance 求和），IME 下划线/候选窗锚定用
+fn measure(font: &mut FontSystem, text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let mut buffer = Buffer::new(font, Metrics { font_size: 24.0, line_height: 34.0 });
+    buffer.set_size(Some(1e6), Some(34.0));
+    buffer.set_text(text, &Attrs::new().weight(Weight::NORMAL), Shaping::Advanced, None);
+    buffer.shape_until_scroll(font, false);
+    buffer.layout_runs().flat_map(|r| r.glyphs).map(|g| g.w).sum()
+}
+
+/// IME 候选窗锚点（物理像素）：组合段内光标处；无组合态则取已上屏文本末尾。
+/// 坐标复用 compose 的固定分栏（侧栏 220 + 内边距 24），ime 行基线 = 样张三行后。
+fn ime_caret(font: &mut FontSystem, ime: &ImeState) -> (f32, f32) {
+    let ox = 220.0 + 24.0;
+    let baseline = 24.0 + 34.0 * 3.0 + 40.0;
+    let w_pre = measure(font, &format!("{}▸", ime.prefix_line()));
+    let caret = ime.caret_byte_pos();
+    let w_mid = measure(font, ime.preedit.get(..caret).unwrap_or(&ime.preedit));
+    (ox + w_pre + w_mid, baseline)
+}
+
+/// 把 IME 候选窗锚定到组合光标处（物理像素；winit 内部换算 DIP）
+fn sync_ime_area(g: &mut GuiState) {
+    let (cx, cy) = ime_caret(&mut g.font, &g.ime);
+    g.window.set_ime_cursor_area(
+        winit::dpi::PhysicalPosition::new(cx as i32, (cy + 6.0) as i32),
+        winit::dpi::PhysicalSize::new(2u32, 34u32),
+    );
 }
 
 fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
@@ -562,6 +628,7 @@ struct GuiState {
     font: FontSystem,
     swash: SwashCache,
     frame_done: bool,
+    ime: ImeState,
 }
 
 impl App {
@@ -576,6 +643,7 @@ impl ApplicationHandler for App {
             .with_title("CrabPad GUI PoC — M1")
             .with_inner_size(winit::dpi::LogicalSize::new(960.0, 560.0));
         let window = std::sync::Arc::new(el.create_window(attrs).expect("window"));
+        window.set_ime_allowed(true); // SP1：开启 IME 事件流（Enabled/Preedit/Commit/Disabled）
         let gpu = Gpu::new(window.clone());
         self.gui = Some(GuiState {
             window,
@@ -583,6 +651,7 @@ impl ApplicationHandler for App {
             font: FontSystem::new(),
             swash: SwashCache::new(),
             frame_done: false,
+            ime: ImeState::default(),
         });
     }
 
@@ -593,6 +662,53 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            // SP1：IME 事件流——组合态/上屏/光标锚定
+            WindowEvent::Ime(Ime::Enabled) => {
+                sync_ime_area(g);
+            }
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                g.ime.set_preedit(&text, cursor);
+                sync_ime_area(g);
+                g.frame_done = false;
+                g.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                g.ime.commit(&text);
+                g.frame_done = false;
+                g.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Disabled) => {
+                g.ime.clear_preedit();
+                g.frame_done = false;
+                g.window.request_redraw();
+            }
+            // 直打字符（无组合态时）+ Backspace
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    use winit::keyboard::{Key, NamedKey};
+                    let mut changed = false;
+                    match &event.logical_key {
+                        Key::Named(NamedKey::Backspace) => {
+                            g.ime.backspace();
+                            changed = true;
+                        }
+                        Key::Named(_) => {}
+                        _ => {
+                            if g.ime.preedit.is_empty() {
+                                if let Some(t) = &event.text {
+                                    g.ime.commit(t.as_str());
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        sync_ime_area(g);
+                        g.frame_done = false;
+                        g.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Resized(size) => {
                 g.gpu.resize(size.width, size.height);
                 g.frame_done = false;
@@ -604,7 +720,7 @@ impl ApplicationHandler for App {
                 }
                 let (w, h): (u32, u32) = g.window.inner_size().into();
                 let mut frame = Frame::new(w.max(1), h.max(1), [24, 26, 31, 255]);
-                compose(&mut frame, &mut g.font, &mut g.swash);
+                compose(&mut frame, &mut g.font, &mut g.swash, &g.ime);
                 g.gpu.upload_frame(&frame);
                 g.gpu.render();
                 g.frame_done = true;
