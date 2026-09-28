@@ -361,3 +361,41 @@ EditorKernel 接口会师。
   内存病理（50MB 文件 JS 堆 385MB / advanced 换行 4-6GB）在 Servo 内同样存在，
   换引擎不治编辑器；迁移 = 先换引擎（WebView2→Servo，Vue+Monaco 原样跑，
   低风险先收引擎内存差），后换编辑器（Monaco→K 内核原生，再收编辑器内存差）。
+
+- v1.5（2026-09-28）：对 v1.4 方向裁决的全量复核——**结论：方向成立，现场核验
+  强化载体信心，同时收缴 7 处新缺口补丁**。
+  **事实核验**（servo.org 官方现场）：① 活力证实——月度进展博客至 2026-08
+  （赞助开发满周年 2026-09-15），平台列 Windows/macOS/Linux/Android/
+  OpenHarmony；② **2026-04 起 Servo 上 crates.io**——嵌入集成从 mach 全树
+  构建降为 cargo 依赖，构建链风险大降（mozjs 首编耗时仍在）；③ 嵌入轨迹
+  证实但官方原话是「work is still ongoing to make Servo consumable as a
+  webview library」——**WebView API 在建中未冻结**，先行样例 =
+  tauri-runtime-verso（Tauri 自定义运行时，与我们「Rust 宿主+桥+Web UI」
+  同构，可当参考实现）与 servo-gtk；④ DevTools 存在但走 Firefox 协议
+  **≠ CDP**——现役整套 CDP 冒烟基建（ui/smoke-*.mjs）在 Servo 阶段须换
+  驱动或加原生探针；⑤ IME 无任何月度信号 → 状态未知，红线关⑤保留为
+  spike 首要实测项。
+  **缺口补丁**：
+  1. spike 关②细化——点名 **Monaco 装载为最可能失败点**（workers/DOM API
+     覆盖面，Monaco 是苛刻应用）；并增验**内嵌资源加载通道**（build.rs 内嵌
+     资源表经自定义协议或等价机制——现役 wrr_invoke 的 Servo 对应物）。
+  2. spike 关③预案——若 Servo 无双工 JS 消息通道，回退 127.0.0.1 环回桥
+     （随机端口 + token）；**触硬性约定 4/7 边界，届时须用户明示批准**。
+  3. 一致性修订——E4 矩阵候选列改为 自研栈 / Servo / gpui-ce（WebView2(Fixed)
+     列随 D 除名移除，现役 WebView2 仅作内存基线行保留）；v1.1 注记 6 的
+     「部分摘除中间态」定义更新为「编辑器原生 + chrome Servo」；v1.3 V 线
+     spike 冻结（V 线降备选后不再待拍板）；**铁律 4 压力解除**（chrome 仍是
+     HTML，M2.4 控件不做清单不受影响）；E5「chrome 归宿」在 spike 过门前提下
+     提前收敛为 Servo；Servo spike 插队为 M2.0 之后第一动作，SP1/K0 不变。
+  4. 风险登记增补（Servo 专项）——嵌入 API churn（钉 crates.io 版本 + 必要时
+     vendor，Verso 同款姿势）；进程模型单薄（JS/渲染崩溃即应用崩溃，
+     watchdog 预案入档）；**安全更新责任转移**（WebView2 Evergreen 自动更新
+     → 自跟 Servo 月度发版；Markdown 预览远程图片是真攻击面）。
+  5. 两大利好入档——**WebView2 Runtime 系统依赖消除**（政企内网机可能无/禁
+     WebView2，分发韧性 +1）；a11y 前景（Servo 走 AccessKit 路线，Windows
+     UIA 有路径，回应 v1.1 注记 10 无障碍议题，spike 顺带验证）。
+  6. E5 宿主整合问题扩展——从「winit × Win32」两循环扩为「Servo loop ×
+     winit 编辑器 loop × Win32 shell」三循环编排；§4.2 选项 b（编辑器子窗
+     独立 loop）仍是倾向项。
+  7. webhost/ COM FFI 转维护态（spike 过门后冻结扩建；现役产品继续服役至
+     切换，沉没成本注记）。
