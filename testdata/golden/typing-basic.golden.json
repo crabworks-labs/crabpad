@@ -1,0 +1,57 @@
+{
+  "name": "typing-basic",
+  "lang": "plaintext",
+  "initial": "",
+  "ops": [
+    {
+      "op": "type",
+      "text": "hello"
+    },
+    {
+      "op": "newline"
+    },
+    {
+      "op": "type",
+      "text": "世界"
+    },
+    {
+      "op": "backspace"
+    },
+    {
+      "op": "type",
+      "text": "界"
+    }
+  ],
+  "tolerance": [
+    "undo_depth"
+  ],
+  "note": "K0 朴素内核每操作一快照；Monaco 合并连续 type——撤销粒度差异留待 K2 实现合并语义",
+  "expect": {
+    "text": "hello\n世界",
+    "selections": [
+      [
+        2,
+        3,
+        2,
+        3
+      ]
+    ],
+    "undo_depth": 3,
+    "tokens": [
+      [
+        {
+          "s": 0,
+          "e": 5,
+          "t": ""
+        }
+      ],
+      [
+        {
+          "s": 0,
+          "e": 2,
+          "t": ""
+        }
+      ]
+    ]
+  }
+}

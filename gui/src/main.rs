@@ -12,15 +12,12 @@
 //! 按 img.placement 混合 img.data（RGBA 直 alpha）。
 
 use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight};
-use ime::ImeState;
+use gui_poc::ime::ImeState;
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
-
-mod ime;
-mod mem;
 
 fn main() {
     let mut shot: Option<String> = None;
@@ -44,14 +41,14 @@ fn main() {
             let mut ws = [0u64; 3];
             let mut pv = [0u64; 3];
             for i in 0..3 {
-                let m = mem::sample_self().expect("psapi sample");
+                let m = gui_poc::mem::sample_self().expect("psapi sample");
                 ws[i] = m.ws;
                 pv[i] = m.priv_bytes;
                 if i < 2 {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }
-            println!("{}", mem::report_line(ws, pv));
+            println!("{}", gui_poc::mem::report_line(ws, pv));
             std::process::exit(0);
         });
     }
