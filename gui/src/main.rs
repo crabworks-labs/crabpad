@@ -4,6 +4,8 @@
 //! 全屏三角形采样。M1 刻意不上 glyph atlas/实例化管线（M2 再上），先把
 //! 「受控栈端到端跑通 + 中文渲染质量 + 内存底账」钉住。
 //! `--shot <path.bmp>`：渲染一帧回读落 BMP 后退出（延续主仓 --shot 回归方法论）。
+//! `--mem`：M2.0 测量学模式——照常起窗口渲染 M1 场景，启动稳定 5s 后采样
+//! 3 次（间隔 1s）取中位，打印 mem-report 单行报告后退出（见 mem.rs 口径说明）。
 //!
 //! cosmic-text 0.19 渲染配方（Buffer::draw 已删）：layout_runs() →
 //! glyph.physical(offset, scale) → SwashCache::get_image(cache_key) →
@@ -16,16 +18,41 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
+mod mem;
+
 fn main() {
     let mut shot: Option<String> = None;
+    let mut mem_mode = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
             shot = args.next();
+        } else if a == "--mem" {
+            mem_mode = true;
         }
     }
     let mut app = App::new(shot);
     let event_loop = EventLoop::new().expect("event loop");
+    if mem_mode {
+        std::thread::spawn(move || {
+            // 启动稳定 5s（自进程起点计，与方案 §3 M2.0 节律一致）→ 3 次采样取中位。
+            // 报告打印后直接 process::exit：wgpu 30/winit 0.30 在 Windows 的退出
+            // 析构路径有概率段错误（实测约 1/3），测量工具的收口必须确定性。
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let mut ws = [0u64; 3];
+            let mut pv = [0u64; 3];
+            for i in 0..3 {
+                let m = mem::sample_self().expect("psapi sample");
+                ws[i] = m.ws;
+                pv[i] = m.priv_bytes;
+                if i < 2 {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+            println!("{}", mem::report_line(ws, pv));
+            std::process::exit(0);
+        });
+    }
     event_loop.run_app(&mut app).expect("run");
 }
 
@@ -51,10 +78,11 @@ impl Frame {
         let y0 = y.max(0) as u32;
         let x1 = (x0 + w).min(self.w);
         let y1 = (y0 + h).min(self.h);
+        let count = (x1 - x0) as usize;
         for yy in y0..y1 {
             let row = ((yy * self.w + x0) * 4) as usize;
-            for _xx in x0..x1 {
-                self.px[row..row + 4].copy_from_slice(&c);
+            for px in self.px[row..row + count * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&c);
             }
         }
     }
@@ -73,7 +101,8 @@ impl Frame {
         for yy in y0..y1 {
             let row = ((yy * self.w + x0) * 4) as usize;
             for xx in x0..x1 {
-                let p = &mut self.px[row..row + 4];
+                let off = row + (xx - x0) as usize * 4;
+                let p = &mut self.px[off..off + 4];
                 let (dr, dg, db, da) = (p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
                 p[0] = ((cr * ca + dr * (255 - ca)) / 255) as u8;
                 p[1] = ((cg * ca + dg * (255 - ca)) / 255) as u8;
@@ -480,7 +509,7 @@ fn compose(frame: &mut Frame, font: &mut FontSystem, swash: &mut SwashCache) {
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
             let color = glyph.color_opt.unwrap_or(default_color);
-            let physical = glyph.physical((ox, run.line_y), 1.0);
+            let physical = glyph.physical((ox, oy + run.line_y), 1.0);
             // with_pixels：官方像素通道（Mask=1B 覆盖率 / Color=RGBA 自动分派，
             // 坐标已按基线向上位图约定折算），回调给 (物理x偏移, 物理y偏移, 色)
             swash.with_pixels(font, physical.cache_key, color, |px, py, c| {
