@@ -319,3 +319,22 @@ EditorKernel 接口会师。
   ② gpui-ce 对照列走实测 PoC（半天–1 天，同款静态页 + M2.0 同口径采样），
   不降级为文献数据。正文 §3 M4 节与 §6 验证矩阵 M4 行已回改；v1.1 其余条目
   维持「正文不动、以注记为准」。
+
+- v1.3（2026-09-28）：E5 议题登记第四选项「**V 线（Vue-native，借鉴 React Native
+  模式）**」——用户本意「既要跑 Vue 编译产物又要轻量化」。形态：Rust 宿主内嵌
+  QuickJS（rquickjs 绑定，MIT，个位数 MB、无 DOM）跑 `@vue/runtime-core`，经
+  `createRenderer` 自定义渲染器把组件树操作翻译成自研控件层（Taffy 布局 +
+  wgpu 绘制）；SFC 在开发机编译为纯 JS 渲染函数，产物不依赖浏览器。
+  先例：NativeScript-Vue（Vue 3 自定义渲染器）、Taro 3 / Remax（小程序运行时
+  DOM-shim 路线，宿主供控件）、Weex（Apache 已退役 = 警示）。**存活面**：
+  组件模型/props/emits/slots/composables/Pinia 大体可迁；**死亡面**：一切碰
+  DOM 的第三方组件库（Element Plus 系全灭）、完整 CSS（只保 flex 子集 + 内联
+  样式，RN 同款约束，Taffy 与 Yoga 同族）、浏览器 API（fetch/剪贴板/动画/
+  devtools 需逐桥接）。**与路线铁律 4（控件不蠕变、防滑向自研 UI 框架）正面
+  冲突**——采纳 V 线 = 撤销铁律 4 并立项「控件工具包」（按钮/菜单/树/弹层/
+  表单 + 焦点/键盘/a11y + IME×JS 桥，单兵月级工程，且 IME 风险在原生侧
+  未收敛前叠加一倍）。处置：登记为 E5「chrome 归宿」候选（非承诺），是否
+  立项以 M2.2 中间态实测与 M4 数据为据；可选半天 spike（QuickJS +
+  createRenderer 渲染计数器组件到 M1 的 wgpu 窗口，验证通道手感）排在
+  SP1/M2.0 之后不占关键路径——【待拍板：spike 是否排期】。M/K 系列不受
+  本条影响（内核为 UI 无关纯 Rust lib）。
