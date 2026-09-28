@@ -338,3 +338,26 @@ EditorKernel 接口会师。
   createRenderer 渲染计数器组件到 M1 的 wgpu 窗口，验证通道手感）排在
   SP1/M2.0 之后不占关键路径——【待拍板：spike 是否排期】。M/K 系列不受
   本条影响（内核为 UI 无关纯 Rust lib）。
+
+- v1.4（2026-09-28）：用户裁决融合层方向——**Rust 宿主与 TS/HTML/Vue 前端双钉死，
+  融合层必须是 Rust 原生 HTML 运行时；现役 WebView2 路线（D）除名**。载体裁决：
+  **Servo 嵌入（libservo）为唯一现实载体**——Rust 浏览器引擎（Stylo CSS 与
+  WebRender 绘制均与 Firefox 同源，SpiderMonkey JS 是唯一 C++ 大件，经 mozjs
+  crate 集成），LF Europe 复活后月度发版，Verso 浏览器与 Tauri 嵌入实验证明
+  可嵌入；关键利好 = 兼容面只覆盖自家一个 Vue app（不是整个 web），引擎缺口
+  以改自家代码消化。排除项各一句：从零自研引擎（Servo 本身是十余年工程，
+  复刻是方向错误不是难度问题）；Blitz+JS（Blitz 调研期已降级，其子集 DOM
+  跑不了真 Vue）；Sciter/Ultralight（闭源且非 Rust）；Tauri/系统 WebView
+  （mac/Linux 已出局，且非自渲染）；CEF（Chromium 底盘回归）；纯 Rust JS 引擎
+  （boa/kiesel 成熟度跑不了真 Vue）。v1.3 的 V 线降级为备选（不满足「HTML
+  钉死」——无真 DOM/CSS）。
+  **Servo spike 五关（估 3-5 天，排在 M2.0 之后——内存裁决须先有测量标尺）**：
+  ① libservo 嵌入空窗（钉版本）；② 加载真实 `ui/dist/index.html`（Vue 应用
+  全量跑起来）；③ 桥协议打通一条 echo（为 60+ 命令映射先行验证通道）；
+  ④ M2.0 同口径内存采样（沿用 v1.2 钉死的空闲 ≤150MB 判据）；⑤ 中文 IME
+  实测（红线关，组合态/候选窗）。五关全过 → Servo 正式入 E4 平台矩阵
+  （Windows/mac/Linux 三平台列）；卡在哪关，哪关就是攻坚点。
+  **与 M/K 系列关系（两阶段迁移路径由此成型）**：编辑器内核照旧——Monaco 的
+  内存病理（50MB 文件 JS 堆 385MB / advanced 换行 4-6GB）在 Servo 内同样存在，
+  换引擎不治编辑器；迁移 = 先换引擎（WebView2→Servo，Vue+Monaco 原样跑，
+  低风险先收引擎内存差），后换编辑器（Monaco→K 内核原生，再收编辑器内存差）。
