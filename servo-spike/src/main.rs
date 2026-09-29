@@ -1,17 +1,19 @@
-//! Servo spike 关①：嵌入空窗（实现方案 v1.4 spike 五关之一）。
-//! 模板 = servo 0.6.0 crate 自带 examples/winit_minimal.rs：
-//! WindowRenderingContext 接管 winit 窗口 → ServoBuilder 建引擎 →
-//! WebViewBuilder 开页面（data: URL 内联中文，顺带预验 CJK 渲染）。
-//! 页面每次就绪重绘经 WebViewDelegate::notify_new_frame_ready → request_redraw。
-//! `--shot <path.bmp>`：LoadStatus::Loaded 后 take_screenshot 回读落 BMP 退出
-//! （延续主仓 --shot 回归方法论，spike 各关自动取证不需要人眼盯窗口）。
+//! Servo spike 关②+③：内嵌资源通道 + 桥 echo（实现方案 v1.4 spike 五关）。
+//! 模板 = servo 0.6.0 官例 winit_minimal.rs，外加：
+//! - **内嵌资源通道**（关②）：WebViewDelegate::load_web_resource 拦截
+//!   app.local 全部请求 → 从磁盘 dist 目录供文件（等价现役 wrr_invoke；
+//!   fetch 流水线在 scheme 分派前先行拦截，自定义/任意 scheme 均可达）。
+//! - **桥 echo**（关③）：页面 shim 注入 chrome.webview.postMessage → 导航到
+//!   crabpad-bridge://echo#payload（主框架导航同样过拦截器）→ 拦截并 cancel
+//!   → 嵌入器解析后经 evaluate_javascript 回推 CustomEvent → 页面显示回包。
+//! - `--url`/`--probe`/`--shot` 参数化；LoadStatus::Complete 后 探针→截图→退出。
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use euclid::Scale;
 use servo::{
-    InputEvent, LoadStatus, RenderingContext, Servo, ServoBuilder, WebView, WebViewBuilder,
+    InputEvent, RenderingContext, Servo, ServoBuilder, WebView, WebViewBuilder,
     WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use url::Url;
@@ -21,21 +23,53 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::Window;
 
+mod mem;
+
 fn main() {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("crypto provider");
     let mut shot: Option<String> = None;
+    let mut url_override: Option<String> = None;
+    let mut probe = false;
+    let mut mem_mode = false;
+    let mut wait: u64 = 10;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
             shot = args.next();
+        } else if a == "--url" {
+            url_override = args.next();
+        } else if a == "--probe" {
+            probe = true;
+        } else if a == "--mem" {
+            mem_mode = true;
+        } else if a == "--wait" {
+            wait = args.next().and_then(|v| v.parse().ok()).unwrap_or(10);
         }
     }
     let event_loop: EventLoop<WakerEvent> = EventLoop::with_user_event()
         .build()
         .expect("event loop");
-    let mut app = App::new(&event_loop, shot);
+    let mut app = App::new(&event_loop, shot, url_override, probe, wait, mem_mode);
+    if mem_mode {
+        // 关④：应用跑起来 12s 后采 3 次取中位（单行报告），打印后退出
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            let mut ws = [0u64; 3];
+            let mut pv = [0u64; 3];
+            for i in 0..3 {
+                let m = mem::sample_self().expect("psapi");
+                ws[i] = m.0;
+                pv[i] = m.1;
+                if i < 2 {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+            println!("{}", mem::report_line(ws, pv));
+            std::process::exit(0);
+        });
+    }
     event_loop.run_app(&mut app).expect("run");
 }
 
@@ -52,6 +86,78 @@ fn data_url(html: &str) -> Url {
     Url::parse(&format!("data:text/html,{enc}")).expect("data url")
 }
 
+/// 关②资源根：磁盘上的 ui/dist（spike 阶段先经文件系统喂，生产形态 = build.rs 内嵌表）
+const DIST_DIR: &str = "D:/cache/code_agent/workspace/te/ui/dist";
+
+/// 最小内容类型表
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 桥 shim + 错误捕获（不再用 user script——时序不可控；改为拦截供 HTML 时
+/// 在 <head> 后内联注入，先于页面全部脚本执行）
+/// transport 用 fetch（非导航）：location.href 会真实导航、打断在途模块加载
+const BRIDGE_SHIM: &str = r#"<script>
+window.__spikeErrors = [];
+window.addEventListener('error', function(e){ window.__spikeErrors.push(String((e && e.message) || e)); });
+window.addEventListener('unhandledrejection', function(e){ window.__spikeErrors.push('rej:' + (e.reason && e.reason.message || e.reason)); });
+window.__bridgeEcho = 0;
+// Servo DOM 缺口垫片：queryCommandSupported（Monaco toggleHighContrast 路径调用）
+if (typeof document.queryCommandSupported !== 'function') {
+  document.queryCommandSupported = function(){ return false; };
+}
+window.chrome = {
+  webview: {
+    postMessage: function(msg){
+      fetch('crabpad-bridge://echo#' + encodeURIComponent(JSON.stringify(msg))).catch(function(){});
+    },
+    addEventListener: function(type, fn){
+      window.addEventListener('crabpad-bridge-' + type, function(e){
+        window.__bridgeEcho++;
+        fn({ data: e.detail });
+      });
+    }
+  }
+};
+</script>"#;
+
+/// 最小百分号解码（桥回推载荷用）
+fn pct_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |c: u8| -> Option<u8> {
+                match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 struct AppState {
     window: Window,
     servo: Servo,
@@ -59,18 +165,111 @@ struct AppState {
     webviews: RefCell<Vec<WebView>>,
     shot: Option<String>,
     shot_taken: RefCell<bool>,
+    probe: bool,
+    mem: bool,
 }
+
+/// 关②探针：页面状态 JSON（monaco 装载/桥存在性/echo 往返/加载错误/DOM 规模）
+const PROBE_JS: &str = r#"JSON.stringify({
+  monaco: typeof monaco !== 'undefined',
+  editors: (typeof monaco !== 'undefined') ? monaco.editor.getEditors().length : -1,
+  models: (typeof monaco !== 'undefined') ? monaco.editor.getModels().length : -1,
+  bridge: (typeof chrome !== 'undefined') && (typeof chrome.webview !== 'undefined'),
+  bridgeEcho: (typeof window.__bridgeEcho !== 'undefined') ? window.__bridgeEcho : -1,
+  errors: (typeof window.__spikeErrors !== 'undefined') ? window.__spikeErrors.slice(0, 8) : 'no-capture',
+  title: document.title,
+  bodyChildren: document.body ? document.body.children.length : -1,
+  scriptCount: document.scripts.length,
+  readyState: document.readyState,
+})"#;
 
 impl servo::WebViewDelegate for AppState {
     fn notify_new_frame_ready(&self, _: WebView) {
         self.window.request_redraw();
     }
 
-    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if status == LoadStatus::Complete && !*self.shot_taken.borrow() {
-            *self.shot_taken.borrow_mut() = true;
-            if let Some(path) = self.shot.clone() {
-                webview.take_screenshot(None, move |result| match result {
+    /// 页面 console 直出（关②诊断：看应用初始化日志与加载错误）
+    fn show_console_message(&self, _webview: WebView, level: servo::ConsoleLogLevel, message: String) {
+        println!("spike: console[{level:?}] {}", &message[..message.len().min(300)]);
+    }
+
+    /// 关②+③核心：fetch 流水线拦截（scheme 分派之前，任意 scheme 可达）
+    fn load_web_resource(&self, webview: WebView, load: servo::WebResourceLoad) {
+        let url = load.request().url.clone();
+        // 关③桥：crabpad-bridge:// 导航载荷 → 取消导航 + 回推 CustomEvent
+        if url.scheme() == "crabpad-bridge" {
+            let frag = url.fragment().unwrap_or("").to_string();
+            let payload = pct_decode(&frag);
+            println!("spike: bridge msg received: {}", &payload[..payload.len().min(160)]);
+            load.intercept(servo::WebResourceResponse::new(url)).cancel();
+            let js = format!(
+                "window.dispatchEvent(new CustomEvent('crabpad-bridge-message', {{ detail: JSON.parse(decodeURIComponent({:?})) }}))",
+                frag
+            );
+            webview.evaluate_javascript(js, |_| {});
+            return;
+        }
+        // 关②内嵌资源：http://app.local/* → 磁盘 dist（生产形态 = build.rs 内嵌表）
+        if url.scheme() == "http" && url.host_str() == Some("app.local") {
+            println!("spike: intercept {}", &url.as_str()[..url.as_str().len().min(120)]);
+            let rel: String = {
+                let rel0 = url.path().trim_start_matches('/');
+                if rel0.is_empty() { "index.html".to_string() } else { rel0.to_string() }
+            };
+            let safe = !rel.split('/').any(|s| s == "..") && !rel.contains('%');
+            let file = std::path::PathBuf::from(DIST_DIR).join(&rel);
+            if safe && file.is_file() {
+                let raw = std::fs::read(&file).expect("read dist");
+                // HTML 在 <head> 后内联注入桥 shim + 错误捕获（等价 WebView2 的
+                // chrome.webview 宿主注入；先于页面所有脚本执行）
+                let body = if rel.ends_with(".html") {
+                    let html = String::from_utf8_lossy(&raw);
+                    let injected = match html.find("<head>") {
+                        Some(i) => format!("{}{}{}", &html[..i + 6], BRIDGE_SHIM, &html[i + 6..]),
+                        None => format!("{}{}", BRIDGE_SHIM, html),
+                    };
+                    injected.into_bytes()
+                } else {
+                    raw
+                };
+                let ct = content_type(&rel);
+                let mut resp = servo::WebResourceResponse::new(url);
+                let mut headers = hyper::HeaderMap::new();
+                headers.insert(
+                    hyper::header::CONTENT_TYPE,
+                    hyper::header::HeaderValue::from_static(ct),
+                );
+                resp = resp.headers(headers);
+                let mut it = load.intercept(resp);
+                it.send_body_data(body);
+                it.finish();
+            } else {
+                load.intercept(
+                    servo::WebResourceResponse::new(url).status_code(hyper::StatusCode::NOT_FOUND),
+                )
+                .finish();
+            }
+            return;
+        }
+        // 其余请求不拦截（DoNotIntercept 缺省路径）
+    }
+}
+
+impl AppState {
+    /// 定时探针（不依赖 LoadStatus——应用等宿主应答期间文档常处 loading）：
+    /// 探针 → 截图落盘 → 退出（同一回调链）
+    fn run_probe(&self, webview: WebView) {
+        if *self.shot_taken.borrow() {
+            return;
+        }
+        *self.shot_taken.borrow_mut() = true;
+        let probe = self.probe;
+        let mem = self.mem;
+        let path = self.shot.clone();
+        let webview2 = webview.clone();
+        let after_probe = move || {
+            if let Some(path) = path {
+                webview2.take_screenshot(None, move |result| match result {
                     Ok(img) => {
                         let (w, h) = (img.width(), img.height());
                         write_bmp(&path, w, h, &img.into_raw());
@@ -82,25 +281,38 @@ impl servo::WebViewDelegate for AppState {
                         std::process::exit(9);
                     }
                 });
+            } else if !mem {
+                std::process::exit(0);
             }
+        };
+        if probe {
+            webview.evaluate_javascript(PROBE_JS, move |result| {
+                match &result {
+                    Ok(v) => println!("spike: probe={v:?}"),
+                    Err(e) => println!("spike: probe FAILED {e:?}"),
+                }
+                after_probe();
+            });
+        } else {
+            after_probe();
         }
     }
 }
 
 enum App {
-    Initial(Waker, Option<String>),
+    Initial(Waker, Option<String>, Option<String>, bool, u64, bool),
     Running(Rc<AppState>),
 }
 
 impl App {
-    fn new(event_loop: &EventLoop<WakerEvent>, shot: Option<String>) -> Self {
-        Self::Initial(Waker::new(event_loop), shot)
+    fn new(event_loop: &EventLoop<WakerEvent>, shot: Option<String>, url: Option<String>, probe: bool, wait: u64, mem: bool) -> Self {
+        Self::Initial(Waker::new(event_loop), shot, url, probe, wait, mem)
     }
 }
 
 impl ApplicationHandler<WakerEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Self::Initial(waker, shot) = self else { return };
+        let Self::Initial(waker, shot, url_override, probe, wait, mem) = self else { return };
         let display_handle = event_loop.display_handle().expect("display handle");
         let window = event_loop
             .create_window(
@@ -126,11 +338,16 @@ impl ApplicationHandler<WakerEvent> for App {
             webviews: Default::default(),
             shot: shot.take(),
             shot_taken: RefCell::new(false),
+            probe: *probe,
+            mem: *mem,
         });
 
-        let url = data_url(
-            "<h1>Servo spike 关①：嵌入空窗</h1><p>中文渲染预验：会议纪要编辑器 CrabPad</p>",
-        );
+        let url = match url_override.take() {
+            Some(u) => Url::parse(&u).expect("url parse"),
+            None => data_url(
+                "<h1>Servo spike 关①：嵌入空窗</h1><p>中文渲染预验：会议纪要编辑器 CrabPad</p>",
+            ),
+        };
         let webview = WebViewBuilder::new(&state.servo, state.rendering_context.clone())
             .url(url)
             .hidpi_scale_factor(Scale::new(state.window.scale_factor() as f32))
@@ -138,12 +355,25 @@ impl ApplicationHandler<WakerEvent> for App {
             .build();
         state.webviews.borrow_mut().push(webview);
         println!("spike: servo webview created");
+        // 定时探针：--wait 秒后触发（不依赖 LoadStatus——应用等宿主应答期间
+        // 文档常处 loading，Complete 不可靠）
+        let proxy = waker.0.clone();
+        let wait = *wait;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            let _ = proxy.send_event(WakerEvent::Probe);
+        });
         *self = Self::Running(state);
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, _event: WakerEvent) {
+    fn user_event(&mut self, _el: &ActiveEventLoop, event: WakerEvent) {
         if let Self::Running(state) = self {
             state.servo.spin_event_loop();
+            if let WakerEvent::Probe = event {
+                if let Some(webview) = state.webviews.borrow().last().cloned() {
+                    state.run_probe(webview);
+                }
+            }
         }
     }
 
@@ -190,7 +420,12 @@ impl ApplicationHandler<WakerEvent> for App {
 #[derive(Clone)]
 struct Waker(winit::event_loop::EventLoopProxy<WakerEvent>);
 #[derive(Debug)]
-struct WakerEvent;
+enum WakerEvent {
+    /// servo 引擎心跳（EventLoopWaker）
+    Wake,
+    /// 定时探针触发（--wait 秒后）
+    Probe,
+}
 
 impl Waker {
     fn new(event_loop: &EventLoop<WakerEvent>) -> Self {
@@ -203,7 +438,7 @@ impl servo::EventLoopWaker for Waker {
         Box::new(Self(self.0.clone()))
     }
     fn wake(&self) {
-        let _ = self.0.send_event(WakerEvent);
+        let _ = self.0.send_event(WakerEvent::Wake);
     }
 }
 

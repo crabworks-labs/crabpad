@@ -15,7 +15,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SB = path.join(ROOT, 'target', 'smoke-k0');
+// 冒烟沙箱按全局约定放 D:\cache\code_agent\.tmp\te\（2026-09-29 新临时文件规则）
+const SB = path.join('D:/cache/code_agent/.tmp/te', 'k0-sandbox');
 const EXE = path.join(SB, 'crabpad.exe');
 const PORT = 9242;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

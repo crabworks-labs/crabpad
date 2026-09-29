@@ -1,0 +1,25 @@
+[package]
+name = "servo-spike"
+version = "0.1.0"
+edition = "2024"
+
+# Servo spike（实现方案 v1.4/v1.6：关①嵌入空窗 → 关②真实 dist → 关③桥 echo →
+# 关④内存同口径 → 关⑤中文 IME）。servo 月度发版有破坏性变更，钉死 0.6.0。
+[dependencies]
+# webcrypto: window.crypto 缺失会炸 Monaco（editor bundle 用 crypto）——必须开
+servo = { version = "=0.6.0", features = ["no-wgl", "webcrypto"] }
+winit = "0.30.13"
+euclid = "0.22"
+url = "2"
+hyper = "1"
+# rustls 默认 feature 含 aws_lc_rs provider（servo net 栈需要进程级默认 provider）
+rustls = "0.23"
+
+# 本地补丁：build.rs 错误报告路径 from_utf8().unwrap() 在中文 VS（GBK 输出）下
+# panic 且吞掉真实 make 错误——换 from_utf8_lossy。已实测上报上游价值，先本地垫。
+[patch.crates-io]
+mozjs_sys = { path = "D:/cache/code_agent/.tmp/te/mozjs-sys-patched" }
+
+# spike 不需要调试信息；360 会锁 PDB 导致 LNK1201，关掉
+[profile.dev]
+debug = false
