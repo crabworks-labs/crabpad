@@ -320,6 +320,8 @@ impl ApplicationHandler<WakerEvent> for App {
             )
             .expect("window");
         let window_handle = window.window_handle().expect("window handle");
+        // 关⑤：开启 IME 事件流（Enabled/Preedit/Commit/Disabled → 转发 servo）
+        window.set_ime_allowed(true);
         let rendering_context = Rc::new(
             WindowRenderingContext::new(display_handle, window_handle, window.inner_size())
                 .expect("rendering context"),
@@ -402,6 +404,46 @@ impl ApplicationHandler<WakerEvent> for App {
                             WheelDelta { x: dx, y: dy, z: 0.0, mode },
                             servo::DevicePoint::default().into(),
                         )));
+                    }
+                }
+            }
+            // 关⑤：IME 事件转发（winit Ime → servo ImeEvent；组合态/上屏/取消）
+            WindowEvent::Ime(ime) => {
+                if let Self::Running(state) = self {
+                    if let Some(webview) = state.webviews.borrow().last() {
+                        use servo::{CompositionEvent, CompositionState, ImeEvent};
+                        let label = match &ime {
+                            winit::event::Ime::Enabled => "enabled".to_string(),
+                            winit::event::Ime::Disabled => "disabled".to_string(),
+                            winit::event::Ime::Preedit(t, _) => format!("preedit {t:?}"),
+                            winit::event::Ime::Commit(t) => format!("commit {t:?}"),
+                        };
+                        let event = match ime {
+                            winit::event::Ime::Enabled | winit::event::Ime::Disabled => {
+                                // Disabled = 组合被弃 → Dismissed；Enabled 后必有 Preedit
+                                if matches!(ime, winit::event::Ime::Disabled) {
+                                    Some(InputEvent::Ime(ImeEvent::Dismissed))
+                                } else {
+                                    None
+                                }
+                            }
+                            winit::event::Ime::Preedit(text, _cursor) => {
+                                Some(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                                    state: CompositionState::Update,
+                                    data: text,
+                                })))
+                            }
+                            winit::event::Ime::Commit(text) => {
+                                Some(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                                    state: CompositionState::End,
+                                    data: text,
+                                })))
+                            }
+                        };
+                        if let Some(ev) = event {
+                            println!("spike: ime forwarded ({label})");
+                            webview.notify_input_event(ev);
+                        }
                     }
                 }
             }
