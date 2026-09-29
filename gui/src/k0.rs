@@ -17,6 +17,7 @@
 //! 变化的步数（行为语义，Monaco 无公开 undo 深度 API）；tokens 为
 //! monaco.editor.tokenize 的逐行 (startOffset,endOffset,type) 序列。
 
+use crate::edit::{EditorKernelDoc, Pos as KernelPos};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -197,6 +198,40 @@ impl NaiveDoc {
     }
 }
 
+/// K1 起：操作脚本可直接驱动内核 trait（K2 前无 undo 能力，Undo/Redo 跳过）。
+/// 光标由本函数跟踪（内核 trait 无光标概念——选区/多光标属 K2 选区模型）。
+pub fn run_ops_on_kernel(doc: &mut dyn EditorKernelDoc, ops: &[Op]) -> KernelPos {
+    let mut caret = KernelPos { line: 1, col: 1 };
+    for op in ops {
+        match op {
+            Op::Type { text } => {
+                let at = doc.offset_of(caret);
+                doc.insert(at, text);
+                caret.col += text.chars().count();
+            }
+            Op::Newline => {
+                let at = doc.offset_of(caret);
+                doc.insert(at, "\n");
+                caret.line += 1;
+                caret.col = 1;
+            }
+            Op::Backspace => {
+                if caret.col > 1 {
+                    // 同行回退：col>1 保证 at-1 与 at 同行，删单字符即可
+                    let at = doc.offset_of(caret);
+                    doc.remove(at.saturating_sub(1)..at);
+                    caret.col -= 1;
+                }
+            }
+            Op::Undo | Op::Redo => { /* K2 事务/撤销能力落地后接入 */ }
+            Op::MoveTo { line, col } => {
+                caret = KernelPos { line: *line, col: *col };
+            }
+        }
+    }
+    caret
+}
+
 /// 对拍：actual（Rust 侧）vs expect（Monaco golden）。返回差异描述列表（空 = 全绿）。
 /// `tolerance` 列出的段落差异降级为 note（入返回值的第二段，不判失败）。
 pub fn diff_expect(actual: &Expect, expect: &Expect, tolerance: &[String]) -> (Vec<String>, Vec<String>) {
@@ -307,5 +342,34 @@ mod tests {
         let (d, n) = diff_expect(&a, &e, &["undo_depth".to_string()]);
         assert_eq!(d.len(), 1); // text 仍判失败
         assert_eq!(n.len(), 1); // undo_depth 降级为 note
+    }
+
+    #[test]
+    fn rope_kernel_matches_naive_on_k0_scenarios() {
+        // K1 交叉验证：rope 内核与 NaiveDoc 在无 undo 场景下文本全等
+        use crate::edit::RopeDoc;
+        let typing_basic = [
+            Op::Type { text: "hello".into() },
+            Op::Newline,
+            Op::Type { text: "世界".into() },
+            Op::Backspace,
+            Op::Type { text: "界".into() },
+        ];
+        let cursor_edit = [
+            Op::Type { text: "ac".into() },
+            Op::Newline,
+            Op::Type { text: "第二行".into() },
+            Op::MoveTo { line: 1, col: 2 },
+            Op::Type { text: "b".into() },
+            Op::MoveTo { line: 2, col: 4 },
+            Op::Backspace,
+        ];
+        for (name, ops) in [("typing-basic", &typing_basic[..]), ("cursor-edit", &cursor_edit[..])] {
+            let mut naive = NaiveDoc::new("");
+            naive.run(ops);
+            let mut rope = RopeDoc::new("");
+            run_ops_on_kernel(&mut rope, ops);
+            assert_eq!(rope.text(), naive.capture().text.unwrap(), "scenario {name}");
+        }
     }
 }
