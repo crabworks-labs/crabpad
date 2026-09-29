@@ -107,7 +107,9 @@ fn content_type(path: &str) -> &'static str {
 /// 桥 shim + 错误捕获（不再用 user script——时序不可控；改为拦截供 HTML 时
 /// 在 <head> 后内联注入，先于页面全部脚本执行）
 /// transport 用 fetch（非导航）：location.href 会真实导航、打断在途模块加载
-const BRIDGE_SHIM: &str = r#"<script>
+const BRIDGE_SHIM: &str = r#"<button onclick="window.__btnClicked=(window.__btnClicked||0)+1; window.chrome.webview.postMessage({t:'spikeBtn'})" style="position:fixed;top:10px;left:10px;z-index:99999;width:240px;height:60px;font-size:22px">SPIKE BTN</button>
+<textarea id="spike-ime" style="position:fixed;top:80px;left:10px;z-index:99999;width:320px;height:90px;font-size:20px" placeholder="IME test"></textarea>
+<script>
 window.__spikeErrors = [];
 window.addEventListener('error', function(e){ window.__spikeErrors.push(String((e && e.message) || e)); });
 window.addEventListener('unhandledrejection', function(e){ window.__spikeErrors.push('rej:' + (e.reason && e.reason.message || e.reason)); });
@@ -167,6 +169,8 @@ struct AppState {
     shot_taken: RefCell<bool>,
     probe: bool,
     mem: bool,
+    cursor: std::cell::Cell<(f32, f32)>,
+    modifiers: std::cell::Cell<keyboard_types::Modifiers>,
 }
 
 /// 关②探针：页面状态 JSON（monaco 装载/桥存在性/echo 往返/加载错误/DOM 规模）
@@ -316,7 +320,9 @@ impl ApplicationHandler<WakerEvent> for App {
         let display_handle = event_loop.display_handle().expect("display handle");
         let window = event_loop
             .create_window(
-                Window::default_attributes().with_title("Servo spike — 关① 嵌入空窗"),
+                Window::default_attributes()
+                    .with_title("Servo spike — 关① 嵌入空窗")
+                    .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 800.0)),
             )
             .expect("window");
         let window_handle = window.window_handle().expect("window handle");
@@ -342,6 +348,8 @@ impl ApplicationHandler<WakerEvent> for App {
             shot_taken: RefCell::new(false),
             probe: *probe,
             mem: *mem,
+            cursor: std::cell::Cell::new((0.0, 0.0)),
+            modifiers: std::cell::Cell::new(keyboard_types::Modifiers::empty()),
         });
 
         let url = match url_override.take() {
@@ -355,6 +363,7 @@ impl ApplicationHandler<WakerEvent> for App {
             .hidpi_scale_factor(Scale::new(state.window.scale_factor() as f32))
             .delegate(state.clone())
             .build();
+        webview.focus();
         state.webviews.borrow_mut().push(webview);
         println!("spike: servo webview created");
         // 定时探针：--wait 秒后触发（不依赖 LoadStatus——应用等宿主应答期间
@@ -380,6 +389,21 @@ impl ApplicationHandler<WakerEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: winit::window::WindowId, event: WindowEvent) {
+        // 诊断：全事件打点（定位输入断链）
+        let tag = match &event {
+            WindowEvent::CursorMoved { .. } => Some("CursorMoved"),
+            WindowEvent::MouseInput { .. } => Some("MouseInput"),
+            WindowEvent::KeyboardInput { .. } => Some("KeyboardInput"),
+            WindowEvent::RedrawRequested => Some("RedrawRequested"),
+            WindowEvent::Resized(_) => Some("Resized"),
+            WindowEvent::Focused(_) => Some("Focused"),
+            WindowEvent::Ime(_) => Some("Ime"),
+            WindowEvent::ModifiersChanged(_) => Some("Modifiers"),
+            _ => None,
+        };
+        if let Some(t) = tag {
+            eprintln!("spike: ev {t}");
+        }
         if let Self::Running(state) = self {
             state.servo.spin_event_loop();
         }
@@ -404,6 +428,93 @@ impl ApplicationHandler<WakerEvent> for App {
                             WheelDelta { x: dx, y: dy, z: 0.0, mode },
                             servo::DevicePoint::default().into(),
                         )));
+                    }
+                }
+            }
+            // 鼠标/键盘/修饰键转发（此前只有滚轮——窗口因此"无反应"）
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Self::Running(state) = self {
+                    state.cursor.set((position.x as f32, position.y as f32));
+                    if let Some(webview) = state.webviews.borrow().last() {
+                        webview.notify_input_event(InputEvent::MouseMove(
+                            servo::MouseMoveEvent::new(servo::WebViewPoint::Device(
+                                servo::DevicePoint::new(position.x as f32, position.y as f32),
+                            )),
+                        ));
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state: btn_state, button, .. } => {
+                if let Self::Running(state) = self {
+                    if let Some(webview) = state.webviews.borrow().last() {
+                        let (x, y) = state.cursor.get();
+                        let action = match btn_state {
+                            winit::event::ElementState::Pressed => servo::MouseButtonAction::Down,
+                            winit::event::ElementState::Released => servo::MouseButtonAction::Up,
+                        };
+                        let btn = match button {
+                            winit::event::MouseButton::Left => servo::MouseButton::Primary,
+                            winit::event::MouseButton::Right => servo::MouseButton::Secondary,
+                            winit::event::MouseButton::Middle => servo::MouseButton::Auxiliary,
+                            winit::event::MouseButton::Back => servo::MouseButton::Back,
+                            winit::event::MouseButton::Forward => servo::MouseButton::Forward,
+                            winit::event::MouseButton::Other(n) => servo::MouseButton::Other(n),
+                        };
+                        println!("spike: mouse {action:?} {btn:?} at {x},{y}");
+                        webview.notify_input_event(InputEvent::MouseButton(
+                            servo::MouseButtonEvent::new(
+                                action,
+                                btn,
+                                servo::WebViewPoint::Device(servo::DevicePoint::new(x, y)),
+                            ),
+                        ));
+                    }
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                if let Self::Running(state) = self {
+                    use keyboard_types::Modifiers as Km;
+                    let st = m.state();
+                    let mut km = Km::empty();
+                    if st.shift_key() { km |= Km::SHIFT; }
+                    if st.control_key() { km |= Km::CONTROL; }
+                    if st.alt_key() { km |= Km::ALT; }
+                    if st.super_key() { km |= Km::META; }
+                    state.modifiers.set(km);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Self::Running(state) = self {
+                    if let Some(webview) = state.webviews.borrow().last() {
+                        // 组合态中的裸键跳过（Servo 走 Ime 事件，避免双写）
+                        if matches!(event.logical_key, winit::keyboard::Key::Unidentified(_)) {
+                            // 落到 IME 臂处理
+                        } else {
+                            use std::str::FromStr as _;
+                            let kstate = match event.state {
+                                winit::event::ElementState::Pressed => servo::KeyState::Down,
+                                winit::event::ElementState::Released => servo::KeyState::Up,
+                            };
+                            let key = map_winit_key(&event.logical_key);
+                            let code = match event.physical_key {
+                                winit::keyboard::PhysicalKey::Code(c) => servo::Code::from_str(
+                                    &format!("{c:?}"),
+                                )
+                                .unwrap_or(servo::Code::Unidentified),
+                                _ => servo::Code::Unidentified,
+                            };
+                            webview.notify_input_event(InputEvent::Keyboard(
+                                servo::KeyboardEvent::new_without_event(
+                                    kstate,
+                                    key,
+                                    code,
+                                    servo::Location::Standard,
+                                    state.modifiers.get(),
+                                    event.repeat,
+                                    false,
+                                ),
+                            ));
+                        }
                     }
                 }
             }
@@ -514,4 +625,45 @@ fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
     std::fs::File::create(path)
         .and_then(|mut f| f.write_all(&out))
         .expect("write bmp");
+}
+
+
+/// winit Key → keyboard_types Key（编辑器常用键映射，其余 Unidentified）
+fn map_winit_key(key: &winit::keyboard::Key) -> keyboard_types::Key {
+    use keyboard_types::{Key as K, NamedKey as N};
+    use winit::keyboard::{Key as Wk, NamedKey as Wn};
+    match key {
+        Wk::Character(s) => K::Character(s.to_string()),
+        Wk::Named(n) => K::Named(match n {
+            Wn::Enter => N::Enter,
+            Wn::Backspace => N::Backspace,
+            Wn::Tab => N::Tab,
+            Wn::Escape => N::Escape,
+            Wn::ArrowUp => N::ArrowUp,
+            Wn::ArrowDown => N::ArrowDown,
+            Wn::ArrowLeft => N::ArrowLeft,
+            Wn::ArrowRight => N::ArrowRight,
+            Wn::Home => N::Home,
+            Wn::End => N::End,
+            Wn::PageUp => N::PageUp,
+            Wn::PageDown => N::PageDown,
+            Wn::Delete => N::Delete,
+            Wn::Insert => N::Insert,
+            Wn::F1 => N::F1,
+            Wn::F2 => N::F2,
+            Wn::F3 => N::F3,
+            Wn::F4 => N::F4,
+            Wn::F5 => N::F5,
+            Wn::F6 => N::F6,
+            Wn::F7 => N::F7,
+            Wn::F8 => N::F8,
+            Wn::F9 => N::F9,
+            Wn::F10 => N::F10,
+            Wn::F11 => N::F11,
+            Wn::F12 => N::F12,
+            _ => N::Unidentified,
+        }),
+        Wk::Unidentified(_) => K::Named(N::Unidentified),
+        Wk::Dead(_) => K::Named(N::Unidentified),
+    }
 }

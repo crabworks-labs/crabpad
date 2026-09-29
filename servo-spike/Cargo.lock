@@ -7137,6 +7137,7 @@ version = "0.1.0"
 dependencies = [
  "euclid",
  "hyper",
+ "keyboard-types",
  "rustls",
  "servo",
  "url",

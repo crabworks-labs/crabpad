@@ -12,6 +12,7 @@ winit = "0.30.13"
 euclid = "0.22"
 url = "2"
 hyper = "1"
+keyboard-types = "0.8.3"
 windows-sys = { version = "0.60.2", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
