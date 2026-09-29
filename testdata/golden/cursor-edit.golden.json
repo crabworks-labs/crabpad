@@ -32,9 +32,7 @@
       "op": "backspace"
     }
   ],
-  "tolerance": [
-    "undo_depth"
-  ],
+  "tolerance": [],
   "note": "含 CJK 与跨行光标定位；undo_depth 分歧同 typing-basic（合并语义待 K2）",
   "expect": {
     "text": "abc\n第二",

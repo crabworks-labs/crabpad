@@ -8,7 +8,7 @@
 //! 触发做合并，NaiveDoc 每操作一快照——该差异是给 K2 的规格输入，不判失败）；
 //! selections/tokens 待 K1/K2/K4 内核能力就位后启用对拍。
 
-use gui_poc::k0::{diff_expect, NaiveDoc, Script};
+use gui_poc::k0::{diff_expect, Script};
 use std::path::PathBuf;
 
 fn main() {
@@ -33,9 +33,16 @@ fn main() {
         let raw = std::fs::read_to_string(f).unwrap_or_else(|e| panic!("读 {f:?}: {e}"));
         let script: Script = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("解析 {f:?}: {e}"));
         let expect = script.expect.clone().unwrap_or_default();
-        let mut doc = NaiveDoc::new(&script.initial);
-        doc.run(&script.ops);
-        let actual = doc.capture();
+        // K2 起：RopeTxn（Monaco 分组语义）替代 NaiveDoc 作对拍内核
+        let mut doc = gui_poc::edit::RopeTxn::new(&script.initial);
+        doc.run_ops(&script.ops);
+        let (text, undo_depth) = doc.capture();
+        let actual = gui_poc::k0::Expect {
+            text,
+            selections: None,
+            undo_depth,
+            tokens: None,
+        };
         let (diffs, notes) = diff_expect(&actual, &expect, &script.tolerance);
         if diffs.is_empty() {
             pass += 1;

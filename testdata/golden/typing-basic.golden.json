@@ -22,9 +22,7 @@
       "text": "界"
     }
   ],
-  "tolerance": [
-    "undo_depth"
-  ],
+  "tolerance": [],
   "note": "K0 朴素内核每操作一快照；Monaco 合并连续 type——撤销粒度差异留待 K2 实现合并语义",
   "expect": {
     "text": "hello\n世界",
