@@ -10,7 +10,8 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
     var o: VsOut;
     let x = f32(i32(i) / 2) * 4.0 - 1.0;
     let y = f32(i32(i) % 2) * 4.0 - 1.0;
-    o.pos = vec4<f32>(x, -y, 0.0, 1.0);
+    // UV v=0 对应纹理第 0 行（CPU frame 顶行）：屏幕顶 NDC y=+1 → v=0，方向已对齐
+    o.pos = vec4<f32>(x, y, 0.0, 1.0);
     o.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
     return o;
 }

@@ -671,11 +671,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 g.ime.commit(&text);
+                sync_ime_area(g); // 上屏后锚点跟到已提交文本尾，否则下次组合候选窗丢失
                 g.frame_done = false;
                 g.window.request_redraw();
             }
             WindowEvent::Ime(Ime::Disabled) => {
                 g.ime.clear_preedit();
+                sync_ime_area(g); // 组合关闭后保持锚点，下次 Enabled 前候选窗不丢
                 g.frame_done = false;
                 g.window.request_redraw();
             }
