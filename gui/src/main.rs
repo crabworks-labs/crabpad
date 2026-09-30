@@ -661,6 +661,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             // SP1：IME 事件流——组合态/上屏/光标锚定
             WindowEvent::Ime(Ime::Enabled) => {
+                eprintln!("ime: enabled");
                 sync_ime_area(g);
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
@@ -670,14 +671,19 @@ impl ApplicationHandler for App {
                 g.window.request_redraw();
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
+                eprintln!("ime: commit {text:?}");
                 g.ime.commit(&text);
                 sync_ime_area(g); // 上屏后锚点跟到已提交文本尾，否则下次组合候选窗丢失
                 g.frame_done = false;
                 g.window.request_redraw();
             }
             WindowEvent::Ime(Ime::Disabled) => {
+                // 上屏后 TSF 可能自动关闭 IME（表现为"要再点一下才能输入"）——
+                // 立即重新允许并同步锚点，保持 IME 常开
+                eprintln!("ime: disabled -> re-allow");
                 g.ime.clear_preedit();
-                sync_ime_area(g); // 组合关闭后保持锚点，下次 Enabled 前候选窗不丢
+                g.window.set_ime_allowed(true);
+                sync_ime_area(g);
                 g.frame_done = false;
                 g.window.request_redraw();
             }

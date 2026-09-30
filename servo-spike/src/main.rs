@@ -107,7 +107,7 @@ fn content_type(path: &str) -> &'static str {
 /// 桥 shim + 错误捕获（不再用 user script——时序不可控；改为拦截供 HTML 时
 /// 在 <head> 后内联注入，先于页面全部脚本执行）
 /// transport 用 fetch（非导航）：location.href 会真实导航、打断在途模块加载
-const BRIDGE_SHIM: &str = r#"<button onclick="window.__btnClicked=(window.__btnClicked||0)+1; window.chrome.webview.postMessage({t:'spikeBtn'})" style="position:fixed;top:10px;left:10px;z-index:99999;width:240px;height:60px;font-size:22px">SPIKE BTN</button>
+const BRIDGE_SHIM: &str = r#"<button id="spike-btn" onclick="this.__n=(this.__n||0)+1; this.textContent='CLICKED x'+this.__n; window.chrome.webview.postMessage({t:'spikeBtn',n:this.__n})" style="position:fixed;top:10px;left:10px;z-index:99999;width:240px;height:60px;font-size:22px">SPIKE BTN (click me)</button>
 <textarea id="spike-ime" style="position:fixed;top:80px;left:10px;z-index:99999;width:320px;height:90px;font-size:20px" placeholder="IME test"></textarea>
 <script>
 window.__spikeErrors = [];
