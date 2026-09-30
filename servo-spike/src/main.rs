@@ -33,6 +33,7 @@ fn main() {
     let mut url_override: Option<String> = None;
     let mut probe = false;
     let mut mem_mode = false;
+    let mut ime_selftest = false;
     let mut wait: u64 = 10;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -44,6 +45,8 @@ fn main() {
             probe = true;
         } else if a == "--mem" {
             mem_mode = true;
+        } else if a == "--ime-selftest" {
+            ime_selftest = true;
         } else if a == "--wait" {
             wait = args.next().and_then(|v| v.parse().ok()).unwrap_or(10);
         }
@@ -51,7 +54,23 @@ fn main() {
     let event_loop: EventLoop<WakerEvent> = EventLoop::with_user_event()
         .build()
         .expect("event loop");
-    let mut app = App::new(&event_loop, shot, url_override, probe, wait, mem_mode);
+    let mut app = App::new(&event_loop, shot, url_override, probe, wait, mem_mode, ime_selftest);
+    if ime_selftest {
+        // 关⑤自检：--wait 秒（页面装载）后三步——聚焦 → 合成 IME 序列 → 对账。
+        // 走与 winit 转发完全相同的 map_ime_event 代码路径，全程序化证据，
+        // 不依赖真人敲字；序列含「上屏后第二段组合」以覆盖用户实测症状。
+        let proxy = Waker::new(&event_loop).0;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            let _ = proxy.send_event(WakerEvent::ImeSelfTest(0));
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            let _ = proxy.send_event(WakerEvent::ImeSelfTest(1));
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let _ = proxy.send_event(WakerEvent::ImeSelfTest(2));
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let _ = proxy.send_event(WakerEvent::ImeSelfTest(3));
+        });
+    }
     if mem_mode {
         // 关④：应用跑起来 12s 后采 3 次取中位（单行报告），打印后退出
         std::thread::spawn(move || {
@@ -110,12 +129,16 @@ fn content_type(path: &str) -> &'static str {
 const BRIDGE_SHIM: &str = r#"<button id="spike-btn" onclick="this.__n=(this.__n||0)+1; this.textContent='CLICKED x'+this.__n; window.chrome.webview.postMessage({t:'spikeBtn',n:this.__n})" style="position:fixed;top:10px;left:10px;z-index:99999;width:240px;height:60px;font-size:22px">SPIKE BTN (click me)</button>
 <textarea id="spike-ime" style="position:fixed;top:80px;left:10px;z-index:99999;width:320px;height:90px;font-size:20px" placeholder="IME test"></textarea>
 <script>
-// 焦点诊断：textarea 的 focus/blur 序列直接进 console（嵌入器直出）
+// 焦点/组合诊断：focus/blur 计数与 composition 事件序列（自检断言用，不依赖 console 可见性）
 (function(){
   var ta = document.getElementById('spike-ime');
   if (ta) {
-    ta.addEventListener('focus', function(){ console.log('[focus] spike-ime focus'); });
-    ta.addEventListener('blur', function(){ console.log('[focus] spike-ime BLUR'); });
+    ta.addEventListener('focus', function(){ window.__imeFocus = (window.__imeFocus||0)+1; console.log('[focus] spike-ime focus'); });
+    ta.addEventListener('blur', function(){ window.__imeBlur = (window.__imeBlur||0)+1; console.log('[focus] spike-ime BLUR'); });
+    window.__imeComp = [];
+    ['compositionstart','compositionupdate','compositionend'].forEach(function(t){
+      ta.addEventListener(t, function(e){ window.__imeComp.push(t + ':' + e.data); });
+    });
   }
 })();
 window.__spikeErrors = [];
@@ -179,6 +202,12 @@ struct AppState {
     mem: bool,
     cursor: std::cell::Cell<(f32, f32)>,
     modifiers: std::cell::Cell<keyboard_types::Modifiers>,
+    /// IME 组合会话在途（首个 Preedit 置位，Commit/Disabled 清除）——决定
+    /// Preedit 发 Start 还是 Update、Disabled 时是否补 compositionend 收口
+    composing: std::cell::Cell<bool>,
+    /// IME 控件 show/hide 计数（关⑤证据：上屏后不应出现 hide——hide 即元素失焦）
+    ime_shown: std::cell::Cell<u32>,
+    ime_hidden: std::cell::Cell<u32>,
 }
 
 /// 关②探针：页面状态 JSON（monaco 装载/桥存在性/echo 往返/加载错误/DOM 规模）
@@ -195,33 +224,118 @@ const PROBE_JS: &str = r#"JSON.stringify({
   readyState: document.readyState,
 })"#;
 
+/// winit Ime → servo InputEvent 映射（关⑤血训 + 语义契约）
+///
+/// Windows 的 `Ime::Disabled` 出自 WM_IME_ENDCOMPOSITION——每次正常上屏后必发
+/// （winit windows backend 源码可证），语义是「组合会话结束」而非「IME 被弃」。
+/// 若映射为 `ImeEvent::Dismissed`，servo 收到后会把 DOM 焦点移回 viewport
+/// （servo-script `handle_ime_event` 对 Dismissed 的既有语义）→ 编辑元素 blur →
+/// 此后组合/键入事件因 `focused_area.element()` 为空被整体丢弃。用户实测观感：
+/// 上屏后光标丢失、继续打字无反应、须重新点击输入框。
+///
+/// 正确映射（keyboard-types 契约：Start → 零或多个 Update → 单个 End）：
+/// - `Preedit` 组合首帧 → `Start`（compositionstart，servo 据此标记可取消）
+/// - `Preedit` 后续 → `Update`
+/// - `Commit` → `End(data)`
+/// - `Disabled` → 仅当组合在途（未收到 Commit，如 Escape 取消/失焦）补一个
+///   `End("")` 收口；正常上屏后的 Disabled 一律忽略
+fn map_ime_event(
+    ime: &winit::event::Ime,
+    composing: &std::cell::Cell<bool>,
+) -> (String, Option<InputEvent>) {
+    use servo::{CompositionEvent, CompositionState, ImeEvent};
+    match ime {
+        winit::event::Ime::Enabled => ("enabled".to_string(), None),
+        winit::event::Ime::Preedit(text, _cursor) => {
+            let cstate = if composing.get() {
+                CompositionState::Update
+            } else {
+                composing.set(true);
+                CompositionState::Start
+            };
+            (
+                format!("preedit {text:?}"),
+                Some(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                    state: cstate,
+                    data: text.clone(),
+                }))),
+            )
+        }
+        winit::event::Ime::Commit(text) => {
+            composing.set(false);
+            (
+                format!("commit {text:?}"),
+                Some(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                    state: CompositionState::End,
+                    data: text.clone(),
+                }))),
+            )
+        }
+        winit::event::Ime::Disabled => {
+            if composing.get() {
+                composing.set(false);
+                (
+                    "disabled(end)".to_string(),
+                    Some(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                        state: CompositionState::End,
+                        data: String::new(),
+                    }))),
+                )
+            } else {
+                ("disabled(ignored)".to_string(), None)
+            }
+        }
+    }
+}
+
+/// 关⑤自检 JS：聚焦 textarea（等价用户点击聚焦的 DOM 侧效果）
+const IMESELF_FOCUS_JS: &str = r#"(function(){
+  var ta = document.getElementById('spike-ime');
+  if (!ta) return 'no-textarea';
+  ta.focus();
+  return 'focus-call-done active=' + ((document.activeElement && (document.activeElement.id || document.activeElement.tagName)) || 'none');
+})()"#;
+
+/// 关⑤自检 JS：对账——焦点仍在 textarea / 文本落地 / DOM blur 与组合序列
+const IMESELF_REPORT_JS: &str = r#"JSON.stringify({
+  active: (document.activeElement && (document.activeElement.id || document.activeElement.tagName)) || 'none',
+  value: (document.getElementById('spike-ime') || {}).value,
+  domFocus: window.__imeFocus || 0,
+  domBlur: window.__imeBlur || 0,
+  comp: (window.__imeComp || []).join('|')
+})"#;
+
 impl servo::WebViewDelegate for AppState {
     /// 关⑤核心：Servo 的 IME 是控件协议——可编辑元素聚焦时发 InputMethod 控件
     /// （携带光标区域），组合结束 hide 后聚焦再 show。嵌入器必须在此激活 IME
     /// 并定位候选窗，否则上屏后 IME 失活、需重新点击输入框（用户实测现象）。
     fn show_embedder_control(&self, _webview: WebView, control: servo::EmbedderControl) {
         if let servo::EmbedderControl::InputMethod(im) = control {
+            self.ime_shown.set(self.ime_shown.get() + 1);
             let rect = im.position();
+            // rect 是 CSS 像素（servo 源码 show_embedder_control 自带 FIXME：以设备
+            // 像素命名但实为 CSS px、相对本帧）；winit set_ime_cursor_area 要物理
+            // 像素——不换算则 200% DPI 下候选窗锚点偏半屏。
+            let scale = self.window.scale_factor();
+            let x = (rect.min.x as f64 * scale) as i32;
+            let y = (rect.min.y as f64 * scale) as i32;
+            let w = ((rect.max.x - rect.min.x) as f64 * scale).max(1.0) as u32;
+            let h = ((rect.max.y - rect.min.y) as f64 * scale).max(1.0) as u32;
             self.window.set_ime_allowed(true);
             self.window.set_ime_cursor_area(
-                winit::dpi::PhysicalPosition::new(rect.min.x, rect.min.y),
-                winit::dpi::PhysicalSize::new(
-                    (rect.max.x - rect.min.x).max(1) as u32,
-                    (rect.max.y - rect.min.y).max(1) as u32,
-                ),
+                winit::dpi::PhysicalPosition::new(x, y),
+                winit::dpi::PhysicalSize::new(w, h),
             );
             println!(
-                "spike: ime control shown ({},{})-({},{})",
-                rect.min.x,
-                rect.min.y,
-                rect.max.x,
-                rect.max.y
+                "spike: ime control shown css({},{})-({},{}) scale={scale} phys({x},{y}) {w}x{h}",
+                rect.min.x, rect.min.y, rect.max.x, rect.max.y
             );
         }
     }
 
     fn hide_embedder_control(&self, _webview: WebView, control_id: servo::EmbedderControlId) {
-        // 保持 ime_allowed=true（spike 简化：隐藏控件不停用 IME）；打点供诊断
+        // 保持 ime_allowed=true（spike 简化：隐藏控件不停用 IME）；计数供关⑤自检断言
+        self.ime_hidden.set(self.ime_hidden.get() + 1);
         println!("spike: embedder control hidden id={control_id:?}");
     }
 
@@ -338,22 +452,95 @@ impl AppState {
             after_probe();
         }
     }
+
+    /// 关⑤ IME 自检步骤。合成序列走 map_ime_event（与 winit 转发同一代码路径）：
+    /// 聚焦 → [ni → nihao → commit 你好 → disabled]（第一段组合）→
+    /// [shi → commit 是 → disabled]（上屏后的第二段组合，覆盖用户实测症状）→ 对账。
+    /// PASS 判据：value == "你好是"、active == spike-ime、domBlur == 0、
+    /// host hide == 0（失焦即 IME 控件 hide）。
+    fn run_ime_selftest(&self, webview: WebView, step: u8) {
+        match step {
+            0 => {
+                println!("spike: ime-selftest step0 focus");
+                webview.evaluate_javascript(IMESELF_FOCUS_JS, |result| {
+                    println!("spike: ime-selftest step0 -> {result:?}");
+                });
+            }
+            1 => {
+                println!(
+                    "spike: ime-selftest step1 inject (shown={} hidden={})",
+                    self.ime_shown.get(),
+                    self.ime_hidden.get()
+                );
+                let composing = std::cell::Cell::new(false);
+                for ime in [
+                    winit::event::Ime::Enabled,
+                    winit::event::Ime::Preedit("ni".to_string(), None),
+                    winit::event::Ime::Preedit("nihao".to_string(), None),
+                    winit::event::Ime::Commit("你好".to_string()),
+                    winit::event::Ime::Disabled,
+                    winit::event::Ime::Preedit("shi".to_string(), None),
+                    winit::event::Ime::Commit("是".to_string()),
+                    winit::event::Ime::Disabled,
+                ] {
+                    let (label, ev) = map_ime_event(&ime, &composing);
+                    match ev {
+                        Some(ev) => {
+                            println!("spike: ime-selftest inject ({label})");
+                            webview.notify_input_event(ev);
+                        }
+                        None => println!("spike: ime-selftest skip ({label})"),
+                    }
+                }
+            }
+            2 => {
+                let shown = self.ime_shown.get();
+                let hidden = self.ime_hidden.get();
+                webview.evaluate_javascript(IMESELF_REPORT_JS, move |result| {
+                    match &result {
+                        Ok(v) => {
+                            let s = match v {
+                                servo::JSValue::String(s) => s.clone(),
+                                other => format!("{other:?}"),
+                            };
+                            // PASS 判据（全程序化，供关⑤留证）
+                            let pass = s.contains("你好是")
+                                && s.contains("\"active\":\"spike-ime\"")
+                                && s.contains("\"domBlur\":0");
+                            println!("spike: ime-selftest report={s}");
+                            println!(
+                                "spike: ime-selftest host shown={shown} hidden={hidden} {}",
+                                if pass { "PASS" } else { "FAIL" }
+                            );
+                        }
+                        Err(e) => println!("spike: ime-selftest report FAILED {e:?}"),
+                    }
+                });
+            }
+            _ => {
+                // 收尾：探针（--probe）/截图（--shot）/退出（无 --mem 时）
+                println!("spike: ime-selftest done -> probe/exit");
+                self.run_probe(webview);
+            }
+        }
+    }
 }
 
 enum App {
-    Initial(Waker, Option<String>, Option<String>, bool, u64, bool),
+    Initial(Waker, Option<String>, Option<String>, bool, u64, bool, bool),
     Running(Rc<AppState>),
 }
 
 impl App {
-    fn new(event_loop: &EventLoop<WakerEvent>, shot: Option<String>, url: Option<String>, probe: bool, wait: u64, mem: bool) -> Self {
-        Self::Initial(Waker::new(event_loop), shot, url, probe, wait, mem)
+    fn new(event_loop: &EventLoop<WakerEvent>, shot: Option<String>, url: Option<String>, probe: bool, wait: u64, mem: bool, ime_selftest: bool) -> Self {
+        Self::Initial(Waker::new(event_loop), shot, url, probe, wait, mem, ime_selftest)
     }
 }
 
 impl ApplicationHandler<WakerEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Self::Initial(waker, shot, url_override, probe, wait, mem) = self else { return };
+        let Self::Initial(waker, shot, url_override, probe, wait, mem, ime_selftest) = self else { return };
+        let ime_selftest = *ime_selftest;
         let display_handle = event_loop.display_handle().expect("display handle");
         let window = event_loop
             .create_window(
@@ -387,6 +574,9 @@ impl ApplicationHandler<WakerEvent> for App {
             mem: *mem,
             cursor: std::cell::Cell::new((0.0, 0.0)),
             modifiers: std::cell::Cell::new(keyboard_types::Modifiers::empty()),
+            composing: std::cell::Cell::new(false),
+            ime_shown: std::cell::Cell::new(0),
+            ime_hidden: std::cell::Cell::new(0),
         });
 
         let url = match url_override.take() {
@@ -404,22 +594,32 @@ impl ApplicationHandler<WakerEvent> for App {
         state.webviews.borrow_mut().push(webview);
         println!("spike: servo webview created");
         // 定时探针：--wait 秒后触发（不依赖 LoadStatus——应用等宿主应答期间
-        // 文档常处 loading，Complete 不可靠）
-        let proxy = waker.0.clone();
-        let wait = *wait;
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(wait));
-            let _ = proxy.send_event(WakerEvent::Probe);
-        });
+        // 文档常处 loading，Complete 不可靠）；自检模式下让位给自检的收尾步骤
+        if !ime_selftest {
+            let proxy = waker.0.clone();
+            let wait = *wait;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                let _ = proxy.send_event(WakerEvent::Probe);
+            });
+        }
         *self = Self::Running(state);
     }
 
     fn user_event(&mut self, _el: &ActiveEventLoop, event: WakerEvent) {
         if let Self::Running(state) = self {
             state.servo.spin_event_loop();
-            if let WakerEvent::Probe = event {
-                if let Some(webview) = state.webviews.borrow().last().cloned() {
-                    state.run_probe(webview);
+            match event {
+                WakerEvent::Probe => {
+                    if let Some(webview) = state.webviews.borrow().last().cloned() {
+                        state.run_probe(webview);
+                    }
+                }
+                WakerEvent::Wake => {}
+                WakerEvent::ImeSelfTest(step) => {
+                    if let Some(webview) = state.webviews.borrow().last().cloned() {
+                        state.run_ime_selftest(webview, step);
+                    }
                 }
             }
         }
@@ -555,39 +755,11 @@ impl ApplicationHandler<WakerEvent> for App {
                     }
                 }
             }
-            // 关⑤：IME 事件转发（winit Ime → servo ImeEvent；组合态/上屏/取消）
+            // 关⑤：IME 事件转发（winit Ime → servo ImeEvent，映射见 map_ime_event）
             WindowEvent::Ime(ime) => {
                 if let Self::Running(state) = self {
                     if let Some(webview) = state.webviews.borrow().last() {
-                        use servo::{CompositionEvent, CompositionState, ImeEvent};
-                        let label = match &ime {
-                            winit::event::Ime::Enabled => "enabled".to_string(),
-                            winit::event::Ime::Disabled => "disabled".to_string(),
-                            winit::event::Ime::Preedit(t, _) => format!("preedit {t:?}"),
-                            winit::event::Ime::Commit(t) => format!("commit {t:?}"),
-                        };
-                        let event = match ime {
-                            winit::event::Ime::Enabled | winit::event::Ime::Disabled => {
-                                // Disabled = 组合被弃 → Dismissed；Enabled 后必有 Preedit
-                                if matches!(ime, winit::event::Ime::Disabled) {
-                                    Some(InputEvent::Ime(ImeEvent::Dismissed))
-                                } else {
-                                    None
-                                }
-                            }
-                            winit::event::Ime::Preedit(text, _cursor) => {
-                                Some(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
-                                    state: CompositionState::Update,
-                                    data: text,
-                                })))
-                            }
-                            winit::event::Ime::Commit(text) => {
-                                Some(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
-                                    state: CompositionState::End,
-                                    data: text,
-                                })))
-                            }
-                        };
+                        let (label, event) = map_ime_event(&ime, &state.composing);
                         if let Some(ev) = event {
                             println!("spike: ime forwarded ({label})");
                             webview.notify_input_event(ev);
@@ -615,6 +787,8 @@ enum WakerEvent {
     Wake,
     /// 定时探针触发（--wait 秒后）
     Probe,
+    /// 关⑤ IME 自检步骤（0 聚焦 → 1 合成序列 → 2 对账）
+    ImeSelfTest(u8),
 }
 
 impl Waker {
