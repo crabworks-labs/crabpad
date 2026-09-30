@@ -110,6 +110,14 @@ fn content_type(path: &str) -> &'static str {
 const BRIDGE_SHIM: &str = r#"<button id="spike-btn" onclick="this.__n=(this.__n||0)+1; this.textContent='CLICKED x'+this.__n; window.chrome.webview.postMessage({t:'spikeBtn',n:this.__n})" style="position:fixed;top:10px;left:10px;z-index:99999;width:240px;height:60px;font-size:22px">SPIKE BTN (click me)</button>
 <textarea id="spike-ime" style="position:fixed;top:80px;left:10px;z-index:99999;width:320px;height:90px;font-size:20px" placeholder="IME test"></textarea>
 <script>
+// 焦点诊断：textarea 的 focus/blur 序列直接进 console（嵌入器直出）
+(function(){
+  var ta = document.getElementById('spike-ime');
+  if (ta) {
+    ta.addEventListener('focus', function(){ console.log('[focus] spike-ime focus'); });
+    ta.addEventListener('blur', function(){ console.log('[focus] spike-ime BLUR'); });
+  }
+})();
 window.__spikeErrors = [];
 window.addEventListener('error', function(e){ window.__spikeErrors.push(String((e && e.message) || e)); });
 window.addEventListener('unhandledrejection', function(e){ window.__spikeErrors.push('rej:' + (e.reason && e.reason.message || e.reason)); });
@@ -212,8 +220,9 @@ impl servo::WebViewDelegate for AppState {
         }
     }
 
-    fn hide_embedder_control(&self, _webview: WebView, _control_id: servo::EmbedderControlId) {
-        // 保持 ime_allowed=true（spike 简化：隐藏控件不停用 IME）
+    fn hide_embedder_control(&self, _webview: WebView, control_id: servo::EmbedderControlId) {
+        // 保持 ime_allowed=true（spike 简化：隐藏控件不停用 IME）；打点供诊断
+        println!("spike: embedder control hidden id={control_id:?}");
     }
 
     fn notify_new_frame_ready(&self, _: WebView) {
