@@ -188,6 +188,34 @@ const PROBE_JS: &str = r#"JSON.stringify({
 })"#;
 
 impl servo::WebViewDelegate for AppState {
+    /// 关⑤核心：Servo 的 IME 是控件协议——可编辑元素聚焦时发 InputMethod 控件
+    /// （携带光标区域），组合结束 hide 后聚焦再 show。嵌入器必须在此激活 IME
+    /// 并定位候选窗，否则上屏后 IME 失活、需重新点击输入框（用户实测现象）。
+    fn show_embedder_control(&self, _webview: WebView, control: servo::EmbedderControl) {
+        if let servo::EmbedderControl::InputMethod(im) = control {
+            let rect = im.position();
+            self.window.set_ime_allowed(true);
+            self.window.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(rect.min.x, rect.min.y),
+                winit::dpi::PhysicalSize::new(
+                    (rect.max.x - rect.min.x).max(1) as u32,
+                    (rect.max.y - rect.min.y).max(1) as u32,
+                ),
+            );
+            println!(
+                "spike: ime control shown ({},{})-({},{})",
+                rect.min.x,
+                rect.min.y,
+                rect.max.x,
+                rect.max.y
+            );
+        }
+    }
+
+    fn hide_embedder_control(&self, _webview: WebView, _control_id: servo::EmbedderControlId) {
+        // 保持 ime_allowed=true（spike 简化：隐藏控件不停用 IME）
+    }
+
     fn notify_new_frame_ready(&self, _: WebView) {
         self.window.request_redraw();
     }
