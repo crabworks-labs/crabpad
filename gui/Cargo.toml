@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 cosmic-text = "0.19.0"
+etagere = "0.3.0"
 pollster = "0.4"
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }

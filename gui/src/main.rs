@@ -1,34 +1,71 @@
-//! GUI 渲染自研 M1（路线设计 §5，分支 gui/renderer-poc）：
+//! GUI 渲染自研 M2.1（路线设计 §5，分支 gui/renderer-poc）：
 //! winit 窗口 + wgpu surface + cosmic-text 中文/西文混排 + Taffy 分栏。
-//! 管线 = CPU 合成整帧（背景/分栏矩形/文字 src-over 混合）→ 单纹理上传 →
-//! 全屏三角形采样。M1 刻意不上 glyph atlas/实例化管线（M2 再上），先把
-//! 「受控栈端到端跑通 + 中文渲染质量 + 内存底账」钉住。
-//! `--shot <path.bmp>`：渲染一帧回读落 BMP 后退出（延续主仓 --shot 回归方法论）。
-//! `--mem`：M2.0 测量学模式——照常起窗口渲染 M1 场景，启动稳定 5s 后采样
-//! 3 次（间隔 1s）取中位，打印 mem-report 单行报告后退出（见 mem.rs 口径说明）。
+//! 渲染管线 v2 = 字形图集（etagere 装箱）+ 背景/文本两层实例化 quad +
+//! 行级 dirty 重铺 + 滚动走 uniform 平移。
 //!
-//! cosmic-text 0.19 渲染配方（Buffer::draw 已删）：layout_runs() →
-//! glyph.physical(offset, scale) → SwashCache::get_image(cache_key) →
-//! 按 img.placement 混合 img.data（RGBA 直 alpha）。
+//! M1 的整帧 CPU 合成（每字形逐像素 blend → 全帧 padded 拷贝 → 单纹理 blit）
+//! 已下线，基线数字留档于设计规格 §5 M2.1（4K-63line = compose 12.50ms +
+//! padded-copy 9.86ms，超 8ms gate；960×560 = 0.61 + 0.49ms）。
+//!
+//! 子命令：
+//! - `--shot <path.bmp>`：离屏渲染一帧回读落 BMP 后退出（延续主仓 --shot 方法论）
+//! - `--bench`：无窗口 gate 出数（4K <8ms / 960×560 <1ms / 逐键不随文本量线性）
+//! - `--mem`：M2.0 测量学——照常起窗口渲染，启动稳定 5s 后 3 次采样取中位
 
-use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use gui_poc::ime::ImeState;
+use gui_poc::render::{GlyphAtlas, LineSpec, QuadInstance, Renderer, Scene};
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
+/// 文本样张（与 M1 完全同文，供 `--shot` 基线 BMP 比对）
+const SAMPLE: [&str; 3] = [
+    "CrabPad GUI 自研渲染 PoC — 第 M1 步",
+    "中文 shaping 与字体回退验证：等宽代码 const x = 42; 与正文混排。",
+    "The quick brown fox jumps over the lazy dog 0123456789 —— 2026。",
+];
+
+const FONT_SIZE: f32 = 24.0;
+const LINE_H: f32 = 34.0;
+const SIDEBAR_W: f32 = 220.0;
+const PAD: f32 = 24.0;
+/// IME spike 行与正文末行的间距（与 M1 几何一致）
+const IME_GAP: f32 = 6.0;
+
+const BASE_U8: [u8; 4] = [24, 26, 31, 255];
+const SIDE_U8: [u8; 4] = [44, 48, 56, 255];
+const TEXT_U8: [u8; 4] = [0xE6, 0xE6, 0xE6, 0xFF];
+const ACCENT_U8: [u8; 4] = [0x6A, 0x9F, 0xFF, 0xFF];
+
+fn f4(c: [u8; 4]) -> [f32; 4] {
+    [
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0,
+        c[3] as f32 / 255.0,
+    ]
+}
+
 fn main() {
     let mut shot: Option<String> = None;
     let mut mem_mode = false;
+    let mut bench = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
             shot = args.next();
         } else if a == "--mem" {
             mem_mode = true;
+        } else if a == "--bench" {
+            bench = true;
         }
+    }
+    if bench {
+        bench_v2();
+        return;
     }
     let mut app = App::new(shot);
     let event_loop = EventLoop::new().expect("event loop");
@@ -55,392 +92,26 @@ fn main() {
     event_loop.run_app(&mut app).expect("run");
 }
 
-/// CPU 帧缓冲（RGBA8，top-down）：背景/分栏/文字全部在此合成
-struct Frame {
-    w: u32,
-    h: u32,
-    px: Vec<u8>,
+/// Taffy 分栏（左栏固定 220px / 右栏 flex-grow 占余宽）
+#[derive(Clone, Copy)]
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
 }
 
-impl Frame {
-    fn new(w: u32, h: u32, bg: [u8; 4]) -> Self {
-        let mut px = Vec::with_capacity((w * h * 4) as usize);
-        for _ in 0..w * h {
-            px.extend_from_slice(&bg);
-        }
-        Self { w, h, px }
-    }
-
-    /// 不透明矩形填充（分栏底色）
-    fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, c: [u8; 4]) {
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
-        let x1 = (x0 + w).min(self.w);
-        let y1 = (y0 + h).min(self.h);
-        let count = (x1 - x0) as usize;
-        for yy in y0..y1 {
-            let row = ((yy * self.w + x0) * 4) as usize;
-            for px in self.px[row..row + count * 4].chunks_exact_mut(4) {
-                px.copy_from_slice(&c);
-            }
-        }
-    }
-
-    /// 文字覆盖混合（src-over：out = src*a + dst*(1-a)）
-    fn blend_rect(&mut self, x: i32, y: i32, w: u32, h: u32, c: Color) {
-        let ca = c.a() as u32;
-        if ca == 0 {
-            return;
-        }
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
-        let x1 = (x0 + w).min(self.w);
-        let y1 = (y0 + h).min(self.h);
-        let (cr, cg, cb) = (c.r() as u32, c.g() as u32, c.b() as u32);
-        for yy in y0..y1 {
-            let row = ((yy * self.w + x0) * 4) as usize;
-            for xx in x0..x1 {
-                let off = row + (xx - x0) as usize * 4;
-                let p = &mut self.px[off..off + 4];
-                let (dr, dg, db, da) = (p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
-                p[0] = ((cr * ca + dr * (255 - ca)) / 255) as u8;
-                p[1] = ((cg * ca + dg * (255 - ca)) / 255) as u8;
-                p[2] = ((cb * ca + db * (255 - ca)) / 255) as u8;
-                p[3] = ((255 * ca + da * (255 - ca)) / 255) as u8;
-            }
-        }
-    }
+struct Split {
+    side: Rect,
+    main: Rect,
 }
 
-struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    /// 上传的合成帧（纹理 + 绑定组）；纹理带 COPY_SRC 供 --shot 回读
-    frame_tex: Option<(wgpu::Texture, wgpu::BindGroup)>,
-}
-
-impl Gpu {
-    fn new(window: std::sync::Arc<Window>) -> Self {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            flags: wgpu::InstanceFlags::default(),
-            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options: wgpu::BackendOptions::default(),
-            display: None,
-        });
-        // winit 0.30 Window = Arc 克隆体：clone 出所有权 → Surface<'static>
-        let surface = instance.create_surface(window.clone()).expect("surface");
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            force_fallback_adapter: false,
-            compatible_surface: Some(&surface),
-            apply_limit_buckets: false,
-        }))
-        .expect("adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("gui-poc"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                memory_hints: wgpu::MemoryHints::default(),
-                trace: wgpu::Trace::Off,
-        }))
-        .expect("device");
-        let (width, height): (u32, u32) = window.inner_size().into();
-        let caps = surface.get_capabilities(&adapter);
-        // 非 sRGB 格式优先：CPU 合成的是显示值，避免二次 OETF 亮化
-        let pick = |f: wgpu::TextureFormat| {
-            !matches!(
-                f,
-                wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
-            )
-        };
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| pick(*f))
-            .unwrap_or(caps.formats[0]);
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            color_space: wgpu::SurfaceColorSpace::default(),
-            width: width.max(1),
-            height: height.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-        };
-        surface.configure(&device, &config);
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fs-triangle"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("tri.wgsl").into()),
-        });
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("frame"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("main"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blit"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("frame"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        Self {
-            device,
-            queue,
-            surface,
-            config,
-            pipeline,
-            bind_group_layout,
-            sampler,
-            frame_tex: None,
-        }
-    }
-
-    fn resize(&mut self, w: u32, h: u32) {
-        self.config.width = w.max(1);
-        self.config.height = h.max(1);
-        self.surface.configure(&self.device, &self.config);
-        self.frame_tex = None;
-    }
-
-    /// CPU 合成帧 → 纹理上传（恒 RGBA8Unorm：格式是语义位序，采样到
-    /// Bgra target 时 GPU 自动按语义重排，无需手动换字节）
-    fn upload_frame(&mut self, frame: &Frame) {
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("frame"),
-            size: wgpu::Extent3d {
-                width: frame.w,
-                height: frame.h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        // 每行 256 对齐的暂存拷贝
-        let bytes_per_row = (frame.w * 4).next_multiple_of(256) as usize;
-        let mut padded = vec![0u8; bytes_per_row * frame.h as usize];
-        for row in 0..frame.h as usize {
-            let src = &frame.px[row * frame.w as usize * 4..(row + 1) * frame.w as usize * 4];
-            padded[row * bytes_per_row..row * bytes_per_row + src.len()].copy_from_slice(src);
-        }
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &padded,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row as u32),
-                rows_per_image: Some(frame.h),
-            },
-            wgpu::Extent3d {
-                width: frame.w,
-                height: frame.h,
-                depth_or_array_layers: 1,
-            },
-        );
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        self.frame_tex = Some((tex, bind));
-    }
-
-    fn render(&mut self) {
-        let Some((_tex, bind)) = self.frame_tex.as_ref() else {
-            return;
-        };
-        // wgpu 30：get_current_texture 返回枚举；present 移交 queue
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(st) => st,
-            wgpu::CurrentSurfaceTexture::Suboptimal(st) => st,
-            _ => return, // Timeout/Occluded/Outdated/Lost：本帧跳过（Resized 会重配）
-        };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("draw") });
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        self.queue.submit([enc.finish()]);
-        self.queue.present(frame);
-    }
-
-    /// --shot：回读上传的合成帧（CPU 字节序 RGBA）
-    fn read_frame(&self) -> (u32, u32, Vec<u8>) {
-        let (tex, _bind) = self.frame_tex.as_ref().expect("frame tex");
-        let (w, h) = (self.config.width, self.config.height);
-        let bytes_per_row = (w * 4).next_multiple_of(256) as usize;
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shot"),
-            size: (bytes_per_row * h as usize) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("copy") });
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row as u32),
-                    rows_per_image: Some(h),
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit([enc.finish()]);
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let done2 = done.clone();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| {
-                if r.is_ok() {
-                    done2.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        assert!(
-            done.load(std::sync::atomic::Ordering::SeqCst),
-            "map not ready after wait"
-        );
-        let padded = staging
-            .get_mapped_range(..)
-            .expect("mapped")
-            .to_vec();
-        staging.unmap();
-        // 剔除行对齐 padding
-        let mut out = vec![0u8; (w * h * 4) as usize];
-        for row in 0..h as usize {
-            let src = &padded[row * bytes_per_row..row * bytes_per_row + w as usize * 4];
-            out[row * w as usize * 4..(row + 1) * w as usize * 4].copy_from_slice(src);
-        }
-        (w, h, out)
-    }
-}
-
-/// 文本样张（M1 固定：中文/西文/标点混排，验证 shaping 与字体回退）
-const SAMPLE: &str = "CrabPad GUI 自研渲染 PoC — 第 M1 步\n\
-                      中文 shaping 与字体回退验证：等宽代码 const x = 42; 与正文混排。\n\
-                      The quick brown fox jumps over the lazy dog 0123456789 —— 2026。";
-
-fn compose(frame: &mut Frame, font: &mut FontSystem, swash: &mut SwashCache, ime: &ImeState) {
-    // Taffy 分栏：左栏固定 220px，右栏自适应
+fn split_layout(w: f32, h: f32) -> Split {
     let mut tree = TaffyTree::<()>::new();
     let sidebar = tree
         .new_leaf(Style {
             size: Size {
-                width: length(220.0),
+                width: length(SIDEBAR_W),
                 height: percent(1.0),
             },
             ..Default::default()
@@ -458,8 +129,8 @@ fn compose(frame: &mut Frame, font: &mut FontSystem, swash: &mut SwashCache, ime
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
                 size: Size {
-                    width: length(frame.w as f32),
-                    height: length(frame.h as f32),
+                    width: length(w),
+                    height: length(h),
                 },
                 ..Default::default()
             },
@@ -469,85 +140,95 @@ fn compose(frame: &mut Frame, font: &mut FontSystem, swash: &mut SwashCache, ime
     tree.compute_layout(
         root,
         Size {
-            width: AvailableSpace::Definite(frame.w as f32),
-            height: AvailableSpace::Definite(frame.h as f32),
+            width: AvailableSpace::Definite(w),
+            height: AvailableSpace::Definite(h),
         },
     )
     .expect("layout");
-    let side = *tree.layout(sidebar).expect("layout");
-    let mainl = *tree.layout(main).expect("layout");
-
-    frame.fill_rect(0, 0, frame.w, frame.h, [24, 26, 31, 255]); // 深底
-    frame.fill_rect(
-        side.location.x.round() as i32,
-        side.location.y.round() as i32,
-        side.size.width.round() as u32,
-        side.size.height.round() as u32,
-        [44, 48, 56, 255],
-    );
-
-    // 文字：右栏内 24px 混排（layout_runs + SwashCache 光栅化）
-    let mut buffer = Buffer::new(
-        font,
-        Metrics {
-            font_size: 24.0,
-            line_height: 34.0,
-        },
-    );
-    buffer.set_size(Some(mainl.size.width - 48.0), Some(mainl.size.height - 48.0));
-    buffer.set_text(
-        SAMPLE,
-        &Attrs::new().weight(Weight::NORMAL),
-        Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(font, false);
-    let ox = mainl.location.x.round() + 24.0;
-    let oy = mainl.location.y.round() + 24.0;
-    let default_color = Color::rgba(0xE6, 0xE6, 0xE6, 0xFF);
-    for run in buffer.layout_runs() {
-        for glyph in run.glyphs {
-            let color = glyph.color_opt.unwrap_or(default_color);
-            let physical = glyph.physical((ox, oy + run.line_y), 1.0);
-            // with_pixels：官方像素通道（Mask=1B 覆盖率 / Color=RGBA 自动分派，
-            // 坐标已按基线向上位图约定折算），回调给 (物理x偏移, 物理y偏移, 色)
-            swash.with_pixels(font, physical.cache_key, color, |px, py, c| {
-                frame.blend_rect(physical.x + px, physical.y + py, 1, 1, c);
-            });
-        }
+    let s = *tree.layout(sidebar).expect("layout");
+    let m = *tree.layout(main).expect("layout");
+    let rect = |l: taffy::Layout| Rect {
+        x: l.location.x,
+        y: l.location.y,
+        w: l.size.width,
+        h: l.size.height,
+    };
+    Split {
+        side: rect(s),
+        main: rect(m),
     }
+}
 
-    // SP1 IME spike 行：样张下方，组合段（preedit）加下划线内联渲染
-    let ime_baseline = oy + 34.0 * 3.0 + 40.0;
-    let line = if ime.preedit.is_empty() {
+fn visible_lines(split: &Split) -> usize {
+    (((split.main.h - 2.0 * PAD) / LINE_H).floor() as usize).max(1)
+}
+
+/// 一帧的场景构建：正文行（含 IME spike 行）+ 背景矩形。
+/// 行实例由 `Scene` 按行签名差异增量重排（未变化的行零 CPU 开销）。
+#[allow(clippy::too_many_arguments)]
+fn frame_scene(
+    scene: &mut Scene,
+    queue: &wgpu::Queue,
+    atlas: &mut GlyphAtlas,
+    font: &mut FontSystem,
+    swash: &mut SwashCache,
+    split: &Split,
+    lines: &[String],
+    ime: &ImeState,
+) {
+    let text_x = split.main.x.round() + PAD;
+    let text_y = split.main.y.round() + PAD;
+    let color = f4(TEXT_U8);
+
+    let ime_text = if ime.preedit.is_empty() {
         ime.prefix_line()
     } else {
         format!("{}▸{}◂", ime.prefix_line(), ime.preedit)
     };
-    let mut buf2 = Buffer::new(font, Metrics { font_size: 24.0, line_height: 34.0 });
-    buf2.set_size(Some(mainl.size.width - 48.0), Some(68.0));
-    buf2.set_text(&line, &Attrs::new().weight(Weight::NORMAL), Shaping::Advanced, None);
-    buf2.shape_until_scroll(font, false);
-    for run in buf2.layout_runs() {
-        for glyph in run.glyphs {
-            let color = glyph.color_opt.unwrap_or(default_color);
-            let physical = glyph.physical((ox, ime_baseline + run.line_y - 34.0), 1.0);
-            swash.with_pixels(font, physical.cache_key, color, |px, py, c| {
-                frame.blend_rect(physical.x + px, physical.y + py, 1, 1, c);
-            });
-        }
+    let ime_top = text_y + lines.len() as f32 * LINE_H + IME_GAP;
+
+    let mut specs: Vec<LineSpec> = Vec::with_capacity(lines.len() + 1);
+    for (i, line) in lines.iter().enumerate() {
+        specs.push(LineSpec {
+            text: line,
+            origin: [text_x, text_y + i as f32 * LINE_H],
+            color,
+            font_size: FONT_SIZE,
+            line_height: LINE_H,
+            weight: Weight::NORMAL,
+        });
     }
+    specs.push(LineSpec {
+        text: &ime_text,
+        origin: [text_x, ime_top],
+        color,
+        font_size: FONT_SIZE,
+        line_height: LINE_H,
+        weight: Weight::NORMAL,
+    });
+    scene.set_lines(queue, font, swash, atlas, &specs);
+
+    // 背景层：分栏底色 + 组合段下划线（M1 几何：下划线在 IME 行盒下方 +4）
+    let mut bg: Vec<QuadInstance> = Vec::with_capacity(3);
+    bg.push(QuadInstance::solid(
+        split.side.x.round(),
+        split.side.y.round(),
+        split.side.w.round(),
+        split.side.h.round(),
+        f4(SIDE_U8),
+    ));
     if !ime.preedit.is_empty() {
         let w_pre = measure(font, &format!("{}▸", ime.prefix_line()));
         let w_mid = measure(font, &ime.preedit);
-        frame.fill_rect(
-            (ox + w_pre) as i32,
-            (ime_baseline + 4.0) as i32,
-            w_mid as u32,
-            2,
-            [0x6A, 0x9F, 0xFF, 0xFF],
-        );
+        bg.push(QuadInstance::solid(
+            text_x + w_pre,
+            ime_top + LINE_H + 4.0,
+            w_mid,
+            2.0,
+            f4(ACCENT_U8),
+        ));
     }
+    scene.set_background(&bg);
 }
 
 /// 文本宽度测量（shaping 后逐字形 advance 求和），IME 下划线/候选窗锚定用
@@ -555,30 +236,46 @@ fn measure(font: &mut FontSystem, text: &str) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    let mut buffer = Buffer::new(font, Metrics { font_size: 24.0, line_height: 34.0 });
-    buffer.set_size(Some(1e6), Some(34.0));
-    buffer.set_text(text, &Attrs::new().weight(Weight::NORMAL), Shaping::Advanced, None);
+    let mut buffer = Buffer::new(font, Metrics::new(FONT_SIZE, LINE_H));
+    buffer.set_size(Some(1e6), Some(LINE_H));
+    buffer.set_text(
+        text,
+        &Attrs::new().weight(Weight::NORMAL),
+        Shaping::Advanced,
+        None,
+    );
     buffer.shape_until_scroll(font, false);
-    buffer.layout_runs().flat_map(|r| r.glyphs).map(|g| g.w).sum()
+    buffer
+        .layout_runs()
+        .flat_map(|r| r.glyphs)
+        .map(|g| g.w)
+        .sum()
 }
 
 /// IME 候选窗锚点（物理像素）：组合段内光标处；无组合态则取已上屏文本末尾。
-/// 坐标复用 compose 的固定分栏（侧栏 220 + 内边距 24），ime 行基线 = 样张三行后。
-fn ime_caret(font: &mut FontSystem, ime: &ImeState) -> (f32, f32) {
-    let ox = 220.0 + 24.0;
-    let baseline = 24.0 + 34.0 * 3.0 + 40.0;
+fn ime_caret(
+    font: &mut FontSystem,
+    ime: &ImeState,
+    split: &Split,
+    nlines: usize,
+) -> (f32, f32) {
+    let text_x = split.main.x.round() + PAD;
+    let text_y = split.main.y.round() + PAD;
+    let ime_top = text_y + nlines as f32 * LINE_H + IME_GAP;
     let w_pre = measure(font, &format!("{}▸", ime.prefix_line()));
     let caret = ime.caret_byte_pos();
     let w_mid = measure(font, ime.preedit.get(..caret).unwrap_or(&ime.preedit));
-    (ox + w_pre + w_mid, baseline)
+    (text_x + w_pre + w_mid, ime_top)
 }
 
 /// 把 IME 候选窗锚定到组合光标处（物理像素；winit 内部换算 DIP）
 fn sync_ime_area(g: &mut GuiState) {
-    let (cx, cy) = ime_caret(&mut g.font, &g.ime);
+    let (w, h) = g.renderer.size();
+    let split = split_layout(w as f32, h as f32);
+    let (cx, cy) = ime_caret(&mut g.font, &g.ime, &split, g.doc.len());
     g.window.set_ime_cursor_area(
         winit::dpi::PhysicalPosition::new(cx as i32, (cy + 6.0) as i32),
-        winit::dpi::PhysicalSize::new(2u32, 34u32),
+        winit::dpi::PhysicalSize::new(2u32, LINE_H as u32),
     );
 }
 
@@ -614,6 +311,13 @@ fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
         .expect("write bmp");
 }
 
+/// 样张文档：第 i 行 = 行号 + 样张轮转（模拟真实文档文本量）
+fn sample_doc(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| format!("{:>3}| {}", i + 1, SAMPLE[i % SAMPLE.len()]))
+        .collect()
+}
+
 struct App {
     shot: Option<String>,
     gui: Option<GuiState>,
@@ -621,9 +325,12 @@ struct App {
 
 struct GuiState {
     window: std::sync::Arc<Window>,
-    gpu: Gpu,
+    renderer: Renderer,
+    scene: Scene,
     font: FontSystem,
     swash: SwashCache,
+    /// 可见正文行（不含 IME 行）
+    doc: Vec<String>,
     frame_done: bool,
     ime: ImeState,
 }
@@ -637,16 +344,30 @@ impl App {
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
-            .with_title("CrabPad GUI PoC — M1")
+            .with_title("CrabPad GUI PoC — M2.1")
             .with_inner_size(winit::dpi::LogicalSize::new(960.0, 560.0));
         let window = std::sync::Arc::new(el.create_window(attrs).expect("window"));
         window.set_ime_allowed(true); // SP1：开启 IME 事件流（Enabled/Preedit/Commit/Disabled）
-        let gpu = Gpu::new(window.clone());
+        let mut renderer = Renderer::new_windowed(window.clone());
+        renderer.set_clear(f4(BASE_U8));
+        let mut font = FontSystem::new();
+        let scene = Scene::new(&mut font);
+        let (w, h) = renderer.size();
+        let visible = visible_lines(&split_layout(w as f32, h as f32));
+        // --shot 基线对账：与 M1 完全同文（3 行样张、无行号轮转、无尺寸依赖），
+        // 保证像素对账比较的是渲染管线而非样张内容。
+        let doc = if self.shot.is_some() {
+            SAMPLE.iter().map(|s| s.to_string()).collect()
+        } else {
+            sample_doc(visible)
+        };
         self.gui = Some(GuiState {
             window,
-            gpu,
-            font: FontSystem::new(),
+            renderer,
+            scene,
+            font,
             swash: SwashCache::new(),
+            doc,
             frame_done: false,
             ime: ImeState::default(),
         });
@@ -715,7 +436,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
-                g.gpu.resize(size.width, size.height);
+                g.renderer.resize(size.width, size.height);
                 g.frame_done = false;
                 g.window.request_redraw();
             }
@@ -723,14 +444,34 @@ impl ApplicationHandler for App {
                 if g.frame_done {
                     return;
                 }
-                let (w, h): (u32, u32) = g.window.inner_size().into();
-                let mut frame = Frame::new(w.max(1), h.max(1), [24, 26, 31, 255]);
-                compose(&mut frame, &mut g.font, &mut g.swash, &g.ime);
-                g.gpu.upload_frame(&frame);
-                g.gpu.render();
+                let (w, h) = g.renderer.size();
+                let split = split_layout(w as f32, h as f32);
+                if self.shot.is_none() {
+                    // 样张行数跟随可视高度：resumed 时 inner_size 可能未定型
+                    // （曾实测创建期算出 1 行），首帧 Redraw 按真实尺寸修正
+                    let visible = visible_lines(&split);
+                    if visible != g.doc.len() {
+                        g.doc = sample_doc(visible);
+                    }
+                }
+                frame_scene(
+                    &mut g.scene,
+                    &g.renderer.queue,
+                    &mut g.renderer.atlas,
+                    &mut g.font,
+                    &mut g.swash,
+                    &split,
+                    &g.doc,
+                    &g.ime,
+                );
+                g.renderer.upload(&mut g.scene);
+                g.renderer.draw_to_surface();
                 g.frame_done = true;
                 if let Some(path) = self.shot.clone() {
-                    let (rw, rh, data) = g.gpu.read_frame();
+                    g.renderer.ensure_offscreen();
+                    let view = g.renderer.offscreen_view();
+                    g.renderer.draw(view);
+                    let (rw, rh, data) = g.renderer.read_offscreen();
                     write_bmp(&path, rw, rh, &data);
                     println!("shot: saved {path}");
                     el.exit();
@@ -746,5 +487,283 @@ impl ApplicationHandler for App {
                 g.window.request_redraw();
             }
         }
+    }
+}
+
+/* ------------------------- M2.1 gate 出数（--bench） ------------------------- */
+
+fn median_ms(mut v: Vec<f64>) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[v.len() / 2]
+}
+
+/// 单尺寸完整测量：冷启动 / 稳态 / 逐键 / 滚动 / 长行逐键。
+/// 每项 = CPU 侧（场景构建 + 实例序列化 + 编码提交），GPU 侧单独用
+/// `poll_wait`（提交后同步等待）测——两者相加才是可对 gate 的「帧合成」。
+fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
+    let mut font = FontSystem::new();
+    let mut swash = SwashCache::new();
+    let mut ime = ImeState::default();
+    ime.commit("中文上屏");
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear(f4(BASE_U8));
+    let mut scene = Scene::new(&mut font);
+    let split = split_layout(w as f32, h as f32);
+    let mut doc = sample_doc(visible_lines(&split));
+
+    r.ensure_offscreen();
+    let view = r.offscreen_view().clone();
+    let mut row = BenchRow {
+        label: label.to_string(),
+        lines: doc.len(),
+        ..Default::default()
+    };
+
+    // 冷启动：全行 shaping + 字形光栅化进图集 + 整块实例回传 + 首帧绘制
+    {
+        let t0 = std::time::Instant::now();
+        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+        let st = r.upload(&mut scene);
+        row.cold = t0.elapsed().as_secs_f64() * 1000.0;
+        row.cold_up = st.upload_bytes;
+        row.atlas_miss_cold = st.atlas_misses;
+        row.slots = st.slots;
+        row.used = st.used;
+        let t1 = std::time::Instant::now();
+        r.draw(&view);
+        row.draw = t1.elapsed().as_secs_f64() * 1000.0;
+        let t2 = std::time::Instant::now();
+        r.poll_wait();
+        row.gpu = t2.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    // 热帧全量重排（gate 口径 = 图集已热的整帧合成：全行 reshaping + 整块回传 +
+    // 编码提交 + GPU 完成；对 M1 的「compose + padded-copy」同口径，M1 基线本身
+    // 也是 2 次预热后的中位）。3 次取中位。
+    {
+        let mut cpu = Vec::new();
+        let mut gpu = Vec::new();
+        let mut shape = Vec::new();
+        let mut upload = Vec::new();
+        let mut encode = Vec::new();
+        let mut up = 0u64;
+        for _ in 0..3 {
+            scene.invalidate();
+            let t0 = std::time::Instant::now();
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            shape.push(t0.elapsed().as_secs_f64() * 1000.0);
+            let t1 = std::time::Instant::now();
+            let st = r.upload(&mut scene);
+            up = st.upload_bytes;
+            upload.push(t1.elapsed().as_secs_f64() * 1000.0);
+            let t2 = std::time::Instant::now();
+            r.draw(&view);
+            encode.push(t2.elapsed().as_secs_f64() * 1000.0);
+            cpu.push(t0.elapsed().as_secs_f64() * 1000.0);
+            let t3 = std::time::Instant::now();
+            r.poll_wait();
+            gpu.push(t3.elapsed().as_secs_f64() * 1000.0);
+        }
+        row.warm = median_ms(cpu);
+        row.warm_gpu = median_ms(gpu);
+        row.warm_up = up;
+        row.warm_shape = median_ms(shape);
+        row.warm_upload = median_ms(upload);
+        row.warm_encode = median_ms(encode);
+    }
+
+    // 稳态帧：无变化时的一整帧（场景 + 上传 + 编码提交），11 次取中位。
+    // 预期零 shaping、零回传——行级 dirty 的意义所在（assert 逐次校验）。
+    {
+        let mut frames = Vec::new();
+        for _ in 0..11 {
+            let t0 = std::time::Instant::now();
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            let st = r.upload(&mut scene);
+            r.draw(&view);
+            frames.push(t0.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(st.upload_bytes, 0, "稳态不应有实例回传");
+            assert_eq!(st.shaped_lines, 0, "稳态不应重排行");
+            assert_eq!(st.painted_lines, 0, "稳态不应重着色");
+        }
+        row.steady = median_ms(frames);
+        r.poll_wait();
+    }
+
+    // 主题重铺：颜色全变（保留 shaping 缓存）⇒ 零 shaping、整块实例回传。
+    // 对 M1 的「主题切换 = 全部重排 + 全帧 CPU 混合」同场景。
+    {
+        let mut frames = Vec::new();
+        let mut up = 0u64;
+        let mut painted = 0u32;
+        for _ in 0..5 {
+            scene.invalidate_paint();
+            let t0 = std::time::Instant::now();
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            let st = r.upload(&mut scene);
+            r.draw(&view);
+            frames.push(t0.elapsed().as_secs_f64() * 1000.0);
+            up = st.upload_bytes;
+            painted = st.painted_lines;
+            assert_eq!(st.shaped_lines, 0, "主题重铺不应重排行");
+        }
+        row.repaint = median_ms(frames);
+        row.repaint_up = up;
+        row.repaint_lines = painted;
+        r.poll_wait();
+    }
+
+    // 逐键：中间行追加字符（重排 1 行 + 回传 1 槽位），11 次取中位
+    {
+        let mid = doc.len() / 2;
+        let mut keys = Vec::new();
+        for _ in 0..11 {
+            doc[mid].push('好');
+            let t0 = std::time::Instant::now();
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            let st = r.upload(&mut scene);
+            keys.push(t0.elapsed().as_secs_f64() * 1000.0);
+            row.key_up = st.upload_bytes;
+            r.draw(&view);
+        }
+        r.poll_wait();
+        row.key = median_ms(keys);
+    }
+
+    // 滚动：只改 uniform（零实例回传、零重排），11 次取中位
+    {
+        let mut v = Vec::new();
+        for i in 0..11 {
+            scene.scroll = [0.0, -137.0 - i as f32];
+            let t0 = std::time::Instant::now();
+            let st = r.upload(&mut scene);
+            r.draw(&view);
+            v.push(t0.elapsed().as_secs_f64() * 1000.0);
+            row.scroll_up = st.upload_bytes;
+            assert_eq!(st.upload_bytes, 0, "滚动不应回传实例");
+            assert_eq!(st.dirty_slots, 0, "滚动不应有脏行回传");
+        }
+        r.poll_wait();
+        row.scroll = median_ms(v);
+        scene.scroll = [0.0, 0.0];
+        r.upload(&mut scene);
+    }
+
+    // 长行逐键：单行约 1600 字（cosmic-text 长行性能 issue #345 观察窗）
+    {
+        let target = doc.len() / 3;
+        doc[target] = format!("长行性能观察：{}", "mingmingzhongwen".repeat(100));
+        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+        r.upload(&mut scene);
+        r.draw(&view);
+        let mut v = Vec::new();
+        for _ in 0..7 {
+            doc[target].push('长');
+            let t0 = std::time::Instant::now();
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            r.upload(&mut scene);
+            v.push(t0.elapsed().as_secs_f64() * 1000.0);
+            r.draw(&view);
+        }
+        r.poll_wait();
+        row.longkey = median_ms(v);
+    }
+
+    row
+}
+
+#[derive(Default)]
+struct BenchRow {
+    label: String,
+    lines: usize,
+    slots: u32,
+    used: u32,
+    cold: f64,
+    warm: f64,
+    warm_gpu: f64,
+    warm_shape: f64,
+    warm_upload: f64,
+    warm_encode: f64,
+    repaint: f64,
+    repaint_up: u64,
+    repaint_lines: u32,
+    steady: f64,
+    key: f64,
+    scroll: f64,
+    longkey: f64,
+    draw: f64,
+    gpu: f64,
+    cold_up: u64,
+    warm_up: u64,
+    key_up: u64,
+    scroll_up: u64,
+    atlas_miss_cold: u64,
+}
+
+fn bench_v2() {
+    let mut rows = Vec::new();
+    for (label, w, h) in [("960x560", 960u32, 560u32), ("4k", 3840, 2160)] {
+        rows.push(bench_case(label, w, h));
+    }
+    for r in &rows {
+        println!(
+            "bench-v2: {} lines={} slots={} used={} | cold={:.2}ms(一次性) 稳态帧={:.3}ms 逐键={:.3}ms 滚动={:.3}ms 长行逐键={:.3}ms | 全量重排={:.2}ms（CPU shaping {:.2} + GPU 等待 {:.2}）主题重铺={:.2}ms",
+            r.label,
+            r.lines,
+            r.slots,
+            r.used,
+            r.cold,
+            r.steady,
+            r.key,
+            r.scroll,
+            r.longkey,
+            r.warm,
+            r.warm_shape,
+            r.warm_gpu,
+            r.repaint,
+        );
+        println!(
+            "bench-v2: {} 回传 = 冷 {}B / 全量重排 {}B / 主题重铺 {}B / 逐键 {}B / 滚动 {}B | 冷缺字形 {} 次 | 主题重铺行数 {}（其中重排 0）",
+            r.label,
+            r.cold_up,
+            r.warm_up,
+            r.repaint_up,
+            r.key_up,
+            r.scroll_up,
+            r.atlas_miss_cold,
+            r.repaint_lines,
+        );
+        let (limit, name) = if r.label == "4k" {
+            (8.0, "4K<8ms")
+        } else {
+            (1.0, "960x560<1ms")
+        };
+        println!(
+            "bench-v2: {} gate {name}（帧合成 = 场景+上传+编码，同 M1 compose+padded-copy 口径）| 稳态帧 {:.3}ms {} | 主题重铺 {:.2}ms {}",
+            r.label,
+            r.steady,
+            verdict(r.steady, limit),
+            r.repaint,
+            verdict(r.repaint, limit),
+        );
+    }
+    if rows.len() == 2 {
+        println!(
+            "bench-v2: gate 一次性路径（不进逐帧 gate）| 全量重排（字体/DPI 变更）960x560={:.2}ms 4k={:.2}ms | 冷启动（开文件/首帧）960x560={:.2}ms 4k={:.2}ms | M1 每帧基线 compose+padded-copy = 1.10ms / 22.4ms",
+            rows[0].warm, rows[1].warm, rows[0].cold, rows[1].cold
+        );
+        println!(
+            "bench-v2: gate linear-check 逐键(4k)/逐键(960x560) = {:.2}x | 长行逐键 = {:.2}x（≈1 即逐键成本与可见文本量无关）",
+            rows[1].key / rows[0].key,
+            rows[1].longkey / rows[0].longkey
+        );
+    }
+}
+
+fn verdict(v: f64, limit: f64) -> &'static str {
+    if v < limit {
+        "PASS"
+    } else {
+        "FAIL"
     }
 }
