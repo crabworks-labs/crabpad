@@ -475,3 +475,32 @@ EditorKernel 接口会师。
      人力观察可合并进行。
   6. **a11y 顺带观察补入 spike**——Servo 关⑤执行时顺带记录 AccessKit 可用性
      信号（v1.5 利好⑤的验证点，不单设关卡）。
+
+- v1.8（2026-09-30）：**Servo spike 关⑤（红线：中文 IME）代码面修复完成并
+  程序化过；真机连续输入手测待用户复核**。用户报「servo spike 页面文本框上屏后
+  光标自动丢失、须再次点击」——日志 + servo-script 0.6.0 源码双向确证根因：
+  **Windows 上 winit 的 `Ime::Disabled` 来自 `WM_IME_ENDCOMPOSITION`，
+  每次正常上屏后必发**；spike 此前将其映射为 `ImeEvent::Dismissed`，而
+  servo-script `handle_ime_event` 对 Dismissed 执行
+  `focus(FocusableArea::Viewport)`——DOM 焦点被移回视口 = 元素失焦，此后
+  Composition 因 `focused_area.element()==None` 全数丢弃。修复 = `map_ime_event`
+  单一映射点：Preedit 首帧→Start / 后续→Update / Commit→End(data) /
+  **Disabled 仅组合在途时补 End("") 收口，非组合态一律忽略（不产 Dismissed）**。
+  证据：① `--ime-selftest` 合成序列回归（Enabled/Preedit×2/Commit/Disabled/
+  Preedit/Commit/Disabled 走同一映射路径）PASS——value=你好是、active=spike-ime、
+  domBlur=0、宿主 shown=1/hidden=0，**第二条组合「shi→是」不重点击即上屏**
+  （复现用户症状的等价用例）；② PostMessage 点击回归——点输入框→focus+控件
+  shown、点外部→BLUR+控件 hidden（真实失焦路径完好，与上屏后不再误触失焦
+  对照成立）；③ 顺带修复候选窗锚点：servo `InputMethodControl::position()` 实为
+  CSS px（servo 源码自带 FIXME），winit `set_ime_cursor_area` 要物理 px——
+  增 `× scale_factor` 换算（200% DPI 下不换算锚点偏半屏）。
+  **血训（winit/Servo IME 三则）**：① `Ime::Disabled` ≠ 失活，是 Windows
+  平台每次组合结束的常规信号，映射 Dismissed 即破坏焦点；② servo IME 控件
+  协议 show=元素聚焦 / hide=元素失焦，嵌入器必须实现（此前未实现 = 上屏后
+  IME 失活需重新点击的另一半根因，afb64e5）；③ 合成 TSF 注入不可靠时，
+  **走事件映射同一代码路径的合成序列自测**（--ime-selftest）可当红线关的
+  程序化回归器，真机手测只用于最终确认。另实证 compositionstart/update/end
+  三事件在 Servo 内正常派发（shim 记录在案）——Monaco 组合态兼容性路径成立。
+  **关⑤ 状态：代码面 PASS（待用户 `servo-run.cmd --url http://app.local/index.html
+  --wait 60` 连续中文输入手测确认）**；至此五关 ①②③④⑤ 全部达代码面通过，
+  Servo 入 E4 平台矩阵待手测与 W1 末上报。
