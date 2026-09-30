@@ -28,12 +28,48 @@ const SAMPLE: [&str; 3] = [
     "The quick brown fox jumps over the lazy dog 0123456789 —— 2026。",
 ];
 
+/// 逻辑字号（DPI 无关）
 const FONT_SIZE: f32 = 24.0;
 const LINE_H: f32 = 34.0;
 const SIDEBAR_W: f32 = 220.0;
 const PAD: f32 = 24.0;
 /// IME spike 行与正文末行的间距（与 M1 几何一致）
 const IME_GAP: f32 = 6.0;
+
+/// DPI 换算（逻辑 → 物理像素）。M2.3：字形 Metrics/布局/IME 锚点全链路
+/// 按物理像素——高 DPI 下字号随 scale 整倍放大，字形按整数倍光栅化不发虚。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Dpi {
+    scale: f32,
+}
+
+impl Dpi {
+    fn new(scale: f32) -> Self {
+        Self {
+            scale: scale.max(0.25),
+        }
+    }
+
+    fn font_size(&self) -> f32 {
+        FONT_SIZE * self.scale
+    }
+
+    fn line_h(&self) -> f32 {
+        LINE_H * self.scale
+    }
+
+    fn sidebar_w(&self) -> f32 {
+        SIDEBAR_W * self.scale
+    }
+
+    fn pad(&self) -> f32 {
+        PAD * self.scale
+    }
+
+    fn ime_gap(&self) -> f32 {
+        IME_GAP * self.scale
+    }
+}
 
 const BASE_U8: [u8; 4] = [24, 26, 31, 255];
 const SIDE_U8: [u8; 4] = [44, 48, 56, 255];
@@ -53,6 +89,9 @@ fn main() {
     let mut shot: Option<String> = None;
     let mut mem_mode = false;
     let mut bench = false;
+    let mut fonts_diag = false;
+    // 场景 DPI 覆盖（--dpi 1.25/1.5 出矩阵图）；缺省交互路径用窗口真实 scale
+    let mut dpi_arg: Option<f32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
@@ -61,13 +100,44 @@ fn main() {
             mem_mode = true;
         } else if a == "--bench" {
             bench = true;
+        } else if a == "--fonts" {
+            fonts_diag = true;
+        } else if a == "--dpi" {
+            dpi_arg = args.next().and_then(|v| v.parse().ok());
         }
     }
     if bench {
         bench_v2();
         return;
     }
-    let mut app = App::new(shot);
+    if fonts_diag {
+        let mut font = FontSystem::new();
+        let bundled = load_bundled_fonts(&mut font);
+        let db = font.db();
+        let mut fams: Vec<String> = db
+            .faces()
+            .filter_map(|f| f.families.first().map(|(name, _)| name.clone()))
+            .collect();
+        fams.sort();
+        let families = fams.len();
+        fams.dedup();
+        println!(
+            "fonts: faces={} families={} (dedup {}) bundled_loaded={bundled}",
+            db.faces().count(),
+            families,
+            fams.len()
+        );
+        // 中文字体回退候选粗筛（M2.3 落档：干净机器回退链 = 系统 CJK → 随包 Noto SC 兜底）
+        for f in fams.iter().filter(|f| {
+            ["YaHei", "SimSun", "SimHei", "KaiTi", "Noto", "Source Han", "苹", "宋", "雅", "黑"]
+                .iter()
+                .any(|k| f.contains(k))
+        }) {
+            println!("fonts: cjk-candidate {f}");
+        }
+        std::process::exit(0);
+    }
+    let mut app = App::new(shot, dpi_arg);
     let event_loop = EventLoop::new().expect("event loop");
     if mem_mode {
         std::thread::spawn(move || {
@@ -106,12 +176,12 @@ struct Split {
     main: Rect,
 }
 
-fn split_layout(w: f32, h: f32) -> Split {
+fn split_layout(w: f32, h: f32, dpi: Dpi) -> Split {
     let mut tree = TaffyTree::<()>::new();
     let sidebar = tree
         .new_leaf(Style {
             size: Size {
-                width: length(SIDEBAR_W),
+                width: length(dpi.sidebar_w()),
                 height: percent(1.0),
             },
             ..Default::default()
@@ -159,8 +229,8 @@ fn split_layout(w: f32, h: f32) -> Split {
     }
 }
 
-fn visible_lines(split: &Split) -> usize {
-    (((split.main.h - 2.0 * PAD) / LINE_H).floor() as usize).max(1)
+fn visible_lines(split: &Split, dpi: Dpi) -> usize {
+    (((split.main.h - 2.0 * dpi.pad()) / dpi.line_h()).floor() as usize).max(1)
 }
 
 /// 一帧的场景构建：正文行（含 IME spike 行）+ 背景矩形。
@@ -175,9 +245,10 @@ fn frame_scene(
     split: &Split,
     lines: &[String],
     ime: &ImeState,
+    dpi: Dpi,
 ) {
-    let text_x = split.main.x.round() + PAD;
-    let text_y = split.main.y.round() + PAD;
+    let text_x = split.main.x.round() + dpi.pad();
+    let text_y = split.main.y.round() + dpi.pad();
     let color = f4(TEXT_U8);
 
     let ime_text = if ime.preedit.is_empty() {
@@ -185,16 +256,16 @@ fn frame_scene(
     } else {
         format!("{}▸{}◂", ime.prefix_line(), ime.preedit)
     };
-    let ime_top = text_y + lines.len() as f32 * LINE_H + IME_GAP;
+    let ime_top = text_y + lines.len() as f32 * dpi.line_h() + dpi.ime_gap();
 
     let mut specs: Vec<LineSpec> = Vec::with_capacity(lines.len() + 1);
     for (i, line) in lines.iter().enumerate() {
         specs.push(LineSpec {
             text: line,
-            origin: [text_x, text_y + i as f32 * LINE_H],
+            origin: [text_x, text_y + i as f32 * dpi.line_h()],
             color,
-            font_size: FONT_SIZE,
-            line_height: LINE_H,
+            font_size: dpi.font_size(),
+            line_height: dpi.line_h(),
             weight: Weight::NORMAL,
         });
     }
@@ -202,13 +273,13 @@ fn frame_scene(
         text: &ime_text,
         origin: [text_x, ime_top],
         color,
-        font_size: FONT_SIZE,
-        line_height: LINE_H,
+        font_size: dpi.font_size(),
+        line_height: dpi.line_h(),
         weight: Weight::NORMAL,
     });
     scene.set_lines(queue, font, swash, atlas, &specs);
 
-    // 背景层：分栏底色 + 组合段下划线（M1 几何：下划线在 IME 行盒下方 +4）
+    // 背景层：分栏底色 + 组合段下划线（M1 几何：下划线在 IME 行盒下方 +4×scale）
     let mut bg: Vec<QuadInstance> = Vec::with_capacity(3);
     bg.push(QuadInstance::solid(
         split.side.x.round(),
@@ -218,26 +289,27 @@ fn frame_scene(
         f4(SIDE_U8),
     ));
     if !ime.preedit.is_empty() {
-        let w_pre = measure(font, &format!("{}▸", ime.prefix_line()));
-        let w_mid = measure(font, &ime.preedit);
+        let w_pre = measure(font, &format!("{}▸", ime.prefix_line()), dpi);
+        let w_mid = measure(font, &ime.preedit, dpi);
         bg.push(QuadInstance::solid(
             text_x + w_pre,
-            ime_top + LINE_H + 4.0,
+            ime_top + dpi.line_h() + 4.0 * dpi.scale,
             w_mid,
-            2.0,
+            2.0 * dpi.scale,
             f4(ACCENT_U8),
         ));
     }
     scene.set_background(&bg);
 }
 
-/// 文本宽度测量（shaping 后逐字形 advance 求和），IME 下划线/候选窗锚定用
-fn measure(font: &mut FontSystem, text: &str) -> f32 {
+/// 文本宽度测量（shaping 后逐字形 advance 求和），IME 下划线/候选窗锚定用。
+/// 度量必须与渲染同 scale，否则高 DPI 下锚点偏移。
+fn measure(font: &mut FontSystem, text: &str, dpi: Dpi) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    let mut buffer = Buffer::new(font, Metrics::new(FONT_SIZE, LINE_H));
-    buffer.set_size(Some(1e6), Some(LINE_H));
+    let mut buffer = Buffer::new(font, Metrics::new(dpi.font_size(), dpi.line_h()));
+    buffer.set_size(Some(1e6), Some(dpi.line_h()));
     buffer.set_text(
         text,
         &Attrs::new().weight(Weight::NORMAL),
@@ -258,24 +330,68 @@ fn ime_caret(
     ime: &ImeState,
     split: &Split,
     nlines: usize,
+    dpi: Dpi,
 ) -> (f32, f32) {
-    let text_x = split.main.x.round() + PAD;
-    let text_y = split.main.y.round() + PAD;
-    let ime_top = text_y + nlines as f32 * LINE_H + IME_GAP;
-    let w_pre = measure(font, &format!("{}▸", ime.prefix_line()));
+    let text_x = split.main.x.round() + dpi.pad();
+    let text_y = split.main.y.round() + dpi.pad();
+    let ime_top = text_y + nlines as f32 * dpi.line_h() + dpi.ime_gap();
+    let w_pre = measure(font, &format!("{}▸", ime.prefix_line()), dpi);
     let caret = ime.caret_byte_pos();
-    let w_mid = measure(font, ime.preedit.get(..caret).unwrap_or(&ime.preedit));
+    let w_mid = measure(font, ime.preedit.get(..caret).unwrap_or(&ime.preedit), dpi);
     (text_x + w_pre + w_mid, ime_top)
 }
 
+/// 随包字体兜底（M2.3 拍板：全平台随包 Noto Sans SC 子集，系统字体优先链在前）。
+/// 扫描 exe 同目录 `fonts\`（安装布局）与 `assets\fonts\`（开发构建回退），
+/// 把 .ttf/.otf/.ttc 追加进 fontdb——追加在系统字体之后，仅作回退兜底，
+/// 不改变有系统 CJK 字体机器的渲染选择。目录缺失/为空 = 静默跳过。返回加载数。
+fn load_bundled_fonts(font: &mut FontSystem) -> usize {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()));
+    let candidates = [
+        exe_dir.map(|d| d.join("fonts")),
+        Some(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("assets")
+                .join("fonts"),
+        ),
+    ];
+    let mut loaded = 0usize;
+    for dir in candidates.into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        files.sort(); // 确定性加载顺序（同 family 多文件时选择可复现）
+        for path in files {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path) {
+                font.db_mut().load_font_data(bytes);
+                loaded += 1;
+            }
+        }
+        if loaded > 0 {
+            break; // 安装布局命中即止，避免开发机上双份加载
+        }
+    }
+    loaded
+}
+
 /// 把 IME 候选窗锚定到组合光标处（物理像素；winit 内部换算 DIP）
-fn sync_ime_area(g: &mut GuiState) {
-    let (w, h) = g.renderer.size();
-    let split = split_layout(w as f32, h as f32);
-    let (cx, cy) = ime_caret(&mut g.font, &g.ime, &split, g.doc.len());
+fn sync_ime_area(g: &mut GuiState) {    let (w, h) = g.renderer.size();
+    let split = split_layout(w as f32, h as f32, g.dpi);
+    let (cx, cy) = ime_caret(&mut g.font, &g.ime, &split, g.doc.len(), g.dpi);
     g.window.set_ime_cursor_area(
-        winit::dpi::PhysicalPosition::new(cx as i32, (cy + 6.0) as i32),
-        winit::dpi::PhysicalSize::new(2u32, LINE_H as u32),
+        winit::dpi::PhysicalPosition::new(cx as i32, (cy + 6.0 * g.dpi.scale) as i32),
+        winit::dpi::PhysicalSize::new(2u32, g.dpi.line_h() as u32),
     );
 }
 
@@ -320,6 +436,8 @@ fn sample_doc(n: usize) -> Vec<String> {
 
 struct App {
     shot: Option<String>,
+    /// --dpi 覆盖（矩阵出图）；None = 交互路径用窗口真实 scale_factor
+    dpi_arg: Option<f32>,
     gui: Option<GuiState>,
 }
 
@@ -333,11 +451,17 @@ struct GuiState {
     doc: Vec<String>,
     frame_done: bool,
     ime: ImeState,
+    /// 当前 DPI（物理像素度量；ScaleFactorChanged 热更新并触发全量重排）
+    dpi: Dpi,
 }
 
 impl App {
-    fn new(shot: Option<String>) -> Box<Self> {
-        Box::new(Self { shot, gui: None })
+    fn new(shot: Option<String>, dpi_arg: Option<f32>) -> Box<Self> {
+        Box::new(Self {
+            shot,
+            dpi_arg,
+            gui: None,
+        })
     }
 }
 
@@ -351,9 +475,14 @@ impl ApplicationHandler for App {
         let mut renderer = Renderer::new_windowed(window.clone());
         renderer.set_clear(f4(BASE_U8));
         let mut font = FontSystem::new();
+        load_bundled_fonts(&mut font); // 随包兜底字体（缺目录静默跳过）
         let scene = Scene::new(&mut font);
         let (w, h) = renderer.size();
-        let visible = visible_lines(&split_layout(w as f32, h as f32));
+        // DPI：--dpi 覆盖（--shot 矩阵出图）优先；缺省窗口真实 scale_factor。
+        // M1 基线对账必须显式 --dpi 1.0（本机系统缩放非 100% 时窗口 scale≠1）。
+        let dpi = Dpi::new(self.dpi_arg.unwrap_or(window.scale_factor() as f32));
+        let split = split_layout(w as f32, h as f32, dpi);
+        let visible = visible_lines(&split, dpi);
         // --shot 基线对账：与 M1 完全同文（3 行样张、无行号轮转、无尺寸依赖），
         // 保证像素对账比较的是渲染管线而非样张内容。
         let doc = if self.shot.is_some() {
@@ -370,10 +499,12 @@ impl ApplicationHandler for App {
             doc,
             frame_done: false,
             ime: ImeState::default(),
+            dpi,
         });
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let dpi_override = self.dpi_arg;
         let Some(g) = self.gui.as_mut() else { return };
         if id != g.window.id() {
             return;
@@ -440,16 +571,27 @@ impl ApplicationHandler for App {
                 g.frame_done = false;
                 g.window.request_redraw();
             }
+            // M2.3：DPI 变更（拖跨屏/系统缩放调整）——度量热更新 + 场景全量重排。
+            // 物理尺寸变化随后由 Resized 事件收口（renderer.resize）。
+            // 字号/行高随新 scale 放大，text_sig 含物理字号 → set_lines 自会全量重排，
+            // invalidate 兜底保证脏行不漏。
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // --dpi 显式覆盖时保持覆盖值（矩阵出图口径恒定），否则跟随系统新 scale
+                g.dpi = Dpi::new(dpi_override.unwrap_or(scale_factor as f32));
+                g.scene.invalidate();
+                g.frame_done = false;
+                g.window.request_redraw();
+            }
             WindowEvent::RedrawRequested => {
                 if g.frame_done {
                     return;
                 }
                 let (w, h) = g.renderer.size();
-                let split = split_layout(w as f32, h as f32);
+                let split = split_layout(w as f32, h as f32, g.dpi);
                 if self.shot.is_none() {
                     // 样张行数跟随可视高度：resumed 时 inner_size 可能未定型
                     // （曾实测创建期算出 1 行），首帧 Redraw 按真实尺寸修正
-                    let visible = visible_lines(&split);
+                    let visible = visible_lines(&split, g.dpi);
                     if visible != g.doc.len() {
                         g.doc = sample_doc(visible);
                     }
@@ -463,6 +605,7 @@ impl ApplicationHandler for App {
                     &split,
                     &g.doc,
                     &g.ime,
+                    g.dpi,
                 );
                 g.renderer.upload(&mut g.scene);
                 g.renderer.draw_to_surface();
@@ -500,7 +643,9 @@ fn median_ms(mut v: Vec<f64>) -> f64 {
 /// 单尺寸完整测量：冷启动 / 稳态 / 逐键 / 滚动 / 长行逐键。
 /// 每项 = CPU 侧（场景构建 + 实例序列化 + 编码提交），GPU 侧单独用
 /// `poll_wait`（提交后同步等待）测——两者相加才是可对 gate 的「帧合成」。
-fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
+/// `scale` 为场景 DPI（4K@150% = 真实 4K 用户形态：物理 4K、字号 ×1.5）。
+fn bench_case(label: &str, w: u32, h: u32, scale: f32) -> BenchRow {
+    let dpi = Dpi::new(scale);
     let mut font = FontSystem::new();
     let mut swash = SwashCache::new();
     let mut ime = ImeState::default();
@@ -508,8 +653,8 @@ fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
     let mut r = Renderer::new_offscreen(w, h);
     r.set_clear(f4(BASE_U8));
     let mut scene = Scene::new(&mut font);
-    let split = split_layout(w as f32, h as f32);
-    let mut doc = sample_doc(visible_lines(&split));
+    let split = split_layout(w as f32, h as f32, dpi);
+    let mut doc = sample_doc(visible_lines(&split, dpi));
 
     r.ensure_offscreen();
     let view = r.offscreen_view().clone();
@@ -522,7 +667,7 @@ fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
     // 冷启动：全行 shaping + 字形光栅化进图集 + 整块实例回传 + 首帧绘制
     {
         let t0 = std::time::Instant::now();
-        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
         let st = r.upload(&mut scene);
         row.cold = t0.elapsed().as_secs_f64() * 1000.0;
         row.cold_up = st.upload_bytes;
@@ -550,7 +695,7 @@ fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
         for _ in 0..3 {
             scene.invalidate();
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
             shape.push(t0.elapsed().as_secs_f64() * 1000.0);
             let t1 = std::time::Instant::now();
             let st = r.upload(&mut scene);
@@ -578,7 +723,7 @@ fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
         let mut frames = Vec::new();
         for _ in 0..11 {
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
             let st = r.upload(&mut scene);
             r.draw(&view);
             frames.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -599,7 +744,7 @@ fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
         for _ in 0..5 {
             scene.invalidate_paint();
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
             let st = r.upload(&mut scene);
             r.draw(&view);
             frames.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -620,7 +765,7 @@ fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
         for _ in 0..11 {
             doc[mid].push('好');
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
             let st = r.upload(&mut scene);
             keys.push(t0.elapsed().as_secs_f64() * 1000.0);
             row.key_up = st.upload_bytes;
@@ -653,14 +798,14 @@ fn bench_case(label: &str, w: u32, h: u32) -> BenchRow {
     {
         let target = doc.len() / 3;
         doc[target] = format!("长行性能观察：{}", "mingmingzhongwen".repeat(100));
-        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
         r.upload(&mut scene);
         r.draw(&view);
         let mut v = Vec::new();
         for _ in 0..7 {
             doc[target].push('长');
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
             r.upload(&mut scene);
             v.push(t0.elapsed().as_secs_f64() * 1000.0);
             r.draw(&view);
@@ -702,8 +847,13 @@ struct BenchRow {
 
 fn bench_v2() {
     let mut rows = Vec::new();
-    for (label, w, h) in [("960x560", 960u32, 560u32), ("4k", 3840, 2160)] {
-        rows.push(bench_case(label, w, h));
+    for (label, w, h, scale) in [
+        ("960x560", 960u32, 560u32, 1.0f32),
+        ("4k", 3840, 2160, 1.0),
+        // 真实 4K 用户形态：物理 4K @150% DPI（逻辑 2560×1440，字号 ×1.5）
+        ("4k@150%", 3840, 2160, 1.5),
+    ] {
+        rows.push(bench_case(label, w, h, scale));
     }
     for r in &rows {
         println!(
@@ -733,7 +883,7 @@ fn bench_v2() {
             r.atlas_miss_cold,
             r.repaint_lines,
         );
-        let (limit, name) = if r.label == "4k" {
+        let (limit, name) = if r.label == "4k" || r.label == "4k@150%" {
             (8.0, "4K<8ms")
         } else {
             (1.0, "960x560<1ms")
@@ -747,14 +897,15 @@ fn bench_v2() {
             verdict(r.repaint, limit),
         );
     }
-    if rows.len() == 2 {
+    if rows.len() == 3 {
         println!(
-            "bench-v2: gate 一次性路径（不进逐帧 gate）| 全量重排（字体/DPI 变更）960x560={:.2}ms 4k={:.2}ms | 冷启动（开文件/首帧）960x560={:.2}ms 4k={:.2}ms | M1 每帧基线 compose+padded-copy = 1.10ms / 22.4ms",
-            rows[0].warm, rows[1].warm, rows[0].cold, rows[1].cold
+            "bench-v2: gate 一次性路径（不进逐帧 gate）| 全量重排（字体/DPI 变更）960x560={:.2}ms 4k@100%={:.2}ms 4k@150%={:.2}ms | 冷启动（开文件/首帧）960x560={:.2}ms 4k@100%={:.2}ms 4k@150%={:.2}ms | M1 每帧基线 compose+padded-copy = 1.10ms / 22.4ms",
+            rows[0].warm, rows[1].warm, rows[2].warm, rows[0].cold, rows[1].cold, rows[2].cold
         );
         println!(
-            "bench-v2: gate linear-check 逐键(4k)/逐键(960x560) = {:.2}x | 长行逐键 = {:.2}x（≈1 即逐键成本与可见文本量无关）",
+            "bench-v2: gate linear-check 逐键(4k)/逐键(960x560) = {:.2}x | 逐键(4k@150%)/逐键(4k@100%) = {:.2}x | 长行逐键(4k)/长行(960x560) = {:.2}x（≈1 即成本与可见文本量/字号无关）",
             rows[1].key / rows[0].key,
+            rows[2].key / rows[1].key,
             rows[1].longkey / rows[0].longkey
         );
     }

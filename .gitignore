@@ -21,3 +21,8 @@ docs
 
 # mimosa 安全扫描工具产物（会话 hook-state 等）
 .mimosa/
+
+# 随包兜底字体（prepare-fonts.ps1 下载缓存，不入库；OFL.txt 许可文本入库）
+gui/assets/fonts/*.ttf
+gui/assets/fonts/*.otf
+gui/assets/fonts/*.ttc

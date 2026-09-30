@@ -528,3 +528,32 @@ EditorKernel 接口会师。
   **教训**：像素对账前必须先核对样张内容等价性——0.7851% 的「渲染差异」实为
   样张内容差异，同文对账后真实渲染差仅 ±1 量化。M2.1 关闭；下一 M2.3 DPI+字体
   矩阵 / M2.4 控件最小集 / M2.2 内存对撞表。
+
+- v1.10（2026-10-01）：**M2.3 DPI+字体矩阵收官——物理像素全链路 + 随包兜底字体通道**。
+  交付：`Dpi` 度量结构（逻辑常量 × scale = 物理像素），贯通 Taffy 布局（侧栏/PAD/行距）、
+  字形 Metrics（字号/行高随 scale 整倍放大）、IME 组合下划线与候选窗锚点；交互路径吃
+  `ScaleFactorChanged`（热更新 + 场景全量重排——text_sig 含物理字号自触发，invalidate
+  兜底）；`--dpi <f>` 参数覆盖场景 scale 供矩阵出图（--shot 基线对账恒显式 `--dpi 1.0`）。
+  **DPI 矩阵实证**（本机 200% 系统）：100/125/150% 三档出图——150% 字号 36px 直接光栅化
+  笔画锐利**无发虚**（M1 遗留疑问「150% 发虚与否」实证关闭：发虚 = 位图非整倍数缩放，
+  物理像素 Metrics 天然免疫）；笔画像素增幅 1.43x/2.13x 与字号面积比吻合。
+  **Bench 三档**（新增 4K@150% = 真实 4K 用户形态）：960 稳态 0.056ms/4K@100% 0.067ms/
+  4K@150% 0.053ms 全 PASS；全量重排（含 GPU）1.48/5.85/4.19ms 均 <8ms；逐键线性 4k/960
+  =1.00x，4k@150%/4k@100%=2.66x（字号 1.5x 的单行 shaping 增量，绝对值 0.17ms）。
+  内存 WS 307.5MB/Priv 254.9MB 持平。**对账零漂移**：--dpi 1.0 与 M2.1 收官截图逐字节
+  一致，与 M1 基线像素口径 0.3269% ±1 LSB 不变（排查中 0.6989% 系自写脚本按字节计数
+  的口径差，非回归——同对文件双口径数字差一倍，**对账口径必须唯一并固化脚本**）。
+  **字体回退通道**（v1.2#6 拍板落地）：`load_bundled_fonts` 扫 exe 同目录 `fonts\`（安装
+  布局）+ `assets\fonts\`（开发回退），追加 fontdb 尾部——仅兜底不抢系统优先链（加载
+  Noto 前后截图逐字节一致实证）；`--fonts` 诊断（faces/families/CJK 候选清单落档：本机
+  雅黑/宋黑楷 + Noto Sans SC 已装，249 faces/125 families）；`tools/prepare-fonts.ps1`
+  （jsdelivr 主源+GitHub 备源+CRABPAD_FONT_MIRROR，sha256 固化，幂等跳过；字体文件
+  .gitignore 不入库、OFL.txt 入库）。**PS 血训三则**：① 文件名含 `[]` 时 Test-Path/
+  Get-FileHash 必须 `-LiteralPath`（[] 是通配符，普通匹配恒 false 走错分支）；② .ps1
+  含中文必须 UTF-8 **带 BOM**（PowerShell 5.1 无 BOM 按 GBK 误读，中文字符串字节破坏
+  语法）；③ Invoke-WebRequest 需 `-UseBasicParsing` + 显式 TLS1.2。**winit 0.30 血训**：
+  `ScaleFactorChanged` 字段是 `inner_size_writer`（非 new_inner_size），物理尺寸随后由
+  Resized 事件收口，勿在事件臂里手写 resize。fontdb（cosmic-text 0.19 内嵌 fork）：
+  families 是 `Vec<(String, Language)>` 元组、load_font_data 返回 `()`。
+  干净机器（无系统 CJK）的随包兜底实效留安装包形态验证（本机已有 Noto 无法模拟缺字）。
+  单测 25 全绿。M2.3 关闭；下一 M2.4 控件最小集 / M2.2 内存对撞表。
