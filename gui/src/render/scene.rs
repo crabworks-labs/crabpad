@@ -82,8 +82,12 @@ pub struct LineSpec<'a> {
     pub text: &'a str,
     /// 行盒左上角
     pub origin: [f32; 2],
-    /// 字形默认色（字形自带色优先）
+    /// 字形默认色（span 覆盖之外的兜底）
     pub color: [f32; 4],
+    /// 行内着色 span：`(起始字节, 颜色)`，按起始字节升序；每个 span 生效至
+    /// 下一 span 起点或行尾（M5 语法高亮通道）。span 不参与 shaping——
+    /// 着色变化只触发重着色（paint_sig），零重排。
+    pub spans: &'a [(usize, [f32; 4])],
     pub font_size: f32,
     pub line_height: f32,
     pub weight: Weight,
@@ -95,6 +99,7 @@ impl<'a> LineSpec<'a> {
             text,
             origin,
             color,
+            spans: &[],
             font_size: 24.0,
             line_height: 34.0,
             weight: Weight::NORMAL,
@@ -115,23 +120,32 @@ fn text_sig(spec: &LineSpec<'_>) -> u64 {
     h.finish()
 }
 
-/// 着色签名（只含颜色：变了只需重建实例，不必重排）
+/// 着色签名（颜色 + span 序列：变了只重建实例，不必重排）
 fn paint_sig(spec: &LineSpec<'_>) -> u64 {
     let mut h = DefaultHasher::new();
     for v in spec.color {
         v.to_bits().hash(&mut h);
     }
+    for (start, c) in spec.spans {
+        start.hash(&mut h);
+        for v in c {
+            v.to_bits().hash(&mut h);
+        }
+    }
     h.finish()
 }
 
-/// 一次 shaping 的产物（与颜色无关）：矩形 + 图集 uv（+ 字形自带色覆盖）。
+/// 一次 shaping 的产物（与颜色无关）：矩形 + 图集 uv + 字形起点字节
+/// （`byte0` 供 colorize 按 span 映射着色——span 变化零重排）。
 /// 颜色切换时由它重建 `QuadInstance` → 零 shaping。
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ShapedQuad {
-    rect: [f32; 4],
-    uv: [f32; 4],
-    /// 字形自带色（`Attrs` 颜色 span；缺省用行色）
-    color_override: Option<[f32; 4]>,
+pub(crate) struct ShapedQuad {
+    pub(crate) rect: [f32; 4],
+    pub(crate) uv: [f32; 4],
+    /// 字形在行文本中的起点字节（cosmic glyph.start；span 着色映射键）
+    pub(crate) byte0: usize,
+    /// 字形自带色（`Attrs` 颜色 span；缺省用行色 / span 色）
+    pub(crate) color_override: Option<[f32; 4]>,
 }
 
 /// 一行的槽位（`instances` 长度恒等于 `capacity`，`used` 之外为退化 quad）。
@@ -146,7 +160,7 @@ pub(crate) struct LineSlot {
     pub(crate) used: u32,
     pub(crate) offset: u32,
     /// shaping 缓存（长度 = `used`）
-    shaped: Vec<ShapedQuad>,
+    pub(crate) shaped: Vec<ShapedQuad>,
     pub(crate) instances: Vec<QuadInstance>,
 }
 
@@ -165,14 +179,23 @@ impl LineSlot {
         }
     }
 
-    /// 由 shaping 缓存 + 行色重建实例数组（`used` 之外退化填充）
-    fn colorize(&mut self, color: [f32; 4]) {
+    /// 由 shaping 缓存 + 行色/span 序列重建实例数组（`used` 之外退化填充）。
+    /// 逐字形查 span：起点字节落在 `[span.start, 下一 span.start)` → span 色，
+    /// 否则行色；`spans` 必须按起点升序。
+    fn colorize(&mut self, color: [f32; 4], spans: &[(usize, [f32; 4])]) {
         let prev_used = self.used;
         let used = self.shaped.len() as u32;
         for (i, q) in self.shaped.iter().enumerate() {
+            let c = q.color_override.unwrap_or_else(|| {
+                let idx = spans.partition_point(|(start, _)| *start <= q.byte0);
+                match idx {
+                    0 => color,
+                    n => spans[n - 1].1,
+                }
+            });
             self.instances[i] = QuadInstance {
                 rect: q.rect,
-                color: q.color_override.unwrap_or(color),
+                color: c,
                 uv: q.uv,
             };
         }
@@ -278,7 +301,7 @@ impl Scene {
             // 保持 has_text=false：下一帧 set_lines 会重试（场景缩小后即可恢复）。
             for (i, slot) in self.lines.iter_mut().enumerate() {
                 slot.shaped.clear();
-                slot.colorize([0.0; 4]);
+                slot.colorize([0.0; 4], &[]);
                 slot.has_text = false;
                 slot.has_paint = false;
                 if let Some(d) = self.dirty.get_mut(i) {
@@ -351,7 +374,7 @@ impl Scene {
             }
             // 重着色：颜色变（或刚重排过）→ 由 shaping 缓存重建实例
             if text_changed || !(slot.has_paint && slot.paint_sig == psig) {
-                slot.colorize(spec.color);
+                slot.colorize(spec.color, spec.spans);
                 slot.paint_sig = psig;
                 slot.has_paint = true;
                 dirty[i] = true;
@@ -488,6 +511,7 @@ fn shape_line(
                     entry.size[1] as f32,
                 ],
                 uv: entry.uv,
+                byte0: glyph.start,
                 color_override,
             });
         }

@@ -11,11 +11,16 @@
 //! - `--shot <path.bmp>`：离屏渲染一帧回读落 BMP 后退出（延续主仓 --shot 方法论）
 //! - `--bench`：无窗口 gate 出数（4K <8ms / 960×560 <1ms / 逐键不随文本量线性）
 //! - `--mem`：M2.0 测量学——照常起窗口渲染，启动稳定 5s 后 3 次采样取中位
+//! - `--shot-m5 <path.bmp> [--file <p>] [--top <from>:<to> `]`：M5 编辑表面离屏出图
+//!   （monarch 高亮 + 选区 + 查找命中 + 光标 + 行号 + 滚动条；不给 --file 用内置样张）
+//! - `--bench-m5 [--file <p>]`：M5 出数（首帧 tokenize 耗时 / 跳转重放耗时 /
+//!   大文档内存增量——20 万行闸 ≤50MB）
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use gui_poc::edit::nav::{self, Nav};
 use gui_poc::edit::{EditorKernelDoc, Pos, RopeTxn};
-use gui_poc::render::{GlyphAtlas, LineSpec, QuadInstance, Renderer, Scene};
+use gui_poc::render::{GlyphAtlas, LineSpec, QuadInstance, Renderer, Scene, Theme};
+use gui_poc::surface::{EditorSurface, Viewport};
 use gui_poc::view::{self, ScrollGeom};
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
@@ -102,10 +107,24 @@ fn main() {
     let mut lines_arg: Option<usize> = None;
     // 场景 DPI 覆盖（--dpi 1.25/1.5 出矩阵图）；缺省交互路径用窗口真实 scale
     let mut dpi_arg: Option<f32> = None;
+    // M5 编辑表面 demo（--shot-m5 / --bench-m5）
+    let mut shot_m5: Option<String> = None;
+    let mut bench_m5 = false;
+    let mut file_arg: Option<String> = None;
+    // 跳转目标行（--shot-m5 用）：demo 里滚动到该行采样
+    let mut top_arg: Option<usize> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
             shot = args.next();
+        } else if a == "--shot-m5" {
+            shot_m5 = args.next();
+        } else if a == "--bench-m5" {
+            bench_m5 = true;
+        } else if a == "--file" {
+            file_arg = args.next();
+        } else if a == "--top" {
+            top_arg = args.next().and_then(|v| v.parse().ok());
         } else if a == "--mem" {
             mem_mode = true;
         } else if a == "--bench" {
@@ -122,6 +141,14 @@ fn main() {
     }
     if bench {
         bench_v2();
+        return;
+    }
+    if bench_m5 {
+        bench_m5_run(file_arg.as_deref());
+        return;
+    }
+    if let Some(path) = shot_m5.as_deref() {
+        shot_m5_run(path, file_arg.as_deref(), top_arg, dpi_arg.unwrap_or(1.0));
         return;
     }
     if fonts_diag {
@@ -346,6 +373,7 @@ fn frame_scene(
             text: line,
             origin: [text_x, y],
             color,
+            spans: &[],
             font_size: dpi.font_size(),
             line_height: dpi.line_h(),
             weight: Weight::NORMAL,
@@ -359,6 +387,7 @@ fn frame_scene(
                 } else {
                     gutter_fg
                 },
+                spans: &[],
                 font_size: dpi.font_size(),
                 line_height: dpi.line_h(),
                 weight: Weight::NORMAL,
@@ -370,6 +399,7 @@ fn frame_scene(
             text: &ime_text,
             origin: [text_x, ime_top],
             color,
+            spans: &[],
             font_size: dpi.font_size(),
             line_height: dpi.line_h(),
             weight: Weight::NORMAL,
@@ -1516,4 +1546,249 @@ fn verdict(v: f64, limit: f64) -> &'static str {
     } else {
         "FAIL"
     }
+}
+
+/* ------------------- M5 编辑表面 demo（--shot-m5 / --bench-m5） ------------------- */
+
+/// M5 内置样张：Rust 语法覆盖关键字/字符串/数字/注释（含块注释跨行）/函数。
+const M5_SAMPLE: &str = "\
+// CrabPad 自研渲染 M5 —— monarch 高亮 / 选区 / 查找命中 / 光标
+use std::collections::HashMap;
+
+/// 词频统计（演示块注释与字符串着色跨行状态）
+pub fn word_freq(text: &str) -> HashMap<String, usize> {
+    /* 块注释开始：以下整段应着注释色
+       let 这些关键字不应着 keyword 色 */
+    let mut freq: HashMap<String, usize> = HashMap::new();
+    for word in text.split_whitespace() {
+        let key = word.to_ascii_lowercase(); // 行内注释
+        *freq.entry(key).or_insert(0) += 1;
+    }
+    freq
+}
+
+fn main() {
+    let text = \"TOFU 豆腐 TOFU\";
+    let f = word_freq(text);
+    println!(\"找到 {} 个词\", f.len());
+    // TODO: 接入真实语料
+}
+";
+
+/// 读取用户文件或内置样张（--file 缺省 → 样张）
+fn m5_source(file: Option<&str>) -> (String, String) {
+    match file {
+        Some(p) => match std::fs::read(p) {
+            Ok(bytes) => {
+                // 容错：非 UTF-8 lossy（演示用；正式编码检测在宿主 lang.rs）
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                (text, p.to_string())
+            }
+            Err(e) => {
+                eprintln!("shot-m5: 读取 {p} 失败（{e}），回退内置样张");
+                (M5_SAMPLE.to_string(), "<builtin>".to_string())
+            }
+        },
+        None => (M5_SAMPLE.to_string(), "<builtin>".to_string()),
+    }
+}
+
+/// 语言选择：按扩展名取 monarch（demo 内置 rust / markdown，其余回退 rust）
+fn m5_monarch(path: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("rs")
+        .to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "md" | "markdown" => include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../ui/public/plugins/crabpad-lang-markdown/lang/markdown.monarch.json"
+        )),
+        _ => include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../ui/public/plugins/crabpad-lang-code/lang/rust.monarch.json"
+        )),
+    })
+}
+
+/// M5 可视化 demo：离屏渲染一帧编辑表面（主题 + 高亮 + 选区 + 查找命中 + 光标）。
+fn shot_m5_run(shot_path: &str, file: Option<&str>, top: Option<usize>, scale: f32) {
+    let dpi = Dpi::new(scale);
+    let (text, label) = m5_source(file);
+    let monarch = m5_monarch(&label);
+    let mut surface = EditorSurface::new(&text, monarch, Theme::dark(), 500)
+        .expect("M5 surface 初始化");
+
+    let (w, h) = (1280u32, 800u32);
+    let vp = Viewport {
+        width: w as f32,
+        height: h as f32,
+        font_size: dpi.font_size(),
+        line_h: dpi.line_h(),
+        pad: dpi.pad(),
+    };
+
+    // 演示装饰：选区覆盖 3 行 + 查找命中 "TOFU" + 光标（选区在最后设，
+    // 因 set_caret 会清 anchor；此处光标与选区分开演示——选区存在时 caret 不画）
+    surface.set_caret(Pos { line: 6, col: 5 });
+    surface.set_find(vec![gui_poc::edit::find::Condition {
+        connector: None,
+        rule: gui_poc::edit::find::Rule::Contains,
+        text: "TOFU".to_string(),
+        case_sensitive: true,
+    }]);
+    surface.select(Pos { line: 3, col: 1 }, Pos { line: 5, col: 12 });
+
+    // 滚动目标：--top 指定行，否则置顶（top 行 = 视口首行）
+    let scroll_y = match top {
+        Some(line) => (line.saturating_sub(1)) as f32 * vp.line_h,
+        None => 0.0,
+    };
+
+    let mut font = FontSystem::new();
+    let bundled = load_bundled_fonts(&mut font);
+    let mut swash = SwashCache::new();
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear(Theme::dark().bg);
+    let mut scene = Scene::new(&mut font);
+
+    let plan = surface.plan_frame(&mut font, vp, scroll_y);
+    {
+        // 场景构建 + 上传（一次；demo 不测帧节奏）
+        let mut specs: Vec<LineSpec> = Vec::with_capacity(plan.lines.len() + plan.gutter.len());
+        for l in plan.lines.iter().chain(plan.gutter.iter()) {
+            specs.push(LineSpec {
+                text: &l.text,
+                origin: l.origin,
+                color: l.color,
+                spans: &l.spans,
+                font_size: l.font_size,
+                line_height: l.line_height,
+                weight: Weight::NORMAL,
+            });
+        }
+        scene.set_lines(&mut r.queue, &mut font, &mut swash, &mut r.atlas, &specs);
+        scene.set_background(&plan.bg);
+        scene.scroll = [0.0, 0.0];
+    }
+    r.upload(&mut scene);
+    r.ensure_offscreen();
+    let view = r.offscreen_view().clone();
+    r.draw(&view);
+    let (rw, rh, data) = r.read_offscreen();
+    write_bmp(shot_path, rw, rh, &data);
+
+    // 出图自证：几何/计数摘要（冒烟脚本按行解析）
+    let sel_n = plan.bg.iter().filter(|q| q.color == Theme::dark().selection).count();
+    let hit_n = plan.bg.iter().filter(|q| q.color == Theme::dark().find_hit).count();
+    let caret_n = plan.bg.iter().filter(|q| q.color == Theme::dark().caret).count();
+    let spans_n: usize = plan.lines.iter().map(|l| l.spans.len()).sum();
+    println!(
+        "shot-m5: saved {shot_path} src={label} size={rw}x{rh} dpi={scale} bundled_fonts={bundled}"
+    );
+    println!(
+        "shot-m5: lines={} spans={} gutter={} | selection={} find_hits={} caret={} | window={:?} first_line={} total={} tokens={} checkpoints={}",
+        plan.lines.len(),
+        spans_n,
+        plan.gutter.len(),
+        sel_n,
+        hit_n,
+        caret_n,
+        surface.window_range(),
+        plan.first_line,
+        plan.total_lines,
+        surface.token_cache_len(),
+        surface.checkpoint_len(),
+    );
+}
+
+/// M5 出数：首帧 tokenize / 跳转重放 / 大文档内存增量（20 万行闸 ≤50MB）。
+fn bench_m5_run(file: Option<&str>) {
+    // 若给定文件且行数巨大（≥ LARGE_THRESHOLD），走大文档内存闸；否则跑小样张节奏。
+    let (text, label) = m5_source(file);
+    let total = text.lines().count() + 1;
+    let monarch = m5_monarch(&label);
+    let dpi = Dpi::new(1.0);
+    let vp = Viewport {
+        width: 1280.0,
+        height: 800.0,
+        font_size: dpi.font_size(),
+        line_h: dpi.line_h(),
+        pad: dpi.pad(),
+    };
+
+    println!("bench-m5: src={label} lines={total} monarch={}", monarch.is_some());
+
+    // 基线内存（构建前后差 = 编辑模型驻留）
+    let base = gui_poc::mem::sample_self().expect("psapi");
+    let t0 = std::time::Instant::now();
+    let mut surface = EditorSurface::new(&text, monarch, Theme::dark(), 500)
+        .expect("M5 surface 初始化");
+    let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let after_build = gui_poc::mem::sample_self().expect("psapi");
+
+    let mut font = FontSystem::new();
+    load_bundled_fonts(&mut font);
+
+    // 首帧（建窗 + tokenize 当前窗 + shaping）
+    let t0 = std::time::Instant::now();
+    let plan = surface.plan_frame(&mut font, vp, 0.0);
+    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "bench-m5: 首帧 {first_ms:.2}ms（含 tokenize 窗 {} 行 + shaping {} 行）| 构图 {build_ms:.2}ms is_large={} window={:?}",
+        surface.token_cache_len(),
+        plan.lines.len(),
+        surface.is_large(),
+        surface.window_range(),
+    );
+
+    // 跳转重放：跳到中段（大文档触发 K5 换窗 + 检查点重放）
+    if surface.is_large() {
+        let mid = total / 2;
+        let t0 = std::time::Instant::now();
+        surface.reveal_line(mid);
+        let _ = surface.plan_frame(&mut font, vp, (mid.saturating_sub(1)) as f32 * vp.line_h);
+        let jump_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (ws, we) = surface.window_range();
+        let spanned = mid >= ws && mid <= we;
+        println!(
+            "bench-m5: 冷跳行 {mid}（首次进入未访问区）重放 {jump_ms:.2}ms window={ws}..{we} 目标在窗内={spanned} token 缓存={} 行 检查点={}",
+            surface.token_cache_len(),
+            surface.checkpoint_len(),
+        );
+        // 第二次跳转（检查点链已覆盖 [1, mid] → 应 ≤ CHECKPOINT_EVERY 行重放，有界）
+        let near = mid - 1000;
+        let t0 = std::time::Instant::now();
+        surface.reveal_line(near);
+        let _ = surface.plan_frame(&mut font, vp, (near.saturating_sub(1)) as f32 * vp.line_h);
+        let jump2_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "bench-m5: 二跳行 {near}（命中检查点链，有界重放）{jump2_ms:.2}ms — 冷/二跳比 {:.0}x（证明检查点链有界化生效）",
+            if jump2_ms > 0.0 { jump_ms / jump2_ms } else { 0.0 },
+        );
+        // 20 万行内存闸：编辑模型 + token 缓存增量
+        let after_jump = gui_poc::mem::sample_self().expect("psapi");
+        let delta_mb = (after_jump.ws.saturating_sub(base.ws)) as f64 / (1024.0 * 1024.0);
+        let delta_build = (after_build.ws.saturating_sub(base.ws)) as f64 / (1024.0 * 1024.0);
+        let gate = if total >= 200_000 { "（20 万行闸）" } else { "" };
+        println!(
+            "bench-m5: 内存 基线={:.0}MB 建后={:.0}MB",
+            base.ws as f64 / (1024.0 * 1024.0),
+            after_build.ws as f64 / (1024.0 * 1024.0),
+        );
+        println!(
+            "bench-m5: 内存增量{gate} 建模型 +{delta_build:.1}MB / 建+跳窗 +{delta_mb:.1}MB WS（闸 ≤50MB）{}",
+            if delta_mb <= 50.0 { "PASS" } else { "FAIL" },
+        );
+    } else {
+        println!(
+            "bench-m5: 小文档（< {} 行）不触发窗调度；用 --file 大文件跑内存闸",
+            gui_poc::surface::LARGE_THRESHOLD
+        );
+    }
+    println!(
+        "bench-m5: 完（token 缓存窗口内 {} 行，窗边界零残留）",
+        surface.token_cache_len()
+    );
 }

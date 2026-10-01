@@ -233,6 +233,104 @@ mod tests {
         assert!(kw.is_some(), "SELECT should be keyword, got: {spans:?}");
     }
 
+    /// 吞吐微基准（诊断用；`cargo test --release -- --ignored --nocapture` 可见）：
+    /// 10 万行 rust 行 tokenize 耗时。默认 ignore（不进常规测试时长）。
+    #[test]
+    #[ignore]
+    fn throughput_probe() {
+        let json = include_str!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../ui/public/plugins/crabpad-lang-code/lang/rust.monarch.json"
+            )
+        );
+        let compiled = compile(json).expect("rust compile");
+        let mut lexer = MonarchLexer::new(compiled);
+        let lines: Vec<String> = (0..100_000)
+            .map(|i| format!("let var_{i} = {i}; // comment {i}"))
+            .collect();
+        let t0 = std::time::Instant::now();
+        let mut n = 0usize;
+        for l in &lines {
+            n += lexer.tokenize_line(l).len();
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "throughput: 100k lines in {ms:.1}ms = {:.3}us/line, {n} tokens",
+            ms * 1000.0 / 100_000.0
+        );
+    }
+
+    /// 双引擎分派回归：无 lookaround 走线性引擎，有 lookaround 退回 fancy-regex；
+    /// `^` 头部规则仅行首匹配（Monarch matchOnlyAtLineStart 语义）。
+    #[test]
+    fn dual_engine_and_line_start_anchor() {
+        use crate::edit::monarch::lang::RuleMatcher;
+        let lang = r#"{
+            "conf": {},
+            "language": {
+                "defaultToken": "",
+                "tokenPostfix": ".t",
+                "tokenizer": {
+                    "root": [
+                        ["^\\s*#\\s*\\w+", "preproc"],
+                        ["[a-z]+(?=\\()", "function"],
+                        ["[a-z]+", "identifier"],
+                        ["\\s+", "whitespace"]
+                    ]
+                }
+            }
+        }"#;
+        let compiled = compile(lang).expect("compile");
+        // 引擎分派：规则 0/2 线性，规则 1 lookahead 走 fancy
+        let rules = &compiled.states["root"].rules;
+        assert!(
+            matches!(rules[0].matcher, RuleMatcher::Lin(_)),
+            "^\\s*# 无 lookaround → 线性"
+        );
+        assert!(rules[0].match_only_at_line_start, "头部 ^ 应置 matchOnlyAtLineStart");
+        assert!(
+            matches!(rules[1].matcher, RuleMatcher::Fancy(_)),
+            "lookahead 规则 → fancy-regex"
+        );
+
+        let mut lexer = MonarchLexer::new(compiled);
+        // 行首 "# include" → preproc；行中 "a # b" 的 # 不匹配 preproc（^ 仅行首）
+        let spans = lexer.tokenize_line("# include");
+        assert!(
+            spans.iter().any(|s| s.token_type.starts_with("preproc")),
+            "行首 # 应匹配 preproc：{spans:?}"
+        );
+        // 行中 # 不该被 preproc 吞（^ 仅 pos==0）
+        let mut lexer2 = MonarchLexer::new(compile(lang).expect("compile"));
+        let spans2 = lexer2.tokenize_line("abc # def");
+        assert!(
+            !spans2.iter().any(|s| s.token_type.starts_with("preproc")),
+            "行中 # 不应匹配 preproc（^ 仅行首）：{spans2:?}"
+        );
+    }
+
+    /// `$N` 捕获组状态名替换（冷路径懒取）——铁锈 raw 字符串 `r#"..."` 走
+    /// `next: "@stringraw.$1"`，$1 = 井号序列。断言状态名展开正确。
+    /// 注：raw 字符串**闭合**依赖 `cases` 的 `"$1==$S2"` 组比较（Monarch 特性），
+    /// 本 lexer 的 cases 只做关键字表分派——该缺口为 K4 既有项，不属 M5 范围。
+    #[test]
+    fn dollar_n_state_ref_capture() {
+        let json = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../ui/public/plugins/crabpad-lang-code/lang/rust.monarch.json"
+        ));
+        let compiled = compile(json).expect("rust compile");
+        let mut lexer = MonarchLexer::new(compiled);
+        // r#" → next "@stringraw.$1" 展开为 "stringraw.#"
+        let _ = lexer.tokenize_line("let s = r#\"hello");
+        assert_eq!(
+            lexer.state_stack(),
+            &["root".to_string(), "stringraw.#".to_string()],
+            "$1 应展开为井号序列"
+        );
+    }
+
     /// K4 gate：全部 16 内置语言加载 + tokenize 冒烟
     ///（token 流与 Monaco CDP 采样对拍留待 K0 golden corpus 管线落地）
     #[test]

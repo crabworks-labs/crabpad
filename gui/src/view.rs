@@ -324,6 +324,28 @@ mod tests {
     }
 
     #[test]
+    fn clamp_scroll_bounds_and_pins_last_line() {
+        // 内容不溢出 → 恒 0
+        assert_eq!(clamp_scroll(500.0, 600.0, 400.0), 0.0);
+        // 溢出 → 钳到 [0, content-viewport]
+        assert_eq!(clamp_scroll(-10.0, 600.0, 3400.0), 0.0);
+        assert_eq!(clamp_scroll(99999.0, 600.0, 3400.0), 2800.0);
+        // 最大 scroll 处最后一行（0 起 = total-1）至多位于视口底部的部分行内
+        // （编辑器惯例：末行钉在底边，完全可见需底部留白；不追加空白滚区）
+        let line_h = 34.0;
+        let viewport_h = 600.0;
+        let total = 100usize;
+        let content_h = total as f32 * line_h + 16.0; // +2*pad
+        let max_scroll = clamp_scroll(f32::MAX, viewport_h, content_h);
+        let first0 = (max_scroll / line_h) as usize;
+        let visible = (((viewport_h - 16.0) / line_h).floor() as usize).max(1);
+        assert!(
+            first0 + visible + 1 >= total,
+            "末行至多被裁一行：first0={first0} visible={visible} total={total}"
+        );
+    }
+
+    #[test]
     fn move_left_right_respects_utf8_boundaries() {
         let texts = doc();
         // 行1 "hello 世界"：h=0 e=1 l=2 l=3 o=4 ' '=5 你=6..9 世=9..12 界=12..15（len 15）

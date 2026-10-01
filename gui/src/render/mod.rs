@@ -11,12 +11,14 @@
 
 mod atlas;
 mod scene;
+pub mod theme;
 
 pub use atlas::{GlyphAtlas, ATLAS_SIZE};
 pub use scene::{
     instances_to_bytes, push_instances, LineSpec, QuadInstance, Scene, SceneStats,
     MIN_LINE_CAPACITY,
 };
+pub use theme::Theme;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -668,6 +670,7 @@ mod tests {
             text,
             origin: [0.0, y],
             color,
+            spans: &[],
             font_size,
             line_height: font_size * 1.4,
             weight: Weight::NORMAL,
@@ -752,5 +755,78 @@ mod tests {
         scene.set_lines(&r.queue, &mut font, &mut swash, &mut tiny, &small);
         assert!(!scene.stats.overflow, "场景缩小后不得再溢出");
         assert!(scene.stats.used > 0, "场景缩小后必须恢复渲染");
+    }
+
+    /// M5：行内 span 着色——span 变化只触发重着色（零重排），且字形颜色
+    /// 按 span 区间映射（`fn` 走关键字色、其余走正文色）。
+    #[test]
+    fn inline_spans_recolor_without_reshaping() {
+        let mut r = Renderer::new_offscreen(128, 64);
+        let mut font = FontSystem::new();
+        let mut swash = SwashCache::new();
+        let mut scene = Scene::new(&mut font);
+        let base = [1.0; 4];
+        let kw = [0.4, 0.6, 1.0, 1.0];
+        let spans: [(usize, [f32; 4]); 1] = [(0, kw)];
+
+        let s0 = [LineSpec {
+            text: "fn main",
+            origin: [0.0, 0.0],
+            color: base,
+            spans: &spans,
+            font_size: 24.0,
+            line_height: 34.0,
+            weight: Weight::NORMAL,
+        }];
+        scene.set_lines(&r.queue, &mut font, &mut swash, &mut r.atlas, &s0);
+        assert_eq!(scene.stats.shaped_lines, 1);
+        // 首个字形（'f'，byte0=0）应走 span 色 kw；空格之后（byte0≥3）走 base
+        let first_line = &scene.lines[0];
+        let shaped: Vec<(usize, [f32; 4])> = first_line
+            .shaped
+            .iter()
+            .map(|q| {
+                let idx = spans.partition_point(|(s, _)| *s <= q.byte0);
+                (q.byte0, if idx == 0 { base } else { spans[idx - 1].1 })
+            })
+            .collect();
+        let colors: Vec<[f32; 4]> = first_line.instances[..first_line.used as usize]
+            .iter()
+            .map(|q| q.color)
+            .collect();
+        for ((byte0, want), got) in shaped.iter().zip(colors.iter()) {
+            assert_eq!(got, want, "byte0={byte0} 着色错误");
+        }
+        // span(0, kw) 覆盖整行 → 全部字形 kw
+        assert!(colors.iter().all(|c| *c == kw), "单 span 覆盖整行");
+
+        // 只改 span（keyword 只覆盖 "fn"，3 起正文色）→ 零重排、重着色
+        let spans2: [(usize, [f32; 4]); 2] = [(0, kw), (3, base)];
+        let s1 = [LineSpec {
+            text: "fn main",
+            origin: [0.0, 0.0],
+            color: base,
+            spans: &spans2,
+            font_size: 24.0,
+            line_height: 34.0,
+            weight: Weight::NORMAL,
+        }];
+        scene.set_lines(&r.queue, &mut font, &mut swash, &mut r.atlas, &s1);
+        assert_eq!(scene.stats.shaped_lines, 0, "span 变化不得触发重排");
+        assert_eq!(scene.stats.painted_lines, 1);
+        let first_line = &scene.lines[0];
+        let mut saw_kw = false;
+        let mut saw_base = false;
+        for (i, q) in first_line.shaped.iter().enumerate() {
+            let got = first_line.instances[i].color;
+            if q.byte0 < 3 {
+                assert_eq!(got, kw, "byte0<3 应为关键字色");
+                saw_kw = true;
+            } else {
+                assert_eq!(got, base, "byte0≥3 应回退正文色");
+                saw_base = true;
+            }
+        }
+        assert!(saw_kw && saw_base, "行内应同时出现 span 色与正文色");
     }
 }

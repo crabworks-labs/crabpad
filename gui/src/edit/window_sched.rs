@@ -294,8 +294,7 @@ mod tests {
         // 模拟当前窗口从 4000 开始
         s.start_line = 4000;
         s.window_lines = 500;
-        let guard = 125; // 500/4 = 125
-        let action = s.ensure_visible(4000, 4100); // visible_top 在守卫区内
+        let action = s.ensure_visible(4000, 4100); // visible_top 在守卫区内（guard=125）
         assert!(s.pending);
         match action {
             WindowAction::ReadLines { start, .. } => {
@@ -310,8 +309,7 @@ mod tests {
         let mut s = sched(10000, 500);
         s.start_line = 4000;
         s.window_lines = 500;
-        let guard = 125;
-        let action = s.ensure_visible(4300, 4499); // visible_bottom 接近 end (4499)
+        let action = s.ensure_visible(4300, 4499); // visible_bottom 接近 end (4499, guard=125)
         assert!(s.pending);
         match action {
             WindowAction::ReadLines { start, .. } => {

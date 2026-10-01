@@ -9,6 +9,9 @@ etagere = "0.3.0"
 pollster = "0.4"
 # K4 Monarch：fancy-regex（lookaround 支持；16 内置语言中 10 个用到）
 fancy-regex = "0.14"
+# K4 Monarch 匹配加速：regex（线性引擎，覆盖 94% 规则；M5 实测比 fancy-regex 快 5×，
+# 20 万行深跳重放从 16s 降到 Monaco 量级）——新增直接依赖，见 M5 commit 说明
+regex = "1"
 # K3：diff 引擎（行级）+ oracle 对照（测试用）
 imara-diff = "0.2.0"
 similar = { version = "3.2.0", default-features = false, features = ["text", "std"] }

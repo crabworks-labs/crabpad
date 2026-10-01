@@ -79,12 +79,67 @@ impl FullAction {
     }
 }
 
+/// 规则匹配引擎：线性 `regex`（快，覆盖 94% 规则）或 `fancy-regex`（lookaround）。
+/// Monarch 规则逐位置尝试、失败即扫尾的历史成本由线性引擎消除——M5 实测
+/// 20 万行深跳重放 16s → 换线性引擎后数量级下降（详见 commit 说明与 §M5 注记）。
+/// 两引擎均暴露捕获组（`$N` 状态名替换需要）。
+#[derive(Debug, Clone)]
+pub enum RuleMatcher {
+    /// 线性引擎（无 lookaround 时首选）
+    Lin(regex::Regex),
+    /// 回溯引擎（仅含 lookaround/backref 的规则）
+    Fancy(fancy_regex::Regex),
+}
+
+impl RuleMatcher {
+    /// 热路径：锚定匹配只取匹配长度（字节）；无匹配返回 None。
+    /// 输入为 `line[pos..]` 后缀，正则已 `^(?:...)` 前置锚定，故命中必从 0 起。
+    pub fn match_end(&self, suffix: &str) -> Option<usize> {
+        match self {
+            RuleMatcher::Lin(re) => re.find(suffix).map(|m| m.end()),
+            RuleMatcher::Fancy(re) => re
+                .captures(suffix)
+                .ok()
+                .flatten()
+                .and_then(|c| c.get(0).map(|m| m.end())),
+        }
+    }
+
+    /// 冷路径：仅当 action 含 `$N` 状态名替换时取捕获组文本（组 i 的字符串形式）。
+    /// 返回下标 1..=n 的组文本；越界/未参与匹配返回空串。
+    pub fn group_at(&self, suffix: &str, i: usize) -> String {
+        match self {
+            RuleMatcher::Lin(re) => re
+                .captures(suffix)
+                .and_then(|c| c.get(i).map(|m| m.as_str().to_string()))
+                .unwrap_or_default(),
+            RuleMatcher::Fancy(re) => re
+                .captures(suffix)
+                .ok()
+                .flatten()
+                .and_then(|c| c.get(i).map(|m| m.as_str().to_string()))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// 捕获组数量（供 `$N` 替换循环上界）
+    pub fn group_count(&self) -> usize {
+        match self {
+            RuleMatcher::Lin(re) => re.captures_len(),
+            RuleMatcher::Fancy(re) => re.captures_len(),
+        }
+    }
+}
+
 /// 单个编译后的规则
 #[derive(Debug, Clone)]
 pub struct CompiledRule {
-    pub regex: fancy_regex::Regex,
+    /// 匹配引擎（线性优先；lookaround 规则退回 fancy-regex）
+    pub matcher: RuleMatcher,
     /// 原始模式（供调试/测试断言）
     pub pattern: String,
+    /// 头部 `^` 语义：仅 pos==0（行首）可匹配（monarchCompile.js:367）
+    pub match_only_at_line_start: bool,
     pub action: CompiledAction,
 }
 

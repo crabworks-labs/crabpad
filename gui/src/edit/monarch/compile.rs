@@ -116,19 +116,52 @@ fn expand_state(
                     _ => continue,
                 };
                 let action_value = &pair.0[1];
-                let action = parse_action(action_value, extra)?;
+                // Monarch 三元素简写 [regex, action, next]——第三元素是状态转移 next。
+                // （此前只读 pair.0[1]，@nextState 被静默丢弃 → 块注释/字符串跨行
+                // 状态推进全部失效。对象形态的 next/switchTo/goBack 不受影响。）
+                let action = match parse_action(action_value, extra)? {
+                    CompiledAction::Token(t) => match pair.0.get(2).and_then(|v| v.as_str()) {
+                        Some(next) => CompiledAction::Full(FullAction {
+                            token: Some(t),
+                            next: Some(next.to_string()),
+                            switch_to: None,
+                            go_back: None,
+                        }),
+                        None => CompiledAction::Token(t),
+                    },
+                    CompiledAction::Full(mut fa) => {
+                        if let Some(next) = pair.0.get(2).and_then(|v| v.as_str()) {
+                            fa.next = Some(next.to_string());
+                        }
+                        CompiledAction::Full(fa)
+                    }
+                    other => other,
+                };
                 let pattern = resolve_refs(&regex_str, extra);
                 let pattern = js_to_rust_regex(&pattern);
-                let full_pattern = if ignore_case {
-                    format!("(?i){pattern}")
-                } else {
-                    pattern.clone()
+                // Monarch 锚定语义（monarchCompile.js:367-369）：规则正则头部 `^`
+                // 表示「仅行首（pos==0）可匹配」，其余位置一律跳过；无论有无 `^`，
+                // 正则都前置 `^(?:...)` 锚定到当前匹配位置。lexer 对 `line[pos..]`
+                // 后缀执行该锚定正则（monarchLexer.js:508-517 的 restOfLine.match）。
+                let (match_only_at_line_start, body) = match pattern.strip_prefix('^') {
+                    Some(rest) => (true, rest.to_string()),
+                    None => (false, pattern.clone()),
                 };
-                let regex = fancy_regex::Regex::new(&full_pattern)
+                let anchored = format!("^(?:{body})");
+                let full_pattern = if ignore_case {
+                    format!("(?i){anchored}")
+                } else {
+                    anchored.clone()
+                };
+                // 双引擎：无 lookaround/backref 的规则用线性 `regex`（快 5×，覆盖
+                // 94% 规则）；fancy-regex 只在必须 lookaround 时使用。M5 实测详见
+                // commit 说明（20 万行深跳重放 16s → 线性引擎后趋于 Monaco 量级）。
+                let matcher = compile_matcher(&full_pattern)
                     .map_err(|e| CompileError::Regex(format!("{state_name}: {full_pattern}: {e}")))?;
                 out.push(CompiledRule {
-                    regex,
+                    matcher,
                     pattern,
+                    match_only_at_line_start,
                     action,
                 });
             }
@@ -137,6 +170,21 @@ fn expand_state(
 
     expanding.remove(state_name);
     Ok(out)
+}
+
+/// 选择匹配引擎：优先线性 `regex`；含 lookaround/backref 等线性引擎不支持
+/// 的构造时退回 `fancy-regex`。两引擎对锚定 `^(?:...)` 模式的匹配语义一致
+/// （线性的 find().end() 与回溯的 captures().get(0).end() 同值，命中必从 0 起）。
+fn compile_matcher(full_pattern: &str) -> Result<RuleMatcher, String> {
+    match regex::Regex::new(full_pattern) {
+        Ok(re) => Ok(RuleMatcher::Lin(re)),
+        Err(lin_err) => match fancy_regex::Regex::new(full_pattern) {
+            Ok(re) => Ok(RuleMatcher::Fancy(re)),
+            Err(fancy_err) => Err(format!(
+                "linear: {lin_err}; fancy: {fancy_err}"
+            )),
+        },
+    }
 }
 
 /// JS→Rust regex 兼容转换（Monarch JSON 中的 JS 特有写法）：
