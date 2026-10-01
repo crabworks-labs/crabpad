@@ -720,3 +720,28 @@ EditorKernel 接口会师。
   （与 IME 自检同模式）。截图路径因同一原因在注入链内不可用（留待需要时拆二次事件）。
   **M4 数据全齐**：三候选（自研栈 / Servo / gpui-ce）内存 + 保真 + 工时三轴落档，
   E4 决策门输入就绪。
+
+- v1.18（2026-10-01）：**M5 内核×渲染对接收官 + M4 决策门报告落档**。
+  **M5（提交 2cd8138，14 文件 +1679/−114）**：K 系列内核首次接进渲染管线，gui-poc 可渲染
+  真实编辑表面（monarch 高亮/选区/查找命中/光标/行号/滚动条）。交付 `render/theme.rs`
+  （M5-A 主题——token class→颜色最长前缀解析，dark 先行）、`surface.rs`（M5-C 对接层——
+  `plan_frame` 自有所有权 `FramePlan` headless 可测、`apply_plan` 唯一碰 wgpu 点、K5 窗调度、
+  lexer 检查点缓存每 256 行、K3 查找装饰）、`render/scene.rs`（M5-B 行内 span 着色 +
+  `byte0` 字节偏移 + `partition_point` 二分，两级签名保持着色零重排）、`main.rs`（M5-D
+  `--shot-m5`/`--bench-m5`）。117 单测全绿零警告，M2.1 gate 无回归。
+  **M5 暴露并修复的 K4 真 bug（3 处）**：① 三元素简写规则 `[regex, action, next]` 第三
+  元素（@nextState）此前被静默丢弃 → 块注释/字符串跨行状态推进全失效（`compile.rs` 只读
+  `pair.0[1]`）；② 锚定语义与 Monaco 不符——下载 `monarchCompile.js`/`monarchLexer.js`
+  原文核对，规则正则应前置 `^(?:...)` 锚定当前位置、头部 `^` 记 `matchOnlyAtLineStart`
+  仅行首匹配、匹配对 `line[pos..]` 后缀执行（旧 `captures_from_pos` 非命中扫整行尾 →
+  O(规则×行长²)，20 万行深跳 28s）；③ **双引擎**：无 lookaround 规则走线性 `regex`
+  （覆盖 94%，独立 bench 5.1×），lookaround 退回 fancy-regex。**新增直接依赖 `regex 1`
+  （硬性约定 #1，2026-10-01 用户已确认保留）**，证据 = 换引擎前后 `--shot-m5` 逐字节一致。
+  **bench-m5 实测（20 万行）**：冷跳 991ms（建 391 检查点）→ **二跳 7.15ms（139× 有界化，
+  检查点链设计验证生效）**；内存 +31.1MB WS ≤50MB 闸 PASS；tokenizer 吞吐 release 913ms/100k 行。
+  **M4 决策门报告落档**（`docs/superpowers/specs/2026-10-01-M4-decision-gate-report.md`）：
+  对撞表终版 + 判据核算 + 三路裁决方案 + 保真矩阵（真实编辑面 × DPI 三档）+ 工时（M1→M5
+  ~8 工作日）+ IME 三平台。**自研栈双判据全过**（空闲 Priv 100.6 ≤150 ✓ / 20 万行增量
+  +16.7 ≤50 ✓），对 WebView2 改善空闲 −65%、大文档 −92%。**呈请用户裁决过门（推荐接受
+  自研栈为渲染底座，进 E5）**。**遗留（K4 完整性，非 M5 范围）**：cases 的 `"$1==$S2"`
+  捕获组比较未实现（rust raw 字符串闭合依赖）。
