@@ -944,6 +944,8 @@ impl ApplicationHandler for App {
                     }
                 }
                 if changed {
+                    // 状态已变，解除首帧门控驱动重绘（缺此行 = 画面永不更新）
+                    g.frame_done = false;
                     g.window.request_redraw();
                 }
             }
@@ -981,6 +983,7 @@ impl ApplicationHandler for App {
                                         content_height(g),
                                     );
                                 }
+                                g.frame_done = false;
                                 g.window.request_redraw();
                             }
                         }
@@ -991,6 +994,7 @@ impl ApplicationHandler for App {
                             let c = hit_at(g, mx, my, gw, &split);
                             set_caret(g, c, g.modifiers.shift_key());
                             g.dragging_selection = true;
+                            g.frame_done = false;
                             g.window.request_redraw();
                         }
                     }
@@ -1013,6 +1017,7 @@ impl ApplicationHandler for App {
                     h as f32,
                     content_height(g),
                 );
+                g.frame_done = false;
                 g.window.request_redraw();
             }
             WindowEvent::Resized(size) => {
