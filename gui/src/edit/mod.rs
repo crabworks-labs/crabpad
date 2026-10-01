@@ -6,6 +6,7 @@ pub mod find;
 pub mod monarch;
 pub mod nav;
 pub mod txn;
+pub mod window_sched;
 
 pub use doc::{EditorKernelDoc, Pos, RopeDoc};
 pub use txn::RopeTxn;
