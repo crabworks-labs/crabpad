@@ -3,6 +3,7 @@
 pub mod diff;
 pub mod doc;
 pub mod find;
+pub mod monarch;
 pub mod nav;
 pub mod txn;
 

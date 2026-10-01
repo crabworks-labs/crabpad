@@ -7,6 +7,8 @@ edition = "2024"
 cosmic-text = "0.19.0"
 etagere = "0.3.0"
 pollster = "0.4"
+# K4 Monarch：fancy-regex（lookaround 支持；16 内置语言中 10 个用到）
+fancy-regex = "0.14"
 # K3：diff 引擎（行级）+ oracle 对照（测试用）
 imara-diff = "0.2.0"
 similar = { version = "3.2.0", default-features = false, features = ["text", "std"] }
