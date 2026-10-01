@@ -33,7 +33,27 @@ Monaco 怎么摘、怎么分发、以及丢失的能力（a11y/多标签/剪贴�
 
 **设计倾向 = b**（v1.5 起三循环编排：Servo loop × winit 编辑器 loop × Win32 shell）。
 
-**E5 呈请**：确认 b 或另选。【待拍板】
+**Spike 实证（2026-10-01，embed-poc 已定案）**：
+- **b'（同线程混合泵）排除**：winit 0.30.13 源码查证 `EventLoopExtPumpEvents::pump_app_events`
+  仅 macOS 实现，Windows 无——「宿主 GetMessageW 内调 pump_events」官方不支持。
+- **b-原（编辑器子窗独立线程 + 自有 winit loop）五点全过**（embed-poc，手写宿主
+  GetMessageW + `with_parent_window` WS_CHILD 子窗 + wgpu 30 Vulkan）：
+  ① 子窗嵌入落位精确（自治布局 0,60 884x501）；② wgpu surface 从子窗创建/首帧/
+  Resized reconfigure 零错误；③ 几何同步链路（宿主 WM_SIZE → SetWindowPos → 子窗
+  884x501→1174x629 精确跟随）；④ 退出协调（宿主 WM_DESTROY → 子窗 WM_CLOSE →
+  CloseRequested → winit exit → join=true，多轮复现）；⑤ 双循环同进程共存互不扰。
+- **跨线程创建教训**：`WS_CHILD` 创建期间系统向父窗口**同步 SendMessage**
+  （WM_PARENTNOTIFY 等）——父线程不泵消息则 `create_window` 阻塞至泵恢复
+  （spike 中宿主 sleep 轮询致 resumed 拖到 5s；宿主直接进 GetMessageW 后 0.0s）。
+  CrabPad 宿主常驻消息循环，真实集成无此问题；**集成施工铁律：宿主线程必须持续泵消息**。
+- **子窗自治布局定案**：初始布局由编辑器线程 resumed 内自按宿主客户区 SetWindowPos
+  （时序无关），宿主 WM_SIZE 只管后续变化——比「宿主轮询驱动」鲁棒。
+- **留真机人工清单**：呈现可见性（clear 色上屏）、焦点切换、键盘/IME 注入——
+  本沙箱三重环境限制（gui-poc 本体窗口抓屏同样全黑 = Vulkan 呈现对沙箱屏幕 DC
+  不可见；SendInput 注入不达窗口；PowerShell P/Invoke FindWindow 失灵而 Python
+  ctypes 正常），非代码问题；M3 IME 本就真机验证，口径一致。
+- **E5 呈请**：~~确认 b 或另选~~ **已定案 b-原（2026-10-01，两 spike 实证后拍板，
+  用户拍板直达终态不设中间态交付点）**。
 
 ---
 
@@ -62,8 +82,16 @@ Monaco 怎么摘、怎么分发、以及丢失的能力（a11y/多标签/剪贴�
 - 存活面：组件模型/props/emits/slots/composables/Pinia；死亡面：一切碰 DOM 的组件库、
   完整 CSS（只保 flex 子集）、浏览器 API（逐桥接）。
 - **采纳 = 撤销铁律 4 + 立项控件工具包**（单兵月级，IME 风险叠加）。
-- 现状：登记为候选**非承诺**；v1.3 的半天 spike（QuickJS + createRenderer 计数组件 →
-  wgpu 窗）**未排期**，【待拍板：是否排期】。
+- **技术悬崖已排除（2026-10-01，vline-spike 10/10 PASS）**：rquickjs 0.14 +
+  Vue 3.5 production bundle（191.6KB esbuild CJS）在 QuickJS 完整工作——Proxy
+  响应式 / computed / watch / 组件嵌套（setup+expose+emits）/ Promise 微任务调度
+  （`execute_pending_job` 驱动）/ createRenderer patch 序列（首帧/增量/合并/卸载）
+  全部正确。现役 UI 零 ElementUI 依赖（手写 22 组件 + vue/pinia 两依赖），
+  「UI 端不重写」在组件逻辑层成立、样式需控件层适配（flex 子集 + CSS 变量映射 +
+  每个输入控件接 IME）。**QuickJS（非 V8）兼容性风险正式关闭**。
+- 现状：~~登记为候选非承诺~~ **用户拍板直达终态（2026-10-01）：chrome 走 V 线，
+  不设中间态交付点**；全量施工（控件工具包 + 22 组件适配 + 桥通道 QuickJS 化）
+  月级，期间 WebView2 主线照常维护，最后一次性切换。
 
 ### 2.4 Servo 保留为 chrome 引擎（推荐中间态）
 
@@ -130,15 +158,15 @@ E5 前须补齐三底座 token class→颜色表（v1.1#4）。
 
 ## 7. 决策清单（汇总待拍板项）
 
-| # | 议题 | 选项 | 推荐 | 前置 |
+| # | 议题 | 选项 | 状态 | 前置 |
 |---|---|---|---|---|
-| 1 | 宿主循环整合 | a 全换 winit / **b 子窗独立 loop（倾向）** / c 子进程 | b | 无 |
-| 2 | chrome 归宿 | 2.1 中间态 / 2.2 全原生 / 2.3 V 线 / 2.4 Servo | 2.1 → 再评估 | **议题 1 产出（整合 PoC）或改用估算** |
-| 3 | V 线 spike | 排期 / 不排 | 待定 | 议题 2 |
-| 4 | Monaco 摘除节奏 | 一次摘 / 分期（NotesPane/DiffEditor 过渡） | 分期 | 议题 2 |
-| 5 | 分发矩阵 | — | 随议题 2 定 | 议题 2 |
-| 6 | 主题三底座 | — | 补齐（M5 只 dark） | 无 |
-| 7 | 丢失能力（a11y/剪贴板/双击选词/查找 UI） | 补齐 / 明示放弃 | 逐项评估 | 议题 2 |
+| 1 | 宿主循环整合 | a 全换 winit / b 子窗独立 loop / c 子进程 | **✅ 已定案 b-原**（2026-10-01，embed-poc spike 实证；b' 经 winit 源码查证排除） | 无 |
+| 2 | chrome 归宿 | 2.1 中间态 / 2.2 全原生 / 2.3 V 线 / 2.4 Servo | **✅ 已定案 2.3 V 线直达**（2026-10-01 用户拍板；vline-spike 10/10 排除 QuickJS 悬崖） | ~~议题 1 产出~~ 已闭环 |
+| 3 | V 线 spike | 排期 / 不排 | **✅ 已完成**（vline-spike） | — |
+| 4 | Monaco 摘除节奏 | 一次摘 / 分期（NotesPane/DiffEditor 过渡） | 待定（随全量施工排期定） | — |
+| 5 | 分发矩阵 | — | 待定（V 线定案后 = 无引擎依赖，随包字体 + wgpu feature） | 已解锁 |
+| 6 | 主题三底座 | — | 待定（M5 只 dark，施工期补 light/green） | 无 |
+| 7 | 丢失能力（a11y/剪贴板/双击选词/查找 UI） | 补齐 / 明示放弃 | 待定（a11y 归零需明示取舍） | — |
 
 ---
 
@@ -152,19 +180,17 @@ E5 前须补齐三底座 token class→颜色表（v1.1#4）。
 
 ## 9. 呈请摘要（给用户）
 
-M4 已过门，自研栈为渲染底座。E5 有 **7 项待拍板**，其中**议题 1（宿主循环）与议题 2
-（chrome 归宿）是关键路径**，其余多依赖议题 2。
+**2026-10-01 更新**：用户拍板**直达终态**（不设中间态交付点）——chrome 走 **V 线**
+（原生 Rust 展示现有 Vue 组件，彻底放弃 WebView2 Runtime），执行分两步验证后全量施工：
 
-**依赖次序修正（2026-10-01 复核）**：chrome 中间态的**联合内存实测不能独立先出**——它需要
-「原生编辑器子窗 + 引擎 chrome」在同一进程/同一采样下共存，而这**正是议题 1（宿主循环整合）
-的产物**。故正确次序是：
+1. ✅ **议题 1 定案 b-原**（embed-poc spike：嵌入/几何同步/退出协调全过，
+   b' 经 winit 源码查证排除——pump_events 仅 macOS）
+2. ✅ **V 线悬崖排除**（vline-spike 10/10：rquickjs + Vue 3 完整工作）
+3. **全量施工（待启动）**：控件工具包（Taffy+wgpu 控件节点）→ 22 组件逐个适配
+   （逻辑零重写/样式适配）→ 桥通道 QuickJS 化 → Monaco 摘除（主编辑器 + NotesPane
+   + DiffEditor 视图）→ 主题三底座 → 剪贴板/双击选词/查找 UI 补齐 → a11y 取舍明示
+   → 真机人工清单（呈现可见性/焦点/IME——沙箱三重环境限制无法自动验证）
 
-1. **议题 1 拍板**（b 子窗独立 loop 倾向）
-2. 按议题 1 的形态做**最小整合 PoC**（编辑器子窗 + chrome 引擎共存）→ 采中间态联合内存
-3. 以中间态数据 + 议题 2 四候选各自代价 → **议题 2 拍板**（chrome 归宿）
-4. 议题 3-7 顺势定（多依赖议题 2）
-
-**替代路径（若不想先做整合 PoC）**：议题 2 可直接用**估算**推进——中间态内存 ≈ 引擎空闲
-底盘 + 自研编辑器增量（Servo 265 + ~17 ≈ 282 / WebView2 236 + ~17 ≈ 253），与纯引擎形态
-相比**编辑器收益已落袋但底盘不减**。若议题 2 的意图就是「去掉引擎底盘」，则中间态不是终点，
-2.2/2.3/2.4 才是；此时中间态实测的决策价值下降，可不做。
+替代路径存档（已被直达决策取代，留作回退参考）：中间态内存估算 Servo 265+~17≈282 /
+WebView2 236+~17≈253；中间态联合实测须议题 1 整合 PoC 先行——embed-poc 即该 PoC，
+若未来回退中间态可直接复用。
