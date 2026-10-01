@@ -1016,9 +1016,27 @@ impl ApplicationHandler for App {
                             }
                         }
                         let gw = gutter_of(g);
-                        // gutter（主区左缘）内点击不定位；正文点击 = 光标落位
                         let gutter_x = split.main.x.round();
-                        if mx < tx && mx >= gutter_x + gw {
+                        let lh = g.dpi.line_h();
+                        let text_y = split.main.y.round() + g.dpi.pad();
+                        let rel = my - text_y + g.scroll_y;
+                        let hit_line0 = if rel < 0.0 {
+                            0
+                        } else {
+                            ((rel / lh).floor() as usize).min(g.ktx.line_count() - 1)
+                        };
+                        if mx >= gutter_x && mx < gutter_x + gw {
+                            // 点击行号 = 光标跳到该行行首（Shift 扩选支持；
+                            // Monaco 是选中整行——留 M5 控件期）
+                            set_caret(
+                                g,
+                                Pos { line: hit_line0 + 1, col: 1 },
+                                g.modifiers.shift_key(),
+                            );
+                            g.frame_done = false;
+                            g.window.request_redraw();
+                        } else if mx < tx {
+                            // 正文点击 = 光标落位 + 进入拖选
                             let c = hit_at(g, mx, my, gw, &split);
                             set_caret(g, c, g.modifiers.shift_key());
                             g.dragging_selection = true;
