@@ -204,29 +204,32 @@ pub fn hit_caret(
     CaretPos::new(line, byte)
 }
 
-/// 选区高亮矩形（逐行，物理像素 [x, y, w, h]）；空选区/空行段返回空。
+/// 选区高亮矩形（逐行，物理像素 [x, y, w, h]）。
+/// `base_line`：texts[0] 的文档行号（0 起）——选区可从视口外行开始；
+/// `b0`/`b1`：首行/末行的行内字节偏移（调用方已按 start..end 排序）。
+/// 中间行/末行矩形宽到行尾文本；空选区返回空。
 pub fn selection_rects(
     font: &mut FontSystem,
     texts: &[String],
-    anchor: CaretPos,
-    focus: CaretPos,
+    base_line: usize,
+    b0: usize,
+    b1: usize,
     text_x: f32,
     text_y: f32,
     font_size: f32,
     line_h: f32,
 ) -> Vec<[f32; 4]> {
-    let (start, end) = CaretPos::order(anchor, focus);
-    if start == end {
+    if texts.is_empty() {
         return Vec::new();
     }
     let mut rects = Vec::new();
-    for line in start.line..=end.line.min(texts.len().saturating_sub(1)) {
-        let text = texts.get(line).map(|t| t.as_str()).unwrap_or("");
-        let b0 = if line == start.line { start.byte } else { 0 };
-        let b1 = if line == end.line { end.byte } else { text.len() };
-        let x0 = caret_x(font, text, b0.min(text.len()), text_x, font_size, line_h);
-        let x1 = caret_x(font, text, b1.min(text.len()), text_x, font_size, line_h);
-        let y = text_y + line as f32 * line_h;
+    let last = texts.len() - 1;
+    for (i, text) in texts.iter().enumerate() {
+        let start_b = if i == 0 { b0 } else { 0 };
+        let end_b = if i == last { b1 } else { text.len() };
+        let x0 = caret_x(font, text, start_b.min(text.len()), text_x, font_size, line_h);
+        let x1 = caret_x(font, text, end_b.min(text.len()), text_x, font_size, line_h);
+        let y = text_y + (base_line + i) as f32 * line_h;
         rects.push([x0, y, (x1 - x0).max(0.0), line_h]);
     }
     rects
@@ -417,25 +420,21 @@ mod tests {
     #[test]
     fn selection_rects_single_and_multiline() {
         let mut font = font();
-        let texts = doc();
+        let texts = vec!["hello 世界".to_string(), "第二行中文".to_string(), String::new(), "tail".to_string()];
         let (tx, ty, fs, lh) = (24.0f32, 24.0f32, 24.0f32, 34.0f32);
-        // 单行选区
-        let r = selection_rects(
-            &mut font, &texts, CaretPos::new(0, 0), CaretPos::new(0, 5), tx, ty, fs, lh,
-        );
+        // 单行选区（base=0，byte 0..5；调用方只传选区行）
+        let r = selection_rects(&mut font, &texts[0..1], 0, 0, 5, tx, ty, fs, lh);
         assert_eq!(r.len(), 1);
         assert!(r[0][2] > 0.0 && (r[0][3] - lh).abs() < 1e-3);
-        // 反向跨行：空行（行2）矩形宽 0 但仍在场
-        let r = selection_rects(
-            &mut font, &texts, CaretPos::new(3, 2), CaretPos::new(0, 5), tx, ty, fs, lh,
-        );
+        // 跨行（base=0，首行 byte5 → 末行 byte2，中间行整行、空行宽 0）
+        let r = selection_rects(&mut font, &texts, 0, 5, 2, tx, ty, fs, lh);
         assert_eq!(r.len(), 4);
         assert_eq!(r[2][2], 0.0, "空行选区宽 0");
-        // 相同端点 → 空
-        let r = selection_rects(
-            &mut font, &texts, CaretPos::new(1, 3), CaretPos::new(1, 3), tx, ty, fs, lh,
-        );
-        assert!(r.is_empty());
+        assert!((r[2][1] - (ty + 2.0 * lh)).abs() < 1e-3, "y 跟随文档行号");
+        // base>0：y 偏移正确
+        let r = selection_rects(&mut font, &texts[3..], 3, 0, 4, tx, ty, fs, lh);
+        assert_eq!(r.len(), 1);
+        assert!((r[0][1] - (ty + 3.0 * lh)).abs() < 1e-3);
     }
 
     #[test]

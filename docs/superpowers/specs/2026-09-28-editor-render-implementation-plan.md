@@ -620,3 +620,27 @@ EditorKernel 接口会师。
   （窗口+管线 v2+DPI/字体+控件雏形，单人节奏），对照 12 周排期表 W2-3 档符合预期。
   M2 系列全部关闭（M2.0 测量学/M2.1 管线 v2/M2.2 对撞表/M2.3 DPI 字体/M2.4 控件）；
   下一批 **M3：输入/选区雏形 + IME 整合验证**（K2 已对齐撤销语义可复用）。
+
+- v1.13（2026-10-01）：**M3 输入/选区雏形 + IME 整合——K2 内核接进 gui-poc（代码面）**。
+  交付：`edit/nav.rs`（Pos 口径光标导航：Left/Right 跨行首尾跳转/Up/Down 保守列钳制/
+  Home/End + col↔byte 坐标桥——渲染层字节口径与内核 char 列口径的唯一桥）+ RopeTxn
+  三个新事务方法（**冻结面不动**）：insert_text_at（多行插入，分组语义与 Op::Type
+  同源）/delete_backward（行首删 \n 合并行——K0 golden 未覆盖的扩展，语义 = Monaco
+  BS，prev_len 须在删除前取）/delete_range（选区删除，两端自动排序）。main.rs 全接线：
+  doc: Vec<String> → RopeTxn（20 万行初始 ~12MB ropey 毫秒级）；键盘 = 直打插入/Enter
+  换行/Backspace/Ctrl+Z·Y 撤销重做（undo 后 caret 落文本尾）/方向键/Home/End（Shift
+  扩选）；鼠标 hit → Pos（字形中点字节 → col 桥）；IME 组合态内联正文（Preedit 存
+  g.preedit 拼接渲染 ▸◂ 界标 + 背景层下划线 + 候选窗锚 caret+组合内偏移，Commit 走
+  插入事务；Disabled 清组合态保持 IME 常开——SP1 教训全继承）；选区编辑（替换输入/
+  删选区）。IME 演示行退役为对账遗产（--shot/--bench 的 controls off 路径恒渲染空态
+  「IME 测试：」行，窗口路径组合态内联正文）。
+  **验证**：单测 42 全绿（+7：跨行导航/CJK 坐标桥往返/多行插入分组/行首合并退格/选区
+  替换/M3 全序列 undo-redo——undo 撤 BS 后再 undo 撤插入单元，redo 只恢复后者，
+  undo_stack=1 的语义细节实测钉死）；--shot 对账逐字节一致（ktx 初始=SAMPLE 同文）；
+  bench 三档 gate 全 PASS（稳态 0.052/0.053/0.053ms）；--controls 出图（行号/光标/
+  200 行编辑态）。**测试收缴 3 处自身错误**：合并退格的 prev_len 时序（删除后行长已
+  变）、col_of_byte 非边界钳位期望、redo 只恢复末单元的 undo_stack 语义。
+  **未做（如实）**：Delete 键（仅 Backspace）/剪贴板（arboard 评估项 v1.1#10）/双击
+  选词；**真机手测留用户**（中文输入/撤销重做/拖选/滚轮——winit 窗口无法脚本驱动，
+  与 SP1/M2.4 同模式）。M3 代码面关闭；M4 决策门前余：gpui-ce PoC + wgpu 底盘削减
+  spike + Servo 大文档补数（v1.12 三裁决路径输入）。

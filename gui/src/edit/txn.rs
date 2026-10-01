@@ -150,6 +150,55 @@ impl RopeTxn {
         caret
     }
 
+    /* ---------------- M3：GUI 接线用编辑事务（新方法，冻结面不动） ---------------- */
+
+    /// caret 处插入文本（可含 \n；分组语义与 Op::Type 同源——与上一个插入型
+    /// 单元合并）。返回插入后 caret。
+    pub fn insert_text_at(&mut self, caret: Pos, text: &str) -> Pos {
+        let before = self.doc.text();
+        let at = self.doc.offset_of(caret);
+        self.doc.insert(at, text);
+        self.record_insert(before);
+        self.doc.pos_of(at + text.chars().count())
+    }
+
+    /// 退格。行内删前一 char；行首删 \n 合并到上一行行尾（K0 golden 未覆盖的
+    /// 扩展，语义 = Monaco BS）。backspace 恒开启新撤销单元（规则 2）。
+    /// 返回 (新 caret, 是否有删除)。
+    pub fn delete_backward(&mut self, caret: Pos) -> (Pos, bool) {
+        if caret.line == 1 && caret.col <= 1 {
+            return (caret, false);
+        }
+        let before = self.doc.text();
+        let at = self.doc.offset_of(caret);
+        if caret.col <= 1 {
+            // 行首：删换行符合并（落上一行尾）——上一行长度须在删除前取
+            // （合并后该行已包含本行内容）
+            let prev_len = self.doc.line_str(caret.line - 1).chars().count();
+            self.doc.remove(at - 1..at);
+            self.push_unit(before);
+            (Pos { line: caret.line - 1, col: prev_len + 1 }, true)
+        } else {
+            self.doc.remove(at - 1..at);
+            self.push_unit(before);
+            (Pos { line: caret.line, col: caret.col - 1 }, true)
+        }
+    }
+
+    /// 删除选区（两端自动排序）；空选区 no-op。恒开启新撤销单元。
+    pub fn delete_range(&mut self, a: Pos, b: Pos) -> bool {
+        let (start, end) = crate::edit::nav::order_pos(a, b);
+        if start == end {
+            return false;
+        }
+        let before = self.doc.text();
+        let s = self.doc.offset_of(start);
+        let e = self.doc.offset_of(end);
+        self.doc.remove(s..e);
+        self.push_unit(before);
+        true
+    }
+
     /// 规范化输出（与 K0 Expect 对齐：text + undo_depth）
     pub fn capture(&self) -> (Option<String>, Option<usize>) {
         (
@@ -256,5 +305,67 @@ mod tests {
         // {hello}{BS}：undo 撤销 BS → "hello"
         t.undo();
         assert_eq!(t.text(), "hello");
+    }
+
+    /* ---------------- M3 事务扩展（nav.rs 配合的接线路径） ---------------- */
+
+    #[test]
+    fn insert_text_at_multiline_and_grouping() {
+        let mut k = RopeTxn::new("ac");
+        let c = k.insert_text_at(Pos { line: 1, col: 2 }, "b\nd");
+        assert_eq!(k.text(), "ab\ndc");
+        assert_eq!(c, Pos { line: 2, col: 2 });
+        // 与后续插入合并（K2 规则 1）
+        let c2 = k.insert_text_at(c, "x");
+        assert_eq!(k.capture().1, Some(1), "连续插入同单元");
+        assert_eq!(c2, Pos { line: 2, col: 3 });
+    }
+
+    #[test]
+    fn delete_backward_joins_lines_new_unit() {
+        let mut k = RopeTxn::new("ab\ncd");
+        let (c, hit) = k.delete_backward(Pos { line: 2, col: 1 });
+        assert!(hit);
+        assert_eq!(k.text(), "abcd");
+        assert_eq!(c, Pos { line: 1, col: 3 }, "合并后落到上一行尾");
+        assert_eq!(k.capture().1, Some(1));
+        // 文首退格 no-op
+        let (c2, hit2) = k.delete_backward(Pos { line: 1, col: 1 });
+        assert!(!hit2);
+        assert_eq!(c2, Pos { line: 1, col: 1 });
+    }
+
+    #[test]
+    fn delete_range_then_insert_replaces_selection() {
+        let mut k = RopeTxn::new("你好世界");
+        assert!(k.delete_range(Pos { line: 1, col: 2 }, Pos { line: 1, col: 4 }));
+        assert_eq!(k.text(), "你界");
+        let c = k.insert_text_at(Pos { line: 1, col: 2 }, "XX");
+        assert_eq!(k.text(), "你XX界");
+        assert_eq!(c, Pos { line: 1, col: 4 });
+        // 空选区 no-op
+        assert!(!k.delete_range(Pos { line: 1, col: 1 }, Pos { line: 1, col: 1 }));
+    }
+
+    #[test]
+    fn m3_edit_sequence_with_undo_redo() {
+        // M3 接线路径的全序列模拟：输入/换行/退格/undo/redo 混合
+        let mut k = RopeTxn::new("");
+        let mut caret = Pos { line: 1, col: 1 };
+        caret = k.insert_text_at(caret, "hello");
+        caret = k.insert_text_at(caret, "\n");
+        caret = k.insert_text_at(caret, "世界");
+        assert_eq!(k.text(), "hello\n世界");
+        let (c, hit) = k.delete_backward(caret);
+        assert!(hit && c.col == caret.col - 1);
+        assert_eq!(k.text(), "hello\n世");
+        k.undo();
+        assert_eq!(k.text(), "hello\n世界");
+        k.undo();
+        assert_eq!(k.text(), "");
+        k.redo();
+        assert_eq!(k.text(), "hello\n世界");
+        // redo 只恢复了插入单元（BS 单元仍在 redo 栈）：undo_stack = 1
+        assert_eq!(k.capture().1, Some(1));
     }
 }
