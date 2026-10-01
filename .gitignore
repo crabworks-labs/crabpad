@@ -1,4 +1,6 @@
 /target
+# 子 crate（gui/ gpui-poc/ 等）各自的 target 构建产物
+**/target/
 /.cache
 .idea
 .cargo

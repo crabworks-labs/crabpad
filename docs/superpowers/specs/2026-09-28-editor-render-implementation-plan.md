@@ -670,3 +670,30 @@ EditorKernel 接口会师。
   Windows 用 vulkan-only feature + MemoryUsage（产品跨平台按平台 feature 组合，
   dx12 作无 Vulkan 机器的 fallback 需回测其 +66 代价或查 dxc 配置）。
   M4 数据剩：gpui-ce PoC + Servo 大文档补数。
+
+- v1.16（2026-10-01）：**M4 数据② gpui-ce 对照 PoC 完成——gpui-ce 0.2.2 首次编译
+  实证，20 万行裸渲染内存爆表（Priv 2.25GB），「不做窗口化」被数据钉死**。PoC 建
+  `.worktrees/gui-renderer/gpui-poc`（独立 crate，gpui-ce 0.2.2 + gpui_ce_platform
+  0.1.0）：960×560 窗口 + 220px 侧栏 + 同 gui-poc SAMPLE 样张 + PSAPI 同口径
+  （稳定 5s 后 3 样取中位）。**数据**（release，同日同机）：
+  ① 200 行基线：WS 91.7 / **Priv 152.9**（复跑 84.2/145.9——与自研栈 Vulkan+MemoryUsage
+  的 WS 152.5 / Priv 100.5 同量级，略高）；② **20 万行：WS 1981 / Priv 2247**（复跑
+  2034/2301，三样仍单调上涨＝未收敛，全量建树无窗口化）。**增量 ≈ +2.1GB**（自研栈
+  同场景增量仅 +16.7MB，**差 ~126 倍**）。保真度：窗口截图实证侧栏分层 + 中文/ASCII
+  混排 shaping 正确（gpui 内建 DirectWrite 文本栈），美观在静态控件层与自研栈同为
+  「工程样张级」。
+  **结论**：gpui-ce 空窗口内存地板与自研栈相当（甚至相当漂亮），但**其 retained
+  element tree 对大文档是全量物化**——20 万行 div 树直接把 Priv 顶到 2GB+，与 E4
+  「20 万行增量 ≤50MB」判据差两个数量级。**gpui 路线的内存优势只在「空窗」成立，
+  大文档必须自建窗口化（＝放弃 gpui 的 retained 模型收益，回到自研栈同题）**。
+  这不是 gpui 的缺陷（它面向 UI 面板，非大文档编辑器），而是「直接用 gpui 做编辑器」
+  的边界实证——**E4 平台矩阵 gpui 行数据入库**。
+  **编译血训**：① cargo 在本机全部走 WinINet/注册表代理（ProxyServer 127.0.0.1:7897
+  已启用），而 libcurl 该代理不可达 → 一切 registry fetch 报 "curl failed via 127.0.0.1"；
+  **解法 = `no_proxy="*" NO_PROXY="*"` 环境变量**（cargo 尊重 no_proxy，绕过 WinINet），
+  与代理开关无关，纯 env 即可；② gpui-ce 0.2.2 实际 API：平台入口是
+  `gpui_ce_platform::application()`（**非** `Application::new()`）；`Render::render`
+  签名 3 参（`&mut self, &mut Window, &mut Context<Self>`）；crate 名 `gpui_ce_platform`
+  （下划线，非 `gpui-ce-platform`）；文本用 `SharedString`。
+  gpui-poc 走独立 `.cargo/config.toml`（tuna 镜像；全局 rsproxy 在本机不可达）。
+  M4 数据剩：Servo 大文档补数（三候选最后一项）。
