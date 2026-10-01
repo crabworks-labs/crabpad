@@ -591,6 +591,7 @@ fn key_nav(g: &mut GuiState, nav: Nav) {
     set_caret(g, nav::move_caret(&g.ktx, g.caret, nav), g.modifiers.shift_key());
     let (_, h) = g.renderer.size();
     clamp_scroll_to_caret(g, h as f32);
+    g.frame_done = false;
     g.window.request_redraw();
 }
 
@@ -608,6 +609,7 @@ fn selection_range(g: &GuiState) -> Option<(Pos, Pos)> {
 fn after_edit(g: &mut GuiState) {
     let (_, h) = g.renderer.size();
     clamp_scroll_to_caret(g, h as f32);
+    g.frame_done = false;
     g.window.request_redraw();
 }
 
@@ -925,6 +927,26 @@ impl ApplicationHandler for App {
                 if g.dragging_selection {
                     let (w, h) = g.renderer.size();
                     let split = split_layout(w as f32, h as f32, g.dpi);
+                    // 拖到视口上/下边缘自动滚动（编辑器标配；滚完再 hit，
+                    // 行号按新 scroll_y 折算——选区扩展与滚动一致）
+                    let lh = g.dpi.line_h();
+                    let pad = g.dpi.pad();
+                    let margin = lh;
+                    if g.mouse[1] < pad + margin {
+                        g.scroll_y = view::clamp_scroll(
+                            g.scroll_y - lh,
+                            h as f32,
+                            content_height(g),
+                        );
+                        changed = true;
+                    } else if g.mouse[1] > h as f32 - pad - margin {
+                        g.scroll_y = view::clamp_scroll(
+                            g.scroll_y + lh,
+                            h as f32,
+                            content_height(g),
+                        );
+                        changed = true;
+                    }
                     let gw = gutter_of(g);
                     let c = hit_at(g, g.mouse[0], g.mouse[1], gw, &split);
                     if c != g.caret {
@@ -966,7 +988,9 @@ impl ApplicationHandler for App {
                             g.scroll_y,
                         ) {
                             if mx >= tx {
-                                if my >= sb.thumb_y && my <= sb.thumb_y + sb.thumb_h {
+                                // thumb 命中外扩 ±6 物理 px（窄条容错；track 外不误触）
+                                let slack = 6.0;
+                                if my >= sb.thumb_y - slack && my <= sb.thumb_y + sb.thumb_h + slack {
                                     g.dragging_thumb = true;
                                     g.thumb_geom = Some(sb);
                                 } else {

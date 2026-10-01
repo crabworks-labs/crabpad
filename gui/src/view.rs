@@ -10,8 +10,9 @@
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping};
 
-/// 滚动条宽（逻辑像素，绘制与命中同源；物理值由调用方乘 scale）
-pub const SCROLLBAR_W: f32 = 6.0;
+/// 滚动条宽（逻辑像素，绘制与命中同源；物理值由调用方乘 scale）。
+/// 6px 命中区在 200% DPI 下仅 12 物理像素、基本点不中——10px 是编辑器下限。
+pub const SCROLLBAR_W: f32 = 10.0;
 /// 光标竖条宽（逻辑像素）
 pub const CARET_W: f32 = 2.0;
 
