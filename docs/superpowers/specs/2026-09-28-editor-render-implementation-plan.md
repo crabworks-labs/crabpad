@@ -652,3 +652,21 @@ EditorKernel 接口会师。
   ③桥 echo ④内存（WS 196.5MB vs WebView2 440MB = -55%）⑤中文 IME（红线关）全部
   **真机/代码面双确认**。W1 末上报的四个决策点之一关闭；E4 平台矩阵三候选数据余：
   自研栈（对撞表 v1.12 已出）/ Servo（S0 已出，大文档待补）/ gpui-ce（待 PoC）。
+
+- v1.15（2026-10-01）：**M4 数据① wgpu 底盘削减 spike 完成——MemoryHints 一行改出决定性结果，
+  E4 两项判据首次全过**。三实验（release --mem 同日同机）：基线（default hints+全后端）
+  Priv 272.7MB → ①DX12-only：338.6（**+66，否决**——默认构建 Windows 实际走 Vulkan 优先，
+  DX12 路径含 dxc 管线反而更贵，"裁剪=省内存"的直觉反向实证）；②Vulkan-only：264.8
+  （-7.9，方向对但有限）；③**Vulkan-only + `MemoryHints::MemoryUsage`（wgpu 分配策略从
+  Performance 的 staging 大环形缓冲换省内存模式）：Priv 100.5 / WS 152.5——-172MB**。
+  复现稳定（两次采样同值）；bench 三档 gate 全 PASS 无性能回归（稳态 0.078/0.065/0.083ms）；
+  --shot 对账逐字节一致；**20 万行文档 Priv 117.3（增量 +16.7，比窗口化时的 22.7 又优）**。
+  **E4 过门判据核算（v1.2 钉死口径）**：空闲 100.6 ≤150 ✓（余量 50）/ 20 万行增量
+  16.7 ≤50 ✓（余量 33）——**v1.12 的"判据半过"翻案为全过且大幅余量**。对撞表 v1：
+  自研栈 WS 152.5 vs WebView2 440 = **-65%**、vs Servo 196.5 = -22%——自研栈成最轻选项。
+  **血训**：wgpu `MemoryHints::default()`（Performance）的 staging 环形缓冲预留是
+  "wgpu 底盘重"的主要构成——**v1.12 判据半过的归因（"固定底盘无法削"）错了，剪的是
+  分配策略不是后端代码**；后端裁剪（直觉方向）收益 <10MB 且 DX12 反向 +66。配置定格：
+  Windows 用 vulkan-only feature + MemoryUsage（产品跨平台按平台 feature 组合，
+  dx12 作无 Vulkan 机器的 fallback 需回测其 +66 代价或查 dxc 配置）。
+  M4 数据剩：gpui-ce PoC + Servo 大文档补数。

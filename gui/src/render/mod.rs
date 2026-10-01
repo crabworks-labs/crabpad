@@ -171,7 +171,8 @@ impl Renderer {
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             experimental_features: wgpu::ExperimentalFeatures::default(),
-            memory_hints: wgpu::MemoryHints::default(),
+            // M4 底盘削减：省内存分配策略（staging buffer 复用激进回收）
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             trace: wgpu::Trace::Off,
         }))
         .expect("device")
