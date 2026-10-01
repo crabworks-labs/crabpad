@@ -428,11 +428,12 @@ fn frame_scene(
         }
         // 滚动条（右缘：轨道 + thumb）
         if let Some(sb) = &controls.scrollbar {
+            // 轨道与 thumb 都限定在内容区（上下 pad 之间）
             bg.push(QuadInstance::solid(
                 sb.track_x,
-                0.0,
+                sb.track_y,
                 view::SCROLLBAR_W * dpi.scale,
-                split.side.h.round(),
+                sb.track_h,
                 f4(TRACK_U8),
             ));
             bg.push(QuadInstance::solid(
@@ -543,9 +544,15 @@ fn sync_ime_area(g: &mut GuiState) {
 
 /* ------------------------- M3 编辑/控件接线 helper ------------------------- */
 
-/// 文档内容总高（物理像素；含末尾空行缓冲与上下 pad）
+/// 文档内容总高（物理像素；上下 pad + line_count 行——IME 已内联正文，
+/// 不再多留一行；滚到底 = 末行底贴下 pad，轨道与内容区对齐）
 fn content_height(g: &GuiState) -> f32 {
-    (g.ktx.line_count() + 1) as f32 * g.dpi.line_h() + 2.0 * g.dpi.pad()
+    g.ktx.line_count() as f32 * g.dpi.line_h() + 2.0 * g.dpi.pad()
+}
+
+/// 滚动条轨道几何（内容区：上下 pad 之间；thumb 永不进入留白区）
+fn track_geom(g: &GuiState, h: f32) -> (f32, f32) {
+    (g.dpi.pad(), h - 2.0 * g.dpi.pad())
 }
 
 /// 滚动条轨道 x（右缘内缩 2px）
@@ -983,10 +990,11 @@ impl ApplicationHandler for App {
                     ElementState::Pressed => {
                         let split = split_layout(w as f32, h as f32, g.dpi);
                         let tx = track_x(w as f32, g.dpi);
+                        let (ty0, th) = track_geom(g, h as f32);
                         if let Some(sb) = view::scrollbar(
                             tx,
-                            0.0,
-                            h as f32,
+                            ty0,
+                            th,
                             content_height(g),
                             h as f32,
                             g.scroll_y,
@@ -1154,10 +1162,11 @@ impl ApplicationHandler for App {
                         None => Vec::new(),
                     };
                     let content_h = content_height(g);
+                    let (ty0, th) = track_geom(g, h as f32);
                     let scrollbar = view::scrollbar(
                         track_x(w as f32, g.dpi),
-                        0.0,
-                        h as f32,
+                        ty0,
+                        th,
                         content_h,
                         h as f32,
                         g.scroll_y,
