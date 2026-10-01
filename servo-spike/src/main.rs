@@ -35,6 +35,9 @@ fn main() {
     let mut mem_mode = false;
     let mut ime_selftest = false;
     let mut wait: u64 = 10;
+    // M4 数据③：大文档补数——装载真实 Vue+Monaco 后，向 Monaco 注入 N 行的
+    // 大 model 并显示（空闲不编辑），用于采样「20 万行文档打开」的内存增量。
+    let mut big_lines: Option<u64> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
@@ -49,12 +52,14 @@ fn main() {
             ime_selftest = true;
         } else if a == "--wait" {
             wait = args.next().and_then(|v| v.parse().ok()).unwrap_or(10);
+        } else if a == "--big-lines" {
+            big_lines = args.next().and_then(|v| v.parse().ok());
         }
     }
     let event_loop: EventLoop<WakerEvent> = EventLoop::with_user_event()
         .build()
         .expect("event loop");
-    let mut app = App::new(&event_loop, shot, url_override, probe, wait, mem_mode, ime_selftest);
+    let mut app = App::new(&event_loop, shot, url_override, probe, wait, mem_mode, ime_selftest, big_lines);
     if ime_selftest {
         // 关⑤自检：--wait 秒（页面装载）后三步——聚焦 → 合成 IME 序列 → 对账。
         // 走与 winit 转发完全相同的 map_ime_event 代码路径，全程序化证据，
@@ -72,9 +77,12 @@ fn main() {
         });
     }
     if mem_mode {
-        // 关④：应用跑起来 12s 后采 3 次取中位（单行报告），打印后退出
+        // 关④：应用跑起来 12s 后采 3 次取中位（单行报告），打印后退出。
+        // 大文档模式（--big-lines）在 wait 秒后注入大 model，需更长稳定期
+        // 等 Servo/Monaco 完成布局与光栅——给 wait + 20s 再采样。
+        let settle = if big_lines.is_some() { wait + 20 } else { 12 };
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(12));
+            std::thread::sleep(std::time::Duration::from_secs(settle));
             let mut ws = [0u64; 3];
             let mut pv = [0u64; 3];
             for i in 0..3 {
@@ -208,6 +216,10 @@ struct AppState {
     /// IME 控件 show/hide 计数（关⑤证据：上屏后不应出现 hide——hide 即元素失焦）
     ime_shown: std::cell::Cell<u32>,
     ime_hidden: std::cell::Cell<u32>,
+    /// M4 数据③大文档补数：装载后向 Monaco 注入 N 行大 model（空闲采样）。
+    big_lines: Option<u64>,
+    /// 事件循环代理：注入回调里投递 ProbeInner 用（servo evaluate 不可重入的绕行）。
+    waker: Waker,
 }
 
 /// 关②探针：页面状态 JSON（monaco 装载/桥存在性/echo 往返/加载错误/DOM 规模）
@@ -223,6 +235,38 @@ const PROBE_JS: &str = r#"JSON.stringify({
   scriptCount: document.scripts.length,
   readyState: document.readyState,
 })"#;
+
+/// M4 数据③：向真实 Vue+Monaco 应用注入 N 行大 model 并显示（空闲不编辑）。
+/// 语义 = 对撞表「20 万行文档打开」：model 全量在内存、渲染层受 Monaco 视口
+/// 虚拟化保护——测的是 Servo 引擎 + Monaco 在大文档下的驻留地板，与自研栈
+/// `--lines` 同口径（同为「文档已开、静止」态）。
+/// 取第一个已有 editor 打开注入 model；无 editor 则新建一个填满 body。
+fn big_doc_js(n: u64) -> String {
+    format!(
+        r#"(function(){{
+  try {{
+    if (typeof monaco === 'undefined') return 'no-monaco';
+    var lines = [];
+    for (var i = 0; i < {n}; i++) {{
+      lines.push(('00000' + (i+1)).slice(-6) + '| CrabPad GUI 自研渲染 PoC — 中文 shaping 与字体回退验证 const x = 42; The quick brown fox 0123456789');
+    }}
+    var text = lines.join('\n');
+    var models = monaco.editor.getModels();
+    var model = monaco.editor.createModel(text, 'plaintext');
+    var eds = monaco.editor.getEditors();
+    if (eds.length > 0) {{
+      eds[0].setModel(model);
+    }} else {{
+      var host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;background:#181a1f';
+      document.body.appendChild(host);
+      monaco.editor.create(host, {{ model: model, value: null, theme: 'vs-dark' }});
+    }}
+    return 'ok models=' + (models.length + 1) + ' editors=' + monaco.editor.getEditors().length + ' lines=' + model.getLineCount();
+  }} catch (e) {{ return 'err: ' + (e && e.message ? e.message : String(e)); }}
+}})()"#
+    )
+}
 
 /// winit Ime → servo InputEvent 映射（关⑤血训 + 语义契约）
 ///
@@ -413,11 +457,32 @@ impl servo::WebViewDelegate for AppState {
 impl AppState {
     /// 定时探针（不依赖 LoadStatus——应用等宿主应答期间文档常处 loading）：
     /// 探针 → 截图落盘 → 退出（同一回调链）
-    fn run_probe(&self, webview: WebView) {
-        if *self.shot_taken.borrow() {
+    fn run_probe(this: &Rc<Self>, webview: WebView) {
+        if *this.shot_taken.borrow() {
             return;
         }
-        *self.shot_taken.borrow_mut() = true;
+        *this.shot_taken.borrow_mut() = true;
+        // M4 数据③：大文档注入——先创建 N 行 Monaco model 并显示，再走探针/截图。
+        // servo 0.6 的 evaluate_javascript 不可重入（回调内再 evaluate 会
+        // RefCell already borrowed panic）——注入回调里只投递一个 ProbeInner 事件，
+        // 回到事件循环后再跑探针主体。
+        if let Some(n) = this.big_lines {
+            let js = big_doc_js(n);
+            let proxy = this.waker.0.clone();
+            webview.evaluate_javascript(js, move |result| {
+                match &result {
+                    Ok(v) => println!("spike: big-doc injected lines={n} -> {v:?}"),
+                    Err(e) => println!("spike: big-doc injection FAILED {e:?}"),
+                }
+                let _ = proxy.send_event(WakerEvent::ProbeInner);
+            });
+            return;
+        }
+        this.run_probe_inner(webview);
+    }
+
+    /// 探针主体（注入完成后调用）。
+    fn run_probe_inner(&self, webview: WebView) {
         let probe = self.probe;
         let mem = self.mem;
         let path = self.shot.clone();
@@ -458,7 +523,7 @@ impl AppState {
     /// [shi → commit 是 → disabled]（上屏后的第二段组合，覆盖用户实测症状）→ 对账。
     /// PASS 判据：value == "你好是"、active == spike-ime、domBlur == 0、
     /// host hide == 0（失焦即 IME 控件 hide）。
-    fn run_ime_selftest(&self, webview: WebView, step: u8) {
+    fn run_ime_selftest(this: &Rc<Self>, webview: WebView, step: u8) {
         match step {
             0 => {
                 println!("spike: ime-selftest step0 focus");
@@ -469,8 +534,8 @@ impl AppState {
             1 => {
                 println!(
                     "spike: ime-selftest step1 inject (shown={} hidden={})",
-                    self.ime_shown.get(),
-                    self.ime_hidden.get()
+                    this.ime_shown.get(),
+                    this.ime_hidden.get()
                 );
                 let composing = std::cell::Cell::new(false);
                 for ime in [
@@ -494,8 +559,8 @@ impl AppState {
                 }
             }
             2 => {
-                let shown = self.ime_shown.get();
-                let hidden = self.ime_hidden.get();
+                let shown = this.ime_shown.get();
+                let hidden = this.ime_hidden.get();
                 webview.evaluate_javascript(IMESELF_REPORT_JS, move |result| {
                     match &result {
                         Ok(v) => {
@@ -520,27 +585,29 @@ impl AppState {
             _ => {
                 // 收尾：探针（--probe）/截图（--shot）/退出（无 --mem 时）
                 println!("spike: ime-selftest done -> probe/exit");
-                self.run_probe(webview);
+                AppState::run_probe(this, webview);
             }
         }
     }
 }
 
 enum App {
-    Initial(Waker, Option<String>, Option<String>, bool, u64, bool, bool),
+    Initial(Waker, Option<String>, Option<String>, bool, u64, bool, bool, Option<u64>),
     Running(Rc<AppState>),
 }
 
 impl App {
-    fn new(event_loop: &EventLoop<WakerEvent>, shot: Option<String>, url: Option<String>, probe: bool, wait: u64, mem: bool, ime_selftest: bool) -> Self {
-        Self::Initial(Waker::new(event_loop), shot, url, probe, wait, mem, ime_selftest)
+    #[allow(clippy::too_many_arguments)]
+    fn new(event_loop: &EventLoop<WakerEvent>, shot: Option<String>, url: Option<String>, probe: bool, wait: u64, mem: bool, ime_selftest: bool, big_lines: Option<u64>) -> Self {
+        Self::Initial(Waker::new(event_loop), shot, url, probe, wait, mem, ime_selftest, big_lines)
     }
 }
 
 impl ApplicationHandler<WakerEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Self::Initial(waker, shot, url_override, probe, wait, mem, ime_selftest) = self else { return };
+        let Self::Initial(waker, shot, url_override, probe, wait, mem, ime_selftest, big_lines) = self else { return };
         let ime_selftest = *ime_selftest;
+        let big_lines = *big_lines;
         let display_handle = event_loop.display_handle().expect("display handle");
         let window = event_loop
             .create_window(
@@ -577,6 +644,8 @@ impl ApplicationHandler<WakerEvent> for App {
             composing: std::cell::Cell::new(false),
             ime_shown: std::cell::Cell::new(0),
             ime_hidden: std::cell::Cell::new(0),
+            big_lines,
+            waker: waker.clone(),
         });
 
         let url = match url_override.take() {
@@ -612,13 +681,18 @@ impl ApplicationHandler<WakerEvent> for App {
             match event {
                 WakerEvent::Probe => {
                     if let Some(webview) = state.webviews.borrow().last().cloned() {
-                        state.run_probe(webview);
+                        AppState::run_probe(&state, webview);
+                    }
+                }
+                WakerEvent::ProbeInner => {
+                    if let Some(webview) = state.webviews.borrow().last().cloned() {
+                        state.run_probe_inner(webview);
                     }
                 }
                 WakerEvent::Wake => {}
                 WakerEvent::ImeSelfTest(step) => {
                     if let Some(webview) = state.webviews.borrow().last().cloned() {
-                        state.run_ime_selftest(webview, step);
+                        AppState::run_ime_selftest(&state, webview, step);
                     }
                 }
             }
@@ -787,6 +861,8 @@ enum WakerEvent {
     Wake,
     /// 定时探针触发（--wait 秒后）
     Probe,
+    /// 大文档注入完成后的探针主体（回到事件循环再跑，绕 servo evaluate 不可重入）
+    ProbeInner,
     /// 关⑤ IME 自检步骤（0 聚焦 → 1 合成序列 → 2 对账）
     ImeSelfTest(u8),
 }
