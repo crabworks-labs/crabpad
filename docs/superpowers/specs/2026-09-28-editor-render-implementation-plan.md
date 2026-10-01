@@ -644,3 +644,11 @@ EditorKernel 接口会师。
   选词；**真机手测留用户**（中文输入/撤销重做/拖选/滚轮——winit 窗口无法脚本驱动，
   与 SP1/M2.4 同模式）。M3 代码面关闭；M4 决策门前余：gpui-ce PoC + wgpu 底盘削减
   spike + Servo 大文档补数（v1.12 三裁决路径输入）。
+
+- v1.14（2026-10-01）：**Servo spike 关⑤真机 PASS——五关全清，Servo 正式入 E4 平台矩阵**。
+  用户按测试步骤实测（servo-run.cmd --url http://app.local/index.html --wait 60 → 点击
+  文本框 → 拼音连续输入两句不重点击）：连续中文输入正常、无需重新点击。v1.8 的
+  「关⑤ 状态：代码面 PASS 待手测」收口；至此五关 ①嵌入空窗 ②真实 Vue+Monaco 装载
+  ③桥 echo ④内存（WS 196.5MB vs WebView2 440MB = -55%）⑤中文 IME（红线关）全部
+  **真机/代码面双确认**。W1 末上报的四个决策点之一关闭；E4 平台矩阵三候选数据余：
+  自研栈（对撞表 v1.12 已出）/ Servo（S0 已出，大文档待补）/ gpui-ce（待 PoC）。
