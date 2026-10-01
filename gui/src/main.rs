@@ -1046,6 +1046,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(size) => {
                 g.renderer.resize(size.width, size.height);
+                // resize 后保证光标行可见（唯一合法的被动滚跟点之一；
+                // 用户主动滚动不被此处干预）
+                clamp_scroll_to_caret(g, size.height as f32);
                 g.frame_done = false;
                 g.window.request_redraw();
             }
@@ -1057,6 +1060,8 @@ impl ApplicationHandler for App {
                 // --dpi 显式覆盖时保持覆盖值（矩阵出图口径恒定），否则跟随系统新 scale
                 g.dpi = Dpi::new(dpi_override.unwrap_or(scale_factor as f32));
                 g.scene.invalidate();
+                let (_, h) = g.renderer.size();
+                clamp_scroll_to_caret(g, h as f32);
                 g.frame_done = false;
                 g.window.request_redraw();
             }
@@ -1066,10 +1071,9 @@ impl ApplicationHandler for App {
                 }
                 let (w, h) = g.renderer.size();
                 let split = split_layout(w as f32, h as f32, g.dpi);
-                if self.shot.is_none() {
-                    // DPI/resize 后 caret 所在行必须保持可见（clamp 兜底）
-                    clamp_scroll_to_caret(g, h as f32);
-                }
+                // 注意：此处**不得**每帧 clamp_scroll_to_caret——用户滚动有权离开
+                // 光标（Monaco 同款行为），滚跟只属光标移动/编辑路径（key_nav/
+                // after_edit）；每帧强制回拉会让滚轮/滚动条拖动立即弹回光标行。
                 // 可见行窗口：specs 只装视口内行（M2.2 内存有界的前提）。
                 let lh = g.dpi.line_h();
                 let pad = g.dpi.pad();
