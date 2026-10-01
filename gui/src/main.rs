@@ -584,6 +584,9 @@ fn set_caret(g: &mut GuiState, pos: Pos, extend: bool) {
         g.anchor = Some(g.caret);
     }
     g.caret = pos;
+    // 重置闪烁相位：光标移动/点击后立即显示（Monaco 同款），
+    // 否则点击后要等 blink off 半周期（最多 500ms）才见光标
+    g.blink_epoch = std::time::Instant::now();
 }
 
 /// 键盘导航（Shift=扩选）+ 滚跟 + 重绘
@@ -605,8 +608,9 @@ fn selection_range(g: &GuiState) -> Option<(Pos, Pos)> {
     }
 }
 
-/// 编辑后收口：滚跟 + 重绘（闪烁相位由线程驱动不重置——Monaco 行为）
+/// 编辑后收口：滚跟 + 重绘 + 闪烁重置（编辑后光标立即显示；相位由线程驱动）
 fn after_edit(g: &mut GuiState) {
+    g.blink_epoch = std::time::Instant::now();
     let (_, h) = g.renderer.size();
     clamp_scroll_to_caret(g, h as f32);
     g.frame_done = false;
