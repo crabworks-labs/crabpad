@@ -761,3 +761,24 @@ EditorKernel 接口会师。
   （编辑器原生 + chrome 留引擎，v1.1#6 的中间态栏），建议作为 E5 第一动作补出。
   **呈请用户拍板顺序**：议题 1 → 补测中间态 → 议题 2 → 议题 3-7 顺势定。
   **Z 备胎不预做**（触发条件未满足）；12 周止损未触发（M4 提前过门，M1→M5 ~8 工作日）。
+
+- v1.20（2026-10-01）：**E5 直达终态拍板 + 双 spike 定案（议题 1 b-原 + V 线悬崖排除）**。
+  用户澄清终态诉求 =「原生 Rust 展示现有 Vue 组件」（chrome 不留任何引擎）且**不设中间态
+  交付点**，拍板直达。现役 UI 零 ElementUI 依赖（package.json 仅 vue+pinia，22 组件全手写）
+  ——「UI 端不重写」在组件逻辑层成立、样式需控件层适配。**双 spike 当日完成**：
+  ① vline-spike **10/10 PASS**（rquickjs 0.14 + Vue 3.5 production bundle 191.6KB esbuild
+  CJS）——Proxy 响应式/computed/watch/组件嵌套 setup+expose+emits/Promise 微任务调度
+  （execute_pending_job 泵）/createRenderer patch 序列全对，**QuickJS 非 V8 兼容性风险
+  正式关闭**；坑：ctx.with 闭包内 execute_pending_job RefCell 重入（JS 调用与微任务泵交替
+  放 with 外）、createRenderer({patchProp,...nodeOps}) patchProp 必传并列。② embed-poc
+  **b-原五点全过**（手写宿主 GetMessageW × 编辑器独立线程 winit loop + with_parent_window
+  WS_CHILD 子窗 + wgpu 30 Vulkan）——嵌入落位/几何同步（WM_SIZE→SetWindowPos→884x501→
+  1174x629 精确）/退出协调（join=true 多轮）/双循环共存；**b'（同线程混合泵）经 winit
+  源码查证排除**（pump_app_events 仅 macOS 实现）。跨线程创建教训：WS_CHILD 创建期系统向父
+  同步 SendMessage（WM_PARENTNOTIFY），父线程不泵消息则 create_window 阻塞（spike 曾拖 5s，
+  常驻泵后 0.0s）——集成铁律：宿主线程必须持续泵消息。**留真机人工清单**：呈现可见性/焦点
+  切换/键盘 IME（沙箱三重环境限制实锤：gui-poc 本体窗口抓屏同黑/SendInput 不达/PS P/Invoke
+  失灵，非代码问题）。**E5 议题 1 ✅ b-原、议题 2 ✅ 2.3 V 线直达、议题 3 ✅ 完成**；
+  下一步 = 全量施工（控件工具包→22 组件适配→桥通道 QuickJS 化→Monaco 摘除→主题三底座→
+  剪贴板/双击选词/查找 UI 补齐→a11y 取舍明示）。新增依赖：rquickjs（MIT，spike 已用，
+  施工将正式引入）。提交 b7b479e。
