@@ -557,3 +557,32 @@ EditorKernel 接口会师。
   families 是 `Vec<(String, Language)>` 元组、load_font_data 返回 `()`。
   干净机器（无系统 CJK）的随包兜底实效留安装包形态验证（本机已有 Noto 无法模拟缺字）。
   单测 25 全绿。M2.3 关闭；下一 M2.4 控件最小集 / M2.2 内存对撞表。
+
+- v1.11（2026-10-01）：**M2.4 控件最小集收官——光标/选区/行号栏/滚动条**（明确不做
+  按钮/菜单/弹层/阴影动效，防蠕变红线在案）。交付：`gui/src/view.rs` 视图模型纯函数层
+  （headless 可测）——光标坐标模型（CaretPos 行+字节 ↔ 物理像素，caret_x/byte_at_x 与
+  渲染同源 shaping 保证 hit-test 一致）、选区矩形（跨行/反向/空行宽 0）、滚动条几何
+  （比例 thumb + 拖动数学往返）、行号栏宽自适应位数、UTF-8 边界键盘导航（←→↑↓Home/
+  End，Up/Down 字节钳制——理想列记忆留后续）；单测 10 个（往返/中点判定/钳位/跨行/
+  拖动数学）。main.rs 接线：鼠标按下分区命中（thumb 拖动/轨道 80% 翻页/正文光标落位/
+  gutter 忽略）、拖选（CursorMoved + dragging_selection）、滚轮（LineDelta 3 行/格）、
+  键盘光标键（Shift 扩选，anchor 恒同步维护——无选区语义 anchor==caret）、滚跟
+  （clamp_scroll_to_caret）、光标闪烁（100ms 线程 request_redraw + 500ms 相位取模，
+  稳态帧 0.06ms 空转成本可忽略）。绘制全走既有双层管线：行号 = 正文同批 specs（右对齐
+  定宽 x 恒定 → 稳态签名命中零重排；当前行换色走 paint_sig 只重着色 2 行）；光标条/
+  选区/滚动条 = 背景层矩形（**不透明预混色**——bg 管线无 blend，选区蓝 30% 预混底色）；
+  滚动 = uniform 平移（实例零重建）。窗口 doc 固定 200 行（滚动有实义）。
+  **对账纪律**：`--shot`（不带 --controls）控件层全关 → 与 M2.1/M2.3 基线逐字节一致
+  实证；`--controls` 为视觉自证通道（200 行样张，行号/光标/滚动条出图确认）。
+  **收缴 2 缺陷**：① 重构时正文起点误从 `gutter_w + pad` 起算（丢 split.main.x），
+  文本叠上侧栏——行号栏语义应在主区左缘（gutter_x = main.x），对账差异定位（每行恒
+  220px 差异 = 侧栏宽度指纹）；② 行号准备成本（String 分配 + measure）每帧无谓执行把
+  4K@150% 稳态从 0.053ms 抬到 0.232ms——收进 controls.on 分支恢复 0.054ms（bench
+  口径不得被控件层污染）。**血训**：① --shot 缺省 DPI = 窗口 scale_factor，非 1.0——
+  同一代码 --dpi 1.0 与不带参的截图侧栏 220 vs 440px（对账必须显式钉参数）；②
+  PowerShell 之外新坑无；winit 0.30 ModifiersChanged 的字段是 `state()` 方法（私有
+  字段）。Bench 三档 gate 全 PASS（稳态 0.076/0.124/0.054ms；全量重排含 GPU
+  5.4/5.9/5.2ms <8ms）；内存 WS 327.8MB/Priv 275.2MB（doc 31→200 行的实例/specs
+  增量 ~20MB 在案，bench 口径不变）。单测 35 全绿（+10）。**交互（点击/拖选/键盘/
+  滚轮）的真机手测留用户**（winit 窗口无法 CDP 驱动，与 SP1 手测同模式）。M2.4 关闭；
+  下一 M2.2 内存对撞表 v0 → M4 决策数据。

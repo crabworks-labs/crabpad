@@ -15,11 +15,16 @@
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use gui_poc::ime::ImeState;
 use gui_poc::render::{GlyphAtlas, LineSpec, QuadInstance, Renderer, Scene};
+use gui_poc::view::{self, CaretMove, CaretPos, ScrollGeom};
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, Ime, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
+
+/// 正文行数（窗口路径固定——滚动条/滚轮/光标滚跟有实义；bench 另用可视行数口径）
+const DOC_LINES: usize = 200;
 
 /// 文本样张（与 M1 完全同文，供 `--shot` 基线 BMP 比对）
 const SAMPLE: [&str; 3] = [
@@ -90,6 +95,8 @@ fn main() {
     let mut mem_mode = false;
     let mut bench = false;
     let mut fonts_diag = false;
+    // --shot 同时渲染控件层（视觉自证；基线对账不带此旗标）
+    let mut controls_shot = false;
     // 场景 DPI 覆盖（--dpi 1.25/1.5 出矩阵图）；缺省交互路径用窗口真实 scale
     let mut dpi_arg: Option<f32> = None;
     let mut args = std::env::args().skip(1);
@@ -102,6 +109,8 @@ fn main() {
             bench = true;
         } else if a == "--fonts" {
             fonts_diag = true;
+        } else if a == "--controls" {
+            controls_shot = true;
         } else if a == "--dpi" {
             dpi_arg = args.next().and_then(|v| v.parse().ok());
         }
@@ -137,7 +146,7 @@ fn main() {
         }
         std::process::exit(0);
     }
-    let mut app = App::new(shot, dpi_arg);
+    let mut app = App::new(shot, dpi_arg, controls_shot);
     let event_loop = EventLoop::new().expect("event loop");
     if mem_mode {
         std::thread::spawn(move || {
@@ -235,6 +244,40 @@ fn visible_lines(split: &Split, dpi: Dpi) -> usize {
 
 /// 一帧的场景构建：正文行（含 IME spike 行）+ 背景矩形。
 /// 行实例由 `Scene` 按行签名差异增量重排（未变化的行零 CPU 开销）。
+/// 控件层绘制输入（M2.4：光标/选区/行号/滚动条）。`on=false` 时帧输出与
+/// M2.1 场景逐像素一致（--shot 基线对账 / --bench gate 口径必须走 false）。
+struct ViewControls {
+    on: bool,
+    caret: CaretPos,
+    /// 选区矩形（物理像素，内容坐标系 y = 文档绝对 y）
+    selection: Vec<[f32; 4]>,
+    /// 光标竖条物理 x（内容坐标系）
+    caret_x: f32,
+    blink_on: bool,
+    scrollbar: Option<ScrollGeom>,
+    scroll_y: f32,
+}
+
+impl ViewControls {
+    fn off() -> Self {
+        Self {
+            on: false,
+            caret: CaretPos::default(),
+            selection: Vec::new(),
+            caret_x: 0.0,
+            blink_on: false,
+            scrollbar: None,
+            scroll_y: 0.0,
+        }
+    }
+}
+
+/// 控件配色（不透明预混——背景层管线无 blend，直接写最终色）
+const GUTTER_FG_U8: [u8; 4] = [0x74, 0x7C, 0x8A, 0xFF];
+const SEL_U8: [u8; 4] = [49, 66, 98, 255]; // 底色与 0x6A9FFF 按 30% 预混
+const TRACK_U8: [u8; 4] = [30, 32, 38, 255];
+const THUMB_U8: [u8; 4] = [80, 86, 100, 255];
+
 #[allow(clippy::too_many_arguments)]
 fn frame_scene(
     scene: &mut Scene,
@@ -246,8 +289,17 @@ fn frame_scene(
     lines: &[String],
     ime: &ImeState,
     dpi: Dpi,
+    controls: &ViewControls,
 ) {
-    let text_x = split.main.x.round() + dpi.pad();
+    // 行号栏（gutter）位于主区左缘：正文 x = main.x + gutter_w + pad；
+    // controls off 时 gutter_w=0 → 与 M1/M2.1 几何完全一致（244px 起）
+    let gutter_x = split.main.x.round();
+    let gutter_w = if controls.on {
+        view::gutter_width(font, lines.len() + 1, dpi.font_size(), dpi.pad())
+    } else {
+        0.0
+    };
+    let text_x = gutter_x + gutter_w + dpi.pad();
     let text_y = split.main.y.round() + dpi.pad();
     let color = f4(TEXT_U8);
 
@@ -258,7 +310,22 @@ fn frame_scene(
     };
     let ime_top = text_y + lines.len() as f32 * dpi.line_h() + dpi.ime_gap();
 
-    let mut specs: Vec<LineSpec> = Vec::with_capacity(lines.len() + 1);
+    // 行号栏：右对齐 x 恒定（最大位数定宽，数字等宽近似）→ 行号 spec 文本
+    // 稳态不变（签名命中零重排）；当前行号换色走 paint_sig 只重着色 2 行。
+    // 行号准备（String 分配 + measure）只在控件层开启时做——bench/shot 的
+    // controls off 路径保持 M2.1 逐帧口径。
+    let gutter_fg = f4(GUTTER_FG_U8);
+    let accent = f4(ACCENT_U8);
+    let (gutter_text_x, line_nos) = if controls.on {
+        let digits = "0".repeat(lines.len().to_string().len());
+        let tx = gutter_x + gutter_w - dpi.pad() - measure(font, &digits, dpi);
+        let nos: Vec<String> = (1..=lines.len()).map(|i| i.to_string()).collect();
+        (tx, nos)
+    } else {
+        (0.0, Vec::new())
+    };
+
+    let mut specs: Vec<LineSpec> = Vec::with_capacity(lines.len() * 2 + 1);
     for (i, line) in lines.iter().enumerate() {
         specs.push(LineSpec {
             text: line,
@@ -268,6 +335,16 @@ fn frame_scene(
             line_height: dpi.line_h(),
             weight: Weight::NORMAL,
         });
+        if controls.on {
+            specs.push(LineSpec {
+                text: &line_nos[i],
+                origin: [gutter_text_x, text_y + i as f32 * dpi.line_h()],
+                color: if i == controls.caret.line { accent } else { gutter_fg },
+                font_size: dpi.font_size(),
+                line_height: dpi.line_h(),
+                weight: Weight::NORMAL,
+            });
+        }
     }
     specs.push(LineSpec {
         text: &ime_text,
@@ -279,8 +356,8 @@ fn frame_scene(
     });
     scene.set_lines(queue, font, swash, atlas, &specs);
 
-    // 背景层：分栏底色 + 组合段下划线（M1 几何：下划线在 IME 行盒下方 +4×scale）
-    let mut bg: Vec<QuadInstance> = Vec::with_capacity(3);
+    // 背景层（视口坐标：内容 y 需减 scroll_y；chrome 不随滚动 → uniform 恒 0）
+    let mut bg: Vec<QuadInstance> = Vec::with_capacity(8);
     bg.push(QuadInstance::solid(
         split.side.x.round(),
         split.side.y.round(),
@@ -293,13 +370,62 @@ fn frame_scene(
         let w_mid = measure(font, &ime.preedit, dpi);
         bg.push(QuadInstance::solid(
             text_x + w_pre,
-            ime_top + dpi.line_h() + 4.0 * dpi.scale,
+            ime_top + dpi.line_h() + 4.0 * dpi.scale - controls.scroll_y,
             w_mid,
             2.0 * dpi.scale,
             f4(ACCENT_U8),
         ));
     }
+    if controls.on {
+        // 行号栏底色（主区左缘的第二块 chrome，正文画在其上）
+        bg.push(QuadInstance::solid(
+            gutter_x,
+            0.0,
+            gutter_w,
+            split.side.h.round(),
+            f4(SIDE_U8),
+        ));
+        // 选区高亮（画在正文之下）
+        for r in &controls.selection {
+            bg.push(QuadInstance::solid(
+                r[0],
+                r[1] - controls.scroll_y,
+                r[2],
+                r[3],
+                f4(SEL_U8),
+            ));
+        }
+        // 光标竖条（闪烁开时）
+        let caret_top = text_y + controls.caret.line as f32 * dpi.line_h();
+        if controls.blink_on {
+            bg.push(QuadInstance::solid(
+                controls.caret_x,
+                caret_top - controls.scroll_y,
+                2.0 * dpi.scale,
+                dpi.line_h(),
+                accent,
+            ));
+        }
+        // 滚动条（右缘：轨道 + thumb）
+        if let Some(sb) = &controls.scrollbar {
+            bg.push(QuadInstance::solid(
+                sb.track_x,
+                0.0,
+                view::SCROLLBAR_W * dpi.scale,
+                split.side.h.round(),
+                f4(TRACK_U8),
+            ));
+            bg.push(QuadInstance::solid(
+                sb.track_x,
+                sb.thumb_y,
+                view::SCROLLBAR_W * dpi.scale,
+                sb.thumb_h,
+                f4(THUMB_U8),
+            ));
+        }
+    }
     scene.set_background(&bg);
+    scene.scroll = [0.0, -controls.scroll_y];
 }
 
 /// 文本宽度测量（shaping 后逐字形 advance 求和），IME 下划线/候选窗锚定用。
@@ -386,13 +512,77 @@ fn load_bundled_fonts(font: &mut FontSystem) -> usize {
 }
 
 /// 把 IME 候选窗锚定到组合光标处（物理像素；winit 内部换算 DIP）
-fn sync_ime_area(g: &mut GuiState) {    let (w, h) = g.renderer.size();
+fn sync_ime_area(g: &mut GuiState) {
+    let (w, h) = g.renderer.size();
     let split = split_layout(w as f32, h as f32, g.dpi);
     let (cx, cy) = ime_caret(&mut g.font, &g.ime, &split, g.doc.len(), g.dpi);
     g.window.set_ime_cursor_area(
         winit::dpi::PhysicalPosition::new(cx as i32, (cy + 6.0 * g.dpi.scale) as i32),
         winit::dpi::PhysicalSize::new(2u32, g.dpi.line_h() as u32),
     );
+}
+
+/* ------------------------- M2.4 控件接线 helper ------------------------- */
+
+/// 文档内容总高（物理像素；含 IME 行与上下 pad）
+fn content_height(g: &GuiState) -> f32 {
+    (g.doc.len() + 1) as f32 * g.dpi.line_h() + g.dpi.ime_gap() + 2.0 * g.dpi.pad()
+}
+
+/// 滚动条轨道 x（右缘内缩 2px）
+fn track_x(w: f32, dpi: Dpi) -> f32 {
+    w - view::SCROLLBAR_W * dpi.scale - 2.0
+}
+
+/// 行号栏宽（当前 doc 规模）
+fn gutter_of(g: &mut GuiState) -> f32 {
+    view::gutter_width(&mut g.font, g.doc.len() + 1, g.dpi.font_size(), g.dpi.pad())
+}
+
+/// 键盘移动光标后保证 caret 行可见（顶/底越界即滚跟，clamp 兜底）
+fn clamp_scroll_to_caret(g: &mut GuiState, viewport_h: f32) {
+    let lh = g.dpi.line_h();
+    let pad = g.dpi.pad();
+    let caret_top = pad + g.caret.line as f32 * lh;
+    if caret_top - g.scroll_y < 0.0 {
+        g.scroll_y = caret_top - pad;
+    } else if caret_top + lh - g.scroll_y > viewport_h - pad {
+        g.scroll_y = caret_top + lh - (viewport_h - pad);
+    }
+    g.scroll_y = view::clamp_scroll(g.scroll_y, viewport_h, content_height(g));
+}
+
+/// 光标落位（统一维护 anchor：无 Shift 时 anchor 跟随 = 无选区语义 anchor==caret）
+fn set_caret(g: &mut GuiState, pos: CaretPos, extend: bool) {
+    if !extend {
+        g.anchor = Some(pos);
+    } else if g.anchor.is_none() {
+        g.anchor = Some(g.caret);
+    }
+    g.caret = pos;
+}
+
+/// 键盘移动（Shift=扩选）+ 滚跟 + 重绘
+fn key_move(g: &mut GuiState, mv: CaretMove) {
+    set_caret(g, view::move_caret(&g.doc, g.caret, mv), g.modifiers.shift_key());
+    let (_, h) = g.renderer.size();
+    clamp_scroll_to_caret(g, h as f32);
+    g.window.request_redraw();
+}
+
+/// 鼠标命中 → caret（正文区）
+fn hit_at(g: &mut GuiState, x: f32, y: f32, gutter_w: f32, split: &Split) -> CaretPos {
+    view::hit_caret(
+        &mut g.font,
+        &g.doc,
+        x,
+        y,
+        split.main.x.round() + gutter_w + g.dpi.pad(),
+        split.main.y.round() + g.dpi.pad(),
+        g.dpi.font_size(),
+        g.dpi.line_h(),
+        g.scroll_y,
+    )
 }
 
 fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
@@ -438,6 +628,8 @@ struct App {
     shot: Option<String>,
     /// --dpi 覆盖（矩阵出图）；None = 交互路径用窗口真实 scale_factor
     dpi_arg: Option<f32>,
+    /// --shot 时也渲染控件层（视觉自证）
+    controls_shot: bool,
     gui: Option<GuiState>,
 }
 
@@ -453,13 +645,28 @@ struct GuiState {
     ime: ImeState,
     /// 当前 DPI（物理像素度量；ScaleFactorChanged 热更新并触发全量重排）
     dpi: Dpi,
+    // —— M2.4 控件状态（光标/选区/滚动）——
+    caret: CaretPos,
+    /// 选区锚点：恒与 caret 同步维护（无选区语义 = anchor == caret）
+    anchor: Option<CaretPos>,
+    dragging_selection: bool,
+    dragging_thumb: bool,
+    /// 拖 thumb 起始时冻结的几何（拖动中比例换算基准）
+    thumb_geom: Option<ScrollGeom>,
+    scroll_y: f32,
+    modifiers: ModifiersState,
+    /// 最近鼠标位置（MouseInput 事件不带坐标）
+    mouse: [f32; 2],
+    /// 光标闪烁相位基准
+    blink_epoch: std::time::Instant,
 }
 
 impl App {
-    fn new(shot: Option<String>, dpi_arg: Option<f32>) -> Box<Self> {
+    fn new(shot: Option<String>, dpi_arg: Option<f32>, controls_shot: bool) -> Box<Self> {
         Box::new(Self {
             shot,
             dpi_arg,
+            controls_shot,
             gui: None,
         })
     }
@@ -477,21 +684,20 @@ impl ApplicationHandler for App {
         let mut font = FontSystem::new();
         load_bundled_fonts(&mut font); // 随包兜底字体（缺目录静默跳过）
         let scene = Scene::new(&mut font);
-        let (w, h) = renderer.size();
         // DPI：--dpi 覆盖（--shot 矩阵出图）优先；缺省窗口真实 scale_factor。
         // M1 基线对账必须显式 --dpi 1.0（本机系统缩放非 100% 时窗口 scale≠1）。
         let dpi = Dpi::new(self.dpi_arg.unwrap_or(window.scale_factor() as f32));
-        let split = split_layout(w as f32, h as f32, dpi);
-        let visible = visible_lines(&split, dpi);
         // --shot 基线对账：与 M1 完全同文（3 行样张、无行号轮转、无尺寸依赖），
-        // 保证像素对账比较的是渲染管线而非样张内容。
-        let doc = if self.shot.is_some() {
+        // 保证像素对账比较的是渲染管线而非样张内容。--controls（视觉自证）除外：
+        // 用 200 行样张让行号栏/光标/滚动条都有实义。
+        // 窗口路径固定 DOC_LINES 行（滚动条/滚轮/光标滚跟有实义）。
+        let doc = if self.shot.is_some() && !self.controls_shot {
             SAMPLE.iter().map(|s| s.to_string()).collect()
         } else {
-            sample_doc(visible)
+            sample_doc(DOC_LINES)
         };
         self.gui = Some(GuiState {
-            window,
+            window: window.clone(),
             renderer,
             scene,
             font,
@@ -500,7 +706,24 @@ impl ApplicationHandler for App {
             frame_done: false,
             ime: ImeState::default(),
             dpi,
+            caret: CaretPos::default(),
+            anchor: Some(CaretPos::default()),
+            dragging_selection: false,
+            dragging_thumb: false,
+            thumb_geom: None,
+            scroll_y: 0.0,
+            modifiers: ModifiersState::empty(),
+            mouse: [0.0; 2],
+            blink_epoch: std::time::Instant::now(),
         });
+        // 光标闪烁驱动：100ms 轮询 request_redraw（相位按 500ms 取模，
+        // 稳态帧 ~0.06ms，空 redraw 成本可忽略）
+        if self.shot.is_none() {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                window.request_redraw();
+            });
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -549,6 +772,13 @@ impl ApplicationHandler for App {
                             g.ime.backspace();
                             changed = true;
                         }
+                        // M2.4：光标键（不进 IME；key_move 内自管滚跟与重绘）
+                        Key::Named(NamedKey::ArrowLeft) => key_move(g, CaretMove::Left),
+                        Key::Named(NamedKey::ArrowRight) => key_move(g, CaretMove::Right),
+                        Key::Named(NamedKey::ArrowUp) => key_move(g, CaretMove::Up),
+                        Key::Named(NamedKey::ArrowDown) => key_move(g, CaretMove::Down),
+                        Key::Named(NamedKey::Home) => key_move(g, CaretMove::Home),
+                        Key::Named(NamedKey::End) => key_move(g, CaretMove::End),
                         Key::Named(_) => {}
                         _ => {
                             if g.ime.preedit.is_empty() {
@@ -565,6 +795,107 @@ impl ApplicationHandler for App {
                         g.window.request_redraw();
                     }
                 }
+            }
+            // M2.4：修饰键状态（Shift 扩选依赖）
+            WindowEvent::ModifiersChanged(m) => {
+                g.modifiers = m.state();
+            }
+            // M2.4：鼠标拖选 / 拖滚动条 thumb
+            WindowEvent::CursorMoved { position, .. } => {
+                g.mouse = [position.x as f32, position.y as f32];
+                let mut changed = false;
+                if g.dragging_selection {
+                    let (w, h) = g.renderer.size();
+                    let split = split_layout(w as f32, h as f32, g.dpi);
+                    let gw = gutter_of(g);
+                    let c = hit_at(g, g.mouse[0], g.mouse[1], gw, &split);
+                    if c != g.caret {
+                        set_caret(g, c, true);
+                        changed = true;
+                    }
+                } else if g.dragging_thumb {
+                    if let Some(geom) = g.thumb_geom {
+                        let (_, h) = g.renderer.size();
+                        g.scroll_y = view::scroll_from_pointer(
+                            g.mouse[1],
+                            &geom,
+                            h as f32,
+                            content_height(g),
+                        );
+                        changed = true;
+                    }
+                }
+                if changed {
+                    g.window.request_redraw();
+                }
+            }
+            // M2.4：按下分区命中（thumb 拖动 / 轨道翻页 / 正文光标），抬起收拖拽
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let (w, h) = g.renderer.size();
+                let (mx, my) = (g.mouse[0], g.mouse[1]);
+                match state {
+                    ElementState::Pressed => {
+                        let split = split_layout(w as f32, h as f32, g.dpi);
+                        let tx = track_x(w as f32, g.dpi);
+                        if let Some(sb) = view::scrollbar(
+                            tx,
+                            0.0,
+                            h as f32,
+                            content_height(g),
+                            h as f32,
+                            g.scroll_y,
+                        ) {
+                            if mx >= tx {
+                                if my >= sb.thumb_y && my <= sb.thumb_y + sb.thumb_h {
+                                    g.dragging_thumb = true;
+                                    g.thumb_geom = Some(sb);
+                                } else {
+                                    // 轨道点击 = 80% 视口翻页
+                                    let page = h as f32 * 0.8;
+                                    let target = if my < sb.thumb_y {
+                                        g.scroll_y - page
+                                    } else {
+                                        g.scroll_y + page
+                                    };
+                                    g.scroll_y = view::clamp_scroll(
+                                        target,
+                                        h as f32,
+                                        content_height(g),
+                                    );
+                                }
+                                g.window.request_redraw();
+                            }
+                        }
+                        let gw = gutter_of(g);
+                        // gutter（主区左缘）内点击不定位；正文点击 = 光标落位
+                        let gutter_x = split.main.x.round();
+                        if mx < tx && mx >= gutter_x + gw {
+                            let c = hit_at(g, mx, my, gw, &split);
+                            set_caret(g, c, g.modifiers.shift_key());
+                            g.dragging_selection = true;
+                            g.window.request_redraw();
+                        }
+                    }
+                    ElementState::Released => {
+                        g.dragging_selection = false;
+                        g.dragging_thumb = false;
+                        g.thumb_geom = None;
+                    }
+                }
+            }
+            // M2.4：滚轮滚动（LineDelta 3 行/格；向上滚看顶部内容）
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / g.dpi.line_h(),
+                };
+                let (_, h) = g.renderer.size();
+                g.scroll_y = view::clamp_scroll(
+                    g.scroll_y - lines * g.dpi.line_h(),
+                    h as f32,
+                    content_height(g),
+                );
+                g.window.request_redraw();
             }
             WindowEvent::Resized(size) => {
                 g.renderer.resize(size.width, size.height);
@@ -589,13 +920,54 @@ impl ApplicationHandler for App {
                 let (w, h) = g.renderer.size();
                 let split = split_layout(w as f32, h as f32, g.dpi);
                 if self.shot.is_none() {
-                    // 样张行数跟随可视高度：resumed 时 inner_size 可能未定型
-                    // （曾实测创建期算出 1 行），首帧 Redraw 按真实尺寸修正
-                    let visible = visible_lines(&split, g.dpi);
-                    if visible != g.doc.len() {
-                        g.doc = sample_doc(visible);
-                    }
+                    // DPI/resize 后 caret 所在行必须保持可见（clamp 兜底）
+                    clamp_scroll_to_caret(g, h as f32);
                 }
+                // 控件层组装（--shot 关闭：帧输出与 M2.1 基线逐像素一致）
+                let controls = if self.shot.is_none() || self.controls_shot {
+                    let fs = g.dpi.font_size();
+                    let lh = g.dpi.line_h();
+                    let pad = g.dpi.pad();
+                    let gutter_w = view::gutter_width(&mut g.font, g.doc.len() + 1, fs, pad);
+                    let text_x = split.main.x.round() + gutter_w + pad;
+                    let text_y = split.main.y.round() + pad;
+                    let caret_line = g.caret.line.min(g.doc.len().saturating_sub(1));
+                    let caret_x = view::caret_x(
+                        &mut g.font,
+                        &g.doc[caret_line],
+                        g.caret.byte,
+                        text_x,
+                        fs,
+                        lh,
+                    );
+                    let selection = match g.anchor {
+                        Some(a) if a != g.caret => view::selection_rects(
+                            &mut g.font, &g.doc, a, g.caret, text_x, text_y, fs, lh,
+                        ),
+                        _ => Vec::new(),
+                    };
+                    let content_h = content_height(g);
+                    let scrollbar = view::scrollbar(
+                        track_x(w as f32, g.dpi),
+                        0.0,
+                        h as f32,
+                        content_h,
+                        h as f32,
+                        g.scroll_y,
+                    );
+                    let blink_on = g.blink_epoch.elapsed().as_millis() / 500 % 2 == 0;
+                    ViewControls {
+                        on: true,
+                        caret: g.caret,
+                        selection,
+                        caret_x,
+                        blink_on,
+                        scrollbar,
+                        scroll_y: g.scroll_y,
+                    }
+                } else {
+                    ViewControls::off()
+                };
                 frame_scene(
                     &mut g.scene,
                     &g.renderer.queue,
@@ -606,6 +978,7 @@ impl ApplicationHandler for App {
                     &g.doc,
                     &g.ime,
                     g.dpi,
+                    &controls,
                 );
                 g.renderer.upload(&mut g.scene);
                 g.renderer.draw_to_surface();
@@ -667,7 +1040,7 @@ fn bench_case(label: &str, w: u32, h: u32, scale: f32) -> BenchRow {
     // 冷启动：全行 shaping + 字形光栅化进图集 + 整块实例回传 + 首帧绘制
     {
         let t0 = std::time::Instant::now();
-        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
+        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi, &ViewControls::off());
         let st = r.upload(&mut scene);
         row.cold = t0.elapsed().as_secs_f64() * 1000.0;
         row.cold_up = st.upload_bytes;
@@ -695,7 +1068,7 @@ fn bench_case(label: &str, w: u32, h: u32, scale: f32) -> BenchRow {
         for _ in 0..3 {
             scene.invalidate();
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi, &ViewControls::off());
             shape.push(t0.elapsed().as_secs_f64() * 1000.0);
             let t1 = std::time::Instant::now();
             let st = r.upload(&mut scene);
@@ -723,7 +1096,7 @@ fn bench_case(label: &str, w: u32, h: u32, scale: f32) -> BenchRow {
         let mut frames = Vec::new();
         for _ in 0..11 {
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi, &ViewControls::off());
             let st = r.upload(&mut scene);
             r.draw(&view);
             frames.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -744,7 +1117,7 @@ fn bench_case(label: &str, w: u32, h: u32, scale: f32) -> BenchRow {
         for _ in 0..5 {
             scene.invalidate_paint();
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi, &ViewControls::off());
             let st = r.upload(&mut scene);
             r.draw(&view);
             frames.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -765,7 +1138,7 @@ fn bench_case(label: &str, w: u32, h: u32, scale: f32) -> BenchRow {
         for _ in 0..11 {
             doc[mid].push('好');
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi, &ViewControls::off());
             let st = r.upload(&mut scene);
             keys.push(t0.elapsed().as_secs_f64() * 1000.0);
             row.key_up = st.upload_bytes;
@@ -798,14 +1171,14 @@ fn bench_case(label: &str, w: u32, h: u32, scale: f32) -> BenchRow {
     {
         let target = doc.len() / 3;
         doc[target] = format!("长行性能观察：{}", "mingmingzhongwen".repeat(100));
-        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
+        frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi, &ViewControls::off());
         r.upload(&mut scene);
         r.draw(&view);
         let mut v = Vec::new();
         for _ in 0..7 {
             doc[target].push('长');
             let t0 = std::time::Instant::now();
-            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi);
+            frame_scene(&mut scene, &r.queue, &mut r.atlas, &mut font, &mut swash, &split, &doc, &ime, dpi, &ViewControls::off());
             r.upload(&mut scene);
             v.push(t0.elapsed().as_secs_f64() * 1000.0);
             r.draw(&view);

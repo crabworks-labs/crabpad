@@ -6,3 +6,4 @@ pub mod ime;
 pub mod k0;
 pub mod mem;
 pub mod render;
+pub mod view;
