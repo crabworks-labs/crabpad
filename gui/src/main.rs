@@ -119,8 +119,9 @@ fn main() {
     // V 线（E5 议题 2.3）：--shot-vline <bmp> 离屏二帧出图 / --vline 窗口交互
     let mut shot_vline: Option<String> = None;
     let mut vline_mode = false;
-    // 真实组件适配试点：--shot-mbox <bmp>（MessageBox 开/点击/关闭环三帧出图）
+    // 真实组件适配：--shot-mbox <bmp>（MessageBox 单场景）/ --shot-ui <bmp>（全场景表）
     let mut shot_mbox: Option<String> = None;
+    let mut shot_ui: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
@@ -149,6 +150,8 @@ fn main() {
             shot_vline = args.next();
         } else if a == "--shot-mbox" {
             shot_mbox = args.next();
+        } else if a == "--shot-ui" {
+            shot_ui = args.next();
         } else if a == "--vline" {
             vline_mode = true;
         }
@@ -204,15 +207,18 @@ fn main() {
             .expect("vline-shot thread panic");
         return;
     }
-    if let Some(path) = shot_mbox {
-        // 同 vline-shot：QuickJS 栈需求 + 离屏出图在独立线程跑
+    if shot_mbox.is_some() || shot_ui.is_some() {
+        // 同 vline-shot：QuickJS 栈需求 + 离屏出图在独立线程跑。
+        // --shot-mbox = 只跑 MessageBox 场景（单组件回归）；--shot-ui = 全场景表。
+        let only: bool = shot_mbox.is_some();
+        let path = shot_mbox.take().or(shot_ui).unwrap();
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
-            .name("mbox-shot".into())
-            .spawn(move || shot_mbox_run(&path))
-            .expect("spawn mbox-shot thread")
+            .name("ui-scene-shot".into())
+            .spawn(move || shot_ui_run(&path, if only { Some("mbox") } else { None }))
+            .expect("spawn ui-scene-shot thread")
             .join()
-            .expect("mbox-shot thread panic");
+            .expect("ui-scene-shot thread panic");
         return;
     }
     if vline_mode {
@@ -1888,14 +1894,46 @@ fn shot_vline_run(bmp_prefix: &str) {
     );
 }
 
-/// V 线真实组件适配试点（--shot-mbox <bmp>）：MessageBox.vue（源码零改动）在
-/// QuickJS 下 打开弹窗 → 渲染 → 点击确定 → 关闭 闭环，三帧出图断言。
+/// 组件场景编排（--shot-ui 全场景表 / --shot-mbox 单场景回归）：
+/// `only` = Some("mbox") 只跑 MessageBox 场景；None = 全场景。
+/// 全场景任一 FAIL → 整体退出码 1（CI/冒烟脚本口径）。
+fn shot_ui_run(bmp_prefix: &str, only: Option<&str>) {
+    let mut pass = true;
+    let mut ran: Vec<&str> = Vec::new();
+    let mut failed: Vec<&str> = Vec::new();
+    if only.is_none() || only == Some("mbox") {
+        ran.push("mbox");
+        if !scene_mbox(bmp_prefix) {
+            pass = false;
+            failed.push("mbox");
+        }
+    }
+    if only.is_none() || only == Some("banner") {
+        ran.push("banner");
+        if !scene_banner(bmp_prefix) {
+            pass = false;
+            failed.push("banner");
+        }
+    }
+    println!(
+        "shot-ui: scenes=[{}] failed=[{}] {}",
+        ran.join(","),
+        failed.join(","),
+        if pass { "ALL PASS" } else { "FAIL" }
+    );
+    if !pass {
+        std::process::exit(1);
+    }
+}
+
+/// MessageBox 场景（--shot-mbox / --shot-ui 场景表之一）：MessageBox.vue（源码零
+/// 改动）在 QuickJS 下 打开弹窗 → 渲染 → 点击确定 → 关闭 闭环，三帧出图断言。
 /// 帧 0：mount 首帧（未开弹窗，空树）
 /// 帧 1：openConfirm（前端 msgbox.ts 状态变更 → 响应式子树插入）
 /// 帧 2：tap(确定) → settleMsgBox(true) → 子树移除
 /// 断言：三帧两两像素有差异 + 可达文本 0→4(警告/消息/取消/确定)→0 + 确定按钮
-/// 可点位 + diag 状态 open true→false + 渲染期零错误。
-fn shot_mbox_run(bmp_prefix: &str) {
+/// 可点位 + diag 状态 open true→false + 渲染期零错误。返回是否 PASS。
+fn scene_mbox(bmp_prefix: &str) -> bool {
     let w = 960u32;
     let h = 560u32;
     let mut r = Renderer::new_offscreen(w, h);
@@ -1966,9 +2004,77 @@ fn shot_mbox_run(bmp_prefix: &str) {
         "shot-mbox: node_assert={ok1}{ok2}{ok3} pixel={ok4} diag={diag_ok} {}",
         if fail { "FAIL" } else { "PASS(MessageBox 闭环)" }
     );
-    if fail {
-        std::process::exit(1);
-    }
+    !fail
+}
+
+/// 崩溃恢复横幅场景（--shot-ui 场景表之一）：RecoveryBanner.vue（源码零改动）
+/// 在 QuickJS 下用真实 pinia store（documents.recoveryCandidates 预置 3 条）渲染，
+/// 点击「忽略并清除」→ dismissRecovery()（桥命令静默丢弃 + store 数组清空）→
+/// 响应式文案 3 个文件 → 0 个文件。二个「桥依赖组件」的适配基线。
+/// 帧 0：mount（候选 3 条）→ 横幅（检测到异常退出备份：3 个文件。/逐个恢复/忽略并清除）
+/// 帧 1：tap(忽略并清除) → 文案变 0 个文件（组件不销毁）
+/// 断言：两按钮可点位 + 文案 3→0 + 像素差异 + diag 无渲染错误 + 组件名对账。
+fn scene_banner(bmp_prefix: &str) -> bool {
+    let w = 960u32;
+    let h = 560u32;
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear([0.063, 0.086, 0.094, 1.0]); // dark bg
+
+    let mut font = FontSystem::new();
+    load_bundled_fonts(&mut font);
+    let mut swash = SwashCache::new();
+
+    let bundle = find_ui_bundle();
+    // 场景独立 QuickJS runtime（组件名与 ui-entry.js COMPONENTS 注册表镜像）
+    let mut app = VlineApp::new_scene(&bundle, Some("RecoveryBanner"));
+
+    // 帧 0：候选 3 条
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px0) = r.read_offscreen();
+    let shot0 = format!("{bmp_prefix}-banner-0.bmp");
+    write_bmp(&shot0, _rw, _rh, &px0);
+    let (_nodes0, texts0) = app.tree().reachable();
+    let recover_id = app.tree().clickable_by_text("逐个恢复");
+    let dismiss_id = app.tree().clickable_by_text("忽略并清除");
+
+    // 帧 1：点击「忽略并清除」→ dismissRecovery()（桥静默 + 本地清空）
+    let dismiss_ops = match dismiss_id {
+        Some(id) => app.tap(id),
+        None => 0,
+    };
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px1) = r.read_offscreen();
+    let shot1 = format!("{bmp_prefix}-banner-1.bmp");
+    write_bmp(&shot1, _rw, _rh, &px1);
+    let (_nodes1, texts1) = app.tree().reachable();
+    let diag = app.diag();
+    app.unmount();
+
+    // 断言
+    let (diff01, _) = frame_diff(&px0, &px1);
+    let find = |texts: &[String], needle: &str| texts.iter().any(|t| t.contains(needle));
+    let ok1 = recover_id.is_some() && dismiss_id.is_some() && find(&texts0, "3 个文件");
+    let ok2 = dismiss_ops > 0 && find(&texts1, "0 个文件") && !find(&texts1, "3 个文件");
+    let ok3 = diff01 > 0;
+    let diag_ok = diag.contains("\"component\":\"RecoveryBanner\"")
+        && diag.contains("\"error\":\"\"")
+        && diag.contains("\"warn\":\"\"");
+    println!(
+        "shot-banner: texts={} [{}] -> [{}]",
+        texts0.len(),
+        texts0.join(" / "),
+        texts1.join(" / "),
+    );
+    println!(
+        "shot-banner: recover={recover_id:?} dismiss={dismiss_id:?} dismiss_ops={dismiss_ops} frames={shot0},{shot1} diff={diff01} diag={}",
+        diag.trim(),
+    );
+    let fail = !(ok1 && ok2 && ok3 && diag_ok);
+    println!(
+        "shot-banner: node_assert={ok1}{ok2} pixel={ok3} diag={diag_ok} {}",
+        if fail { "FAIL" } else { "PASS(RecoveryBanner 闭环)" }
+    );
+    !fail
 }
 
 /// 单帧：layout → paint → upload → draw

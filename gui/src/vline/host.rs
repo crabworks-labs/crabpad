@@ -15,8 +15,15 @@ pub struct VlineHost {
 }
 
 impl VlineHost {
-    /// bundle_path：esbuild 产物（CJS）。加载后立即 mount。
+    /// bundle_path：esbuild 产物（CJS）。加载后立即 mount（entry 缺省组件）。
     pub fn new(bundle_path: &Path) -> Self {
+        Self::new_with(bundle_path, None)
+    }
+
+    /// 指定组件名装载（VLINE.mount(name)；None = 无参调用走 entry 缺省）。
+    /// 组件适配工装：Rust 每个场景用独立 VlineApp（独立 QuickJS runtime），
+    /// 组件名与 entry 的 COMPONENTS 注册表镜像，未知组件在 JS 侧抛错。
+    pub fn new_with(bundle_path: &Path, component: Option<&str>) -> Self {
         let bundle =
             std::fs::read_to_string(bundle_path).expect("vline bundle 缺失（先跑 esbuild 打包）");
         let rt = Runtime::new().expect("QuickJS runtime");
@@ -60,7 +67,11 @@ impl VlineHost {
             // 首帧 ops 统一经 take() 消费）
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline.get("mount").expect("mount");
-            let _: String = f.call::<(), String>(()).expect("mount 调用");
+            let ret = match component {
+                Some(name) => f.call::<(String,), String>((name.to_string(),)),
+                None => f.call::<(), String>(()),
+            };
+            let _: String = ret.expect("mount 调用");
         });
         // mount 可能排了微任务（首帧一般同步），泵空
         let _ = drain_jobs(&rt);
@@ -117,12 +128,14 @@ impl VlineHost {
         })
     }
 
-    /// 卸载（清理 Vue app；控件层不消费 remove ops 之外的状态）
+    /// 卸载（清理 Vue app；控件层不消费 remove ops 之外的状态）。
+    /// 注意 unmount 的 JS 返回值是 ops 串（VLINE.unmount 返回 take 内容），
+    /// 按 String 接收——若按 Undefined 强制转换会 FromJs 报错（实证）。
     pub fn unmount(&self) {
         self.ctx.with(|ctx| {
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline.get("unmount").expect("unmount");
-            f.call::<(), rquickjs::Undefined>(()).expect("unmount 调用");
+            let _: String = f.call::<(), String>(()).expect("unmount 调用");
         });
         let _ = drain_jobs(&self.rt);
     }

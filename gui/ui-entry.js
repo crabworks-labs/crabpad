@@ -1,16 +1,26 @@
-// V 线真实组件适配入口（E5 22 组件第一批）：MessageBox 全链路试点。
+// V 线真实组件适配入口（E5 22 组件适配）：组件注册表 + 场景脚本。
 //
-// 断言目标（「UI 端不重写」的第一块试金石）：te/ui/src/components/MessageBox.vue
-// **源码零改动**，经 @vue/compiler-sfc 编译 + createRenderer 自定义渲染器，
-// 在 QuickJS + Taffy + wgpu 下完成 打开弹窗 → 渲染 → 点击按钮 → 关闭弹窗 闭环。
-// 依赖面：vue 运行时 + MessageBox.vue + msgbox.ts + i18n.ts（全纯逻辑，零桥零 DOM）。
+// 断言目标（「UI 端不重写」）：te/ui/src/components/*.vue 源码零改动，
+// 经 @vue/compiler-sfc 编译 + createRenderer 自定义渲染器 + pinia，在 QuickJS +
+// Taffy + wgpu 下完成 装载 → 渲染 → 交互（tap）→ 响应式更新 闭环。
+// 依赖面：vue 运行时 + pinia + 组件源码（含其 store/i18n/纯逻辑依赖）；桥命令
+// 在 QuickJS 下静默丢弃（bridge/client 对 window.chrome 走可选链短路），
+// 「桥通道 QuickJS 化」是后续独立阶段（E5 §9 第 3 步）。
+//
+// 组件工装协议（与 Rust 侧 VlineApp::new_scene / --shot-ui 场景表镜像）：
+//   VLINE.mount(name) —— 装载组件（Rust 每个场景用独立 QuickJS runtime，仅调一次）
+//   场景动作（openConfirm 等）—— 按组件场景自定
+//   VLINE.tap(id)/take()/diag()/unmount()
 //
 // ops 协议与 vline-entry.js 完全同构（\x1e 分隔 op / \x1f 分隔字段）。
 
 import './host-shims.js'
-import { createRenderer, h, nextTick } from 'vue'
+import { createRenderer, nextTick } from 'vue'
+import { createPinia } from 'pinia'
 import MessageBox from 'D:/cache/code_agent/workspace/te/ui/src/components/MessageBox.vue'
+import RecoveryBanner from 'D:/cache/code_agent/workspace/te/ui/src/components/RecoveryBanner.vue'
 import { msgState, confirmBox } from 'D:/cache/code_agent/workspace/te/ui/src/msgbox'
+import { useDocuments } from 'D:/cache/code_agent/workspace/te/ui/src/stores/documents'
 
 const SEP_OPS = '\x1e'
 const SEP_F = '\x1f'
@@ -124,21 +134,45 @@ const NoopTransition = {
   },
 }
 
-const app = renderer.createApp(MessageBox)
-app.component('Transition', NoopTransition)
-// 渲染期错误收集（QuickJS 无 stderr 观感，经 diag 暴露给 Rust 冒烟断言）
+// —— 组件注册表（每批适配新增；name 与 Rust 侧 --shot-ui 场景表镜像）——
+const COMPONENTS = { MessageBox, RecoveryBanner }
+
+let app = null
+let componentName = ''
 let lastError = ''
 let lastWarn = ''
-app.config.errorHandler = (e) => {
-  lastError = String((e && e.stack) || e)
-}
-app.config.warnHandler = (m) => {
-  lastWarn = String(m)
-}
 const container = { __id: 1, __tag: 'ROOT', __children: [], __parent: null }
 
+/** 场景种子：适配期工装预置（真实集成由宿主桥回包驱动 store 写入） */
+function seedScene(name) {
+  if (name === 'RecoveryBanner') {
+    // 崩溃恢复横幅的显示依据 = documents.recoveryCandidates（宿主
+    // recoveryCandidates 回包写入；此处预置 3 条模拟启动期检出备份）
+    useDocuments().recoveryCandidates = [
+      'D:/work/report.md.bak',
+      'D:/work/main.ts.bak',
+      'D:/work/notes.txt.bak',
+    ]
+  }
+}
+
 const VLINE = {
-  mount() {
+  mount(name) {
+    componentName = name || 'MessageBox'
+    const Component = COMPONENTS[componentName]
+    if (!Component) throw new Error('VLINE.mount: 未知组件 ' + componentName)
+    app = renderer.createApp(Component)
+    app.component('Transition', NoopTransition)
+    // 渲染期错误收集（QuickJS 无 stderr 观感，经 diag 暴露给 Rust 冒烟断言）
+    app.config.errorHandler = (e) => {
+      lastError = String((e && e.stack) || e)
+    }
+    app.config.warnHandler = (m) => {
+      lastWarn = String(m)
+    }
+    // pinia 必须 install 后才能 useStore（app.use 内 setActivePinia）
+    app.use(createPinia())
+    seedScene(componentName)
     ops.push(`c${SEP_F}1${SEP_F}ROOT`)
     nodeId = 1 // ROOT 占 id=1（血训：不设会让 Vue createElement 复用 id=1 覆盖 ROOT）
     app.mount(container)
@@ -154,9 +188,10 @@ const VLINE = {
     confirmBox('确定要删除所选文件吗？', { danger: true })
     return nextTick().then(() => ops.join(SEP_OPS))
   },
-  // 状态诊断（冒烟断言/Rust 侧对账用）：弹窗是否打开 + 标题 + 渲染期错误
+  // 状态诊断（冒烟断言/Rust 侧对账用）：组件名 + 弹窗状态 + 渲染期错误
   diag() {
     return JSON.stringify({
+      component: componentName,
       open: msgState.current !== null,
       title: msgState.current ? (msgState.current.title || '') : '',
       message: msgState.current ? msgState.current.message : '',
@@ -170,11 +205,22 @@ const VLINE = {
     let n = 0
     for (const key in hs) {
       try {
-        hs[key]()
+        // 合成事件：Vue 修饰符（.self/.prevent/.stop）依赖 ev.target/stopPropagation
+        // ——无参调用会因 ev.target 访问抛 TypeError 而静默失效（冒烟实证：overlay
+        // @mousedown.self 曾 tap 后零效果）。target===currentTarget 使 .self 通过。
+        hs[key]({
+          target: null,
+          currentTarget: null,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        })
+        n++
       } catch (e) {
-        /* 单 handler 失败不阻断其余（对应 Rust 侧单插件失败隔离语义） */
+        // 单 handler 失败不阻断其余（对应 Rust 侧单插件失败隔离语义）；
+        // 错误进 diag（error 字段），冒烟断言对账可见而非静默吞
+        lastError = String((e && e.stack) || e)
       }
-      n++
     }
     return n
   },

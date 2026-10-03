@@ -1,8 +1,10 @@
-// 宿主环境 shim（E5 22 组件适配第一批）：QuickJS 里不存在的浏览器 API 最小桩。
+// 宿主环境 shim（E5 22 组件适配）：QuickJS 里不存在的浏览器 API 最小桩。
 //
 // 组件适配期语义：window.addEventListener 等为 no-op 存根（真实接线在
 // 「桥通道 QuickJS 化」阶段接 Rust 宿主）；HTMLElement 仅作 instanceof 判据；
-// requestAnimationFrame 同步直调（Transition 的 nextFrame 依赖）。
+// requestAnimationFrame 同步直调（Transition 的 nextFrame 依赖）；
+// console = 空实现（QuickJS 默认无 console 全局，而 bridge/client.send 无宿主
+// 分支会 console.warn——不挡会抛 ReferenceError 中断事件 handler 的状态变更）。
 // 顺序约束：本模块必须是 ui-entry.js 的第一个 import（Vue runtime-dom 加载时
 // 有 typeof document 防护，但组件 onMounted 才碰这些 API——仍保序兜底）。
 //
@@ -18,3 +20,14 @@ if (!globalThis.removeEventListener) globalThis.removeEventListener = () => {}
 if (!globalThis.requestAnimationFrame) globalThis.requestAnimationFrame = (fn) => fn()
 if (!globalThis.cancelAnimationFrame) globalThis.cancelAnimationFrame = () => {}
 if (!globalThis.performance) globalThis.performance = { now: () => 0 }
+if (!globalThis.console) {
+  globalThis.console = {
+    log() {},
+    info() {},
+    warn() {},
+    error() {},
+    debug() {},
+    trace() {},
+  }
+}
+
