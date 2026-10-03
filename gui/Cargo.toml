@@ -3,6 +3,11 @@ name = "gui-poc"
 version = "0.1.0"
 edition = "2024"
 
+# trace：vline ops 增量诊断输出（log_ops gate），日常构建不启用
+[features]
+default = []
+trace = []
+
 [dependencies]
 cosmic-text = "0.19.0"
 etagere = "0.3.0"
@@ -16,6 +21,8 @@ regex = "1"
 imara-diff = "0.2.0"
 similar = { version = "3.2.0", default-features = false, features = ["text", "std"] }
 ropey = "1.6"
+# V 线（E5 议题 2.3 定案）：QuickJS 引擎 + Vue3 runtime —— spike 验证 10/10
+rquickjs = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 taffy = "0.14.0"

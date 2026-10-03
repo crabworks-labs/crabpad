@@ -1,0 +1,89 @@
+//! V 线控件工具包：QuickJS 宿主 + 控件树 + 事件回流的总线。
+//!
+//! 调用流（main.rs）：
+//! ```ignore
+//! let mut app = VlineApp::new("bundle.cjs".as_ref());
+//! let layout = VLayout::build(app.tree(), w, h);
+//! let painted = paint(app.tree(), &layout, &mut font);
+//! // 事件回流：点击 → tap（内部含 sync）→ 新 layout → 新 painted
+//! let changed = app.tap(hit_id);
+//! let layout2 = VLayout::build(app.tree(), w, h);
+//! ```
+
+use std::path::Path;
+
+pub mod host;
+pub mod layout;
+pub mod paint;
+pub mod style;
+pub mod tree;
+
+pub use host::VlineHost;
+pub use layout::{AbsRect, VLayout};
+pub use paint::{Painted, TextDraw};
+pub use style::Style;
+pub use tree::{parse_ops, Tree};
+
+/// 全会话：QuickJS 宿主 + 控件树 + 同步编排。
+pub struct VlineApp {
+    tree: Tree,
+    host: VlineHost,
+}
+
+impl VlineApp {
+    /// 加载 bundle → 挂载 → 泵首帧微任务 → 回放首帧 ops 建树。
+    pub fn new(bundle: &Path) -> Self {
+        let host = VlineHost::new(bundle);
+        let ops_str = host.take();
+        let mut tree = Tree::new();
+        let ops = parse_ops(&ops_str);
+        let n = tree.replay(&ops);
+        log_ops("mount", &ops_str, n);
+        Self { tree, host }
+    }
+
+    /// 取增量 ops（host.take）+ replay，返回应用的 op 数。
+    /// 每次事件（tap）后必须调一次 sync 才能反映状态变更。
+    pub fn sync(&mut self) -> usize {
+        let ops_str = self.host.take();
+        if ops_str.is_empty() {
+            return 0;
+        }
+        let ops = parse_ops(&ops_str);
+        let n = self.tree.replay(&ops);
+        log_ops("sync", &ops_str, n);
+        n
+    }
+
+    /// 事件回流：调用 JS handler（短期同步）+ 泵微任务 + sync。
+    /// 返回本次 ops 变更数（>0 = 组件状态变了）。
+    pub fn tap(&mut self, id: u32) -> usize {
+        self.host.tap(id);
+        self.sync()
+    }
+
+    /// 只读树引用（供 layout/paint 消费）
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// 卸载（暂停时不必须，但 MVP 提供 clean exit）
+    pub fn unmount(&self) {
+        self.host.unmount();
+    }
+}
+
+fn log_ops(kind: &str, raw: &str, n: usize) {
+    if n > 0 && cfg!(feature = "trace") {
+        // 仅 trace 级诊断，常规不输出（less noise in main）
+        let preview = if raw.len() > 200 {
+            format!("{}…", &raw[..200])
+        } else {
+            raw.to_string()
+        };
+        eprintln!("[vline] {kind} ({n} ops): {preview}");
+    }
+}
+
+// 默认无 trace feature，需 `cargo build --features trace` 显式启用。
+// 不污染 release 输出。

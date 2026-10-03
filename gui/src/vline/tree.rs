@@ -1,0 +1,343 @@
+//! 控件树 arena + ops 协议解析（V 线控件工具包核心数据结构）。
+//!
+//! JS 侧 nodeOps 把每次 patch 记录为结构化 ops（`\x1e` 分隔 op、`\x1f` 分隔字段），
+//! Rust 侧解析回放建树。id 由 JS 侧自增分配（container id=1 起），Rust 直接用
+//! Vec<Option<Node>> 下标对齐——同一 id 空间，事件回流 `VLINE.tap(id)` 按同一 id。
+
+use crate::vline::style::Style;
+
+/// 单个 op（parse_ops 的产物）
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    /// createElement（含 mount 容器：tag 为 "ROOT"）
+    Create { id: u32, tag: String },
+    /// createText
+    CreateText { id: u32, text: String },
+    /// createComment（渲染树锚点，控件层忽略但保留 id 空间）
+    CreateComment { id: u32 },
+    /// setElementText / setText（元素文本或文本节点内容）
+    SetText { id: u32, text: String },
+    /// insert（anchor None = 追加）
+    Insert { child: u32, parent: u32, anchor: Option<u32> },
+    /// remove
+    Remove { id: u32 },
+    /// patchProp（value None = 函数/对象不可序列化——事件即由此类产生）
+    PatchProp { id: u32, key: String, value: Option<String> },
+    /// styleProp（patchProp 的 style 对象逐键展开）
+    StyleProp { id: u32, key: String, value: String },
+}
+
+pub const OP_SEP: char = '\u{1e}';
+pub const FIELD_SEP: char = '\u{1f}';
+
+/// 解析 ops 串 → Vec<Op>。畸形字段按容错处理（丢弃该 op），绝不 panic。
+pub fn parse_ops(s: &str) -> Vec<Op> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split(OP_SEP)
+        .filter(|o| !o.is_empty())
+        .filter_map(parse_op)
+        .collect()
+}
+
+fn parse_op(raw: &str) -> Option<Op> {
+    let f: Vec<&str> = raw.split(FIELD_SEP).collect();
+    let id = || f.get(1)?.parse::<u32>().ok();
+    match f.first().copied().unwrap_or("") {
+        "c" => Some(Op::Create { id: id()?, tag: f.get(2).unwrap_or(&"").to_string() }),
+        "t" => Some(Op::CreateText { id: id()?, text: f.get(2).unwrap_or(&"").to_string() }),
+        "m" => Some(Op::CreateComment { id: id()? }),
+        "s" => Some(Op::SetText { id: id()?, text: f.get(2).unwrap_or(&"").to_string() }),
+        "i" => {
+            let child = f.get(1)?.parse().ok()?;
+            let parent = f.get(2)?.parse().ok()?;
+            let anchor = match f.get(3).copied() {
+                Some(a) if a != "-" => Some(a.parse().ok()?),
+                _ => None,
+            };
+            Some(Op::Insert { child, parent, anchor })
+        }
+        "r" => Some(Op::Remove { id: id()? }),
+        "p" => {
+            let v = f.get(3).copied();
+            Some(Op::PatchProp {
+                id: id()?,
+                key: f.get(2).unwrap_or(&"").to_string(),
+                value: match v {
+                    Some("-") => None,
+                    Some(x) => Some(x.to_string()),
+                    None => None,
+                },
+            })
+        }
+        "y" => Some(Op::StyleProp {
+            id: id()?,
+            key: f.get(2).unwrap_or(&"").to_string(),
+            value: f.get(3).unwrap_or(&"").to_string(),
+        }),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Element,
+    Text,
+    Comment,
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub parent: Option<u32>,
+    pub children: Vec<u32>,
+    pub tag: String,
+    pub kind: Kind,
+    /// setElementText / setText 内容（元素文本或文本节点）
+    pub text: String,
+    pub style: Style,
+    /// 该节点有事件 handler（patchProp on* 到达过）
+    pub clickable: bool,
+}
+
+impl Node {
+    fn new(kind: Kind, tag: &str) -> Self {
+        Self {
+            parent: None,
+            children: Vec::new(),
+            tag: tag.to_string(),
+            kind,
+            text: String::new(),
+            style: Style::default(),
+            clickable: false,
+        }
+    }
+}
+
+/// 控件树：slot arena（id = 下标）。id 由 JS 侧分配，单调递增；
+/// remove 置 None（MVP 不复用槽位，增长无害）。
+#[derive(Clone, Debug, Default)]
+pub struct Tree {
+    pub nodes: Vec<Option<Node>>,
+    /// 树根（挂 mount 容器的节点 id——容器本身也是树的一部分，id 通常 = 1）
+    pub root: Option<u32>,
+}
+
+impl Tree {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Node> {
+        self.nodes.get(id as usize).and_then(|n| n.as_ref())
+    }
+
+    fn ensure_slot(&mut self, id: u32) -> &mut Option<Node> {
+        if id as usize >= self.nodes.len() {
+            self.nodes.resize(id as usize + 1, None);
+        }
+        &mut self.nodes[id as usize]
+    }
+
+    /// 回放一条 op（解析后的形态；顺序语义对齐 JS nodeOps 调用序）
+    pub fn apply(&mut self, op: &Op) {
+        match op {
+            Op::Create { id, tag } => {
+                if *id == 0 {
+                    return;
+                }
+                *self.ensure_slot(*id) = Some(Node::new(Kind::Element, tag));
+                if *id == 1 && self.root.is_none() {
+                    self.root = Some(1); // mount 容器（JS 侧首个 create op）
+                }
+            }
+            Op::CreateText { id, text } => {
+                *self.ensure_slot(*id) = Some(Node::new(Kind::Text, ""));
+                if let Some(n) = self.nodes.get_mut(*id as usize).and_then(|n| n.as_mut()) {
+                    n.text = text.clone();
+                }
+            }
+            Op::CreateComment { id } => {
+                *self.ensure_slot(*id) = Some(Node::new(Kind::Comment, ""));
+            }
+            Op::SetText { id, text } => {
+                if let Some(n) = self.nodes.get_mut(*id as usize).and_then(|n| n.as_mut()) {
+                    n.text = text.clone();
+                }
+            }
+            Op::Insert { child, parent, anchor } => {
+                // 自环防御：child == parent 是无效树（JS 侧 id 撞号的历史根因——
+                // mount 手写 ROOT op 未同步自增计数器，Vue createElement 复用 id=1
+                // 覆盖 ROOT 后 Insert{1,1} 成环，layout DFS 无限递归栈溢出）。
+                if child == parent {
+                    return;
+                }
+                if let Some(p) = self.nodes.get_mut(*parent as usize).and_then(|n| n.as_mut()) {
+                    match anchor {
+                        Some(a) => {
+                            if let Some(i) = p.children.iter().position(|c| *c == *a) {
+                                p.children.insert(i, *child);
+                            } else {
+                                p.children.push(*child);
+                            }
+                        }
+                        None => p.children.push(*child),
+                    }
+                }
+                if let Some(c) = self.nodes.get_mut(*child as usize).and_then(|n| n.as_mut()) {
+                    c.parent = Some(*parent);
+                }
+            }
+            Op::Remove { id } => {
+                // 从父节点 children 里移除（parent 指针不全——JS 侧 Insert/Create
+                // 两步 ops 中间态可能缺 parent。兜底全树扫描，节点数小无性能风险）。
+                for slot in self.nodes.iter_mut().flatten() {
+                    slot.children.retain(|c| *c != *id);
+                }
+                if (*id as usize) < self.nodes.len() {
+                    self.nodes[*id as usize] = None;
+                }
+            }
+            Op::PatchProp { id, key, value } => {
+                if let Some(n) = self.nodes.get_mut(*id as usize).and_then(|n| n.as_mut()) {
+                    if key.starts_with("on") {
+                        n.clickable = true;
+                    }
+                    // 非样式属性（class/aria/title 等）MVP 不消费
+                    let _ = value;
+                }
+            }
+            Op::StyleProp { id, key, value } => {
+                if let Some(n) = self.nodes.get_mut(*id as usize).and_then(|n| n.as_mut()) {
+                    n.style.apply(key, value);
+                }
+            }
+        }
+    }
+
+    /// 批量回放并返回实际消费的 op 数（诊断用）
+    pub fn replay(&mut self, ops: &[Op]) -> usize {
+        let mut n = 0usize;
+        for op in ops {
+            self.apply(op);
+            n += 1;
+        }
+        n
+    }
+
+    /// 统计存活节点数（诊断/冒烟摘要）
+    pub fn alive(&self) -> usize {
+        self.nodes.iter().filter(|n| n.is_some()).count()
+    }
+
+    /// 文本内容（setElementText 的直观读数——冒烟断言用）
+    pub fn node_text(&self, id: u32) -> String {
+        self.get(id).map(|n| n.text.clone()).unwrap_or_default()
+    }
+
+    /// 首个可点击节点 id（MVP 事件回流目标定位；无 → None）
+    pub fn first_clickable(&self) -> Option<u32> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .find(|(_, n)| n.as_ref().map(|n| n.clickable).unwrap_or(false))
+            .map(|(i, _)| i as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ops_roundtrip_mount_tree() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fpanel\x1ei\x1f3\x1f2\x1f-\x1et\x1f3\x1fhi";
+        let ops = parse_ops(raw);
+        assert_eq!(
+            ops,
+            vec![
+                Op::Create { id: 1, tag: "ROOT".into() },
+                Op::Insert { child: 2, parent: 1, anchor: None },
+                Op::Create { id: 2, tag: "panel".into() },
+                Op::Insert { child: 3, parent: 2, anchor: None },
+                Op::CreateText { id: 3, text: "hi".into() },
+            ]
+        );
+        let mut tree = Tree::new();
+        tree.replay(&ops);
+        assert_eq!(tree.root, Some(1));
+        let panel = tree.get(2).unwrap();
+        assert_eq!(panel.tag, "panel");
+        assert_eq!(panel.children, vec![3]);
+        assert_eq!(tree.get(3).unwrap().text, "hi");
+        assert_eq!(tree.alive(), 3);
+    }
+
+    #[test]
+    fn set_text_and_style_prop() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1es\x1f2\x1f+1\x1ey\x1f2\x1fbackground\x1f#3b82f6\x1ey\x1f2\x1ffontSize\x1f18px";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        let btn = tree.get(2).unwrap();
+        assert_eq!(btn.text, "+1");
+        assert_eq!(btn.style.background, crate::vline::style::parse_color("#3b82f6"));
+        assert_eq!(btn.style.font_size, Some(18.0));
+        assert_eq!(tree.node_text(2), "+1");
+    }
+
+    #[test]
+    fn click_event_marks_node() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1ep\x1f2\x1fonClick\x1f-";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(tree.first_clickable(), Some(2));
+    }
+
+    #[test]
+    fn remove_detaches_from_parent() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fpanel\x1ei\x1f3\x1f2\x1f-\x1et\x1f3\x1fx\x1er\x1f3";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(tree.get(2).unwrap().children, Vec::<u32>::new());
+        assert!(tree.get(3).is_none());
+        assert_eq!(tree.alive(), 2);
+    }
+
+    #[test]
+    fn insert_before_anchor() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1frow\x1ei\x1f3\x1f2\x1f-\x1ec\x1f3\x1fa\x1ei\x1f4\x1f2\x1f-\x1ec\x1f4\x1fb\x1ei\x1f5\x1f2\x1f4\x1f-\x1ec\x1f5\x1fc";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(tree.get(2).unwrap().children, vec![3, 5, 4], "anchor=4 → c 插到 b 前");
+    }
+
+    #[test]
+    fn malformed_ops_are_dropped() {
+        let raw = "c\x1fnotanumber\x1fROOT\x1e\x1f2\x1f1\x1f-\x1eunknown\x1f1";
+        let ops = parse_ops(raw);
+        assert_eq!(ops.len(), 0, "畸形 op 必须被丢弃不 panic");
+        let mut tree = Tree::new();
+        tree.replay(&ops);
+        assert_eq!(tree.alive(), 0);
+    }
+
+    #[test]
+    fn self_insert_is_ignored() {
+        // JS 侧 id 撞号历史根因回归：Insert{child==parent} 必须被忽略，
+        // 否则 layout DFS 成环无限递归（栈溢出不可捕获）
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f1\x1f1\x1f-";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        let root = tree.get(1).unwrap();
+        assert!(root.children.is_empty(), "自环插入不得生效");
+        assert_eq!(tree.alive(), 1);
+    }
+
+    #[test]
+    fn reapply_updates_text_in_place() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1es\x1f2\x1f0/0\x1es\x1f2\x1f1/2";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(tree.node_text(2), "1/2", "同 id 重复 setElementText 覆盖不重建");
+    }
+}

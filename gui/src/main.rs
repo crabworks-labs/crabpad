@@ -22,6 +22,9 @@ use gui_poc::edit::{EditorKernelDoc, Pos, RopeTxn};
 use gui_poc::render::{GlyphAtlas, LineSpec, QuadInstance, Renderer, Scene, Theme};
 use gui_poc::surface::{EditorSurface, Viewport};
 use gui_poc::view::{self, ScrollGeom};
+use gui_poc::vline::layout::VLayout;
+use gui_poc::vline::paint::paint as vpaint;
+use gui_poc::vline::VlineApp;
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -113,6 +116,9 @@ fn main() {
     let mut file_arg: Option<String> = None;
     // 跳转目标行（--shot-m5 用）：demo 里滚动到该行采样
     let mut top_arg: Option<usize> = None;
+    // V 线（E5 议题 2.3）：--shot-vline <bmp> 离屏二帧出图 / --vline 窗口交互
+    let mut shot_vline: Option<String> = None;
+    let mut vline_mode = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
@@ -137,6 +143,10 @@ fn main() {
             lines_arg = args.next().and_then(|v| v.parse().ok());
         } else if a == "--dpi" {
             dpi_arg = args.next().and_then(|v| v.parse().ok());
+        } else if a == "--shot-vline" {
+            shot_vline = args.next();
+        } else if a == "--vline" {
+            vline_mode = true;
         }
     }
     if bench {
@@ -177,6 +187,24 @@ fn main() {
             println!("fonts: cjk-candidate {f}");
         }
         std::process::exit(0);
+    }
+    if let Some(path) = shot_vline {
+        // QuickJS 解析 ~170KB Vue bundle 需要 >1MB 栈（Windows 默认线程栈 1MB 不够，
+        // 栈溢出不触发可捕获 panic 只报 "has overflowed its stack"）。
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .name("vline-shot".into())
+            .spawn(move || shot_vline_run(&path))
+            .expect("spawn vline-shot thread")
+            .join()
+            .expect("vline-shot thread panic");
+        return;
+    }
+    if vline_mode {
+        let mut app = VlineWindowApp::default();
+        let event_loop = EventLoop::new().expect("event loop");
+        event_loop.run_app(&mut app).expect("run");
+        return;
     }
     let mut app = App::new(shot, dpi_arg, controls_shot, lines_arg);
     let event_loop = EventLoop::new().expect("event loop");
@@ -1792,3 +1820,257 @@ fn bench_m5_run(file: Option<&str>) {
         surface.token_cache_len()
     );
 }
+
+// ─────────────────────────────────────────────────────────
+// V 线控件工具包入口（E5 议题 2.3）：离屏出图 + 窗口交互
+// ─────────────────────────────────────────────────────────
+
+/// V 线离屏出图（--shot-vline <bmp>）：
+/// 帧 0：mount 首帧 → render → BMP0
+/// 帧 1：tap(btn_id) → render → BMP1
+/// 断言：BMP1 数字段 RGB 明显不同于 BMP0（点击后数字变了）
+fn shot_vline_run(bmp_prefix: &str) {
+    let w = 960u32;
+    let h = 560u32;
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear([0.063, 0.086, 0.094, 1.0]); // dark bg
+
+    let mut font = FontSystem::new();
+    load_bundled_fonts(&mut font);
+    let mut swash = SwashCache::new();
+
+    // 找 bundle（exe 同目录 / CARGO_MANIFEST_DIR）
+    let bundle = find_vline_bundle();
+
+    let mut app = VlineApp::new(&bundle);
+
+    // 帧 0
+    let btn_id = app.tree().first_clickable().unwrap_or(4);
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (rw, rh, px0) = r.read_offscreen();
+    let shot0 = format!("{bmp_prefix}-0.bmp");
+    write_bmp(&shot0, rw, rh, &px0);
+
+    // 帧 1：点击按钮
+    app.tap(btn_id);
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (rw2, rh2, px1) = r.read_offscreen();
+    let shot1 = format!("{bmp_prefix}-1.bmp");
+    write_bmp(&shot1, rw2, rh2, &px1);
+
+    // 断言：两帧像素应有差异（数字 0→1 / 0→2）
+    let (diff_px, max_delta) = frame_diff(&px0, &px1);
+    println!(
+        "shot-vline: frame0={shot0} frame1={shot1} btn_id={btn_id} geometry={rw}x{rh}->{rw2}x{rh2}",
+    );
+    println!(
+        "shot-vline: diff_px={diff_px} max_delta={max_delta:.2} {}",
+        if diff_px > 0 { "PASS(点击回流生效)" } else { "FAIL(两帧无差异)" }
+    );
+    println!(
+        "shot-vline: tree_alive={}",
+        app.tree().alive(),
+    );
+}
+
+/// 单帧：layout → paint → upload → draw
+fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swash: &mut SwashCache) {
+    let (w, h) = r.size();
+    let layout = match VLayout::build(app.tree(), w as f32, h as f32) {
+        Some(l) => l,
+        None => return,
+    };
+    let painted = vpaint(app.tree(), &layout, font);
+    let mut scene = Scene::new(font);
+
+    // 背景（全部背景 quad 逐节点收集）
+    let mut bg_quads: Vec<QuadInstance> = Vec::with_capacity(painted.quads.len());
+    for q in &painted.quads {
+        bg_quads.push(*q);
+    }
+    scene.set_background(&bg_quads);
+
+    // 文本
+    let specs: Vec<LineSpec> = painted
+        .texts
+        .iter()
+        .map(|td| LineSpec {
+            text: &td.text,
+            origin: td.origin,
+            color: td.color,
+            spans: &[],
+            font_size: td.font_size,
+            line_height: td.line_height,
+            weight: if td.bold { Weight::BOLD } else { Weight::NORMAL },
+        })
+        .collect();
+    scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
+
+    r.upload(&mut scene);
+    r.ensure_offscreen();
+    let view = r.offscreen_view().clone();
+    r.draw(&view);
+    r.poll_wait();
+}
+
+/// 找 vue-bundle.cjs（exe 同目录优先 → CARGO_MANIFEST_DIR）
+fn find_vline_bundle() -> std::path::PathBuf {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vue-bundle.cjs");
+    let candidates = [
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("vue-bundle.cjs"))),
+        Some(manifest.clone()),
+    ];
+    for p in candidates.iter().flatten() {
+        if p.exists() {
+            return p.clone();
+        }
+    }
+    panic!(
+        "vue-bundle.cjs 缺失（先跑 esbuild 打包）：\n  exe dir 候选与 cargo 候选均不存在\n  cargo 路径: {}",
+        manifest.display()
+    );
+}
+
+/// 整帧像素 diff：返回（差异像素数, 单通道最大绝对差值）
+fn frame_diff(px0: &[u8], px1: &[u8]) -> (usize, f32) {
+    let n = px0.len().min(px1.len());
+    let mut diff_px = 0usize;
+    let mut max_delta = 0f32;
+    for i in 0..n {
+        let d0 = (px0[i] as i16 - px1[i] as i16).unsigned_abs();
+        if d0 > 0 {
+            diff_px += 1;
+            max_delta = max_delta.max(d0 as f32);
+        }
+    }
+    (diff_px, max_delta)
+}
+
+/// V 线窗口交互 App（--vline）
+#[derive(Default)]
+struct VlineWindowApp {
+    window: Option<std::sync::Arc<Window>>,
+    renderer: Option<Renderer>,
+    font: Option<FontSystem>,
+    swash: Option<SwashCache>,
+    app: Option<VlineApp>,
+    layout: Option<VLayout>,
+    /// 鼠标位置（物理像素，CursurMoved 更新）
+    last_mouse: [f32; 2],
+}
+
+impl VlineWindowApp {
+    fn ensure_ready(&mut self) {
+        if self.app.is_some() {
+            return;
+        }
+        let bundle = find_vline_bundle();
+        self.app = Some(VlineApp::new(&bundle));
+        self.rebuild_scene();
+    }
+
+    fn rebuild_scene(&mut self) {
+        let Some(ref app) = self.app else { return };
+        let Some(ref mut r) = self.renderer else { return };
+        let Some(ref mut font) = self.font else { return };
+        let Some(ref mut swash) = self.swash else { return };
+        let (w, h) = r.size();
+        self.layout = VLayout::build(app.tree(), w as f32, h as f32);
+
+        let Some(ref layout) = self.layout else { return };
+        let painted = vpaint(app.tree(), layout, font);
+
+        let mut scene = Scene::new(font);
+        scene.set_background(&painted.quads);
+        let specs: Vec<LineSpec> = painted
+            .texts
+            .iter()
+            .map(|td| LineSpec {
+                text: &td.text,
+                origin: td.origin,
+                color: td.color,
+                spans: &[],
+                font_size: td.font_size,
+                line_height: td.line_height,
+                weight: if td.bold { Weight::BOLD } else { Weight::NORMAL },
+            })
+            .collect();
+        scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
+        r.upload(&mut scene);
+    }
+}
+
+impl ApplicationHandler for VlineWindowApp {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        let window = std::sync::Arc::new(
+            el.create_window(
+                Window::default_attributes()
+                    .with_title("CrabPad V 线控件工具包"),
+            )
+            .expect("vline window"),
+        );
+        let mut renderer = Renderer::new_windowed(window.clone());
+        renderer.set_clear([0.063, 0.086, 0.094, 1.0]);
+        let mut font = FontSystem::new();
+        load_bundled_fonts(&mut font);
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.font = Some(font);
+        self.swash = Some(SwashCache::new());
+        self.app = None; // 延迟加载（resumed 后首次事件才取，避免跨线程交互）
+    }
+
+    fn window_event(
+        &mut self,
+        _el: &ActiveEventLoop,
+        _id: WindowId,
+        event: WindowEvent,
+    ) {
+        use winit::event::MouseButton;
+        match event {
+            WindowEvent::CloseRequested => {
+                std::process::exit(0);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.ensure_ready();
+                let Some(ref app) = self.app else { return };
+                let Some(ref layout) = self.layout else { return };
+                let (mx, my) = (self.last_mouse[0], self.last_mouse[1]);
+                if let Some(id) = layout.hit_test(app.tree(), mx, my) {
+                    if let Some(ref mut app) = self.app {
+                        let changed = app.tap(id);
+                        if changed > 0 {
+                            self.rebuild_scene();
+                            if let Some(ref w) = self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.last_mouse = [position.x as f32, position.y as f32];
+            }
+            WindowEvent::RedrawRequested => {
+                self.ensure_ready();
+                if let Some(ref mut r) = self.renderer {
+                    let _ = r.draw_to_surface();
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(ref mut r) = self.renderer {
+                    r.resize(size.width, size.height);
+                    self.rebuild_scene();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
