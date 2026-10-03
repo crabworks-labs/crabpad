@@ -243,6 +243,38 @@ impl Tree {
             .find(|(_, n)| n.as_ref().map(|n| n.clickable).unwrap_or(false))
             .map(|(i, _)| i as u32)
     }
+
+    /// 按文本找可点击节点（弹窗按钮定位：确定 / 取消 / …）
+    pub fn clickable_by_text(&self, text: &str) -> Option<u32> {
+        self.nodes.iter().position(|n| {
+            n.as_ref()
+                .map(|n| n.clickable && n.text == text)
+                .unwrap_or(false)
+        }).map(|i| i as u32)
+    }
+
+    /// 从根可达的存活节点数与文本集（子树 remove 只置 None 被摘节点的槽位，
+    /// 其子槽位残留——不可达即视为已销毁，冒烟断言以可达为准）。返回 (节点数, 文本列表)
+    pub fn reachable(&self) -> (usize, Vec<String>) {
+        let Some(root) = self.root else { return (0, vec![]) };
+        let mut count = 0usize;
+        let mut texts = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let Some(n) = self.get(id) else { continue };
+            count += 1;
+            if n.kind != Kind::Comment && !n.text.is_empty() {
+                texts.push(n.text.clone());
+            }
+            stack.extend(n.children.iter().copied());
+        }
+        (count, texts)
+    }
+
+    /// 从根可达子树中是否存在指定文本
+    pub fn has_reachable_text(&self, text: &str) -> bool {
+        self.reachable().1.iter().any(|t| t == text)
+    }
 }
 
 #[cfg(test)]
@@ -339,5 +371,27 @@ mod tests {
         let mut tree = Tree::new();
         tree.replay(&parse_ops(raw));
         assert_eq!(tree.node_text(2), "1/2", "同 id 重复 setElementText 覆盖不重建");
+    }
+
+    #[test]
+    fn clickable_by_text_locates_button() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1es\x1f2\x1f确定\x1ep\x1f2\x1fonClick\x1f-\x1ei\x1f3\x1f1\x1f-\x1ec\x1f3\x1fbutton\x1es\x1f3\x1f取消\x1ep\x1f3\x1fonClick\x1f-\x1ei\x1f4\x1f1\x1f-\x1et\x1f4\x1f确定";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(tree.clickable_by_text("确定"), Some(2), "Text 节点不可点击不参与匹配");
+        assert_eq!(tree.clickable_by_text("取消"), Some(3));
+        assert_eq!(tree.clickable_by_text("警告"), None);
+    }
+
+    #[test]
+    fn reachable_excludes_removed_subtree_stale_slots() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fpanel\x1ei\x1f3\x1f2\x1f-\x1et\x1f3\x1f警告\x1ei\x1f4\x1f2\x1f-\x1et\x1f4\x1f确定\x1er\x1f2";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        let (count, texts) = tree.reachable();
+        assert_eq!(count, 1, "仅 ROOT 可达");
+        assert!(texts.is_empty(), "被摘子树残槽文本不得计入：{texts:?}");
+        assert!(!tree.has_reachable_text("警告"));
+        assert!(tree.get(3).is_some(), "残槽仍在但不可达（断言口径=可达）");
     }
 }

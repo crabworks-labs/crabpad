@@ -20,13 +20,42 @@ impl VlineHost {
         let bundle =
             std::fs::read_to_string(bundle_path).expect("vline bundle 缺失（先跑 esbuild 打包）");
         let rt = Runtime::new().expect("QuickJS runtime");
-        rt.set_max_stack_size(8 * 1024 * 1024);
+        // 血训：默认栈 1MB/内存 32MB 对 150KB+ 的 minified bundle 不够（eval 抛
+        // 空 Exception），实测 58KB 可过但 155KB 不行——放量到 32MB 栈 + 256MB 内存。
+        rt.set_max_stack_size(32 * 1024 * 1024);
+        rt.set_memory_limit(256 * 1024 * 1024);
         let ctx = Context::full(&rt).expect("QuickJS context");
 
         ctx.with(|ctx| {
             ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
                 .expect("cjs shim");
-            ctx.eval::<(), _>(bundle.as_bytes().to_vec()).expect("eval vline bundle");
+            // eval 异常显式处理（rquickjs::Error::Exception 的 Display 恒为
+            // "Exception"——须 catch 捉逃逸值 toString 才能定位根因）
+            let eval_result = ctx.eval::<(), _>(bundle.as_bytes().to_vec());
+            if let Err(e) = &eval_result {
+                let msg = if let rquickjs::Error::Exception = &e {
+                    let v = ctx.catch();
+                    // 逃逸值多为 Error 对象（as_string 拿不到）——逐层取
+                    // typeof / name / message / 最后 JS 强制 String(v)
+                    let ty = v.type_of();
+                    let mut detail = String::new();
+                    if let Some(o) = v.as_object() {
+                        let name: String = o.get("name").unwrap_or_default();
+                        let message: String = o.get("message").unwrap_or_default();
+                        detail = format!("{name}: {message}");
+                    }
+                    if detail.is_empty() {
+                        detail = v
+                            .as_string()
+                            .and_then(|s| s.to_string().ok())
+                            .unwrap_or_else(|| "(no string cast)".into());
+                    }
+                    format!("[{}] {}", format!("{ty:?}"), detail)
+                } else {
+                    format!("{e:?}")
+                };
+                panic!("eval vline bundle: {msg}");
+            }
             // mount 首帧（同步 patch，ops 入队列等待 take；返回值 join 串丢弃，
             // 首帧 ops 统一经 take() 消费）
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
@@ -63,6 +92,29 @@ impl VlineHost {
         });
         // tap 触发的响应式更新在微任务里 flush
         let _ = drain_jobs(&self.rt);
+    }
+
+    /// 泛化无参动作调用（组件适配面：openConfirm 等 entry 暴露的 void 方法）——
+    /// 与 tap 相同节奏：JS 调用（with 外）+ 微任务泵 + 调用方随后 take/sync。
+    pub fn call_void(&self, name: &str) {
+        self.ctx.with(|ctx| {
+            let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
+            let f: Function = vline
+                .get(name)
+                .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（ui-entry.js 未暴露）"));
+            f.call::<(), rquickjs::Undefined>(()).expect("VLINE 调用");
+        });
+        let _ = drain_jobs(&self.rt);
+    }
+
+    /// 渲染期状态诊断（errorHandler/warnHandler 捕获串 + 组件状态 JSON）——
+    /// QuickJS 无 stderr 观感，冒烟断言经此通道对账。
+    pub fn diag(&self) -> String {
+        self.ctx.with(|ctx| {
+            let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
+            let f: Function = vline.get("diag").expect("diag");
+            f.call::<(), String>(()).expect("diag 调用")
+        })
     }
 
     /// 卸载（清理 Vue app；控件层不消费 remove ops 之外的状态）

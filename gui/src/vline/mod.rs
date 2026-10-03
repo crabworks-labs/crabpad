@@ -62,6 +62,17 @@ impl VlineApp {
         self.sync()
     }
 
+    /// 泛化无参动作（openConfirm 等）+ sync；返回本次 ops 变更数
+    pub fn call_void(&mut self, name: &str) -> usize {
+        self.host.call_void(name);
+        self.sync()
+    }
+
+    /// 渲染期状态诊断（冒烟断言对账）
+    pub fn diag(&self) -> String {
+        self.host.diag()
+    }
+
     /// 只读树引用（供 layout/paint 消费）
     pub fn tree(&self) -> &Tree {
         &self.tree

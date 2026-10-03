@@ -1,0 +1,20 @@
+// 宿主环境 shim（E5 22 组件适配第一批）：QuickJS 里不存在的浏览器 API 最小桩。
+//
+// 组件适配期语义：window.addEventListener 等为 no-op 存根（真实接线在
+// 「桥通道 QuickJS 化」阶段接 Rust 宿主）；HTMLElement 仅作 instanceof 判据；
+// requestAnimationFrame 同步直调（Transition 的 nextFrame 依赖）。
+// 顺序约束：本模块必须是 ui-entry.js 的第一个 import（Vue runtime-dom 加载时
+// 有 typeof document 防护，但组件 onMounted 才碰这些 API——仍保序兜底）。
+//
+// 血训：不得写 `var globalThis`（var 提升会遮蔽真正的全局 globalThis，赋值全落
+// 局部变量，shim 静默失效——node/QuickJS 恒有 globalThis，直接赋值即可）。
+
+globalThis.window = globalThis
+globalThis.self = globalThis
+globalThis.HTMLElement = class HTMLElement {}
+
+if (!globalThis.addEventListener) globalThis.addEventListener = () => {}
+if (!globalThis.removeEventListener) globalThis.removeEventListener = () => {}
+if (!globalThis.requestAnimationFrame) globalThis.requestAnimationFrame = (fn) => fn()
+if (!globalThis.cancelAnimationFrame) globalThis.cancelAnimationFrame = () => {}
+if (!globalThis.performance) globalThis.performance = { now: () => 0 }
