@@ -33,13 +33,13 @@ pub struct VlineApp {
 impl VlineApp {
     /// 加载 bundle → 挂载 → 泵首帧微任务 → 回放首帧 ops 建树。
     pub fn new(bundle: &Path) -> Self {
-        Self::new_scene(bundle, None)
+        Self::new_scene(bundle, None, None)
     }
 
-    /// 指定组件装载（VLINE.mount(name)；None = entry 缺省组件）。
+    /// 指定组件装载（VLINE.mount(name, propsJson)；None = entry 缺省组件）。
     /// 组件适配工装逐场景独立调用——不与前一场景共享任何 QuickJS 状态。
-    pub fn new_scene(bundle: &Path, component: Option<&str>) -> Self {
-        let host = VlineHost::new_with(bundle, component);
+    pub fn new_scene(bundle: &Path, component: Option<&str>, props_json: Option<&str>) -> Self {
+        let host = VlineHost::new_with(bundle, component, props_json);
         let ops_str = host.take();
         let mut tree = Tree::new();
         let ops = parse_ops(&ops_str);
@@ -71,6 +71,12 @@ impl VlineApp {
     /// 泛化无参动作（openConfirm 等）+ sync；返回本次 ops 变更数
     pub fn call_void(&mut self, name: &str) -> usize {
         self.host.call_void(name);
+        self.sync()
+    }
+
+    /// 泛化带参动作（setProps(json) 等）+ sync；返回本次 ops 变更数
+    pub fn call_str(&mut self, name: &str, arg: &str) -> usize {
+        self.host.call_str(name, arg);
         self.sync()
     }
 

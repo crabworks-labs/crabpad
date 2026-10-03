@@ -98,6 +98,10 @@ pub struct Node {
     pub style: Style,
     /// 该节点有事件 handler（patchProp on* 到达过）
     pub clickable: bool,
+    /// 非样式属性表（patchProp 的 key/value；on* 只置 clickable 不入表——
+    /// handler 是函数，JS 侧 fmt 成 "-" 无信息）。value None = 属性移除
+    /// （如 `:disabled="false"` 挂上后移除时 value=null）。
+    pub props: std::collections::BTreeMap<String, Option<String>>,
 }
 
 impl Node {
@@ -110,7 +114,14 @@ impl Node {
             text: String::new(),
             style: Style::default(),
             clickable: false,
+            props: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// 按 key 查属性值（value None 不可写成 `n.prop("key")?`）；
+    /// 从未设置过该 key 返回 None。
+    pub fn prop(&self, key: &str) -> Option<&str> {
+        self.props.get(key).and_then(|v| v.as_deref())
     }
 }
 
@@ -202,9 +213,9 @@ impl Tree {
                 if let Some(n) = self.nodes.get_mut(*id as usize).and_then(|n| n.as_mut()) {
                     if key.starts_with("on") {
                         n.clickable = true;
+                    } else {
+                        n.props.insert(key.clone(), value.clone());
                     }
-                    // 非样式属性（class/aria/title 等）MVP 不消费
-                    let _ = value;
                 }
             }
             Op::StyleProp { id, key, value } => {
@@ -251,6 +262,23 @@ impl Tree {
                 .map(|n| n.clickable && n.text == text)
                 .unwrap_or(false)
         }).map(|i| i as u32)
+    }
+
+    /// 按文本找任意节点（属性断言定位：如「释放内存」按钮查 disabled——
+    /// 该按钮在途禁用态不可点击，clickable_by_text 语义不适用）
+    pub fn find_by_text(&self, text: &str) -> Option<u32> {
+        self.nodes
+            .iter()
+            .position(|n| n.as_ref().map(|n| n.text == text).unwrap_or(false))
+            .map(|i| i as u32)
+    }
+
+    /// 首个指定 tag 的节点（FileIcon 场景 svg 节点定位等）
+    pub fn find_by_tag(&self, tag: &str) -> Option<u32> {
+        self.nodes
+            .iter()
+            .position(|n| n.as_ref().map(|n| n.tag == tag).unwrap_or(false))
+            .map(|i| i as u32)
     }
 
     /// 从根可达的存活节点数与文本集（子树 remove 只置 None 被摘节点的槽位，
@@ -393,5 +421,46 @@ mod tests {
         assert!(texts.is_empty(), "被摘子树残槽文本不得计入：{texts:?}");
         assert!(!tree.has_reachable_text("警告"));
         assert!(tree.get(3).is_some(), "残槽仍在但不可达（断言口径=可达）");
+    }
+
+    #[test]
+    fn non_event_props_recorded_in_map() {
+        // svg 场景（FileIcon）：静态属性 + innerHTML（v-html）+ style 对象三路并进；
+        // on* 只置 clickable 不进 props 表
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fsvg\x1ep\x1f2\x1fviewBox\x1f0 0 24 24\x1ep\x1f2\x1fstroke-width\x1f2\x1ep\x1f2\x1finnerHTML\x1f<path d=\"M6 22\"/>\x1ep\x1f2\x1fonError\x1f-\x1ey\x1f2\x1fcolor\x1f#61afef";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        let svg = tree.get(2).expect("svg 节点");
+        assert_eq!(svg.prop("viewBox"), Some("0 0 24 24"));
+        assert_eq!(svg.prop("stroke-width"), Some("2"));
+        assert!(svg.prop("innerHTML").unwrap().contains("M6 22"));
+        assert_eq!(svg.prop("onError"), None, "on* 不入 props 表");
+        assert!(svg.clickable, "on* 仍须置 clickable");
+        assert_eq!(svg.style.color, crate::vline::style::parse_color("#61afef"));
+    }
+
+    #[test]
+    fn prop_none_value_marks_removal() {
+        // `:disabled="false"` 挂上再移除：value None 记入表（prop() 返回 None 同
+        // 「从未设置」，故先设再移除后读回 None；此处验证中间态可读）
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1ep\x1f2\x1fdisabled\x1ftrue";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(tree.get(2).unwrap().prop("disabled"), Some("true"));
+        tree.replay(&parse_ops("p\x1f2\x1fdisabled\x1f-"));
+        assert_eq!(tree.get(2).unwrap().prop("disabled"), None);
+        assert!(tree.get(2).unwrap().props.contains_key("disabled"), "键留存（值为 None）");
+    }
+
+    #[test]
+    fn find_by_text_and_tag() {
+        let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fsvg\x1ei\x1f3\x1f1\x1f-\x1ec\x1f3\x1fbutton\x1es\x1f3\x1f释放内存\x1ep\x1f3\x1fonClick\x1f-";
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(tree.find_by_tag("svg"), Some(2));
+        assert_eq!(tree.find_by_tag("canvas"), None);
+        assert_eq!(tree.find_by_text("释放内存"), Some(3));
+        assert_eq!(tree.find_by_text("不存在"), None);
+        assert_eq!(tree.clickable_by_text("释放内存"), Some(3));
     }
 }

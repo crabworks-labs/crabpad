@@ -46,6 +46,35 @@ function clickableIdByText(raw, text) {
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
+/** 首个指定 tag 的节点 id（Rust `find_by_tag` 的镜像） */
+function byTag(raw, tag) {
+  for (const o of raw.split(OPS)) {
+    const f = o.split(F)
+    if (f[0] === 'c' && f[2] === tag) return Number(f[1])
+  }
+  return null
+}
+
+/** 节点非样式属性表（p op；on* 除外——on* 是 handler 槽不是属性） */
+function propsOf(raw, id) {
+  const m = new Map()
+  for (const o of raw.split(OPS)) {
+    const f = o.split(F)
+    if (f[0] === 'p' && Number(f[1]) === id && !f[2].startsWith('on')) m.set(f[2], f[3])
+  }
+  return m
+}
+
+/** 节点样式表（y op） */
+function styleOf(raw, id) {
+  const m = new Map()
+  for (const o of raw.split(OPS)) {
+    const f = o.split(F)
+    if (f[0] === 'y' && Number(f[1]) === id) m.set(f[2], f[3])
+  }
+  return m
+}
+
 async function main() {
   let pass = true
   const fail = (m) => { pass = false; console.log('  FAIL ' + m) }
@@ -104,6 +133,128 @@ async function main() {
     if (d.component !== 'RecoveryBanner') fail('diag 组件名不对: ' + d.component)
     if (d.error || d.warn) fail('渲染期错误: ' + JSON.stringify({ error: d.error, warn: d.warn }))
     console.log(`  ok: tap=${dismissId} handlers=${handlers} texts 3->0 diag.component=${d.component} error/warn 空`)
+  }
+
+  // —— FileIcon 场景（v-html 内联 SVG + props 注入 + 响应式 setProps）——
+  console.log('== FileIcon ==')
+  {
+    const V = loadVline()
+    V.mount('FileIcon', JSON.stringify({ name: 'main.ts', size: 16 }))
+    await tick()
+    const raw0 = V.take()
+    const id0 = byTag(raw0, 'svg')
+    if (id0 === null) fail('svg 节点未找到')
+    if (id0 !== null) {
+      const p0 = propsOf(raw0, id0)
+      const s0 = styleOf(raw0, id0)
+      if (p0.get('viewBox') !== '0 0 24 24') fail('viewBox 缺失: ' + p0.get('viewBox'))
+      if (p0.get('stroke-width') !== '2') fail('stroke-width 缺失')
+      if (p0.get('class') !== 'file-icon') fail('class 缺失')
+      const ih = p0.get('innerHTML')
+      if (!ih || !ih.includes('M10 12.5')) fail('innerHTML 缺 fileCode 独有 path M10 12.5: ' + (ih || ''))
+      if (s0.get('color') !== '#61afef') fail('ts 色不对: ' + s0.get('color'))
+    }
+    // setProps 换扩展名 → README（默认 file 灰）
+    // 注：raw1 是增量 ops，svg 节点已在 mount 时创建 → delta 只有 p(patchProp)
+    // 和 y(styleProp) 动作，没有 c。不能用 byTag 查 delta；svg 的 id 在 mount
+    // 里已由 byTag 解析（id0，实测 = 5：Vue 先建文本/注释锚点），setProps
+    // patch 同一节点 → 直接对该 id 读 props delta + 确认未移除。
+    V.setProps(JSON.stringify({ name: 'README' }))
+    await tick()
+    const raw1 = V.take()
+    if (raw1.includes(`r${F}${id0}`)) fail('setProps 不应移除 svg 节点')
+    const p1 = propsOf(raw1, id0)
+    const s1 = styleOf(raw1, id0)
+    const ih1 = p1.get('innerHTML')
+    if (!ih1 || !ih1.includes('M14 2v5')) fail('默认 file glyph 缺 M14 2v5')
+    if (ih1.includes('M10 12.5')) fail('fileCode path 残留: ' + ih1)
+    if (s1.get('color') !== '#6d8086') fail('fallback 色不对: ' + s1.get('color'))
+    const d = JSON.parse(V.diag())
+    if (d.component !== 'FileIcon') fail('diag 组件名: ' + d.component)
+    if (d.error || d.warn) fail('渲染期错误: ' + JSON.stringify(d))
+    console.log(`  ok: svg=${id0} ts_path ok fallback_ops=${raw1.length} innerHTML diff OK diag=${d.component} error/warn 空`)
+  }
+
+  // —— AboutDialog 场景（生命周期/计时器/数字格式化/桥发命令/关闭）——
+  console.log('== AboutDialog ==')
+  {
+    const V = loadVline()
+    V.mount('AboutDialog')
+    await tick()
+    const raw0 = V.take()
+    const t0 = textsOf(raw0)
+    const d0 = JSON.parse(V.diag())
+    const checkText = (list, needle) => { if (!list.some(t => t === needle)) fail('缺少: ' + needle) }
+    checkText(t0, '关于 CrabPad')
+    checkText(t0, 'CrabPad 1.0.0')
+    checkText(t0, '内存占用（实时刷新）')
+    checkText(t0, '读取中…')
+    checkText(t0, '释放内存')
+    checkText(t0, '清理缓存…')
+    checkText(t0, '关闭')
+    if (d0.timers.setInterval !== 1) fail('setInterval 未计入: ' + JSON.stringify(d0.timers))
+    if (d0.scene.aboutOpen !== true) fail('aboutOpen 应为 true: ' + JSON.stringify(d0.scene))
+    if (d0.scene.releaseBusy !== false) fail('初态 releaseBusy 应为 false')
+    if (d0.scene.memLoaded !== false) fail('初态 memLoaded false')
+    const releaseId = clickableIdByText(raw0, '释放内存')
+    if (releaseId === null) fail('释放内存按钮未找到')
+
+    // tap 释放内存 → releaseBusy
+    const handlers = V.tap(releaseId)
+    await tick()
+    const raw1 = V.take()
+    const d1 = JSON.parse(V.diag())
+    if (handlers === 0) fail('tap 释放内存未触发')
+    // 按钮 disabled 属性验证（节点仍在的老 id；如果 nodeId 不变则直接从 raw1 读 props）
+    const btnProps = propsOf(raw1, releaseId)
+    if (btnProps.get('disabled') !== 'true') fail('释放内存按钮 disabled 未变 true')
+    if (d1.scene.releaseBusy !== true) fail('releaseBusy 未转 true')
+
+    // memTick → 数字快照
+    V.memTick()
+    await tick()
+    const raw2 = V.take()
+    const t2 = textsOf(raw2)
+    checkText(t2, '117.7 MB')
+    checkText(t2, '223.7 MB')
+    checkText(t2, '329.7 MB')
+    checkText(t2, '435.6 MB')
+    checkText(t2, '447.4 MB')
+    checkText(t2, '659.3 MB')
+    checkText(t2, '界面引擎（3 个进程）')
+    if (t2.some(t => t === '读取中…')) fail('读取中… 仍残留')
+
+    // memReleaseDone → 新数字 + 解禁
+    V.memReleaseDone()
+    await tick()
+    const raw3 = V.take()
+    const t3 = textsOf(raw3)
+    const d3 = JSON.parse(V.diag())
+    checkText(t3, '94.2 MB')
+    checkText(t3, '189.6 MB')
+    checkText(t3, '284.9 MB')
+    checkText(t3, '380.3 MB')
+    checkText(t3, '379.1 MB')
+    checkText(t3, '569.8 MB')
+    if (d3.scene.releaseBusy !== false) fail('releaseBusy 未复位')
+
+    // 关闭 + 卸载
+    const closeId = clickableIdByText(raw0, '关闭')
+    if (closeId === null) fail('关闭按钮未找到')
+    const closeN = V.tap(closeId)
+    await tick()
+    const dc = JSON.parse(V.diag())
+    if (dc.scene.aboutOpen !== false) fail('关闭后 aboutOpen 应为 false: ' + JSON.stringify(dc.scene))
+    if (closeN === 0) fail('关闭按钮 tap 无响应')
+    V.unmount()
+    const du = JSON.parse(V.diag())
+    if (du.timers.clearInterval !== 1) fail('unmount 后 clearInterval 未计入: ' + JSON.stringify(du.timers))
+    if (d0.component !== 'AboutDialog') fail('diag 组件名: ' + d0.component)
+    if (d0.error || d0.warn) fail('mount 期错误: ' + JSON.stringify(d0))
+    if (d1.error || d1.warn) fail('tap 期错误: ' + JSON.stringify(d1))
+    if (d3.error || d3.warn) fail('回包期错误: ' + JSON.stringify(d3))
+    if (du.error || du.warn) fail('unmount 期错误: ' + JSON.stringify(du))
+    console.log(`  ok: texts=${t0.length} release=${releaseId} mem=117.7/...+ close=${closeId} timers=SI${d0.timers.setInterval}/CI${du.timers.clearInterval} error/warn 空`)
   }
 
   console.log(pass ? 'check-ui: ALL PASS' : 'check-ui: FAIL')

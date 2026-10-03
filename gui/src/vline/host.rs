@@ -17,13 +17,14 @@ pub struct VlineHost {
 impl VlineHost {
     /// bundle_path：esbuild 产物（CJS）。加载后立即 mount（entry 缺省组件）。
     pub fn new(bundle_path: &Path) -> Self {
-        Self::new_with(bundle_path, None)
+        Self::new_with(bundle_path, None, None)
     }
 
-    /// 指定组件名装载（VLINE.mount(name)；None = 无参调用走 entry 缺省）。
+    /// 指定组件名装载（VLINE.mount(name, propsJson)；None = 缺省组件）。
     /// 组件适配工装：Rust 每个场景用独立 VlineApp（独立 QuickJS runtime），
-    /// 组件名与 entry 的 COMPONENTS 注册表镜像，未知组件在 JS 侧抛错。
-    pub fn new_with(bundle_path: &Path, component: Option<&str>) -> Self {
+    /// 组件名与 entry 的 COMPONENTS 注册表镜像，未知组件在 JS 侧抛错；
+    /// props_json 为透传 props 对象（空串/None = 无 props）。
+    pub fn new_with(bundle_path: &Path, component: Option<&str>, props_json: Option<&str>) -> Self {
         let bundle =
             std::fs::read_to_string(bundle_path).expect("vline bundle 缺失（先跑 esbuild 打包）");
         let rt = Runtime::new().expect("QuickJS runtime");
@@ -67,9 +68,11 @@ impl VlineHost {
             // 首帧 ops 统一经 take() 消费）
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline.get("mount").expect("mount");
+            // 组件名 + props JSON 两参透传（props 为空串时 JS 侧解析为 {}）
+            let props = props_json.unwrap_or("").to_string();
             let ret = match component {
-                Some(name) => f.call::<(String,), String>((name.to_string(),)),
-                None => f.call::<(), String>(()),
+                Some(name) => f.call::<(String, String), String>((name.to_string(), props)),
+                None => f.call::<(String, String), String>(("".to_string(), props)),
             };
             let _: String = ret.expect("mount 调用");
         });
@@ -114,6 +117,20 @@ impl VlineHost {
                 .get(name)
                 .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（ui-entry.js 未暴露）"));
             f.call::<(), rquickjs::Undefined>(()).expect("VLINE 调用");
+        });
+        let _ = drain_jobs(&self.rt);
+    }
+
+    /// 泛化带参动作调用（setProps(json) 等）——与 call_void 同节奏：
+    /// JS 调用（with 外）+ 微任务泵 + 调用方随后 take/sync。
+    pub fn call_str(&self, name: &str, arg: &str) {
+        self.ctx.with(|ctx| {
+            let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
+            let f: Function = vline
+                .get(name)
+                .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（ui-entry.js 未暴露）"));
+            f.call::<(String,), rquickjs::Undefined>((arg.to_string(),))
+                .expect("VLINE 调用");
         });
         let _ = drain_jobs(&self.rt);
     }

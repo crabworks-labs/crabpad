@@ -1915,6 +1915,20 @@ fn shot_ui_run(bmp_prefix: &str, only: Option<&str>) {
             failed.push("banner");
         }
     }
+    if only.is_none() || only == Some("fileicon") {
+        ran.push("fileicon");
+        if !scene_fileicon(bmp_prefix) {
+            pass = false;
+            failed.push("fileicon");
+        }
+    }
+    if only.is_none() || only == Some("about") {
+        ran.push("about");
+        if !scene_about(bmp_prefix) {
+            pass = false;
+            failed.push("about");
+        }
+    }
     println!(
         "shot-ui: scenes=[{}] failed=[{}] {}",
         ran.join(","),
@@ -2026,7 +2040,7 @@ fn scene_banner(bmp_prefix: &str) -> bool {
 
     let bundle = find_ui_bundle();
     // 场景独立 QuickJS runtime（组件名与 ui-entry.js COMPONENTS 注册表镜像）
-    let mut app = VlineApp::new_scene(&bundle, Some("RecoveryBanner"));
+    let mut app = VlineApp::new_scene(&bundle, Some("RecoveryBanner"), None);
 
     // 帧 0：候选 3 条
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
@@ -2073,6 +2087,231 @@ fn scene_banner(bmp_prefix: &str) -> bool {
     println!(
         "shot-banner: node_assert={ok1}{ok2} pixel={ok3} diag={diag_ok} {}",
         if fail { "FAIL" } else { "PASS(RecoveryBanner 闭环)" }
+    );
+    !fail
+}
+
+/// FileIcon 场景（--shot-ui 场景表之一）：FileIcon.vue（源码零改动）——props 注入
+/// （name/size）+ v-html 内联 SVG（innerHTML 属性）+ 静态属性与 stroke 色 style。
+/// 控件层当前不绘制 SVG 路径（绘制能力后续批次补），断言走「树 + 属性表」：
+/// 帧 0：name=main.ts → svg 节点 viewBox/stroke-width/class 三属性齐 + innerHTML
+///       含 fileCode 独有 path（M10 12.5）+ style.color=#61afef
+/// 帧 1：setProps(name=README) → 同一 svg 节点被 patch 成默认 file glyph
+///       （innerHTML 覆盖：含 M14 2v5 且不含 M10 12.5）+ color=#6d8086
+/// 像素断言不设（SVG 不落绘制，两帧视觉等同）——diag 零渲染错误兜底。
+fn scene_fileicon(bmp_prefix: &str) -> bool {
+    let w = 960u32;
+    let h = 560u32;
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear([0.063, 0.086, 0.094, 1.0]); // dark bg
+
+    let mut font = FontSystem::new();
+    load_bundled_fonts(&mut font);
+    let mut swash = SwashCache::new();
+
+    let bundle = find_ui_bundle();
+    let mut app = VlineApp::new_scene(
+        &bundle,
+        Some("FileIcon"),
+        Some(r#"{"name":"main.ts","size":16}"#),
+    );
+
+    // 帧 0：main.ts（fileCode glyph + 蓝 #61afef）
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px0) = r.read_offscreen();
+    let shot0 = format!("{bmp_prefix}-fileicon-0.bmp");
+    write_bmp(&shot0, _rw, _rh, &px0);
+    let svg_id = app.tree().find_by_tag("svg");
+    let svg0 = svg_id.and_then(|id| app.tree().get(id).cloned());
+    let ok_ts = match &svg0 {
+        Some(n) => {
+            n.prop("viewBox") == Some("0 0 24 24")
+                && n.prop("stroke-width") == Some("2")
+                && n.prop("class") == Some("file-icon")
+                && n.prop("innerHTML").map(|s| s.contains("M10 12.5")).unwrap_or(false)
+                && n.style.color == gui_poc::vline::style::parse_color("#61afef")
+        }
+        None => false,
+    };
+
+    // 帧 1：setProps 换扩展名 → README（默认 file glyph + 灰 #6d8086）
+    let prop_ops = app.call_str("setProps", r#"{"name":"README"}"#);
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px1) = r.read_offscreen();
+    let shot1 = format!("{bmp_prefix}-fileicon-1.bmp");
+    write_bmp(&shot1, _rw, _rh, &px1);
+    let svg1 = app.tree().find_by_tag("svg").and_then(|id| app.tree().get(id).cloned());
+    let ok_fallback = match &svg1 {
+        Some(n) => {
+            n.prop("innerHTML")
+                .map(|s| s.contains("M14 2v5") && !s.contains("M10 12.5"))
+                .unwrap_or(false)
+                && n.style.color == gui_poc::vline::style::parse_color("#6d8086")
+        }
+        None => false,
+    };
+    let (nodes, texts) = app.tree().reachable();
+    let diag = app.diag();
+    app.unmount();
+
+    // 断言
+    let ok1 = svg_id.is_some() && ok_ts;
+    let ok2 = prop_ops > 0 && ok_fallback && texts.is_empty();
+    let diag_ok = diag.contains("\"component\":\"FileIcon\"")
+        && diag.contains("\"error\":\"\"")
+        && diag.contains("\"warn\":\"\"");
+    println!(
+        "shot-fileicon: svg={svg_id:?} prop_ops={prop_ops} nodes={nodes} texts={} frames={shot0},{shot1}",
+        texts.len()
+    );
+    println!("shot-fileicon: ts_attrs={ok_ts} fallback={ok_fallback} diag={}", diag.trim());
+    let fail = !(ok1 && ok2 && diag_ok);
+    println!(
+        "shot-fileicon: node_assert={ok1}{ok2} diag={diag_ok} {}",
+        if fail { "FAIL" } else { "PASS(FileIcon 属性/回退闭环)" }
+    );
+    !fail
+}
+
+/// AboutDialog 场景（--shot-ui 场景表之一）：AboutDialog.vue（源码零改动）——
+/// 生命周期（onMounted 起 2s 轮询 + keydown 监听 → onBeforeUnmount 清除；计时器
+/// 在 shim 里计数桩）、桥发命令（sendMemXXX 无宿主分支静默丢弃）、模块级 reactive
+/// （aboutMem.memState）驱动数字表格重渲染。
+/// 帧 0：mount（memState.current=null → 「读取中…」；setInterval 已调 1 次）
+/// 帧 1：tap(释放内存) → releaseBusy=true（按钮 disabled=true——视觉层暂无
+///       disabled 映射，本帧不设像素断言）
+/// 帧 2：memTick（模拟宿主 memInfo 回包）→ 表格 117.7/223.7/329.7/435.6 MB
+///       与合计 447.4/659.3 MB、界面引擎（3 个进程）
+/// 帧 3：memReleaseDone（模拟 memReleaseResult）→ 新数字 94.2 MB + 按钮解禁
+/// 收尾：tap(关闭) → ui.aboutOpen=false（可见性归父级 v-if，场景直接挂载故树不变）；
+///       unmount → clearInterval=1（onBeforeUnmount 生效验证）
+fn scene_about(bmp_prefix: &str) -> bool {
+    let w = 960u32;
+    let h = 560u32;
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear([0.063, 0.086, 0.094, 1.0]); // dark bg
+
+    let mut font = FontSystem::new();
+    load_bundled_fonts(&mut font);
+    let mut swash = SwashCache::new();
+
+    let bundle = find_ui_bundle();
+    let mut app = VlineApp::new_scene(&bundle, Some("AboutDialog"), None);
+
+    // 帧 0：读取中（memState.current === null）
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px0) = r.read_offscreen();
+    let shot0 = format!("{bmp_prefix}-about-0.bmp");
+    write_bmp(&shot0, _rw, _rh, &px0);
+    let (_n0, texts0) = app.tree().reachable();
+    let diag0 = app.diag();
+    let release_id = app.tree().clickable_by_text("释放内存");
+
+    // 帧 1：点击「释放内存」→ releaseBusy（在途标记，按钮禁用）
+    let release_ops = match release_id {
+        Some(id) => app.tap(id),
+        None => 0,
+    };
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px1) = r.read_offscreen();
+    let shot1 = format!("{bmp_prefix}-about-1.bmp");
+    write_bmp(&shot1, _rw, _rh, &px1);
+    let diag1 = app.diag();
+    let btn_disabled_busy = app
+        .tree()
+        .find_by_text("释放内存")
+        .and_then(|id| app.tree().get(id).map(|n| n.prop("disabled") == Some("true")))
+        .unwrap_or(false);
+
+    // 帧 2：memTick（宿主 memInfo 回包快照）
+    let tick_ops = app.call_void("memTick");
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px2) = r.read_offscreen();
+    let shot2 = format!("{bmp_prefix}-about-2.bmp");
+    write_bmp(&shot2, _rw, _rh, &px2);
+    let (_n2, texts2) = app.tree().reachable();
+
+    // 帧 3：memReleaseDone（版本回包 → 在途标记复位 + 新数字）
+    let done_ops = app.call_void("memReleaseDone");
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px3) = r.read_offscreen();
+    let shot3 = format!("{bmp_prefix}-about-3.bmp");
+    write_bmp(&shot3, _rw, _rh, &px3);
+    let (_n3, texts3) = app.tree().reachable();
+    let diag3 = app.diag();
+
+    // 收尾：关闭（visible 归父级）+ 卸载（生命周期清除计时器）
+    let close_id = app.tree().find_by_text("关闭");
+    let close_ops = match close_id {
+        Some(id) => app.tap(id),
+        None => 0,
+    };
+    let diag_close = app.diag();
+    app.unmount();
+    let diag_un = app.diag();
+
+    // 断言
+    let (diff12, _) = frame_diff(&px1, &px2);
+    let (diff23, _) = frame_diff(&px2, &px3);
+    let has = |texts: &[String], needle: &str| texts.iter().any(|t| t == needle);
+    let ok1 = release_id.is_some()
+        && has(&texts0, "关于 CrabPad")
+        && has(&texts0, "CrabPad 1.0.0")
+        && has(&texts0, "内存占用（实时刷新）")
+        && has(&texts0, "读取中…")
+        && has(&texts0, "释放内存")
+        && has(&texts0, "清理缓存…")
+        && has(&texts0, "关闭")
+        && diag0.contains("\"setInterval\":1")
+        && diag0.contains("\"releaseBusy\":false")
+        && diag0.contains("\"aboutOpen\":true")
+        && diag0.contains("\"memLoaded\":false");
+    let ok2 = release_ops > 0
+        && btn_disabled_busy
+        && diag1.contains("\"releaseBusy\":true");
+    let ok3 = tick_ops > 0
+        && has(&texts2, "117.7 MB")
+        && has(&texts2, "223.7 MB")
+        && has(&texts2, "329.7 MB")
+        && has(&texts2, "435.6 MB")
+        && has(&texts2, "447.4 MB")
+        && has(&texts2, "659.3 MB")
+        && has(&texts2, "界面引擎（3 个进程）")
+        && !has(&texts2, "读取中…")
+        && diff12 > 0;
+    let ok4 = done_ops > 0
+        && has(&texts3, "94.2 MB")
+        && has(&texts3, "189.6 MB")
+        && has(&texts3, "569.8 MB")
+        && diag3.contains("\"releaseBusy\":false")
+        && diff23 > 0;
+    // 关闭：可见性归父级 v-if（场景直接挂载 AboutDialog 为根，树无变更——
+    // close_ops 恒 0 属预期）；权威信号 = diag 里 aboutOpen 翻 false。
+    let ok5 = close_id.is_some() && diag_close.contains("\"aboutOpen\":false");
+    let ok6 = diag_un.contains("\"clearInterval\":1");
+    let diag_ok = diag0.contains("\"component\":\"AboutDialog\"")
+        && diag0.contains("\"error\":\"\"")
+        && diag0.contains("\"warn\":\"\"")
+        && diag3.contains("\"error\":\"\"")
+        && diag3.contains("\"warn\":\"\"");
+    println!(
+        "shot-about: texts0={} [{}]",
+        texts0.len(),
+        texts0.join(" / "),
+    );
+    println!(
+        "shot-about: texts2={} [{}]",
+        texts2.len(),
+        texts2.join(" / "),
+    );
+    println!(
+        "shot-about: release_ops={release_ops} disable_busy={btn_disabled_busy} tick_ops={tick_ops} done_ops={done_ops} close_ops={close_ops} frames={shot0},{shot1},{shot2},{shot3} diff={diff12},{diff23}"
+    );
+    println!("shot-about: unmount_diag={}", diag_un.trim());
+    let fail = !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && diag_ok);
+    println!(
+        "shot-about: mount={ok1} busy={ok2} tick={ok3} done={ok4} close={ok5} unmount={ok6} diag={diag_ok} {}",
+        if fail { "FAIL" } else { "PASS(AboutDialog 生命周期/回包闭环)" }
     );
     !fail
 }

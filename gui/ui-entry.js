@@ -8,19 +8,27 @@
 // 「桥通道 QuickJS 化」是后续独立阶段（E5 §9 第 3 步）。
 //
 // 组件工装协议（与 Rust 侧 VlineApp::new_scene / --shot-ui 场景表镜像）：
-//   VLINE.mount(name) —— 装载组件（Rust 每个场景用独立 QuickJS runtime，仅调一次）
-//   场景动作（openConfirm 等）—— 按组件场景自定
+//   VLINE.mount(name, propsJson) —— 装载组件（Rust 每场景独立 QuickJS runtime）
+//   场景动作（openConfirm 等）—— 按组件场景自定；带参动作走 setProps/memTick 等
 //   VLINE.tap(id)/take()/diag()/unmount()
+//
+// 根组件 = 薄包装（render 返回 h(Component, {...sceneProps})）：props 经响应式
+// 对象注入——场景可用 setProps() 换 props 触发重渲染（FileIcon 换扩展名等）。
+// 包装渲染只有 1 个 vnode，不引入额外节点层。
 //
 // ops 协议与 vline-entry.js 完全同构（\x1e 分隔 op / \x1f 分隔字段）。
 
 import './host-shims.js'
-import { createRenderer, nextTick } from 'vue'
+import { createRenderer, nextTick, h, reactive } from 'vue'
 import { createPinia } from 'pinia'
+import AboutDialog from 'D:/cache/code_agent/workspace/te/ui/src/components/AboutDialog.vue'
+import FileIcon from 'D:/cache/code_agent/workspace/te/ui/src/components/FileIcon.vue'
 import MessageBox from 'D:/cache/code_agent/workspace/te/ui/src/components/MessageBox.vue'
 import RecoveryBanner from 'D:/cache/code_agent/workspace/te/ui/src/components/RecoveryBanner.vue'
+import { memState } from 'D:/cache/code_agent/workspace/te/ui/src/aboutMem'
 import { msgState, confirmBox } from 'D:/cache/code_agent/workspace/te/ui/src/msgbox'
 import { useDocuments } from 'D:/cache/code_agent/workspace/te/ui/src/stores/documents'
+import { useUi } from 'D:/cache/code_agent/workspace/te/ui/src/stores/ui'
 
 const SEP_OPS = '\x1e'
 const SEP_F = '\x1f'
@@ -135,15 +143,17 @@ const NoopTransition = {
 }
 
 // —— 组件注册表（每批适配新增；name 与 Rust 侧 --shot-ui 场景表镜像）——
-const COMPONENTS = { MessageBox, RecoveryBanner }
+const COMPONENTS = { AboutDialog, FileIcon, MessageBox, RecoveryBanner }
 
 let app = null
 let componentName = ''
 let lastError = ''
 let lastWarn = ''
+let sceneProps = reactive({}) // mount(name, propsJson) 的响应式 props（setProps 换值触发重渲染）
+let sceneDiag = () => ({}) // 场景自定诊断（AboutDialog 反显 releaseBusy/aboutOpen 等）
 const container = { __id: 1, __tag: 'ROOT', __children: [], __parent: null }
 
-/** 场景种子：适配期工装预置（真实集成由宿主桥回包驱动 store 写入） */
+/** 场景动作种子：适配期工装预置（真实集成由宿主桥回包驱动 store 写入） */
 function seedScene(name) {
   if (name === 'RecoveryBanner') {
     // 崩溃恢复横幅的显示依据 = documents.recoveryCandidates（宿主
@@ -153,15 +163,38 @@ function seedScene(name) {
       'D:/work/main.ts.bak',
       'D:/work/notes.txt.bak',
     ]
+  } else if (name === 'AboutDialog') {
+    // 模拟宿主打开弹窗（App.vue 的 `<AboutDialog v-if="ui.aboutOpen">` 同等待语义；
+    // 组件 close() 置 ui.aboutOpen=false，场景断言可观察）
+    const ui = useUi()
+    ui.aboutOpen = true
+    sceneDiag = () => ({
+      releaseBusy: memState.releaseBusy,
+      aboutOpen: ui.aboutOpen,
+      memLoaded: memState.current !== null,
+      memError: memState.current ? memState.current.error : null,
+    })
+  } else if (name === 'FileIcon') {
+    sceneDiag = () => ({})
   }
 }
 
+/** 模拟宿主 memInfo 回包（App.vue 桥分发写 memState；此处直接写快照） */
+function memSnapshot(hostWS, hostPriv, webWS, webPriv, webProcCount) {
+  return { hostWS, hostPriv, webWS, webPriv, webProcCount, error: null }
+}
+
 const VLINE = {
-  mount(name) {
+  mount(name, propsJson) {
     componentName = name || 'MessageBox'
     const Component = COMPONENTS[componentName]
     if (!Component) throw new Error('VLINE.mount: 未知组件 ' + componentName)
-    app = renderer.createApp(Component)
+    sceneProps = reactive(parseProps(propsJson))
+    // 根包一层「props 转发器」：换 props（setProps）→ 重渲染走真实响应式路径
+    const Root = {
+      render: () => h(Component, { ...sceneProps }),
+    }
+    app = renderer.createApp(Root)
     app.component('Transition', NoopTransition)
     // 渲染期错误收集（QuickJS 无 stderr 观感，经 diag 暴露给 Rust 冒烟断言）
     app.config.errorHandler = (e) => {
@@ -172,6 +205,7 @@ const VLINE = {
     }
     // pinia 必须 install 后才能 useStore（app.use 内 setActivePinia）
     app.use(createPinia())
+    sceneDiag = () => ({})
     seedScene(componentName)
     ops.push(`c${SEP_F}1${SEP_F}ROOT`)
     nodeId = 1 // ROOT 占 id=1（血训：不设会让 Vue createElement 复用 id=1 覆盖 ROOT）
@@ -188,13 +222,28 @@ const VLINE = {
     confirmBox('确定要删除所选文件吗？', { danger: true })
     return nextTick().then(() => ops.join(SEP_OPS))
   },
-  // 状态诊断（冒烟断言/Rust 侧对账用）：组件名 + 弹窗状态 + 渲染期错误
+  // 换 props（响应式）：只传要改的键（setProps({name:'README'})）
+  setProps(json) {
+    Object.assign(sceneProps, JSON.parse(json))
+  },
+  // 模拟宿主 memInfo 回包（快照 1：123456789B → 117.7 MB 等）
+  memTick() {
+    memState.current = memSnapshot(123456789, 234567890, 345678901, 456789012, 3)
+  },
+  // 模拟宿主 memReleaseResult 回包（在途标记复位 + 新快照）
+  memReleaseDone() {
+    memState.releaseBusy = false
+    memState.current = memSnapshot(98765432, 198765432, 298765432, 398765432, 2)
+  },
+  // 状态诊断（冒烟断言/Rust 侧对账用）：组件名 + 弹窗状态 + 计时器 + 渲染期错误
   diag() {
     return JSON.stringify({
       component: componentName,
       open: msgState.current !== null,
       title: msgState.current ? (msgState.current.title || '') : '',
       message: msgState.current ? msgState.current.message : '',
+      timers: globalThis.__vlineTimers,
+      scene: sceneDiag(),
       error: lastError,
       warn: lastWarn,
     })
@@ -234,6 +283,16 @@ const VLINE = {
     app.unmount()
     return ops.join(SEP_OPS)
   },
+}
+
+/** mount props 解析：空串/undefined → {}（组件无 props 场景直接缺省） */
+function parseProps(json) {
+  if (json === undefined || json === null || json === '') return {}
+  try {
+    return JSON.parse(json)
+  } catch (e) {
+    throw new Error('VLINE.mount: props 非法 JSON ' + String(json))
+  }
 }
 
 globalThis.VLINE = VLINE
