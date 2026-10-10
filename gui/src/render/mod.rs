@@ -20,6 +20,9 @@ pub use scene::{
 };
 pub use theme::Theme;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneDraw { Quad(usize), Text(usize) }
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -89,6 +92,8 @@ pub struct Renderer {
     bg_buf: Option<wgpu::Buffer>,
     bg_capacity: u32,
     bg_draw: u32,
+    draw_order: Option<Vec<SceneDraw>>,
+    text_ranges: Vec<(u32, u32)>,
     offscreen: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// 实例序列化复用缓冲（避免每帧/每键分配）
     upload_scratch: Vec<u8>,
@@ -295,7 +300,10 @@ impl Renderer {
                 cache: None,
             })
         };
-        let bg_pipeline = make("quad-bg", "fs_bg", None);
+        let bg_pipeline = make("quad-bg", "fs_bg", Some(BlendState {
+            color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
+            alpha: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
+        }));
         // 预乘 src-over：fs_text 输出 (rgb*a, a)，与 M1 直 alpha CPU blend 数学等价
         let text_pipeline = make(
             "quad-text",
@@ -343,6 +351,8 @@ impl Renderer {
             bg_buf: None,
             bg_capacity: 0,
             bg_draw: 0,
+            draw_order: None,
+            text_ranges: Vec::new(),
             offscreen: None,
             upload_scratch: Vec::new(),
             clear: wgpu::Color {
@@ -365,6 +375,10 @@ impl Renderer {
 
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
+    }
+
+    pub fn set_draw_order(&mut self, order: Vec<SceneDraw>) {
+        self.draw_order = Some(order);
     }
 
     pub fn set_clear(&mut self, c: [f32; 4]) {
@@ -437,6 +451,8 @@ impl Renderer {
             }
         }
         self.line_draw = total;
+        self.text_ranges.clear();
+        self.text_ranges.extend(scene.lines.iter().map(|line| (line.offset, line.offset + line.used)));
 
         // 背景层
         if scene.take_bg_dirty() {
@@ -516,20 +532,49 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some(bg) = &self.bg_buf {
-                if self.bg_draw > 0 {
-                    pass.set_bind_group(0, &self.bind_group_bg, &[]);
-                    pass.set_pipeline(&self.bg_pipeline);
-                    pass.set_vertex_buffer(0, bg.slice(..));
-                    pass.draw(0..6, 0..self.bg_draw);
+            if let Some(order) = &self.draw_order {
+                let mut last = None;
+                for item in order {
+                    let (layer, range) = match *item {
+                        SceneDraw::Quad(i) if i < self.bg_draw as usize => (0, i as u32..i as u32 + 1),
+                        SceneDraw::Text(i) => match self.text_ranges.get(i) {
+                            Some(&(start, end)) if end > start => (1, start..end),
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    if last != Some(layer) {
+                        if layer == 0 {
+                            let Some(bg) = &self.bg_buf else { continue };
+                            pass.set_bind_group(0, &self.bind_group_bg, &[]);
+                            pass.set_pipeline(&self.bg_pipeline);
+                            pass.set_vertex_buffer(0, bg.slice(..));
+                        } else {
+                            let Some(ln) = &self.line_buf else { continue };
+                            pass.set_bind_group(0, &self.bind_group, &[]);
+                            pass.set_pipeline(&self.text_pipeline);
+                            pass.set_vertex_buffer(0, ln.slice(..));
+                        }
+                        last = Some(layer);
+                    }
+                    pass.draw(0..6, range);
                 }
-            }
-            if let Some(ln) = &self.line_buf {
-                if self.line_draw > 0 {
-                    pass.set_bind_group(0, &self.bind_group, &[]);
-                    pass.set_pipeline(&self.text_pipeline);
-                    pass.set_vertex_buffer(0, ln.slice(..));
-                    pass.draw(0..6, 0..self.line_draw);
+            } else {
+                if let Some(bg) = &self.bg_buf {
+                    if self.bg_draw > 0 {
+                        pass.set_bind_group(0, &self.bind_group_bg, &[]);
+                        pass.set_pipeline(&self.bg_pipeline);
+                        pass.set_vertex_buffer(0, bg.slice(..));
+                        pass.draw(0..6, 0..self.bg_draw);
+                    }
+                }
+                if let Some(ln) = &self.line_buf {
+                    if self.line_draw > 0 {
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_pipeline(&self.text_pipeline);
+                        pass.set_vertex_buffer(0, ln.slice(..));
+                        pass.draw(0..6, 0..self.line_draw);
+                    }
                 }
             }
         }
@@ -675,6 +720,70 @@ mod tests {
             line_height: font_size * 1.4,
             weight: Weight::NORMAL,
         }
+    }
+
+    #[test]
+    fn background_alpha_is_composited_over_existing_pixels() {
+        let mut r = Renderer::new_offscreen(32, 32);
+        let mut font = FontSystem::new();
+        let mut scene = Scene::new(&mut font);
+        scene.set_background(&[
+            QuadInstance::solid(0.0, 0.0, 32.0, 32.0, [1.0; 4]),
+            QuadInstance::solid(0.0, 0.0, 32.0, 32.0, [0.0, 0.0, 0.0, 0.36]),
+        ]);
+        r.upload(&mut scene); r.ensure_offscreen(); r.draw(r.offscreen_view()); r.poll_wait();
+        let (_, _, pixels) = r.read_offscreen();
+        assert!((pixels[0] as i32 - 163).abs() <= 1, "alpha overlay must not paint black: {:?}", &pixels[..4]);
+        assert_eq!(pixels[3], 255);
+    }
+
+    #[test]
+    fn ordered_draw_uses_each_lines_full_glyph_range_and_covers_earlier_text() {
+        let mut r = Renderer::new_offscreen(192, 100);
+        let mut font = FontSystem::new();
+        let mut swash = SwashCache::new();
+        let mut scene = Scene::new(&mut font);
+        scene.set_background(&[
+            QuadInstance::solid(0.0, 0.0, 192.0, 100.0, [1.0; 4]),
+            QuadInstance::solid(0.0, 0.0, 192.0, 100.0, [1.0, 1.0, 1.0, 0.5]),
+        ]);
+        let lines = [
+            spec("MMMM", 0.0, [0.0, 0.0, 0.0, 1.0], 32.0),
+            spec("WWWW", 48.0, [0.0, 0.0, 0.0, 1.0], 32.0),
+        ];
+        scene.set_lines(&r.queue, &mut font, &mut swash, &mut r.atlas, &lines);
+        r.upload(&mut scene);
+        assert!(r.text_ranges[0].1 - r.text_ranges[0].0 >= 4);
+        assert!(r.text_ranges[1].0 >= MIN_LINE_CAPACITY);
+        r.set_draw_order(vec![SceneDraw::Quad(0), SceneDraw::Text(0), SceneDraw::Quad(1), SceneDraw::Text(1)]);
+        r.ensure_offscreen();
+        r.draw(r.offscreen_view());
+        r.poll_wait();
+        let (_, _, pixels) = r.read_offscreen();
+        let dark_pixels = |from: usize, to: usize| {
+            (from..to).flat_map(|y| (0..135).map(move |x| (y * 192 + x) * 4))
+                .filter(|&at| pixels[at] < 80).count()
+        };
+        let first = dark_pixels(5, 43);
+        let second = dark_pixels(50, 96);
+        assert_eq!(first, 0, "earlier text must be covered by the translucent overlay");
+        assert!(second > 80, "later text must draw every glyph from its actual slot offset: {second}");
+    }
+
+    #[test]
+    fn rounded_quad_preserves_corner_and_paints_center() {
+        let mut r = Renderer::new_offscreen(32, 32);
+        let mut font = FontSystem::new();
+        let mut scene = Scene::new(&mut font);
+        scene.set_background(&[
+            QuadInstance::solid(0.0, 0.0, 32.0, 32.0, [1.0; 4]),
+            QuadInstance::rounded(2.0, 2.0, 28.0, 28.0, 10.0, [1.0, 0.0, 0.0, 1.0]),
+        ]);
+        r.upload(&mut scene); r.ensure_offscreen(); r.draw(r.offscreen_view()); r.poll_wait();
+        let (_, _, pixels) = r.read_offscreen();
+        let at = |x: usize, y: usize| &pixels[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
+        assert_eq!(at(2, 2), &[255, 255, 255, 255]);
+        assert_eq!(at(16, 16), &[255, 0, 0, 255]);
     }
 
     /// 回归（M2.1 终审）：首帧全透明（alpha=0）不得把空 shaping 产物登记进

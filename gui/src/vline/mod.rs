@@ -15,7 +15,9 @@ use std::path::Path;
 pub mod host;
 pub mod layout;
 pub mod paint;
+pub mod sheet;
 pub mod style;
+pub mod svg;
 pub mod tree;
 
 pub use host::VlineHost;

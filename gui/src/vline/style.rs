@@ -63,6 +63,10 @@ pub enum TextAlign {
 pub struct Style {
     pub width: Option<Dim>,
     pub height: Option<Dim>,
+    pub min_width: Option<Dim>,
+    pub min_height: Option<Dim>,
+    pub max_width: Option<Dim>,
+    pub max_height: Option<Dim>,
     pub padding: Insets,
     pub margin: Insets,
     /// [row, column]（CSS gap 简写两值展开）
@@ -71,7 +75,15 @@ pub struct Style {
     pub justify_content: Option<ContentAlign>,
     pub align_items: Option<ItemsAlign>,
     pub flex_grow: Option<f32>,
+    pub flex_shrink: Option<f32>,
+    pub flex_basis: Option<Dim>,
     pub background: Option<[f32; 4]>,
+    pub border_color: Option<[f32; 4]>,
+    pub border_width: f32,
+    pub border_edges: Insets,
+    pub border_radius: f32,
+    pub opacity: Option<f32>,
+    pub line_height: Option<f32>,
     pub color: Option<[f32; 4]>,
     pub font_size: Option<f32>,
     pub bold: bool,
@@ -84,6 +96,10 @@ impl Style {
         match normalize_key(key).as_str() {
             "width" => self.width = Some(parse_dim(value)),
             "height" => self.height = Some(parse_dim(value)),
+            "min-width" => self.min_width = Some(parse_dim(value)),
+            "min-height" => self.min_height = Some(parse_dim(value)),
+            "max-width" => self.max_width = Some(parse_dim(value)),
+            "max-height" => self.max_height = Some(parse_dim(value)),
             "padding" => {
                 let e = parse_len4(value);
                 self.padding = Insets { top: e[0], right: e[1], bottom: e[2], left: e[3] };
@@ -106,7 +122,9 @@ impl Style {
             }
             "row-gap" => self.gap[0] = parse_px(value),
             "column-gap" => self.gap[1] = parse_px(value),
-            "flex-grow" => self.flex_grow = Some(value.trim().parse().unwrap_or(0.0)),
+            "flex-grow" => self.flex_grow = value.trim().parse().ok(),
+            "flex-shrink" => self.flex_shrink = value.trim().parse().ok(),
+            "flex-basis" => self.flex_basis = Some(parse_dim(value)),
             "flex" => {
                 // MVP 只认 `flex: <number>`（等价 flex-grow）；`none`/`1 0 auto` 忽略
                 self.flex_grow = Some(value.trim().parse().unwrap_or(0.0));
@@ -138,8 +156,17 @@ impl Style {
                 }
             }
             "background" | "background-color" => self.background = parse_color(value),
+            "border-color" => self.border_color = parse_color(value),
+            "border-width" => self.border_width = parse_px(value),
+            "border-top-width" => self.border_edges.top = parse_px(value),
+            "border-right-width" => self.border_edges.right = parse_px(value),
+            "border-bottom-width" => self.border_edges.bottom = parse_px(value),
+            "border-left-width" => self.border_edges.left = parse_px(value),
+            "border-radius" => self.border_radius = parse_px(value),
+            "opacity" => self.opacity = value.trim().parse::<f32>().ok().map(|v| v.clamp(0.0, 1.0)),
             "color" => self.color = parse_color(value),
             "font-size" => self.font_size = Some(parse_px(value)),
+            "line-height" => self.line_height = Some(parse_px(value)),
             "font-weight" => {
                 let v = value.trim();
                 self.bold = matches!(v, "bold" | "bolder" | "600" | "700" | "800" | "900")

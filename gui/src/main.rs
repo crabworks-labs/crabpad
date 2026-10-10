@@ -15,21 +15,27 @@
 //!   （monarch 高亮 + 选区 + 查找命中 + 光标 + 行号 + 滚动条；不给 --file 用内置样张）
 //! - `--bench-m5 [--file <p>]`：M5 出数（首帧 tokenize 耗时 / 跳转重放耗时 /
 //!   大文档内存增量——20 万行闸 ≤50MB）
+//! - `--vline`：V 线交互窗口（demo 场景）
+//! - `--vline-ui <component>`：真实组件交互窗口——MessageBox / RecoveryBanner /
+//!   FileIcon / AboutDialog（挂真实 Vue 组件，可点击交互，--shot-ui 的窗口版）
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use gui_poc::edit::nav::{self, Nav};
 use gui_poc::edit::{EditorKernelDoc, Pos, RopeTxn};
-use gui_poc::render::{GlyphAtlas, LineSpec, QuadInstance, Renderer, Scene, Theme};
+use gui_poc::render::{GlyphAtlas, LineSpec, QuadInstance, Renderer, Scene, SceneDraw, Theme};
 use gui_poc::surface::{EditorSurface, Viewport};
 use gui_poc::view::{self, ScrollGeom};
 use gui_poc::vline::layout::VLayout;
-use gui_poc::vline::paint::paint as vpaint;
+use gui_poc::vline::paint::{paint as vpaint, PaintOp};
+use gui_poc::vline::sheet::ThemeKind;
 use gui_poc::vline::VlineApp;
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
+#[cfg(target_os = "windows")]
+use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{Window, WindowId};
 
 /// 正文行数（窗口路径固定——滚动条/滚轮/光标滚跟有实义；bench 另用可视行数口径）
@@ -119,6 +125,8 @@ fn main() {
     // V 线（E5 议题 2.3）：--shot-vline <bmp> 离屏二帧出图 / --vline 窗口交互
     let mut shot_vline: Option<String> = None;
     let mut vline_mode = false;
+    // --vline-ui <component>：真实组件交互窗口（MessageBox/RecoveryBanner/FileIcon/AboutDialog）
+    let mut vline_ui_component: Option<String> = None;
     // 真实组件适配：--shot-mbox <bmp>（MessageBox 单场景）/ --shot-ui <bmp>（全场景表）
     let mut shot_mbox: Option<String> = None;
     let mut shot_ui: Option<String> = None;
@@ -153,6 +161,18 @@ fn main() {
         } else if a == "--shot-ui" {
             shot_ui = args.next();
         } else if a == "--vline" {
+            vline_mode = true;
+        } else if a == "--vline-ui" {
+            let raw = args.next().unwrap_or_else(|| "about".to_string());
+            match normalize_vline_component(&raw) {
+                Some(component) => vline_ui_component = Some(component.to_string()),
+                None => {
+                    eprintln!(
+                        "未知 V 线组件 `{raw}`；可用：about、mbox、banner、fileicon"
+                    );
+                    return;
+                }
+            }
             vline_mode = true;
         }
     }
@@ -222,9 +242,30 @@ fn main() {
         return;
     }
     if vline_mode {
-        let mut app = VlineWindowApp::default();
-        let event_loop = EventLoop::new().expect("event loop");
-        event_loop.run_app(&mut app).expect("run");
+        let component = vline_ui_component.as_deref();
+        // --vline-ui 挂真实 Vue 组件 = QuickJS 解析 ~170KB bundle 需 >1MB 栈
+        // （血训三，与 shot-ui 同口径）；传统 --vline demo 无此需求走主线程。
+        if component.is_some() {
+            let owned = component.map(|s| s.to_string());
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .name("vline-ui-window".into())
+                .spawn(move || {
+                    let mut app = VlineWindowApp::new(owned.as_deref());
+                    let event_loop = EventLoop::builder()
+                        .with_any_thread(true)
+                        .build()
+                        .expect("event loop");
+                    event_loop.run_app(&mut app).expect("run");
+                })
+                .expect("spawn vline-ui thread")
+                .join()
+                .expect("vline-ui thread panic");
+        } else {
+            let mut app = VlineWindowApp::new(None);
+            let event_loop = EventLoop::new().expect("event loop");
+            event_loop.run_app(&mut app).expect("run");
+        }
         return;
     }
     let mut app = App::new(shot, dpi_arg, controls_shot, lines_arg);
@@ -751,6 +792,9 @@ fn hit_at(g: &mut GuiState, x: f32, y: f32, gutter_w: f32, split: &Split) -> Pos
 
 fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
     use std::io::Write;
+    if let Some(parent) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).expect("create screenshot directory");
+    }
     let mut out = Vec::with_capacity(54 + px.len());
     let row = w * 4;
     let data_size = row * h;
@@ -1998,7 +2042,13 @@ fn scene_mbox(bmp_prefix: &str) -> bool {
         && texts1.iter().any(|t| t == "警告")
         && texts1.iter().any(|t| t == "确定要删除所选文件吗？");
     let ok3 = ok_ops > 0 && nodes2 < nodes1 && texts2.is_empty();
-    let ok4 = diff01 > 0 && diff12 > 0;
+    let overlay_pixels = px1.iter().filter(|&&v| v < 35).count();
+    let card_pixels = px1.iter().filter(|&&v| (v as i32 - 37).abs() <= 1).count();
+    let danger_pixels = px1.chunks_exact(4).filter(|p| p[0] > 230 && p[1] < 90 && p[2] < 90).count();
+    let ok4 = diff01 > 0 && diff12 > 0
+        && overlay_pixels > 1_000_000
+        && card_pixels > 50_000
+        && danger_pixels > 500;
     let diag_ok = diag_open.contains("\"open\":true") && diag_close.contains("\"open\":false");
     println!(
         "shot-mbox: nodes={nodes0}->{nodes1}->{nodes2} texts={}->{}->{} [{}]",
@@ -2012,6 +2062,9 @@ fn scene_mbox(bmp_prefix: &str) -> bool {
         "shot-mbox: frames={shot0},{shot1},{shot2} diff open={diff01} close={diff12} diag={} -> {}",
         diag_open.trim(),
         diag_close.trim(),
+    );
+    println!(
+        "shot-mbox: px overlay_bytes={overlay_pixels} card_bytes={card_pixels} danger_px={danger_pixels}"
     );
     let fail = !(ok1 && ok2 && ok3 && ok4 && diag_ok);
     println!(
@@ -2069,7 +2122,12 @@ fn scene_banner(bmp_prefix: &str) -> bool {
     let find = |texts: &[String], needle: &str| texts.iter().any(|t| t.contains(needle));
     let ok1 = recover_id.is_some() && dismiss_id.is_some() && find(&texts0, "3 个文件");
     let ok2 = dismiss_ops > 0 && find(&texts1, "0 个文件") && !find(&texts1, "3 个文件");
-    let ok3 = diff01 > 0;
+    // 琥珀横幅实测：底色 (255,243,205) 约 3.1 万像素 + 底边 (241,216,120)；
+    // (10,10) 必在横幅内。暗主题底色 (16,22,24) 不可能通过 amber 过滤器。
+    let amber = |p: &[u8]| p[0] > 235 && p[1] > 205 && p[2] < 235 && p[2] < p[0];
+    let amber_px0 = px0.chunks_exact(4).filter(|p| amber(p)).count();
+    let corner = px_at(&px0, _rw, 10, 10);
+    let ok3 = diff01 > 0 && amber_px0 > 15_000 && amber(&corner);
     let diag_ok = diag.contains("\"component\":\"RecoveryBanner\"")
         && diag.contains("\"error\":\"\"")
         && diag.contains("\"warn\":\"\"");
@@ -2080,7 +2138,7 @@ fn scene_banner(bmp_prefix: &str) -> bool {
         texts1.join(" / "),
     );
     println!(
-        "shot-banner: recover={recover_id:?} dismiss={dismiss_id:?} dismiss_ops={dismiss_ops} frames={shot0},{shot1} diff={diff01} diag={}",
+        "shot-banner: recover={recover_id:?} dismiss={dismiss_id:?} dismiss_ops={dismiss_ops} frames={shot0},{shot1} diff={diff01} amber_px={amber_px0} corner={corner:?} diag={}",
         diag.trim(),
     );
     let fail = !(ok1 && ok2 && ok3 && diag_ok);
@@ -2093,12 +2151,11 @@ fn scene_banner(bmp_prefix: &str) -> bool {
 
 /// FileIcon 场景（--shot-ui 场景表之一）：FileIcon.vue（源码零改动）——props 注入
 /// （name/size）+ v-html 内联 SVG（innerHTML 属性）+ 静态属性与 stroke 色 style。
-/// 控件层当前不绘制 SVG 路径（绘制能力后续批次补），断言走「树 + 属性表」：
 /// 帧 0：name=main.ts → svg 节点 viewBox/stroke-width/class 三属性齐 + innerHTML
-///       含 fileCode 独有 path（M10 12.5）+ style.color=#61afef
+///       含 fileCode 独有 path（M10 12.5）+ style.color=#61afef，并输出蓝色非均匀像素。
 /// 帧 1：setProps(name=README) → 同一 svg 节点被 patch 成默认 file glyph
-///       （innerHTML 覆盖：含 M14 2v5 且不含 M10 12.5）+ color=#6d8086
-/// 像素断言不设（SVG 不落绘制，两帧视觉等同）——diag 零渲染错误兜底。
+///       （innerHTML 覆盖：含 M14 2v5 且不含 M10 12.5）+ color=#6d8086，像素随之变化。
+/// 两帧同时做树属性、非均匀像素和颜色差异断言。
 fn scene_fileicon(bmp_prefix: &str) -> bool {
     let w = 960u32;
     let h = 560u32;
@@ -2157,6 +2214,19 @@ fn scene_fileicon(bmp_prefix: &str) -> bool {
     // 断言
     let ok1 = svg_id.is_some() && ok_ts;
     let ok2 = prop_ops > 0 && ok_fallback && texts.is_empty();
+    // 实测：帧 0 蓝 (97,175,239) 约 46-70 像素、灰 0；帧 1 蓝 0、灰 (109,128,134)。
+    // 过滤：蓝 = B 超 R 40 以上且够亮；灰 = B>R 但差 ≤40（与蓝互斥）。
+    let blue = |p: &[u8]| p[2] > p[0] + 40 && p[2] > 120;
+    let gray = |p: &[u8]| p[2] > p[0] && p[2] - p[0] <= 40 && p[0] > 80 && p[0] < 140;
+    let (blue0, gray0) = (
+        px0.chunks_exact(4).filter(|p| blue(p)).count(),
+        px0.chunks_exact(4).filter(|p| gray(p)).count(),
+    );
+    let (blue1, gray1) = (
+        px1.chunks_exact(4).filter(|p| blue(p)).count(),
+        px1.chunks_exact(4).filter(|p| gray(p)).count(),
+    );
+    let ok3 = blue0 >= 30 && gray0 < 5 && blue1 < 5 && gray1 >= 20;
     let diag_ok = diag.contains("\"component\":\"FileIcon\"")
         && diag.contains("\"error\":\"\"")
         && diag.contains("\"warn\":\"\"");
@@ -2164,11 +2234,14 @@ fn scene_fileicon(bmp_prefix: &str) -> bool {
         "shot-fileicon: svg={svg_id:?} prop_ops={prop_ops} nodes={nodes} texts={} frames={shot0},{shot1}",
         texts.len()
     );
-    println!("shot-fileicon: ts_attrs={ok_ts} fallback={ok_fallback} diag={}", diag.trim());
-    let fail = !(ok1 && ok2 && diag_ok);
     println!(
-        "shot-fileicon: node_assert={ok1}{ok2} diag={diag_ok} {}",
-        if fail { "FAIL" } else { "PASS(FileIcon 属性/回退闭环)" }
+        "shot-fileicon: ts_attrs={ok_ts} fallback={ok_fallback} blue={blue0}->{blue1} gray={gray0}->{gray1} diag={}",
+        diag.trim()
+    );
+    let fail = !(ok1 && ok2 && ok3 && diag_ok);
+    println!(
+        "shot-fileicon: node_assert={ok1}{ok2} pixel={ok3} diag={diag_ok} {}",
+        if fail { "FAIL" } else { "PASS(FileIcon 属性/回退/像素闭环)" }
     );
     !fail
 }
@@ -2289,6 +2362,18 @@ fn scene_about(bmp_prefix: &str) -> bool {
     // close_ops 恒 0 属预期）；权威信号 = diag 里 aboutOpen 翻 false。
     let ok5 = close_id.is_some() && diag_close.contains("\"aboutOpen\":false");
     let ok6 = diag_un.contains("\"clearInterval\":1");
+    // 像素（帧 2 表格就绪）：实测 chrome (20,20,22) / 卡片 (37,37,40) /
+    // 正文白 (232,232,234)。corner 避开 clear 底色 (16,22,24)——R 差 4 可区分。
+    let corner = px_at(&px2, _rw, 10, 10);
+    let chrome_ok = (corner[0] as i32 - 20).abs() <= 4 && (corner[2] as i32 - 22).abs() <= 4;
+    let card_center = px_at(&px2, _rw, 480, 100);
+    let card_ok = (card_center[0] as i32 - 37).abs() <= 3 && (card_center[2] as i32 - 40).abs() <= 3;
+    let card_bytes = px2.iter().filter(|&&v| (v as i32 - 37).abs() <= 1).count();
+    let white_px = px2
+        .chunks_exact(4)
+        .filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180)
+        .count();
+    let ok7 = chrome_ok && card_ok && card_bytes > 150_000 && white_px >= 500;
     let diag_ok = diag0.contains("\"component\":\"AboutDialog\"")
         && diag0.contains("\"error\":\"\"")
         && diag0.contains("\"warn\":\"\"")
@@ -2308,22 +2393,29 @@ fn scene_about(bmp_prefix: &str) -> bool {
         "shot-about: release_ops={release_ops} disable_busy={btn_disabled_busy} tick_ops={tick_ops} done_ops={done_ops} close_ops={close_ops} frames={shot0},{shot1},{shot2},{shot3} diff={diff12},{diff23}"
     );
     println!("shot-about: unmount_diag={}", diag_un.trim());
-    let fail = !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && diag_ok);
     println!(
-        "shot-about: mount={ok1} busy={ok2} tick={ok3} done={ok4} close={ok5} unmount={ok6} diag={diag_ok} {}",
+        "shot-about: corner={corner:?} card={card_center:?} card_bytes={card_bytes} white_px={white_px}"
+    );
+    let fail = !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && diag_ok);
+    println!(
+        "shot-about: mount={ok1} busy={ok2} tick={ok3} done={ok4} close={ok5} unmount={ok6} pixel={ok7} diag={diag_ok} {}",
         if fail { "FAIL" } else { "PASS(AboutDialog 生命周期/回包闭环)" }
     );
     !fail
 }
 
-/// 单帧：layout → paint → upload → draw
+/// 单帧：native 样式解析 → layout → paint → upload → draw
 fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swash: &mut SwashCache) {
     let (w, h) = r.size();
-    let layout = match VLayout::build(app.tree(), w as f32, h as f32) {
+    // VlineApp 对外只暴露只读树；解析在这一帧的副本上完成，让离屏场景
+    // 与交互窗口都消费同一份主题/类名样式，同时不改动 JS ops 的权威树。
+    let mut tree = app.tree().clone();
+    tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+    let layout = match VLayout::build(&tree, w as f32, h as f32) {
         Some(l) => l,
         None => return,
     };
-    let painted = vpaint(app.tree(), &layout, font);
+    let painted = vpaint(&tree, &layout, font);
     let mut scene = Scene::new(font);
 
     // 背景（全部背景 quad 逐节点收集）
@@ -2350,6 +2442,10 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
     scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
 
     r.upload(&mut scene);
+    r.set_draw_order(painted.order.iter().map(|op| match *op {
+        PaintOp::Quad(i) => SceneDraw::Quad(i),
+        PaintOp::Text(i) => SceneDraw::Text(i),
+    }).collect());
     r.ensure_offscreen();
     let view = r.offscreen_view().clone();
     r.draw(&view);
@@ -2377,6 +2473,16 @@ fn find_vline_bundle() -> std::path::PathBuf {
 }
 
 /// 找 ui-bundle.cjs（真实组件适配产物，build-ui.cjs 生成；候选序同 vline bundle）
+fn normalize_vline_component(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "about" | "aboutdialog" => Some("AboutDialog"),
+        "mbox" | "messagebox" | "message-box" => Some("MessageBox"),
+        "banner" | "recoverybanner" | "recovery-banner" => Some("RecoveryBanner"),
+        "fileicon" | "file-icon" | "icon" => Some("FileIcon"),
+        _ => None,
+    }
+}
+
 fn find_ui_bundle() -> std::path::PathBuf {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui-bundle.cjs");
     let candidates = [
@@ -2397,6 +2503,12 @@ fn find_ui_bundle() -> std::path::PathBuf {
 }
 
 /// 整帧像素 diff：返回（差异像素数, 单通道最大绝对差值）
+/// 取 RGBA 帧 (x,y) 处像素（read_offscreen 已去填充且 BGRA→RGBA 归一）
+fn px_at(px: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * w + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+
 fn frame_diff(px0: &[u8], px1: &[u8]) -> (usize, f32) {
     let n = px0.len().min(px1.len());
     let mut diff_px = 0usize;
@@ -2411,9 +2523,9 @@ fn frame_diff(px0: &[u8], px1: &[u8]) -> (usize, f32) {
     (diff_px, max_delta)
 }
 
-/// V 线窗口交互 App（--vline）
-#[derive(Default)]
+/// V 线窗口交互 App（--vline / --vline-ui <component>）
 struct VlineWindowApp {
+    component: Option<String>,
     window: Option<std::sync::Arc<Window>>,
     renderer: Option<Renderer>,
     font: Option<FontSystem>,
@@ -2425,12 +2537,48 @@ struct VlineWindowApp {
 }
 
 impl VlineWindowApp {
+    /// `component` = Some("MessageBox") 等：挂真实 Vue 组件；None = 传统 vline demo。
+    fn new(component: Option<&str>) -> Self {
+        Self {
+            component: component.map(|s| s.to_string()),
+            window: None,
+            renderer: None,
+            font: None,
+            swash: None,
+            app: None,
+            layout: None,
+            last_mouse: [0.0; 2],
+        }
+    }
+
+    fn window_title(&self) -> &str {
+        match self.component.as_deref() {
+            Some("MessageBox") => "MessageBox 弹窗 — CrabPad V 线",
+            Some("AboutDialog") => "关于 CrabPad — V 线",
+            Some("RecoveryBanner") => "恢复横幅 — CrabPad V 线",
+            Some("FileIcon") => "文件图标 — CrabPad V 线",
+            Some(_) | None => "CrabPad V 线控件工具包",
+        }
+    }
     fn ensure_ready(&mut self) {
         if self.app.is_some() {
             return;
         }
-        let bundle = find_vline_bundle();
-        self.app = Some(VlineApp::new(&bundle));
+        if let Some(ref comp) = self.component {
+            // 真实 Vue 组件交互窗口（--vline-ui <component>）
+            let bundle = find_ui_bundle();
+            let props = (comp == "FileIcon").then_some(r#"{"name":"main.ts","size":16}"#);
+            let mut app = VlineApp::new_scene(&bundle, Some(comp), props);
+            // MessageBox 默认隐藏，自动打开弹窗
+            if comp == "MessageBox" {
+                app.call_void("openConfirm");
+            }
+            self.app = Some(app);
+        } else {
+            // 传统 vline demo
+            let bundle = find_vline_bundle();
+            self.app = Some(VlineApp::new(&bundle));
+        }
         self.rebuild_scene();
     }
 
@@ -2440,10 +2588,12 @@ impl VlineWindowApp {
         let Some(ref mut font) = self.font else { return };
         let Some(ref mut swash) = self.swash else { return };
         let (w, h) = r.size();
-        self.layout = VLayout::build(app.tree(), w as f32, h as f32);
+        let mut tree = app.tree().clone();
+        tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+        self.layout = VLayout::build(&tree, w as f32, h as f32);
 
         let Some(ref layout) = self.layout else { return };
-        let painted = vpaint(app.tree(), layout, font);
+        let painted = vpaint(&tree, layout, font);
 
         let mut scene = Scene::new(font);
         scene.set_background(&painted.quads);
@@ -2462,15 +2612,25 @@ impl VlineWindowApp {
             .collect();
         scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
         r.upload(&mut scene);
+        r.set_draw_order(painted.order.iter().map(|op| match *op {
+            PaintOp::Quad(i) => SceneDraw::Quad(i),
+            PaintOp::Text(i) => SceneDraw::Text(i),
+        }).collect());
     }
 }
 
 impl ApplicationHandler for VlineWindowApp {
     fn resumed(&mut self, el: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            // resumed 可多次到达：保留原 window/surface/QuickJS 状态，不重复创建。
+            window.request_redraw();
+            return;
+        }
         let window = std::sync::Arc::new(
             el.create_window(
                 Window::default_attributes()
-                    .with_title("CrabPad V 线控件工具包"),
+                    .with_inner_size(winit::dpi::PhysicalSize::new(1000, 700))
+                    .with_title(self.window_title()),
             )
             .expect("vline window"),
         );
@@ -2478,23 +2638,29 @@ impl ApplicationHandler for VlineWindowApp {
         renderer.set_clear([0.063, 0.086, 0.094, 1.0]);
         let mut font = FontSystem::new();
         load_bundled_fonts(&mut font);
-        self.window = Some(window);
         self.renderer = Some(renderer);
         self.font = Some(font);
         self.swash = Some(SwashCache::new());
-        self.app = None; // 延迟加载（resumed 后首次事件才取，避免跨线程交互）
+        // 首帧只能依赖显式重绘请求，不能等待偶然的系统事件。
+        window.request_redraw();
+        self.window = Some(window);
     }
 
     fn window_event(
         &mut self,
-        _el: &ActiveEventLoop,
-        _id: WindowId,
+        el: &ActiveEventLoop,
+        id: WindowId,
         event: WindowEvent,
     ) {
-        use winit::event::MouseButton;
+        if self.window.as_ref().is_none_or(|window| window.id() != id) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
-                std::process::exit(0);
+                if let Some(app) = self.app.take() {
+                    app.unmount();
+                }
+                el.exit();
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -2521,15 +2687,28 @@ impl ApplicationHandler for VlineWindowApp {
                 self.last_mouse = [position.x as f32, position.y as f32];
             }
             WindowEvent::RedrawRequested => {
+                if self.window.as_ref().is_some_and(|w| {
+                    let size = w.inner_size();
+                    size.width == 0 || size.height == 0
+                }) {
+                    return;
+                }
                 self.ensure_ready();
                 if let Some(ref mut r) = self.renderer {
                     let _ = r.draw_to_surface();
                 }
             }
             WindowEvent::Resized(size) => {
+                // 最小化期间不将 0×0 钳成 1×1 重配 surface；恢复尺寸后再布局。
+                if size.width == 0 || size.height == 0 {
+                    return;
+                }
                 if let Some(ref mut r) = self.renderer {
                     r.resize(size.width, size.height);
                     self.rebuild_scene();
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
                 }
             }
             _ => {}

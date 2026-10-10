@@ -114,9 +114,18 @@ const nodeOps = {
 }
 
 const patchProp = (node, key, prev, next) => {
-  if (key === 'style' && next && typeof next === 'object') {
-    for (const k in next) {
-      ops.push(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}${fmt(next[k])}`)
+  if (key === 'style') {
+    if (prev && typeof prev === 'object') {
+      for (const k in prev) {
+        if (!next || typeof next !== 'object' || !(k in next)) {
+          ops.push(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}-`)
+        }
+      }
+    }
+    if (next && typeof next === 'object') {
+      for (const k in next) {
+        ops.push(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}${fmt(next[k])}`)
+      }
     }
   } else if (key.startsWith('on')) {
     if (!HANDLERS.has(node.__id)) HANDLERS.set(node.__id, {})

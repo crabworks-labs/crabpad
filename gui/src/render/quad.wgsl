@@ -25,6 +25,9 @@ struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) local: vec2<f32>,
+    @location(3) size: vec2<f32>,
+    @location(4) shape: vec4<f32>,
 };
 
 @vertex
@@ -50,6 +53,9 @@ fn vs(in: VsIn) -> VsOut {
     );
     out.color = in.color;
     out.uv = mix(in.uv.xy, in.uv.zw, c);
+    out.local = c * in.rect.zw;
+    out.size = in.rect.zw;
+    out.shape = in.uv;
     return out;
 }
 
@@ -62,8 +68,24 @@ fn fs_text(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(s.rgb * in.color.rgb * a, a);
 }
 
-// 背景：纯色（不透明矩形，blend off）
+// Native backgrounds share premultiplied src-over with glyphs.
 @fragment
 fn fs_bg(in: VsOut) -> @location(0) vec4<f32> {
-    return in.color;
+    var coverage = 1.0;
+    if in.shape.x == -1.0 {
+        let radius = in.shape.y;
+        let q = abs(in.local - in.size * 0.5) - (in.size * 0.5 - vec2<f32>(radius));
+        let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+        coverage = clamp(0.5 - distance, 0.0, 1.0);
+    } else if in.shape.x == -2.0 {
+        let delta = in.shape.yz;
+        let half_width = in.shape.w;
+        let start = vec2<f32>(half_width) + max(-delta, vec2<f32>(0.0));
+        let ab = delta;
+        let t = clamp(dot(in.local - start, ab) / max(dot(ab, ab), 0.00001), 0.0, 1.0);
+        let distance = length(in.local - start - t * ab);
+        coverage = clamp(half_width + 0.5 - distance, 0.0, 1.0);
+    }
+    let a = in.color.a * coverage;
+    return vec4<f32>(in.color.rgb * a, a);
 }

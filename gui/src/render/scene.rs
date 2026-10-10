@@ -37,7 +37,7 @@ pub struct QuadInstance {
     pub rect: [f32; 4],
     /// 直 alpha RGBA（背景层 = 最终色；文本层 = 乘数）
     pub color: [f32; 4],
-    /// 图集采样矩形 u0,v0,u1,v1（背景层忽略）
+    /// Atlas UV for text; background uses a negative first value to select a native shape.
     pub uv: [f32; 4],
 }
 
@@ -56,6 +56,10 @@ impl QuadInstance {
             color,
             uv: [0.0; 4],
         }
+    }
+
+    pub fn rounded(x: f32, y: f32, w: f32, h: f32, radius: f32, color: [f32; 4]) -> Self {
+        Self { rect: [x, y, w, h], color, uv: [-1.0, radius.max(0.0).min(w.min(h) / 2.0), 0.0, 0.0] }
     }
 }
 

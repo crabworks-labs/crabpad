@@ -96,6 +96,8 @@ pub struct Node {
     /// setElementText / setText 内容（元素文本或文本节点）
     pub text: String,
     pub style: Style,
+    /// Inline declarations remain separate so class/theme recomputation cannot erase their priority.
+    pub inline_style: Vec<(String, String)>,
     /// 该节点有事件 handler（patchProp on* 到达过）
     pub clickable: bool,
     /// 非样式属性表（patchProp 的 key/value；on* 只置 clickable 不入表——
@@ -113,6 +115,7 @@ impl Node {
             kind,
             text: String::new(),
             style: Style::default(),
+            inline_style: Vec::new(),
             clickable: false,
             props: std::collections::BTreeMap::new(),
         }
@@ -220,9 +223,44 @@ impl Tree {
             }
             Op::StyleProp { id, key, value } => {
                 if let Some(n) = self.nodes.get_mut(*id as usize).and_then(|n| n.as_mut()) {
-                    n.style.apply(key, value);
+                    let normalized = crate::vline::style::normalize_key(key);
+                    n.inline_style.retain(|(name, _)| *name != normalized);
+                    if value != "-" && !value.is_empty() {
+                        n.inline_style.push((normalized, value.clone()));
+                        n.style.apply(key, value);
+                    }
                 }
             }
+        }
+    }
+
+    pub fn resolve_native_styles(&mut self, theme: crate::vline::sheet::ThemeKind, width: f32, height: f32) {
+        let Some(root) = self.root else { return };
+        self.resolve_node(root, theme, (width, height), &[], None, 13.0, false);
+    }
+
+    fn resolve_node(&mut self, id: u32, theme: crate::vline::sheet::ThemeKind, viewport: (f32, f32), ancestors: &[String], inherited_color: Option<[f32; 4]>, inherited_size: f32, inherited_bold: bool) {
+        let Some(node) = self.get(id) else { return };
+        let classes: Vec<&str> = node.prop("class").unwrap_or("").split_whitespace().collect();
+        let refs: Vec<&str> = ancestors.iter().map(String::as_str).collect();
+        let mut style = crate::vline::sheet::resolve(&node.tag, &classes, &refs, node.prop("disabled") == Some("true"), theme, viewport);
+        if style.color.is_none() { style.color = inherited_color; }
+        if style.font_size.is_none() { style.font_size = Some(inherited_size); }
+        if inherited_bold { style.bold = true; }
+        if node.tag == "svg" || node.tag == "img" {
+            if let Some(w) = node.prop("width").and_then(|v| v.parse::<f32>().ok()) { style.width = Some(crate::vline::style::Dim::Px(w)); }
+            if let Some(h) = node.prop("height").and_then(|v| v.parse::<f32>().ok()) { style.height = Some(crate::vline::style::Dim::Px(h)); }
+        }
+        for (key, value) in &node.inline_style { style.apply(key, value); }
+        let mut next_ancestors = ancestors.to_vec();
+        next_ancestors.extend(classes.into_iter().map(str::to_string));
+        let color = style.color;
+        let size = style.font_size.unwrap_or(inherited_size);
+        let bold = style.bold;
+        let children = node.children.clone();
+        self.nodes[id as usize].as_mut().expect("reachable node").style = style;
+        for child in children {
+            if self.get(child).is_some() { self.resolve_node(child, theme, viewport, &next_ancestors, color, size, bold); }
         }
     }
 
@@ -421,6 +459,70 @@ mod tests {
         assert!(texts.is_empty(), "被摘子树残槽文本不得计入：{texts:?}");
         assert!(!tree.has_reachable_text("警告"));
         assert!(tree.get(3).is_some(), "残槽仍在但不可达（断言口径=可达）");
+    }
+
+    #[test]
+    fn native_sheet_resolves_danger_button_class() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fbutton",
+            "s\x1f2\x1f确定",
+            "p\x1f2\x1fclass\x1fbtn danger",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Dark, 960.0, 560.0);
+
+        let button = tree.get(2).expect("button");
+        assert_eq!(button.style.background, Some([1.0, 59.0 / 255.0, 48.0 / 255.0, 1.0]));
+        assert_eq!(button.style.color, Some([1.0, 1.0, 1.0, 1.0]));
+        assert_eq!(button.style.min_height, Some(crate::vline::style::Dim::Px(26.0)));
+        assert_eq!(button.style.border_radius, 6.0);
+    }
+
+    #[test]
+    fn native_sheet_recomputes_classes_and_preserves_inline_priority() {
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops("c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1fp\x1f2\x1fclass\x1fbtn danger\x1ey\x1f2\x1fcolor\x1f#abcdef"));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Dark, 800.0, 600.0);
+        assert_eq!(tree.get(2).unwrap().style.color, crate::vline::style::parse_color("#abcdef"));
+        tree.replay(&parse_ops("p\x1f2\x1fclass\x1fbtn primary"));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Green, 800.0, 600.0);
+        let button = tree.get(2).unwrap();
+        assert_eq!(button.style.background, crate::vline::style::parse_color("#1d1d1f"));
+        assert_eq!(button.style.color, crate::vline::style::parse_color("#abcdef"));
+        assert_eq!(tree.get(1).unwrap().style.background, crate::vline::style::parse_color("#cfedd4"));
+    }
+
+    #[test]
+    fn native_sheet_unknown_class_does_not_invent_background() {
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops("c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1fp\x1f2\x1fclass\x1fnot-a-native-rule"));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0);
+        assert_eq!(tree.get(2).unwrap().style.background, None);
+    }
+
+    #[test]
+    fn native_sheet_svg_attributes_and_text_inheritance() {
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops("c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fsvg\x1ep\x1f2\x1fwidth\x1f48\x1ep\x1f2\x1fheight\x1f48\x1ei\x1f3\x1f1\x1f-\x1ec\x1f3\x1ftr\x1ep\x1f3\x1fclass\x1ftotal\x1ei\x1f4\x1f3\x1f-\x1ec\x1f4\x1ftd\x1fs\x1f4\x1f合计"));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0);
+        assert_eq!(tree.get(2).unwrap().style.width, Some(crate::vline::style::Dim::Px(48.0)));
+        assert_eq!(tree.get(2).unwrap().style.height, Some(crate::vline::style::Dim::Px(48.0)));
+        assert!(tree.get(4).unwrap().style.bold, "total text inherits weight");
+    }
+
+    #[test]
+    fn inline_removal_restores_class_style_and_preserves_declaration_order() {
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops("c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1fp\x1f2\x1fclass\x1fbtn primary\x1ey\x1f2\x1fpaddingLeft\x1f2px\x1ey\x1f2\x1fpadding\x1f10px\x1ey\x1f2\x1fcolor\x1f#abcdef"));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0);
+        assert_eq!(tree.get(2).unwrap().style.padding.left, 10.0);
+        tree.replay(&parse_ops("y\x1f2\x1fcolor\x1f-"));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0);
+        assert_eq!(tree.get(2).unwrap().style.color, crate::vline::style::parse_color("#1d1d1f"));
     }
 
     #[test]

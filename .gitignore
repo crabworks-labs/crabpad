@@ -28,3 +28,9 @@ docs
 gui/assets/fonts/*.ttf
 gui/assets/fonts/*.otf
 gui/assets/fonts/*.ttc
+
+# E5 V 线离屏截图产物（--shot-ui 落盘 BMP；PNG 汇总在 dist-run/screenshots，均不入库）
+gui/*.bmp
+
+# E5 运行包（gui-poc.exe + ui-bundle.cjs + 截图，本地自看产物）
+/dist-run/
