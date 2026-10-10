@@ -55,7 +55,7 @@ fn walk(tree: &Tree, layout: &VLayout, font: &mut FontSystem, id: u32, alpha: f3
     let radius = node.style.border_radius;
     let classes = node.prop("class").unwrap_or("");
     let has_class = |name: &str| classes.split_whitespace().any(|class| class == name);
-    if has_class("modal") || has_class("msgbox") {
+    if has_class("modal") || has_class("msgbox") || has_class("menu-popup") {
         for (spread, opacity) in [(18.0, 0.04), (11.0, 0.08), (5.0, 0.12)] {
             out.order.push(PaintOp::Quad(out.quads.len()));
             out.quads.push(QuadInstance::rounded(

@@ -130,10 +130,19 @@ fn main() {
     // 真实组件适配：--shot-mbox <bmp>（MessageBox 单场景）/ --shot-ui <bmp>（全场景表）
     let mut shot_mbox: Option<String> = None;
     let mut shot_ui: Option<String> = None;
+    // App 骨架批次：--app 进新架构 app（chrome×Vue + EditorSurface + 宿主服务）/
+    // --shot-app <dir> 三帧脚本出图（base/menu/dialog）+ 像素断言
+    let mut app_mode = false;
+    let mut shot_app: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
             shot = args.next();
+        } else if a == "--app" {
+            app_mode = true;
+        } else if a == "--shot-app" {
+            shot_app = args.next();
+            app_mode = true;
         } else if a == "--shot-m5" {
             shot_m5 = args.next();
         } else if a == "--bench-m5" {
@@ -182,6 +191,18 @@ fn main() {
     }
     if bench_m5 {
         bench_m5_run(file_arg.as_deref());
+        return;
+    }
+    if app_mode {
+        // App 骨架：QuickJS 解析 ~178KB bundle 需 >1MB 栈（血训三，与 vline-ui 同口径）
+        let shot = shot_app.take();
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .name("crabpad-app".into())
+            .spawn(move || gui_poc::appshell::run_app(shot))
+            .expect("spawn crabpad-app thread")
+            .join()
+            .expect("crabpad-app thread panic");
         return;
     }
     if let Some(path) = shot_m5.as_deref() {

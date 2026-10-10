@@ -50,6 +50,18 @@ impl VlineApp {
         Self { tree, host }
     }
 
+    /// overlay 装载（App 骨架批次）：菜单下拉/对话框层——独立 QuickJS runtime，
+    /// 入口 VLINE.mountOverlay(component, propsJson)。
+    pub fn new_overlay(bundle: &Path, component: &str, props_json: &str) -> Self {
+        let host = VlineHost::new_overlay_entry(bundle, "mountOverlay", component, props_json);
+        let ops_str = host.take();
+        let mut tree = Tree::new();
+        let ops = parse_ops(&ops_str);
+        let n = tree.replay(&ops);
+        log_ops("mount-overlay", &ops_str, n);
+        Self { tree, host }
+    }
+
     /// 取增量 ops（host.take）+ replay，返回应用的 op 数。
     /// 每次事件（tap）后必须调一次 sync 才能反映状态变更。
     pub fn sync(&mut self) -> usize {
@@ -80,6 +92,11 @@ impl VlineApp {
     pub fn call_str(&mut self, name: &str, arg: &str) -> usize {
         self.host.call_str(name, arg);
         self.sync()
+    }
+
+    /// 带返回值动作（drainActs 等 JS → 宿主数据通道；不产 ops，调用方不必 sync）
+    pub fn call_str_ret(&self, name: &str) -> String {
+        self.host.call_str_ret(name, "")
     }
 
     /// 渲染期状态诊断（冒烟断言对账）

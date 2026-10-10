@@ -18,7 +18,7 @@ use cosmic_text::FontSystem;
 use crate::edit::doc::{EditorKernelDoc, Pos};
 use crate::edit::find::{self, Condition};
 use crate::edit::monarch::{compile, MonarchLexer, TokenSpan};
-use crate::edit::nav;
+use crate::edit::nav::{self, Nav};
 use crate::edit::txn::RopeTxn;
 use crate::edit::window_sched::{WindowAction, WindowScheduler};
 use crate::render::{GlyphAtlas, LineSpec, QuadInstance, Scene, Theme};
@@ -179,6 +179,137 @@ impl EditorSurface {
     /// 查找装饰条件（空 = 清除）
     pub fn set_find(&mut self, conds: Vec<Condition>) {
         self.find_conds = conds;
+    }
+
+    // —— App 骨架批次会话面（appshell 多标签驱动；交互语义与 GuiState 对齐）——
+
+    /// 全文快照（保存/复制用）
+    pub fn text(&self) -> String {
+        self.doc.text()
+    }
+
+    /// 行文本（1 起；行号栏/命中折算/状态栏同源）
+    pub fn line_str(&self, line: usize) -> String {
+        self.doc.line_str(line)
+    }
+
+    /// 字符总数（caret 恢复钳位用）
+    pub fn len_chars(&self) -> usize {
+        self.doc.len_chars()
+    }
+
+    /// 文档 Pos → char 偏移（nav 联动）
+    pub fn offset_of(&self, pos: Pos) -> usize {
+        self.doc.offset_of(pos)
+    }
+
+    /// char 偏移 → 文档 Pos
+    pub fn pos_of(&self, offset: usize) -> Pos {
+        self.doc.pos_of(offset)
+    }
+
+    /// 撤销（K2 事务栈）；返回是否发生变更
+    pub fn undo(&mut self) -> bool {
+        let before = self.doc.text();
+        self.doc.undo();
+        self.doc.text() != before
+    }
+
+    /// 重做
+    pub fn redo(&mut self) -> bool {
+        let before = self.doc.text();
+        self.doc.redo();
+        self.doc.text() != before
+    }
+
+    /// 撤销/重做后按偏移恢复光标（内核 undo 不返回 caret——call 侧 snapshot）
+    pub fn set_caret_offset(&mut self, offset: usize) {
+        self.set_caret(self.doc.pos_of(offset.min(self.doc.len_chars())));
+    }
+
+    /// 插入文本并作废检查点（编辑路径唯一入口；insert_at_caret 已有，
+    /// 这里补「显式脏标记」挂点供 appshell 置 dirty）
+    pub fn insert_text(&mut self, text: &str) -> Pos {
+        self.insert_at_caret(text)
+    }
+
+    /// 删除选区（无选区返回 false）；caret 落选区起点
+    pub fn delete_selection(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else { return false };
+        let (s, e) = nav::order_pos(a, b);
+        let from = s.line;
+        self.doc.delete_range(s, e);
+        self.caret = s;
+        self.anchor = None;
+        self.invalidate_lines(from);
+        true
+    }
+
+    /// 删除选区或退格（Monaco 语义：有选区删选区，否则删前一字符）
+    pub fn delete_backward_at_caret(&mut self) -> bool {
+        if self.delete_selection() {
+            return true;
+        }
+        let (c, hit) = self.doc.delete_backward(self.caret);
+        if !hit {
+            return false;
+        }
+        let from = c.line;
+        self.caret = c;
+        self.anchor = None;
+        self.invalidate_lines(from);
+        true
+    }
+
+    /// 锚点（无选区语义 = caret；Shift 扩选起点）
+    pub fn anchor_pos(&self) -> Pos {
+        self.anchor.unwrap_or(self.caret)
+    }
+
+    /// 键盘导航（nav 消费内核文档；extend = Shift 扩选，锚点持久语义与窗口 demo 对齐）
+    pub fn move_caret_nav(&mut self, mv: Nav, extend: bool) {
+        let cur = self.caret;
+        let next = nav::move_caret(&self.doc, cur, mv);
+        if extend {
+            self.select(self.anchor.unwrap_or(cur), next);
+        } else {
+            self.set_caret(next);
+        }
+    }
+
+    /// 当前选区（Some((start, end)) 有序；无选区 None）
+    pub fn selection(&self) -> Option<(Pos, Pos)> {
+        let a = self.anchor?;
+        if a == self.caret { None } else { Some(nav::order_pos(a, self.caret)) }
+    }
+
+    /// 选区文本（复制/剪切用；无选区 = 空串）
+    pub fn selection_text(&self) -> String {
+        let Some((s, e)) = self.selection() else { return String::new() };
+        let t = self.doc.text();
+        let b0 = self.doc.offset_of(s);
+        let b1 = self.doc.offset_of(e);
+        t[b0..b1].to_string()
+    }
+
+    /// 选区替换为文本（粘贴/剪切语义；无选区等价插入）
+    pub fn replace_selection(&mut self, text: &str) -> Pos {
+        let _ = self.delete_selection();
+        self.insert_at_caret(text)
+    }
+
+    /// 命中即滚跟基准：caret 行号（状态栏）
+    pub fn caret_line(&self) -> usize {
+        self.caret.line
+    }
+
+    pub fn caret_col(&self) -> usize {
+        self.caret.col
+    }
+
+    /// 光标行文本（IME 锚定）
+    pub fn caret_line_text(&self) -> String {
+        self.doc.line_str(self.caret.line)
     }
 
     fn clamp_pos(&self, p: Pos) -> Pos {

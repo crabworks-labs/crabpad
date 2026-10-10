@@ -110,38 +110,48 @@ const vueSfcPlugin = {
   },
 }
 
-esbuild
-  .build({
-    entryPoints: [path.join(__dirname, '..', 'ui-entry.js')],
-    bundle: true,
-    outfile: OUT,
-    format: 'cjs',
-    platform: 'neutral',
-    // exports 字段优先于 mainFields（vue 3.5 有 exports 映射）——conditions 加
-    // 'require' 强制 CJS 分支（index.js → dist/vue.cjs.js 自包含生产版，feature
-    // flags 已烘焙），避免 esm-bundler 版在无 define 注入时行为退化
-    conditions: ['require', 'default'],
-    // 双保险：esm-bundler 版若被其它依赖间接引入（pinia 等），flags 显式注入。
-    // process.env.NODE_ENV 血训：vue 的 exports require→index.js 入口在
-    // import 期读 process.env.NODE_ENV 分派 dev/prod（QuickJS 无 process →
-    // ReferenceError），define 折叠后该分支编译期消解且只打包 prod 版。
-    define: {
-      'process.env.NODE_ENV': '"production"',
-      __VUE_OPTIONS_API__: 'true',
-      __VUE_PROD_DEVTOOLS__: 'false',
-      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
-    },
-    target: 'es2020',
-    minify: true,
-    nodePaths: [path.join(UI_ROOT, 'node_modules')],
-    plugins: [vueSfcPlugin],
-    logLevel: 'info',
-  })
-  .then(() => {
-    const kb = (fs.statSync(OUT).size / 1024).toFixed(1)
-    console.log(`ui-bundle.cjs 就绪：${kb} KB → ${OUT}`)
-  })
-  .catch((err) => {
-    console.error('SFC 编译链失败：', err)
-    process.exit(1)
-  })
+const buildOnce = (entry, outfile, label) =>
+  esbuild
+    .build({
+      entryPoints: [entry],
+      bundle: true,
+      outfile,
+      format: 'cjs',
+      platform: 'neutral',
+      // exports 字段优先于 mainFields（vue 3.5 有 exports 映射）——conditions 加
+      // 'require' 强制 CJS 分支（index.js → dist/vue.cjs.js 自包含生产版，feature
+      // flags 已烘焙），避免 esm-bundler 版在无 define 注入时行为退化
+      conditions: ['require', 'default'],
+      // 双保险：esm-bundler 版若被其它依赖间接引入（pinia 等），flags 显式注入。
+      // process.env.NODE_ENV 血训：vue 的 exports require→index.js 入口在
+      // import 期读 process.env.NODE_ENV 分派 dev/prod（QuickJS 无 process →
+      // ReferenceError），define 折叠后该分支编译期消解且只打包 prod 版。
+      define: {
+        'process.env.NODE_ENV': '"production"',
+        __VUE_OPTIONS_API__: 'true',
+        __VUE_PROD_DEVTOOLS__: 'false',
+        __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
+      },
+      target: 'es2020',
+      minify: true,
+      nodePaths: [path.join(UI_ROOT, 'node_modules')],
+      plugins: [vueSfcPlugin],
+      logLevel: 'info',
+    })
+    .then(() => {
+      const kb = (fs.statSync(outfile).size / 1024).toFixed(1)
+      console.log(`${label} 就绪：${kb} KB → ${outfile}`)
+    })
+    .catch((err) => {
+      console.error(`${label} 编译失败：`, err)
+      process.exit(1)
+    })
+
+// ui-entry = 组件适配工装；app-entry = App 骨架（chrome + overlay 层）
+buildOnce(path.join(__dirname, '..', 'ui-entry.js'), OUT, 'ui-bundle.cjs').then(() =>
+  buildOnce(
+    path.join(__dirname, '..', 'app-entry.js'),
+    path.join(__dirname, '..', 'app-bundle.cjs'),
+    'app-bundle.cjs'
+  )
+)

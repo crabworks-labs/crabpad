@@ -23,6 +23,8 @@ similar = { version = "3.2.0", default-features = false, features = ["text", "st
 ropey = "1.6"
 # V 线（E5 议题 2.3 定案）：QuickJS 引擎 + Vue3 runtime —— spike 验证 10/10
 rquickjs = "0.14"
+# App 骨架批次：文件编码解码（BOM→UTF-8 校验→GBK 回退）；主产品同依赖（纯 Rust 双许可）
+encoding_rs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 taffy = "0.14.0"
@@ -37,5 +39,10 @@ wgpu = { version = "30.0.1", default-features = false, features = [
 windows-sys = { version = "0.60.2", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    # App 骨架：comdlg32 文件对话框 / Win32 剪贴板 / 全局内存
+    "Win32_UI_Controls_Dialogs",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_Foundation",
 ] }
 winit = "0.30.13"

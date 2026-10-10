@@ -20,6 +20,43 @@ impl VlineHost {
         Self::new_with(bundle_path, None, None)
     }
 
+    /// 只 eval bundle 不装载（overlay 入口的装载原语）
+    fn new_no_mount(bundle_path: &Path) -> Self {
+        let bundle =
+            std::fs::read_to_string(bundle_path).expect("vline bundle 缺失（先跑 esbuild 打包）");
+        let rt = Runtime::new().expect("QuickJS runtime");
+        rt.set_max_stack_size(32 * 1024 * 1024);
+        rt.set_memory_limit(256 * 1024 * 1024);
+        let ctx = Context::full(&rt).expect("QuickJS context");
+        ctx.with(|ctx| {
+            ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
+                .expect("cjs shim");
+            if let Err(e) = ctx.eval::<(), _>(bundle.as_bytes().to_vec()) {
+                let msg = if let rquickjs::Error::Exception = &e {
+                    let v = ctx.catch();
+                    let ty = v.type_of();
+                    let mut detail = String::new();
+                    if let Some(o) = v.as_object() {
+                        let name: String = o.get("name").unwrap_or_default();
+                        let message: String = o.get("message").unwrap_or_default();
+                        detail = format!("{name}: {message}");
+                    }
+                    if detail.is_empty() {
+                        detail = v
+                            .as_string()
+                            .and_then(|s| s.to_string().ok())
+                            .unwrap_or_else(|| "(no string cast)".into());
+                    }
+                    format!("[{}] {}", format!("{ty:?}"), detail)
+                } else {
+                    format!("{e:?}")
+                };
+                panic!("eval vline bundle: {msg}");
+            }
+        });
+        Self { rt, ctx }
+    }
+
     /// 指定组件名装载（VLINE.mount(name, propsJson)；None = 缺省组件）。
     /// 组件适配工装：Rust 每个场景用独立 VlineApp（独立 QuickJS runtime），
     /// 组件名与 entry 的 COMPONENTS 注册表镜像，未知组件在 JS 侧抛错；
@@ -80,6 +117,51 @@ impl VlineHost {
         let _ = drain_jobs(&rt);
 
         Self { rt, ctx }
+    }
+
+    /// overlay 装载（App 骨架批次）：eval bundle 后调 VLINE[js_fn](component, props)。
+    /// 与 new_with 的差异仅在入口函数名——chrome 常驻走 mount，菜单下拉/对话框
+    /// 走 mountOverlay（每层独立 VlineApp = 独立 QuickJS runtime，隔离语义同
+    /// --shot-ui 场景表）。
+    pub fn new_overlay_entry(
+        bundle_path: &Path,
+        js_fn: &str,
+        component: &str,
+        props_json: &str,
+    ) -> Self {
+        let host = Self::new_no_mount(bundle_path);
+        host.ctx.with(|ctx| {
+            let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
+            let f: Function = vline.get(js_fn).unwrap_or_else(|_| panic!("VLINE.{js_fn} 缺失"));
+            let ret = f.call::<(String, String), String>((component.to_string(), props_json.to_string()));
+            if let Err(e) = ret {
+                let msg = if let rquickjs::Error::Exception = &e {
+                    let v = ctx.catch();
+                    v.as_string().and_then(|s| s.to_string().ok()).unwrap_or_else(|| format!("{:?}", v.type_of()))
+                } else {
+                    format!("{e:?}")
+                };
+                panic!("VLINE.{js_fn} 调用失败: {msg}");
+            }
+        });
+        let _ = drain_jobs(&host.rt);
+        host
+    }
+
+    /// 带返回值的动作调用（drainActs 等 JS → 宿主数据通道）：调用 + 泵微任务，
+    /// 返回 JS String（血训：JS 返回 String 时 Rust 须按 String 接收，否则 FromJs panic）。
+    pub fn call_str_ret(&self, name: &str, arg: &str) -> String {
+        self.ctx.with(|ctx| {
+            let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
+            let f: Function = vline.get(name).unwrap_or_else(|_| panic!("VLINE.{name} 缺失"));
+            match f.call::<(String,), String>((arg.to_string(),)) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("vline: {name} 调用失败: {e:?}");
+                    String::new()
+                }
+            }
+        })
     }
 
     /// 泵空 QuickJS 微任务队列（Vue 调度器 flushJobs 载体），返回执行的任务数

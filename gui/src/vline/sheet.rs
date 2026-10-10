@@ -46,6 +46,15 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
         s.color = rgb(p.text);
         s.font_size = Some(13.0);
     }
+    // overlay 层容器（App 骨架批次：菜单下拉/对话框独立 VlineApp 的挂载根）——
+    // 视口定尺寸供 100% 子面板解析，但**无底色**（chrome/编辑器须透出）
+    if tag == "OVL" {
+        s.width = Some(Dim::Px(viewport.0));
+        s.height = Some(Dim::Px(viewport.1));
+        s.flex_direction = Some(FlexDir::Column);
+        s.color = rgb(p.text);
+        s.font_size = Some(13.0);
+    }
     if matches!(tag, "h2" | "h3") { s.bold = true; }
     if tag == "h2" { s.font_size = Some(15.0); }
     if tag == "h3" { s.font_size = Some(12.0); }
@@ -134,5 +143,60 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
         s.border_color = rgb("#f1d878"); s.border_edges = edges(0.0, 0.0, 1.0, 0.0);
     }
     if has("recovery-text") { s.flex_grow = Some(1.0); s.min_width = Some(Dim::Px(0.0)); }
+    // —— App 骨架批次 chrome 类（appshell.rs 的常驻 chrome / overlay 层）——
+    if has("app-root") { s.background = rgb(p.chrome); s.color = rgb(p.text); }
+    if has("app-menubar") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.background = rgb(p.chrome);
+        s.border_color = rgb(p.border);
+        s.border_edges = edges(0.0, 0.0, 1.0, 0.0);
+        s.flex_shrink = Some(0.0);
+    }
+    if has("app-menu-title") {
+        s.color = rgb(p.text);
+        s.flex_shrink = Some(0.0);
+        if has("active") { s.background = rgb(p.border); }
+    }
+    if has("app-tabbar") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.background = rgb(p.chrome);
+        s.flex_shrink = Some(0.0);
+    }
+    if has("app-tab") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.color = rgb(p.text2);
+        s.flex_shrink = Some(0.0);
+        if has("active") {
+            s.background = rgb(p.surface);
+            s.border_color = rgb(p.border);
+            s.border_edges = edges(1.0, 1.0, 0.0, 1.0);
+        }
+    }
+    if has("app-tab-label") { s.color = if under("active") { rgb(p.text) } else { rgb(p.text2) }; }
+    if has("app-tab-close") { s.color = rgb(p.text2); s.align_items = Some(ItemsAlign::Center); s.justify_content = Some(ContentAlign::Center); }
+    if has("app-editor-area") { s.background = Some([0.086, 0.094, 0.11, 1.0]); }
+    if has("app-statusbar") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.background = rgb(p.chrome);
+        s.border_color = rgb(p.border);
+        s.border_edges = edges(1.0, 0.0, 0.0, 0.0);
+        s.flex_shrink = Some(0.0);
+    }
+    if has("app-status-seg") { s.color = rgb(p.text2); }
+    if has("menu-overlay") {
+        s.flex_direction = Some(FlexDir::Column);
+        s.align_items = Some(ItemsAlign::FlexStart);
+        // 透明接层：background 缺省 None（不产生 quad），点击落点只作 dismiss 判定
+    }
+    if has("menu-popup") {
+        s.flex_direction = Some(FlexDir::Column);
+        s.background = rgb(p.surface);
+        s.border_color = rgb(p.border);
+        s.border_width = 1.0;
+        s.border_radius = 8.0;
+    }
+    if has("menu-sep") { s.background = rgb(p.border); }
+    if has("menu-item") { s.flex_direction = Some(FlexDir::Row); s.color = rgb(p.text); }
+    if has("dialog-root") { /* 透明容器：overlay 视口即 ROOT，无需自绘 */ }
     s
 }

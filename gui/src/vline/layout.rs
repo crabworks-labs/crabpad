@@ -27,6 +27,7 @@ impl AbsRect {
 }
 
 /// 布局结果（存活节点 id → 绝对 rects）
+#[derive(Clone)]
 pub struct VLayout {
     pub rects: HashMap<u32, AbsRect>,
     /// 根 viewport 尺寸（离屏/窗口）

@@ -782,3 +782,31 @@ EditorKernel 接口会师。
   下一步 = 全量施工（控件工具包→22 组件适配→桥通道 QuickJS 化→Monaco 摘除→主题三底座→
   剪贴板/双击选词/查找 UI 补齐→a11y 取舍明示）。新增依赖：rquickjs（MIT，spike 已用，
   施工将正式引入）。提交 b7b479e。
+
+- v1.21（2026-10-11）：**E5 App 骨架批次落地——新架构 CrabPad app（--app）+ 自包含发行包**。
+  组件适配三批（MessageBox/RecoveryBanner/FileIcon/AboutDialog，4/22）与真实页面视觉批次
+  之后的第一步「装成 app」：gui-poc `--app` 进新架构主窗口（winit + wgpu + QuickJS×Vue
+  chrome + EditorSurface 多标签会话 + Rust 宿主服务，**零 WebView2**）。架构对应约定 10
+  「前端只展示，业务在宿主」的 V 线形态：chrome = 展示/交互编排（act 队列回流，菜单开合
+  纯 UI 态归 JS）；业务全在 Rust（DocTab 会话/文件 IO/编码/剪贴板），经 setProps 推送。
+  **三层合成**（chrome → 编辑器 plan 平移 → overlay）经 compose_layers 纯函数收口（回归
+  单测覆盖槽位映射）；overlay 层 = 独立 VlineApp（菜单下拉/MessageBox 确认/AboutDialog，
+  沿用 --shot-ui 场景隔离）——单 renderer 双 app 树会产生第二个不可达根，不可行（实测）。
+  宿主服务：comdlg32 文件对话框（零新 crate，windows-sys feature）/ encoding_rs 编码探测
+  （BOM→UTF-8 校验→GBK 回退，主产品同依赖——新增 crate 依据：编辑器 app 打开真实政务
+  GBK 文件为硬需求）/ Win32 CF_UNICODETEXT 剪贴板。真实组件复用：MessageBox（未保存关闭
+  确认/错误弹窗）、AboutDialog（帮助→关于）、FileIcon（标签图标）——源码零改动。
+  MenuBar/TabBar/StatusBar 为 vline 原生新写（零改动适配依赖 documents/ui 全量 store 形状，
+  属「桥通道 QuickJS 化」阶段，勿混）。**两 bug 收缴**：① compose 层 stage 未推进——编辑器
+  层并入后槽位基-offset 漏更新，overlay 文本全部错位映射到编辑器槽位（现场 = 菜单弹层七行
+  只见一行；headless 复现 → 提炼 compose_layers + 回归单测，编译期防再犯）；② 菜单锚点
+  双重缩放（宿主传物理像素、JS px() 再乘 scale → 弹层漂到 2 倍位置）。验证：单测 169 绿
+  （+6：compose_layers 映射/编码往返/appio 矩阵）；`--shot-app` 三帧离屏出图像素断言
+  （base 菜单/标签/状态三带 + menu 弹层 + dialog 遮罩卡片）全 PASS；窗口冒烟
+  smoke-app-window.ps1（标题/WM_CLOSE 生命周期）PASS；打包 package-app.ps1 →
+  target/dist-app/crabpad-vline/（crabpad.exe + app-bundle.cjs + lang×16 + fonts + run.bat
+  + README，29.9MB + zip）——**包内 exe 双验证**（--shot-app 三帧 + 窗口冒烟）PASS，
+  bundle/lang/fonts 走 exe 同目录发现链路实证。血训：PS1 中文必须 UTF-8 BOM（重复踩）；
+  {格式化打印小数被 {:.0} 抹平导致调试盲区（uv dump 全 0 假象）；git Bash heredoc 写源码
+  被 Mimosa hook 拒绝——源码改动必须走 Write/Edit。留真机人工清单：呈现可见性/焦点切换/
+  键盘 IME 真机注入（沙箱三重环境限制口径不变）；文件打开对话框真机手测。
