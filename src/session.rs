@@ -34,7 +34,7 @@ fn normalize_tab(tab: &Value, index: usize) -> Value {
 }
 
 /// 落盘（目录不存在自动创建）；tabs 非数组时不写文件（防坏载荷覆盖好快照）
-pub(crate) fn save(session: &Value) {
+pub fn save(session: &Value) {
     let Some(path) = session_path() else { return };
     let tabs = session
         .get("tabs")
@@ -49,7 +49,7 @@ pub(crate) fn save(session: &Value) {
 }
 
 /// 读取：文件缺失/损坏/tabs 非数组或为空 → None（前端收到 null 即不等待恢复）
-pub(crate) fn load() -> Option<Value> {
+pub fn load() -> Option<Value> {
     let raw = std::fs::read_to_string(session_path()?).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;
     let tabs = v.get("tabs")?.as_array()?;
@@ -61,7 +61,7 @@ pub(crate) fn load() -> Option<Value> {
 
 /// 清除会话文件（预留「清空会话」入口，P2 后续任务接线）
 #[allow(dead_code)]
-pub(crate) fn clear() {
+pub fn clear() {
     if let Some(p) = session_path() {
         let _ = std::fs::remove_file(p);
     }

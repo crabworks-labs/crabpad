@@ -5,7 +5,7 @@
 include!(concat!(env!("OUT_DIR"), "/assets_table.rs"));
 
 /// 按资源根相对路径查询；路径含 `..` 或未命中返回 None
-pub(crate) fn lookup(path: &str) -> Option<(&'static [u8], &'static str)> {
+pub fn lookup(path: &str) -> Option<(&'static [u8], &'static str)> {
     if path.contains("..") {
         return None;
     }

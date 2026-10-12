@@ -14,29 +14,29 @@ use crate::assets;
 /// 原始指针的线程安全包装：仅使静态 `Mutex` 满足 `Sync`（COM 对象只传指针、不跨线程 move 所指对象）。
 /// edition 2024 下裸指针不走 `Send`/`Sync`，静态存储的 Mutex 需要内部类型 `Send`，此处做最小局部适配。
 #[derive(Clone, Copy)]
-pub(crate) struct RawPtr(*mut c_void);
+pub struct RawPtr(*mut c_void);
 unsafe impl Send for RawPtr {}
 unsafe impl Sync for RawPtr {}
 impl RawPtr {
     #[inline]
-    pub(crate) fn new(p: *mut c_void) -> Self {
+    pub fn new(p: *mut c_void) -> Self {
         RawPtr(p)
     }
     #[inline]
-    pub(crate) fn as_ptr(self) -> *mut c_void {
+    pub fn as_ptr(self) -> *mut c_void {
         self.0
     }
 }
 
 /// 创建完成槽：Ok(裸指针) / Err(HRESULT)
-pub(crate) static ENV_SLOT: Mutex<Option<Result<RawPtr, HRESULT>>> = Mutex::new(None);
-pub(crate) static CONTROLLER_SLOT: Mutex<Option<Result<RawPtr, HRESULT>>> = Mutex::new(None);
+pub static ENV_SLOT: Mutex<Option<Result<RawPtr, HRESULT>>> = Mutex::new(None);
+pub static CONTROLLER_SLOT: Mutex<Option<Result<RawPtr, HRESULT>>> = Mutex::new(None);
 /// 资源拦截用：环境指针（CreateWebResourceResponse 在 Environment 上）
-pub(crate) static ENV_PTR: Mutex<Option<RawPtr>> = Mutex::new(None);
+pub static ENV_PTR: Mutex<Option<RawPtr>> = Mutex::new(None);
 /// JS→Rust 消息回调（UI 线程注册、UI 线程触发）
 static MESSAGE_SINK: Mutex<Option<fn(&str)>> = Mutex::new(None);
 
-pub(crate) fn set_message_sink(f: fn(&str)) {
+pub fn set_message_sink(f: fn(&str)) {
     *MESSAGE_SINK.lock().unwrap() = Some(f);
 }
 
@@ -71,15 +71,15 @@ macro_rules! com_handler {
         }
 
         #[repr(C)]
-        pub(crate) struct $handler {
+        pub struct $handler {
             vtbl: *const $vtbl,
         }
         #[allow(dead_code)] // 字段由 COM 运行时经函数指针调用，Rust 侧不直接读取
-        pub(crate) struct $vtbl {
-            pub(crate) query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT,
-            pub(crate) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-            pub(crate) release: unsafe extern "system" fn(*mut c_void) -> u32,
-            pub(crate) invoke: unsafe extern "system" fn(*mut c_void, $($aty),*) -> HRESULT,
+        pub struct $vtbl {
+            pub query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT,
+            pub add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+            pub release: unsafe extern "system" fn(*mut c_void) -> u32,
+            pub invoke: unsafe extern "system" fn(*mut c_void, $($aty),*) -> HRESULT,
         }
 
         // 静态 handler 跨 COM 线程共享，须满足 static 的 Sync 约束；对象本身只传址不 move
@@ -94,7 +94,7 @@ macro_rules! com_handler {
         };
         static $inst: $handler = $handler { vtbl: &$inst_vtbl };
 
-        pub(crate) fn $ptr_fn() -> *mut c_void {
+        pub fn $ptr_fn() -> *mut c_void {
             &$inst as *const $handler as *mut c_void
         }
     };
@@ -112,17 +112,17 @@ static BROWSER_ARGS: Mutex<Option<String>> = Mutex::new(None);
 static TARGET_VERSION: Mutex<Option<String>> = Mutex::new(None);
 
 /// 注册启动参数（create_env 调用前调用一次）
-pub(crate) fn set_browser_args(args: String) {
+pub fn set_browser_args(args: String) {
     *BROWSER_ARGS.lock().unwrap() = Some(args);
 }
 
 /// 注册兼容版本目标（create_env 调用前回填运行时实际版本）
-pub(crate) fn set_target_version(v: String) {
+pub fn set_target_version(v: String) {
     *TARGET_VERSION.lock().unwrap() = Some(v);
 }
 
 /// 是否有非空启动参数（空 → create_env 传 null options 回退默认路径）
-pub(crate) fn has_browser_args() -> bool {
+pub fn has_browser_args() -> bool {
     BROWSER_ARGS.lock().unwrap().as_deref().is_some_and(|s| !s.trim().is_empty())
 }
 
@@ -236,7 +236,7 @@ unsafe impl Sync for EnvOptions {}
 static ENV_OPTIONS: EnvOptions = EnvOptions { vtbl: &ENV_OPTIONS_VTBL };
 
 /// 环境选项对象指针（传给 create_env 第 3 参；静态对象恒定计数，无需释放）
-pub(crate) fn environment_options_ptr() -> *mut c_void {
+pub fn environment_options_ptr() -> *mut c_void {
     &ENV_OPTIONS as *const EnvOptions as *mut c_void
 }
 
@@ -341,7 +341,7 @@ unsafe extern "system" {
     fn SHCreateMemStream(data: *const u8, len: u32) -> *mut c_void;
     /// 文件流（P3 Task 8）：CapturePreview 字节直写文件，免手写 IStream Write。
     /// grfMode STGM_WRITE|STGM_CREATE=0x1001，dwAttributes FILE_ATTRIBUTE_NORMAL=0x80
-    pub(crate) fn SHCreateStreamOnFileEx(
+    pub fn SHCreateStreamOnFileEx(
         psz_file: PCWSTR,
         grf_mode: u32,
         dw_attributes: u32,
@@ -352,9 +352,9 @@ unsafe extern "system" {
 }
 
 /// 截图回调完成标志（pump 等待用；每次 capture 前 reset）
-pub(crate) static CAPTURE_DONE: AtomicBool = AtomicBool::new(false);
+pub static CAPTURE_DONE: AtomicBool = AtomicBool::new(false);
 /// 截图回调错误码（CAPTURE_DONE 置位后有效）
-pub(crate) static CAPTURE_ERROR: AtomicI32 = AtomicI32::new(0);
+pub static CAPTURE_ERROR: AtomicI32 = AtomicI32::new(0);
 
 // ---------- CapturePreviewCompleted（--shot 回归截图） ----------
 
@@ -381,7 +381,7 @@ com_handler! {
 /// 全量、monaco chunk `-xxxxxxxx.js` 8 位 hash）→ 长缓存 immutable（内容变则名变，
 /// 跨启动 UDF 磁盘缓存复用，消除每次启动对 Monaco 20+ 文件的全量重拉）；入口/
 /// 固定名文件（index.html/loader.js/editor.main.css 等）→ no-store（防升级后命中旧入口）。
-pub(crate) fn cache_control_for(path: &str) -> &'static str {
+pub fn cache_control_for(path: &str) -> &'static str {
     const IMMUTABLE: &str = "max-age=31536000, immutable";
     // Vite 构建产物目录：文件名带内容 hash，随 dist 重建整体更名
     if path.starts_with("assets/") {
@@ -485,7 +485,7 @@ com_handler! {
 // ---------- URI → 资源路径（纯函数，可测） ----------
 
 /// "https://app.local/index.html?v=1" → Some("index.html")；越权/非本域 → None
-pub(crate) fn uri_to_path(uri: &str) -> Option<String> {
+pub fn uri_to_path(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("https://app.local/")?;
     let path = rest.split('?').next().unwrap_or("");
     if path.is_empty() || path.contains("..") {
@@ -495,7 +495,7 @@ pub(crate) fn uri_to_path(uri: &str) -> Option<String> {
 }
 
 /// 百分号解码（UTF-8）；非法转义原样保留
-pub(crate) fn percent_decode(s: &str) -> String {
+pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;

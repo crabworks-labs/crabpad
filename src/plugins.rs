@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 /// 插件 id 合法形：^[a-z0-9][a-z0-9-]*$，长度 ≤ 64（目录名/清单 id/桥载荷、资源 URL 首段共用）。
-pub(crate) fn is_valid_plugin_id(s: &str) -> bool {
+pub fn is_valid_plugin_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -15,7 +15,7 @@ pub(crate) fn is_valid_plugin_id(s: &str) -> bool {
 
 /// 扫描结果：manifest = 清单原文（前端二次解析；校验失败时为 Value::Null）。
 #[derive(Clone, Debug)]
-pub(crate) struct PluginEntry {
+pub struct PluginEntry {
     pub id: String,
     pub manifest: Value,
     pub error: Option<String>,
@@ -284,7 +284,7 @@ fn validate_manifest(dir: &str, manifest: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn scan(root: &Path) -> Vec<PluginEntry> {
+pub fn scan(root: &Path) -> Vec<PluginEntry> {
     let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
     let mut out: Vec<PluginEntry> = Vec::new();
     for entry in rd.flatten() {
@@ -314,7 +314,7 @@ pub(crate) fn scan(root: &Path) -> Vec<PluginEntry> {
 
 /// 系统插件扫描：内嵌 assets 表枚举 plugins/<id>/plugin.json（表升序，id 字典序天然成立）。
 /// 解析/校验语义同磁盘 scan；error 记入条目（不中断枚举）。
-pub(crate) fn scan_system() -> Vec<PluginEntry> {
+pub fn scan_system() -> Vec<PluginEntry> {
     let mut out: Vec<PluginEntry> = Vec::new();
     for (path, bytes, _) in crate::assets::ASSETS {
         let Some(rest) = path.strip_prefix("plugins/") else { continue };
@@ -340,7 +340,7 @@ pub(crate) fn scan_system() -> Vec<PluginEntry> {
 }
 
 /// 卸载：id 合法（防路径注入）后整目录删除；系统内置插件拒绝。
-pub(crate) fn remove(root: &Path, id: &str) -> Result<(), String> {
+pub fn remove(root: &Path, id: &str) -> Result<(), String> {
     if !is_valid_plugin_id(id) {
         return Err(format!("非法插件 id: {id}"));
     }
@@ -370,7 +370,7 @@ fn entry_payload(e: &PluginEntry, is_enabled: &impl Fn(&str) -> bool) -> Value {
 
 /// pluginList 回包载荷：系统插件（内嵌，system=true，在前）+ 磁盘插件（system=false）。
 /// root=None（数据根缺失）仅返回系统插件，pluginsDir=None。
-pub(crate) fn list_payload(root: Option<&Path>, is_enabled: impl Fn(&str) -> bool) -> (Vec<Value>, Option<String>) {
+pub fn list_payload(root: Option<&Path>, is_enabled: impl Fn(&str) -> bool) -> (Vec<Value>, Option<String>) {
     let mut items: Vec<Value> = Vec::new();
     for e in scan_system() {
         items.push(entry_payload(&e, &is_enabled));

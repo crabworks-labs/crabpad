@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 /// 便携模式标记文件名：exe 同级 Data\ 下存在该文件 → 便携（设置/会话/备份/UDF 全入 Data\）
-pub(crate) const PORTABLE_MARKER: &str = "portable.marker";
+pub const PORTABLE_MARKER: &str = "portable.marker";
 
 /// 还原态窗口矩形（屏幕坐标；GetWindowPlacement 语义）
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct WindowGeom {
+pub struct WindowGeom {
     pub x: i32,
     pub y: i32,
     pub w: i32,
@@ -23,7 +23,7 @@ pub(crate) struct WindowGeom {
 /// 缓存子树（P3 Task 7）。portable 为上次切换的落盘记录；
 /// 运行期权威判定以 portable.marker 为准（is_portable/data_root）。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct CacheSettings {
+pub struct CacheSettings {
     /// None = 默认 %LOCALAPPDATA%\CrabPad\Cache；Some = 自定义绝对目录（内核自建 EB* 子目录直存其下）
     pub udf_path: Option<String>,
     pub portable: bool,
@@ -33,13 +33,13 @@ pub(crate) struct CacheSettings {
 
 /// 最近工作区记录（P4 后迭代 工作区别名）：alias = None 未设别名（显示文件夹名）
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct WorkspaceRecord {
+pub struct WorkspaceRecord {
     pub path: String,
     pub alias: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Settings {
+pub struct Settings {
     /// None = 无记录（首次启动用默认位置）
     pub window: Option<WindowGeom>,
     pub recent: Vec<String>,
@@ -70,7 +70,7 @@ impl Default for Settings {
 }
 
 /// exe 所在目录（None = 定位失败，便携判定降级为非便携）
-pub(crate) fn exe_dir() -> Option<PathBuf> {
+pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -89,19 +89,19 @@ fn data_root_at(exe_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// 宿主数据根目录：settings.json / session.json / backup\ / 便携 UDF 均在此之下
-pub(crate) fn data_root() -> Option<PathBuf> {
+pub fn data_root() -> Option<PathBuf> {
     data_root_at(exe_dir().as_deref())
 }
 
 /// 便携模式当前生效判定（权威 = marker 文件，非 settings.cache.portable 记录值）
-pub(crate) fn is_portable() -> bool {
+pub fn is_portable() -> bool {
     exe_dir()
         .map(|e| e.join("Data").join(PORTABLE_MARKER).is_file())
         .unwrap_or(false)
 }
 
 /// 当前生效的 WebHost 用户数据目录（优先级：便携 > 自定义 > 默认）
-pub(crate) fn active_udf(s: &Settings) -> Option<PathBuf> {
+pub fn active_udf(s: &Settings) -> Option<PathBuf> {
     if is_portable() {
         return exe_dir().map(|e| e.join("Data").join("Cache"));
     }
@@ -111,7 +111,7 @@ pub(crate) fn active_udf(s: &Settings) -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("CrabPad").join("Cache"))
 }
 
-pub(crate) fn portable_destination(enabled: bool) -> Result<PathBuf, String> {
+pub fn portable_destination(enabled: bool) -> Result<PathBuf, String> {
     if enabled {
         Ok(exe_dir()
             .ok_or_else(|| "无法定位程序目录".to_string())?
@@ -124,7 +124,7 @@ pub(crate) fn portable_destination(enabled: bool) -> Result<PathBuf, String> {
 }
 
 /// 便携模式切换（真实路径）：迁移 settings.json / session.json / backup\，维护 marker
-pub(crate) fn set_portable(enabled: bool) -> Result<(), String> {
+pub fn set_portable(enabled: bool) -> Result<(), String> {
     let exe = exe_dir().ok_or_else(|| "无法定位程序目录".to_string())?;
     let appdata = std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("CrabPad"));
     set_portable_at(&exe, appdata.as_deref(), enabled)
@@ -235,7 +235,7 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// 设置文件路径：data_root()\settings.json
-pub(crate) fn settings_path() -> Option<PathBuf> {
+pub fn settings_path() -> Option<PathBuf> {
     data_root().map(|root| root.join("settings.json"))
 }
 
@@ -243,7 +243,7 @@ pub(crate) fn settings_path() -> Option<PathBuf> {
 /// 容忍 UTF-8 BOM：记事本等编辑器手改 settings.json 可能写入 BOM，
 /// serde_json 不接受前导 BOM——缺失此处理 = 解析失败回默认值，
 /// 退出保存时再把默认值写回，用户全部设置（含最近文件）静默丢失。
-pub(crate) fn load() -> Settings {
+pub fn load() -> Settings {
     let Some(path) = settings_path() else {
         return Settings::default();
     };
@@ -322,7 +322,7 @@ pub(crate) fn load() -> Settings {
 }
 
 /// 保存（目录不存在自动创建）
-pub(crate) fn save(s: &Settings) {
+pub fn save(s: &Settings) {
     let Some(path) = settings_path() else { return };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -353,14 +353,14 @@ pub(crate) fn save(s: &Settings) {
 }
 
 /// 最近文件更新：置顶去重截断 10
-pub(crate) fn push_recent(s: &mut Settings, path: &str) {
+pub fn push_recent(s: &mut Settings, path: &str) {
     s.recent.retain(|p| !p.eq_ignore_ascii_case(path));
     s.recent.insert(0, path.to_string());
     s.recent.truncate(10);
 }
 
 /// 最近工作区更新：置顶去重截断 10（重复打开保留已有别名）
-pub(crate) fn push_recent_workspace(s: &mut Settings, path: &str) {
+pub fn push_recent_workspace(s: &mut Settings, path: &str) {
     if let Some(pos) = s
         .recent_workspaces
         .iter()
@@ -383,14 +383,14 @@ pub(crate) fn push_recent_workspace(s: &mut Settings, path: &str) {
 }
 
 /// 最近工作区移除：大小写不敏感；仅删记录，不影响当前工作区
-pub(crate) fn remove_recent_workspace(s: &mut Settings, path: &str) {
+pub fn remove_recent_workspace(s: &mut Settings, path: &str) {
     s.recent_workspaces
         .retain(|r| !r.path.eq_ignore_ascii_case(path));
 }
 
 /// 工作区别名设置（P4 后迭代）：trim 后空串 = 清除；>64 字符拒绝；路径大小写不敏感
 /// 匹配（未在最近列表 = 无操作返回 false）
-pub(crate) fn set_workspace_alias(s: &mut Settings, path: &str, alias: &str) -> bool {
+pub fn set_workspace_alias(s: &mut Settings, path: &str, alias: &str) -> bool {
     let trimmed = alias.trim();
     if trimmed.chars().count() > 64 {
         return false;
@@ -409,7 +409,7 @@ pub(crate) fn set_workspace_alias(s: &mut Settings, path: &str, alias: &str) -> 
     false
 }
 
-pub(crate) fn normalize_storage_path(path: &str) -> Option<PathBuf> {
+pub fn normalize_storage_path(path: &str) -> Option<PathBuf> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return None;
@@ -433,7 +433,7 @@ pub(crate) fn normalize_storage_path(path: &str) -> Option<PathBuf> {
     Some(std::fs::canonicalize(&lexical).unwrap_or(lexical))
 }
 
-pub(crate) fn storage_path_key(path: &Path) -> String {
+pub fn storage_path_key(path: &Path) -> String {
     let normalized =
         normalize_storage_path(&path.to_string_lossy()).unwrap_or_else(|| path.to_path_buf());
     normalized
@@ -443,7 +443,7 @@ pub(crate) fn storage_path_key(path: &Path) -> String {
         .to_lowercase()
 }
 
-pub(crate) fn record_meeting_storage_paths<'a>(
+pub fn record_meeting_storage_paths<'a>(
     settings: &mut Settings,
     paths: impl IntoIterator<Item = &'a str>,
 ) {
@@ -466,7 +466,7 @@ pub(crate) fn record_meeting_storage_paths<'a>(
 }
 
 /// 插件启用状态读取（P-A）：enabled 表缺项/形状损坏一律 true（装了即启用）
-pub(crate) fn plugin_enabled(s: &Settings, id: &str) -> bool {
+pub fn plugin_enabled(s: &Settings, id: &str) -> bool {
     s.plugins
         .get("enabled")
         .and_then(|e| e.get(id))
@@ -475,7 +475,7 @@ pub(crate) fn plugin_enabled(s: &Settings, id: &str) -> bool {
 }
 
 /// 插件启用状态写入（P-A）：enabled 非对象（脏数据）时重建为空表再写入
-pub(crate) fn set_plugin_enabled(s: &mut Settings, id: &str, enabled: bool) {
+pub fn set_plugin_enabled(s: &mut Settings, id: &str, enabled: bool) {
     let mut obj = s
         .plugins
         .get("enabled")
@@ -489,7 +489,7 @@ pub(crate) fn set_plugin_enabled(s: &mut Settings, id: &str, enabled: bool) {
 /// APPDATA 环境变量互斥锁：settings/session 测试均临时改写进程级 APPDATA（测试默认
 /// 多线程并行），跨模块共用此锁串行防互踩
 #[cfg(test)]
-pub(crate) static APPDATA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static APPDATA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {

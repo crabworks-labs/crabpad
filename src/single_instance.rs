@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// WM_COPYDATA 载荷签名（'CPD1' 小端）：防其他寄主消息误触发单实例通道
-pub(crate) const COPYDATA_TAG: usize = 0x4350_4431;
+pub const COPYDATA_TAG: usize = 0x4350_4431;
 /// WM_COPYDATA 结构（winuser COPYDATASTRUCT 的 24 字节 ABI；windows-sys 定义
 /// 在未启用的 System_DataExchange feature，手写等价定义免加 feature）
 // 字段名对齐 winuser 头文件，不按 Rust snake_case 折行
@@ -50,7 +50,7 @@ static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// 启动门控：返回 true = 本进程继续启动（首个实例或降级放行）；
 /// false = 已把文件转发给既有实例并激活其窗口，调用方应立即退出。
 /// --shot 截图回归模式由调用方先行剔除（多实例并行截图互不干扰）。
-pub(crate) fn acquire_or_forward(paths: &[String]) -> bool {
+pub fn acquire_or_forward(paths: &[String]) -> bool {
     let exe = exe_path_lower();
     let name_w: Vec<u16> = mutex_name(&exe)
         .encode_utf16()
@@ -120,7 +120,7 @@ pub(crate) fn acquire_or_forward(paths: &[String]) -> bool {
 /// 不再走 DefWindowProc——载荷 tag 不匹配的转发消息必须原样交给系统）
 /// # Safety
 /// lp 须为本条 WM_COPYDATA 消息原样传来的 LPARAM（指针仅本条消息有效）
-pub(crate) unsafe fn handle_copydata(hwnd: HWND, lp: LPARAM) -> bool {
+pub unsafe fn handle_copydata(hwnd: HWND, lp: LPARAM) -> bool {
     let cds = lp as *const CopyDataStruct;
     if cds.is_null() || (*cds).dwData != COPYDATA_TAG {
         return false;
@@ -153,7 +153,7 @@ pub(crate) unsafe fn handle_copydata(hwnd: HWND, lp: LPARAM) -> bool {
 }
 
 /// Init 臂消费孵化期暂存的转发文件（与 STARTUP_OPEN take 同模式）
-pub(crate) fn drain_pending() -> Vec<String> {
+pub fn drain_pending() -> Vec<String> {
     std::mem::take(&mut *PENDING.lock().unwrap())
 }
 

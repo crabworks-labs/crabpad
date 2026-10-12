@@ -7,7 +7,7 @@
 
 /// 匹配规则（与前端 Rule 枚举一一对应）
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Rule {
+pub enum Rule {
     Contains,
     NotContains,
     StartsWith,
@@ -31,7 +31,7 @@ impl Rule {
 
 /// 条件间连接词（首条件恒为 None）
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Connector {
+pub enum Connector {
     And,
     Or,
     Not,
@@ -50,7 +50,7 @@ impl Connector {
 
 /// 单个查找条件（与前端 FindCondition 同形，去掉运行时 id）
 #[derive(Clone, Debug)]
-pub(crate) struct Condition {
+pub struct Condition {
     pub connector: Option<Connector>,
     pub rule: Rule,
     pub text: String,
@@ -90,7 +90,7 @@ fn predicate(rule: Rule, hay: &str, needle: &str) -> bool {
 }
 
 /// 单行是否命中条件链（按出现顺序左折叠；含空文本条件时恒为 false）
-pub(crate) fn line_matches(conds: &[Condition], line: &str) -> bool {
+pub fn line_matches(conds: &[Condition], line: &str) -> bool {
     if conds.is_empty() {
         return false;
     }
@@ -122,7 +122,7 @@ pub(crate) fn line_matches(conds: &[Condition], line: &str) -> bool {
 /* ---------- 单模式查找/替换（P4 跨文件查找替换；pattern 非空由桥层保证） ---------- */
 
 /// 命中区间（原串字节偏移，左闭右开）
-pub(crate) struct PlainHit {
+pub struct PlainHit {
     pub start: usize,
     pub end: usize,
 }
@@ -169,7 +169,7 @@ fn find_all_cs(hay: &str, pat: &str, whole_word: bool) -> Vec<PlainHit> {
 }
 
 /// 单行全部命中（大小写/整词可选；返回原串字节区间，升序不重叠）
-pub(crate) fn plain_find_all(line: &str, pattern: &str, case_sensitive: bool, whole_word: bool) -> Vec<PlainHit> {
+pub fn plain_find_all(line: &str, pattern: &str, case_sensitive: bool, whole_word: bool) -> Vec<PlainHit> {
     if case_sensitive {
         return find_all_cs(line, pattern, whole_word);
     }
@@ -187,7 +187,7 @@ pub(crate) fn plain_find_all(line: &str, pattern: &str, case_sensitive: bool, wh
 }
 
 /// 单行全部替换（命中语义与 plain_find_all 一致）
-pub(crate) fn plain_replace(
+pub fn plain_replace(
     line: &str,
     pattern: &str,
     replacement: &str,

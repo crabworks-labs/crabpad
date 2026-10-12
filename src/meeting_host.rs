@@ -10,7 +10,7 @@ static MEETING: std::sync::Mutex<Option<meeting::MeetingSession>> = std::sync::M
 /// Serializes file-authoritative meeting mutations while leaving MEETING free during I/O.
 static MEETING_PERSIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// SQLite meeting history index; unavailable means file-backed scanning remains authoritative.
-pub(crate) static MEETING_DB: std::sync::Mutex<Option<db::DbStore>> = std::sync::Mutex::new(None);
+pub static MEETING_DB: std::sync::Mutex<Option<db::DbStore>> = std::sync::Mutex::new(None);
 /// 会议域配置库（P7-M6）：`<数据根>\meeting.sqlite3`，承载会议设置 + 参会人档案等
 /// **权威数据**。与 MEETING_DB（history.sqlite3，可重建派生索引）分库——索引损坏
 /// 重建/存储迁移不得波及配置。不可用 = 降级读 settings.json 旧路径（零功能损失）。
@@ -155,7 +155,7 @@ struct AsrJob {
 /// 待转写切片数（Stopping 后是否需要转写收尾的判定依据）
 static MEETING_ASR_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// 本地语音转文字子进程（whisper.cpp server；打开会议模式自动拉起、关闭自动结束）
-pub(crate) static MEETING_LOCAL_ASR: std::sync::Mutex<Option<std::process::Child>> =
+pub static MEETING_LOCAL_ASR: std::sync::Mutex<Option<std::process::Child>> =
     std::sync::Mutex::new(None);
 /// 本地引擎激活位（whisper=子进程 spawn 成功；sherpa=引擎解析成功即置位——
 /// 按切片调 CLI 无常驻进程）。None = 本地引擎未激活（走云端/未配置）
@@ -186,7 +186,7 @@ static MEETING_LOST_PARAS_NOTIFY: std::sync::Mutex<Vec<meeting::TranscriptPara>>
 /// 当前会话目录下的音频切片资源（webhost handlers 回放通道消费；None = 拒绝）。
 /// 除切片外放行合并产物 recording-full.wav（会议详情「总录音回放」，上限放宽到
 /// 512MB——16k/16bit/mono 下 ≈4.5 小时，正常会议远达不到）
-pub(crate) fn meeting_audio_asset(name: &str) -> Option<(Vec<u8>, &'static str)> {
+pub fn meeting_audio_asset(name: &str) -> Option<(Vec<u8>, &'static str)> {
     if name.contains("..") || name.contains('\\') || name.contains('/') {
         return None;
     }
@@ -209,7 +209,7 @@ pub(crate) fn meeting_audio_asset(name: &str) -> Option<(Vec<u8>, &'static str)>
     Some((bytes, "audio/wav"))
 }
 
-pub(crate) fn effective_meeting_root(editor: &serde_json::Value, data_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+pub fn effective_meeting_root(editor: &serde_json::Value, data_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     editor
         .get("meetingStorageDir")
         .and_then(serde_json::Value::as_str)
@@ -219,7 +219,7 @@ pub(crate) fn effective_meeting_root(editor: &serde_json::Value, data_root: Opti
         .or_else(|| data_root.map(|root| root.join("meetings")))
 }
 
-pub(crate) fn prepare_portable_meeting_settings(
+pub fn prepare_portable_meeting_settings(
     settings: &mut settings::Settings,
     enabled: bool,
     target: &std::path::Path,
@@ -234,7 +234,7 @@ pub(crate) fn prepare_portable_meeting_settings(
     }
 }
 
-pub(crate) fn finish_portable_meeting_settings(
+pub fn finish_portable_meeting_settings(
     settings: &mut settings::Settings,
     failed: &[std::path::PathBuf],
 ) {
@@ -549,7 +549,7 @@ fn sanitize_profile_fields(
     Some((name, cap(organization, 128), cap(title, 128), cap(contact, 128)))
 }
 
-pub(crate) fn meeting_storage_roots() -> Vec<std::path::PathBuf> {
+pub fn meeting_storage_roots() -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
     if let Some(current) = meeting_storage_root() {
         roots.push(current);
@@ -653,7 +653,7 @@ fn reset_meeting_db(
 /// 打开会议索引库并保证可用：FTS 完整性校验失败 → 重建；打开即损坏（malformed/
 /// not a database）→ 删库重建；其余打开失败（版本前瞻/占用等）→ 保留现场放弃。
 /// 失败返回 None，宿主各路径退回原文件扫描（find_sessions_in_roots），零功能损失。
-pub(crate) fn open_meeting_db(
+pub fn open_meeting_db(
     db_path: &std::path::Path,
     roots: &[std::path::PathBuf],
 ) -> Option<db::DbStore> {
@@ -705,7 +705,7 @@ fn ensure_meeting_db() -> bool {
 }
 
 /// 创建草稿：文件为事实源；SQLite 仅作可降级派生索引。草稿不启动任何录音/ASR 管线。
-pub(crate) fn flow_meeting_create_draft(
+pub fn flow_meeting_create_draft(
     project: &str,
     title: &str,
     participants: Vec<meeting::Participant>,
@@ -763,7 +763,7 @@ fn record_start_failure(error: &str) -> (String, serde_json::Value) {
     (error.to_string(), serde_json::json!({ "error": error }))
 }
 
-pub(crate) fn flow_meeting_start_draft(meeting_id: &str) -> String {
+pub fn flow_meeting_start_draft(meeting_id: &str) -> String {
     let Some(dir) = MEETING_DIR.lock().unwrap().clone() else {
         return meeting_reply_action("start", false, Some("会话目录缺失"));
     };
@@ -806,7 +806,7 @@ pub(crate) fn flow_meeting_start_draft(meeting_id: &str) -> String {
     meeting_reply_action("start", true, None)
 }
 
-pub(crate) fn flow_meeting_update_participants(
+pub fn flow_meeting_update_participants(
     meeting_id: &str,
     participants: Vec<meeting::Participant>,
 ) -> String {
@@ -841,7 +841,7 @@ pub(crate) fn flow_meeting_update_participants(
 
 /// pause/resume/stop/cancel 共用：状态机转移 → meeting.json 落盘 → stateChanged 事件。
 /// M1 无转写队列，Stop 后立即 Finish 转 done（M2 起由转写收尾驱动）
-pub(crate) fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
+pub fn flow_meeting_ev(ev: meeting::MeetingEv, action: &str) -> String {
     let now = meeting::now_unix();
     let outcome = match MEETING.lock().unwrap().as_mut() {
         Some(s) => meeting::advance(s, ev, now),
@@ -1036,7 +1036,7 @@ fn enqueue_asr_jobs(meeting_id: &str, jobs: Vec<AsrJob>) {
 
 /// 单段重转（会议详情失败段「重试」按钮）：同 seq 重新入队，finalize 按 seq
 /// upsert 替换失败段（协议此前无 per-seq 重转命令，失败只能手改文本）
-pub(crate) fn flow_meeting_retry_seg(meeting_id: &str, seq: u32) -> String {
+pub fn flow_meeting_retry_seg(meeting_id: &str, seq: u32) -> String {
     let dir = MEETING_DIR.lock().unwrap().clone();
     let Some(dir) = dir else {
         return meeting_reply_action("retrySeg", false, Some("无打开的会议"));
@@ -1076,7 +1076,7 @@ pub(crate) fn flow_meeting_retry_seg(meeting_id: &str, seq: u32) -> String {
 
 /// 段级翻译（会议详情「译」按钮）：LLM 短超时（60s）→ 译文落 para.translation
 /// → transcript 事件对账 + actionResult 收口按钮 busy。译文随 meeting.json 持久化
-pub(crate) fn flow_meeting_translate_seg(meeting_id: &str, seq: u32) -> String {
+pub fn flow_meeting_translate_seg(meeting_id: &str, seq: u32) -> String {
     use std::sync::atomic::Ordering;
     if MEETING_TRANSLATE_BUSY.swap(true, Ordering::AcqRel) {
         return meeting_reply_action("translateSeg", false, Some("已有译文在生成中，请稍候"));
@@ -1208,7 +1208,7 @@ fn local_engine_status_json() -> serde_json::Value {
 
 /// meetingStatus：事件丢失兜底轮询的对账源（state/seconds/切片进度/转写段全量——
 /// 恢复/重连后前端以本回包为权威同步 transcripts）
-pub(crate) fn flow_meeting_status() -> String {
+pub fn flow_meeting_status() -> String {
     use serde_json::Value;
     let guard = MEETING.lock().unwrap();
     match guard.as_ref() {
@@ -1261,7 +1261,7 @@ pub(crate) fn flow_meeting_status() -> String {
 
 /// meetingNotes：手工记录镜像落盘（notes.md 原子写；前端 2s 节流）。
 /// 结束后仍受理（工作台保留期可继续编辑），仅要求会话目录存在
-pub(crate) fn flow_meeting_notes(text: &str) -> String {
+pub fn flow_meeting_notes(text: &str) -> String {
     let dir = MEETING_DIR.lock().unwrap().clone();
     match dir {
         Some(dir) => match meeting::save_notes(&dir, text) {
@@ -1432,7 +1432,7 @@ fn meeting_asr_route() -> AsrRoute {
 }
 
 /// meetingRecordOn：启动 WASAPI 采集 + 切片管线 + ASR worker（已在录 → 幂等 ok）
-pub(crate) fn flow_meeting_record_on() -> String {
+pub fn flow_meeting_record_on() -> String {
     let phase = MEETING
         .lock()
         .unwrap()
@@ -1493,7 +1493,7 @@ pub(crate) fn flow_meeting_record_on() -> String {
 }
 
 /// meetingRecordOff：停采集（收尾短切片入队），队列由 worker 排空；未在录幂等 ok
-pub(crate) fn flow_meeting_record_off() -> String {
+pub fn flow_meeting_record_off() -> String {
     let handle = MEETING_AUDIO.lock().unwrap().take();
     if handle.is_none() {
         return meeting_reply_action("recordOff", true, None); // 幂等
@@ -1504,7 +1504,7 @@ pub(crate) fn flow_meeting_record_off() -> String {
 
 /// meetingUpdateTranscript（M3 确认整理，设计 §1 Otter 对标）：按 seq 改说话人/文本
 /// （失败占位段修正后 ok 置 true 摘除失败标记）→ meeting.json 落盘 → 回 actionResult
-pub(crate) fn flow_meeting_update_transcript(seq: u32, speaker: &str, text: &str) -> String {
+pub fn flow_meeting_update_transcript(seq: u32, speaker: &str, text: &str) -> String {
     let dir = MEETING_DIR.lock().unwrap().clone();
     let result = match dir {
         Some(d) => {
@@ -1558,7 +1558,7 @@ fn meeting_llm_cfg() -> http::LlmConfig {
 static MEETING_SUMMARY_BUSY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-pub(crate) fn flow_meeting_summarize(
+pub fn flow_meeting_summarize(
     notes: &str,
     title: Option<String>,
     participants: Option<Vec<String>>,
@@ -1631,7 +1631,7 @@ pub(crate) fn flow_meeting_summarize(
 /// 会议存储根迁移统一入口（存储迁移/便携切换共用）：先置空 MEETING_DB 释放
 /// 源根 history.sqlite3 打开连接——Windows 下未关闭句柄会阻止源目录重命名/删除——
 /// 再执行迁移。迁移后 MEETING_DB 保持 None，由调用方决定重开时机。
-pub(crate) fn migrate_meeting_roots_releasing_db(
+pub fn migrate_meeting_roots_releasing_db(
     sources: &[std::path::PathBuf],
     target: &std::path::Path,
 ) -> meeting::MigrationReport {
@@ -1639,7 +1639,7 @@ pub(crate) fn migrate_meeting_roots_releasing_db(
     meeting::migrate_meeting_roots(sources, target)
 }
 
-pub(crate) fn flow_meeting_storage_migrate() -> String {
+pub fn flow_meeting_storage_migrate() -> String {
     let Some(target) = meeting_storage_root() else {
         return bridge::outbound_meeting_storage_migrate_result(&meeting::MigrationReport {
             sources: vec![meeting::MigrationSourceResult {
@@ -1712,7 +1712,7 @@ pub(crate) fn flow_meeting_storage_migrate() -> String {
 /// 显式降级（不伪造向量结果）；hybrid → 按 lexical 执行并标 degraded（语义部分未启用）。
 /// 回包统一形状 meetingSearchResult；索引库缺失/损坏时先尝试自动重建，仍失败则
 /// degraded=true 交由前端既有本地扫描路径承接（400ms 回退与宿主回包由前端对账）。
-pub(crate) fn flow_meeting_search(
+pub fn flow_meeting_search(
     query: &str,
     mode: bridge::MeetingSearchMode,
     project: Option<String>,
@@ -1805,7 +1805,7 @@ pub(crate) fn flow_meeting_search(
 /// **不做 FTS 全量重建**——索引是检索加速层（启动重建+增量 sync 维护），列表回包
 /// 只依赖文件扫描；曾在此对 MEETING_DB 做 DROP/重建虚表（AppHang 根因：后台 list
 /// 线程长持 DB 写锁，UI 线程 createDraft 的 sync_meeting_index 同步等锁成环）
-pub(crate) fn flow_meeting_list() -> String {
+pub fn flow_meeting_list() -> String {
     use serde_json::Value;
     let roots = meeting_storage_roots();
     let found = match meeting::find_sessions_in_roots(&roots, false) {
@@ -1843,7 +1843,7 @@ pub(crate) fn flow_meeting_list() -> String {
 
 /// meetingOpen（历史进入/恢复）：载入会话 + 转写/笔记/纪要快照一次下发。
 /// 已有活跃会话时拒绝（防列表误入第二会话挂起管线）；done/cancelled 可随时重进
-pub(crate) fn flow_meeting_open(id: &str) -> String {
+pub fn flow_meeting_open(id: &str) -> String {
     use serde_json::Value;
     if MEETING
         .lock()
@@ -2011,7 +2011,7 @@ pub(crate) fn flow_meeting_open(id: &str) -> String {
 /// meetingRename（用户需求：主题 → 会话文件夹名）：消毒 + 同层冲突去重，
 /// 活跃会话亦可改名（切片/落盘均经 MEETING_DIR 动态取目录，无悬垂句柄窗口）；
 /// 无会话拒绝。改名后 meeting.json 随目录迁移，事件通知前端对账路径
-pub(crate) fn flow_meeting_rename(title: &str) -> String {
+pub fn flow_meeting_rename(title: &str) -> String {
     let dir = MEETING_DIR.lock().unwrap().clone();
     let Some(dir) = dir else {
         return meeting_reply_action("rename", false, Some("无打开的会议"));
@@ -2059,7 +2059,7 @@ pub(crate) fn flow_meeting_rename(title: &str) -> String {
 /// crate、低配 CPU 可跑 tiny/base 量化模型；仅会议模式期间驻留）。
 /// enabled 缺省 true（内置引擎随安装包分发后开箱即用；显式 false = 用户关闭走云端）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LocalAsrKind {
+pub enum LocalAsrKind {
     Whisper,
     Sherpa,
 }
@@ -2165,13 +2165,13 @@ fn meeting_profiles_json() -> serde_json::Value {
     )
 }
 
-pub(crate) fn flow_meeting_settings_get() -> String {
+pub fn flow_meeting_settings_get() -> String {
     bridge::outbound_meeting_settings_result(&meeting_settings_doc())
 }
 
 /// meetingSettingsSet：白名单清洗 + 浅合并 → 缓存 + 配置库 → 广播全量 → 受理回包。
 /// 广播先于回包入 post_to_ui 队列（前端以广播为准更新 store）
-pub(crate) fn flow_meeting_settings_set(patch: &serde_json::Value) -> String {
+pub fn flow_meeting_settings_set(patch: &serde_json::Value) -> String {
     let next = merge_meeting_settings(&meeting_settings_doc(), patch);
     let persisted = persist_meeting_settings(next.clone());
     // 识别语言变更即时生效：whisper 常驻进程热重启（新 -l 随新进程生效）
@@ -2186,12 +2186,12 @@ pub(crate) fn flow_meeting_settings_set(patch: &serde_json::Value) -> String {
     }
 }
 
-pub(crate) fn flow_meeting_profiles_get() -> String {
+pub fn flow_meeting_profiles_get() -> String {
     bridge::outbound_meeting_profiles_result(&meeting_profiles_json())
 }
 
 /// 参会人档案 upsert（按名唯一）；成功后广播全量（列表页/编辑处实时对账）
-pub(crate) fn flow_meeting_profile_save(name: &str, organization: &str, title: &str, contact: &str) -> String {
+pub fn flow_meeting_profile_save(name: &str, organization: &str, title: &str, contact: &str) -> String {
     let Some((name, organization, title, contact)) =
         sanitize_profile_fields(name, organization, title, contact)
     else {
@@ -2213,7 +2213,7 @@ pub(crate) fn flow_meeting_profile_save(name: &str, organization: &str, title: &
     meeting_reply_action("profileSave", true, None)
 }
 
-pub(crate) fn flow_meeting_profile_delete(name: &str) -> String {
+pub fn flow_meeting_profile_delete(name: &str) -> String {
     if !ensure_meeting_config_db() {
         return meeting_reply_action("profileDelete", false, Some("参会人档案库不可用"));
     }
@@ -2306,7 +2306,7 @@ fn local_asr_base_dirs(exe_dir: Option<&std::path::Path>) -> Vec<std::path::Path
 }
 
 /// 本地 ASR 引擎解析结果（kind 分派转写通道；sherpa 档位细节见 sherpa_model）
-pub(crate) struct LocalAsrEngine {
+pub struct LocalAsrEngine {
     kind: LocalAsrKind,
     exe: std::path::PathBuf,
     port: u16,
@@ -2322,7 +2322,7 @@ pub(crate) struct LocalAsrEngine {
     sherpa_model: Option<crate::meeting_asr_local::SherpaModelKind>,
 }
 
-pub(crate) fn resolve_local_asr(
+pub fn resolve_local_asr(
     enabled: bool,
     kind: LocalAsrKind,
     sherpa_model: crate::meeting_asr_local::SherpaModelKind,
@@ -2564,7 +2564,7 @@ fn spawn_local_asr_probe(port: u16) {
 /// 本地——在线失败才提醒并切本地；未配在线且引擎可用即激活备用）。
 /// whisper = spawn 常驻子进程；sherpa = 引擎解析成功即置激活位（按片调
 /// CLI 无常驻进程，无 probe）
-pub(crate) fn flow_meeting_mode_on() -> String {
+pub fn flow_meeting_mode_on() -> String {
     // 新会话模式开启：清除上一会话的在线失败回退位与本地引擎激活位
     MEETING_ASR_FALLBACK.store(false, std::sync::atomic::Ordering::Release);
     *MEETING_LOCAL_ASR_KIND.lock().unwrap() = None;
@@ -2693,7 +2693,7 @@ fn activate_local_engine() -> Result<Option<AsrRoute>, String> {
 
 /// meetingModeOff：结束本地 ASR（清激活位 + 结束 whisper 子进程；幂等；
 /// 退出会议模式/应用收尾共用）
-pub(crate) fn flow_meeting_mode_off() -> String {
+pub fn flow_meeting_mode_off() -> String {
     *MEETING_LOCAL_ASR_KIND.lock().unwrap() = None;
     *MEETING_ACTIVE_ROUTE.lock().unwrap() = None;
     if let Some(mut child) = MEETING_LOCAL_ASR.lock().unwrap().take() {
@@ -2724,7 +2724,7 @@ fn restart_whisper_if_running() {
 }
 
 /// meetingArchive：未完结会话直接落 cancelled（数据/目录保留），不载入不重转
-pub(crate) fn flow_meeting_archive(id: &str) -> String {
+pub fn flow_meeting_archive(id: &str) -> String {
     let roots = meeting_storage_roots();
     if roots.is_empty() {
         return meeting_reply_action("archive", false, Some("存储根不可用"));
@@ -2796,7 +2796,7 @@ pub(crate) fn flow_meeting_archive(id: &str) -> String {
 
 /// meetingReveal（M4）：资源管理器定位会话产物。name 仅认纯文件名（无分隔符），
 /// 解析后二次校验仍位于会话目录内（防符号链接/相对路径逃逸），文件须已存在
-pub(crate) fn flow_meeting_reveal(name: &str) -> String {
+pub fn flow_meeting_reveal(name: &str) -> String {
     if name.is_empty() || name.contains('\\') || name.contains('/') || name.contains("..") {
         return meeting_reply_action("reveal", false, Some("非法文件名"));
     }
@@ -2826,7 +2826,7 @@ static MEETING_AUDIO_MERGE_BUSY: std::sync::atomic::AtomicBool =
 /// meetingAudioMerge（会议详情「总录音回放」）：合并当前会话全部切片为
 /// recording-full.wav。IO 型（读全部切片 + 写盘），后台线程执行（UI 线程只渲染
 /// 约定）；MEETING_DIR/MEETING 只取快照即放锁，合并期间不持锁（与 M5 自锁教训同源）。
-pub(crate) fn flow_meeting_audio_merge() -> String {
+pub fn flow_meeting_audio_merge() -> String {
     let snapshot: Option<(std::path::PathBuf, String)> = {
         let dir_guard = MEETING_DIR.lock().unwrap();
         let sess_guard = MEETING.lock().unwrap();
@@ -3463,7 +3463,7 @@ fn finalize_chunk(
 /// （UI 线程），耗时 IO 一律后台线程 + post_to_ui（UI 线程只渲染约定）。
 /// 兜底臂：非会议域变体不应到达（main.rs 已显式匹配），diag 留痕后忽略——
 /// 与桥「未知 t 忽略」语义一致；新增非会议变体漏接时以此日志为排查线索。
-pub(crate) fn dispatch_action(action: bridge::HostAction) {
+pub fn dispatch_action(action: bridge::HostAction) {
     match action {
         bridge::HostAction::MeetingCreateDraft {
             project,

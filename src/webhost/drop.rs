@@ -258,7 +258,7 @@ unsafe extern "system" fn enum_child_install(hwnd: HWND, _lparam: LPARAM) -> BOO
 /// Init 时窗口树已就绪。重复调用幂等（已登记本对象的窗口返回
 /// DRAGDROP_E_ALREADYREGISTERED，仅留痕）。失败仅 diag——JS 层抑制兜底仍在，
 /// 最坏退回「拖入无反应」而非外开浏览器。
-pub(crate) fn install(host_hwnd: HWND) {
+pub fn install(host_hwnd: HWND) {
     unsafe {
         // OLE 拖放 API 要求 OleInitialize（CoInitialize 的公寓超集；已初始化返 S_FALSE）
         let hr_ole = OleInitialize(std::ptr::null());

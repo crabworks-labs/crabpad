@@ -13,11 +13,11 @@ use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 /// 无项目名时会话归入的目录名（设计 v1.1：项目/日期目录树的回退层）
-pub(crate) const DEFAULT_PROJECT: &str = "默认会议";
+pub const DEFAULT_PROJECT: &str = "默认会议";
 
 /// 会话阶段（与前端 meeting store / protocol.ts 字符串严格镜像）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Phase {
+pub enum Phase {
     /// 尚未开始的草稿会议；不启动计时、录音或 ASR。
     Draft,
     /// 无会话（旧格式兼容）
@@ -35,7 +35,7 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Phase::Draft => "draft",
             Phase::Idle => "idle",
@@ -48,7 +48,7 @@ impl Phase {
     }
 
     /// 落盘/恢复解析（未知值回 Idle，调用方视为无会话）
-    pub(crate) fn from_str(s: &str) -> Phase {
+    pub fn from_str(s: &str) -> Phase {
         match s {
             "draft" => Phase::Draft,
             "recording" => Phase::Recording,
@@ -60,14 +60,14 @@ impl Phase {
         }
     }
 
-    pub(crate) fn is_active(self) -> bool {
+    pub fn is_active(self) -> bool {
         matches!(self, Phase::Recording | Phase::Paused | Phase::Stopping)
     }
 }
 
 /// 状态机输入事件（桥命令的宿主侧抽象）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MeetingEv {
+pub enum MeetingEv {
     /// M1 建会不经状态机（flow_meeting_start 直构 Recording）；M2 统一走 advance
     #[allow(dead_code)]
     Start,
@@ -81,7 +81,7 @@ pub(crate) enum MeetingEv {
 
 /// 状态机输出（宿主据此回包/推事件）
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum MeetingOut {
+pub enum MeetingOut {
     /// 非法转移（调用方回 meetingActionResult { ok:false, error }）
     Error(String),
     /// 阶段变更（推 meetingEvent kind=stateChanged）
@@ -90,7 +90,7 @@ pub(crate) enum MeetingOut {
 
 /// 转写段落（meeting.json transcripts 数组元素；与前端 TranscriptSegment 镜像）
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TranscriptPara {
+pub struct TranscriptPara {
     /// 段序号（会话内递增，前端列表 key / 去重）
     pub seq: u32,
     /// 说话人（M2 云端分离不启用则空串；M3 确认整理可改名）
@@ -107,7 +107,7 @@ pub(crate) struct TranscriptPara {
 
 impl TranscriptPara {
     /// 序列化单点：meeting.json transcripts / status·open 回包 / transcript 事件载荷同形状
-    pub(crate) fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
         let mut v = json!({
             "seq": self.seq, "speaker": self.speaker, "text": self.text,
             "t0": self.t0, "t1": self.t1, "ok": self.ok,
@@ -121,19 +121,19 @@ impl TranscriptPara {
 
 /// 崩溃恢复重转判定（纯函数）：该 seq 尚无段落，或仅有失败占位段（ok=false）——
 /// 失败段此前被当作已完成、恢复后永不重转（P1 修复）；手动补记后 ok=true 不再重转
-pub(crate) fn transcript_needs_retranscribe(s: &MeetingSession, seq: u32) -> bool {
+pub fn transcript_needs_retranscribe(s: &MeetingSession, seq: u32) -> bool {
     !s.transcripts.iter().any(|p| p.seq == seq && p.ok)
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Participant {
+pub struct Participant {
     pub name: String,
     pub organization: String,
     pub title: String,
     pub contact: String,
 }
 
-pub(crate) fn participant(name: String) -> Participant {
+pub fn participant(name: String) -> Participant {
     Participant {
         name,
         organization: String::new(),
@@ -171,13 +171,13 @@ impl Participant {
                 .to_string(),
         })
     }
-    pub(crate) fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
         json!({"name": self.name, "organization": self.organization, "title": self.title, "contact": self.contact})
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct MeetingSession {
+pub struct MeetingSession {
     /// 会话 id = 目录名 = yyyymmdd-HHMMSS（本地时间，建会瞬间）
     pub id: String,
     /// 所属项目（已消毒目录名；空 = 默认会议）
@@ -207,7 +207,7 @@ pub(crate) struct MeetingSession {
 
 impl MeetingSession {
     /// 新会话（phase=Recording；elapsed 由此刻起算）
-    pub(crate) fn new(
+    pub fn new(
         id: String,
         project: String,
         title: String,
@@ -241,7 +241,7 @@ impl MeetingSession {
         }
     }
 
-    pub(crate) fn create_draft(
+    pub fn create_draft(
         id: String,
         project: String,
         title: String,
@@ -254,7 +254,7 @@ impl MeetingSession {
         s
     }
 
-    pub(crate) fn start_draft(&mut self, now_unix: i64) -> bool {
+    pub fn start_draft(&mut self, now_unix: i64) -> bool {
         if self.phase != Phase::Draft {
             return false;
         }
@@ -263,7 +263,7 @@ impl MeetingSession {
         true
     }
     /// 会议已计时秒数（暂停段剔除；未开始/已结束按端点收敛）
-    pub(crate) fn elapsed_secs(&self, now_unix: i64) -> i64 {
+    pub fn elapsed_secs(&self, now_unix: i64) -> i64 {
         if self.phase == Phase::Draft {
             return 0;
         }
@@ -348,12 +348,12 @@ impl MeetingSession {
     }
 }
 
-pub(crate) fn can_start_recording_pipeline(phase: Phase) -> bool {
+pub fn can_start_recording_pipeline(phase: Phase) -> bool {
     phase == Phase::Recording
 }
 
 /// 状态机转移（纯函数）：合法转移改写会话并回 StateChanged，否则 Error（会话不动）
-pub(crate) fn advance(s: &mut MeetingSession, ev: MeetingEv, now_unix: i64) -> MeetingOut {
+pub fn advance(s: &mut MeetingSession, ev: MeetingEv, now_unix: i64) -> MeetingOut {
     match (ev, s.phase) {
         (MeetingEv::Start, Phase::Idle) | (MeetingEv::Start, Phase::Draft) => {
             s.started_unix = now_unix;
@@ -408,12 +408,12 @@ fn ev_name(ev: MeetingEv) -> &'static str {
 }
 
 /// 音频切片文件名：chunk-001.wav（三位零填充，>999 自然进位不截断）
-pub(crate) fn chunk_name(index: u32) -> String {
+pub fn chunk_name(index: u32) -> String {
     format!("chunk-{index:03}.wav")
 }
 
 /// 切片文件名 → 序号（崩溃恢复重转用）；严格匹配自身产出的 chunk-NNN.wav 命名
-pub(crate) fn parse_chunk_seq(name: &str) -> Option<u32> {
+pub fn parse_chunk_seq(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("chunk-")?.strip_suffix(".wav")?;
     if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -423,7 +423,7 @@ pub(crate) fn parse_chunk_seq(name: &str) -> Option<u32> {
 
 /// 完整录音合并文件名（会议详情「总录音回放」；回放通道保留名——
 /// parse_chunk_seq 不匹配，不污染 meeting_recordings 枚举与切片进度账目）
-pub(crate) const FULL_RECORDING_NAME: &str = "recording-full.wav";
+pub const FULL_RECORDING_NAME: &str = "recording-full.wav";
 /// 合并 PCM 载荷上限（16k/16bit/mono ≈ 2.3 小时）：防异常目录撑爆内存
 const FULL_RECORDING_MAX_PCM: u64 = 256 * 1024 * 1024;
 
@@ -431,7 +431,7 @@ const FULL_RECORDING_MAX_PCM: u64 = 256 * 1024 * 1024;
 /// 重写 44 字节规范头（16k/16bit/mono 同构，纯数据拼接无重采样）。已存在且
 /// 载荷总量一致直接复用缓存（续录补片后总量变化自动重建）；无切片/切片头
 /// 畸形/超限 → Err。合并产物落在会话目录内，随目录整体迁移/删除。
-pub(crate) fn merge_full_recording(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+pub fn merge_full_recording(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     let mut chunks: Vec<(u32, std::path::PathBuf)> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())
         .filter_map(|e| {
@@ -495,7 +495,7 @@ pub(crate) fn merge_full_recording(dir: &std::path::Path) -> std::io::Result<std
 /// 目录名消毒：Windows 非法字符 `\/:*?"<>|` 与控制符替换为下划线、去首尾空白，
 /// 截断 64 字符（字符级，防多字节截半）；空/纯非法 → 默认项目名。
 /// 另挡 `.`/`..`（相对路径语义）与保留名收尾的句点空格
-pub(crate) fn sanitize_component(name: &str) -> String {
+pub fn sanitize_component(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {
@@ -520,7 +520,7 @@ pub(crate) fn sanitize_component(name: &str) -> String {
 /// `<存储根>\<项目名|"默认会议">\<yyyymmdd>\<yyyymmdd-HHMMSS>\`
 /// id 为空 = 返回场次父目录本身。不得用 `join("")` 拼——空段会产生尾随分隔符，
 /// `parent()` 把日期层当文件名剥掉（回归教训：会话目录落成两级、列表/恢复扫描全空）
-pub(crate) fn session_dir(root: &Path, project: &str, date: &str, id: &str) -> PathBuf {
+pub fn session_dir(root: &Path, project: &str, date: &str, id: &str) -> PathBuf {
     let proj = sanitize_component(project);
     let dir = root.join(proj).join(date);
     if id.is_empty() {
@@ -532,7 +532,7 @@ pub(crate) fn session_dir(root: &Path, project: &str, date: &str, id: &str) -> P
 
 /// Allocate a session directory exclusively. `create_dir` is the authoritative
 /// race-free allocation; collisions advance through stable numeric suffixes.
-pub(crate) fn allocate_session_dir(
+pub fn allocate_session_dir(
     root: &Path,
     project: &str,
     date: &str,
@@ -556,17 +556,17 @@ pub(crate) fn allocate_session_dir(
     Err("无法分配唯一会议目录".into())
 }
 
-pub(crate) fn date_str(y: u16, m: u16, d: u16) -> String {
+pub fn date_str(y: u16, m: u16, d: u16) -> String {
     format!("{y:04}{m:02}{d:02}")
 }
 
 /// 会话 id 形状 yyyymmdd-HHMMSS（与目录名同源）
-pub(crate) fn stamp_str(y: u16, m: u16, d: u16, hh: u16, mm: u16, ss: u16) -> String {
+pub fn stamp_str(y: u16, m: u16, d: u16, hh: u16, mm: u16, ss: u16) -> String {
     format!("{}-{hh:02}{mm:02}{ss:02}", date_str(y, m, d))
 }
 
 /// 本地当前时刻分解（GetLocalTime，已是本地时区）。失败字段全 0（调用方兜底）
-pub(crate) fn local_now_parts() -> (u16, u16, u16, u16, u16, u16) {
+pub fn local_now_parts() -> (u16, u16, u16, u16, u16, u16) {
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut st) };
     (
@@ -575,7 +575,7 @@ pub(crate) fn local_now_parts() -> (u16, u16, u16, u16, u16, u16) {
 }
 
 /// UNIX 秒（时钟回拨等异常回 0，elapsed 侧已 clamp）
-pub(crate) fn now_unix() -> i64 {
+pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -592,7 +592,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// 会话落盘（meeting.json，每次状态变更/段落完成即写）
-pub(crate) fn save_session_atomic(dir: &Path, s: &MeetingSession) -> Result<(), String> {
+pub fn save_session_atomic(dir: &Path, s: &MeetingSession) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
     atomic_write(
         &dir.join("meeting.json"),
@@ -601,7 +601,7 @@ pub(crate) fn save_session_atomic(dir: &Path, s: &MeetingSession) -> Result<(), 
 }
 
 /// 会话恢复（崩溃恢复源；文件缺失/解析失败一律 Err，调用方按无会话处理）
-pub(crate) fn load_session(dir: &Path) -> Result<MeetingSession, String> {
+pub fn load_session(dir: &Path) -> Result<MeetingSession, String> {
     let raw = std::fs::read_to_string(dir.join("meeting.json"))
         .map_err(|e| format!("读取 meeting.json 失败: {e}"))?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("meeting.json 解析失败: {e}"))?;
@@ -609,13 +609,13 @@ pub(crate) fn load_session(dir: &Path) -> Result<MeetingSession, String> {
 }
 
 /// 手工记录落盘（notes.md，自包含可独立打开；meetingNotes 节流触发）
-pub(crate) fn save_notes(dir: &Path, text: &str) -> Result<(), String> {
+pub fn save_notes(dir: &Path, text: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
     atomic_write(&dir.join("notes.md"), text.as_bytes())
 }
 
 /// 纪要落盘（minutes.md，M3；LLM 成功或兜底模板产物，覆盖式重生成）
-pub(crate) fn save_minutes(dir: &Path, markdown: &str) -> Result<(), String> {
+pub fn save_minutes(dir: &Path, markdown: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
     atomic_write(&dir.join("minutes.md"), markdown.as_bytes())
 }
@@ -623,21 +623,21 @@ pub(crate) fn save_minutes(dir: &Path, markdown: &str) -> Result<(), String> {
 /* ---------- 音频切片（P7-M2，设计 §2 ②） ---------- */
 
 /// 采集格式常量（16kHz / 16bit / 单声道，WASAPI AUTOCONVERTPCM 目标格式）
-pub(crate) const SAMPLE_RATE: u32 = 16_000;
+pub const SAMPLE_RATE: u32 = 16_000;
 /// 最短切片时长（秒，静音点未到也至少积累这么久）。P7-M6 准流式：
 /// 30→15s（配合 60→30s 强切）把首字延迟从 ~35-70s 压到 ~20-35s——旧节奏
 /// 配整段解码引擎观感「转写不出字」；base 量化模型 CPU 解 15s 片 2~5s 可跟上实时
-pub(crate) const CHUNK_MIN_SECS: u32 = 15;
+pub const CHUNK_MIN_SECS: u32 = 15;
 /// 强制切片时长（秒，持续说话不无限增长）
-pub(crate) const CHUNK_MAX_SECS: u32 = 30;
+pub const CHUNK_MAX_SECS: u32 = 30;
 /// 静音判定 RMS 阈值（i16 满幅 32768 的 ~1%，室内底噪之下、气声之上）
-pub(crate) const SILENCE_RMS: f64 = 350.0;
+pub const SILENCE_RMS: f64 = 350.0;
 /// 扫描窗口：1024 样本 ≈ 64ms（静音对齐粒度）
 const WINDOW: usize = 1024;
 
 /// 切片器产出：一段完整 PCM（i16 单声道）+ 会议计时起止秒
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ChunkOut {
+pub struct ChunkOut {
     pub samples: Vec<i16>,
     pub t0: i64,
     pub t1: i64,
@@ -649,7 +649,7 @@ pub(crate) struct ChunkOut {
 /// 静默排空（不发 ASR、不产生空段落，缓冲不随长时间静音无限增长）；
 /// flush 把不足一片的余量整体产出（停止录音/最小化退出时收尾）。
 #[derive(Debug)]
-pub(crate) struct PcmChunker {
+pub struct PcmChunker {
     buf: Vec<i16>,
     /// 会议时间轴锚点（开麦时的全局 elapsed 秒；t0/t1 = anchor + 流内相对秒。
     /// 恢复会话续录从 0 重计会与崩溃前段落区间重叠）
@@ -664,7 +664,7 @@ pub(crate) struct PcmChunker {
 
 impl PcmChunker {
     /// 以会议计时锚点启动（恢复会话续录：新切片时间轴接续全局 elapsed）
-    pub(crate) fn with_start_secs(secs: i64) -> PcmChunker {
+    pub fn with_start_secs(secs: i64) -> PcmChunker {
         PcmChunker {
             buf: Vec::new(),
             anchor: secs.max(0),
@@ -675,7 +675,7 @@ impl PcmChunker {
     }
 
     /// 喂入样本；积累出一个完整切片时返回（一次 feed 至多产出一片，余量续存）
-    pub(crate) fn feed(&mut self, samples: &[i16]) -> Option<ChunkOut> {
+    pub fn feed(&mut self, samples: &[i16]) -> Option<ChunkOut> {
         self.buf.extend_from_slice(samples);
         self.scan()
     }
@@ -685,7 +685,7 @@ impl PcmChunker {
     /// 无 audible 判定会吐出成串 64ms~数秒的碎渣片——回归：772 片洪泛挂起 UI）。
     /// 先扫一遍余量补置 audible：scan() 产出即返回，切走前段后 buf 剩余的
     /// loud 窗本轮未扫，直接 flush 会误判纯静音丢弃说话尾巴。
-    pub(crate) fn flush(&mut self) -> Option<ChunkOut> {
+    pub fn flush(&mut self) -> Option<ChunkOut> {
         if !self.buf.is_empty() {
             let buf_len = self.buf.len();
             for pos in (0..buf_len / WINDOW * WINDOW).step_by(WINDOW) {
@@ -754,13 +754,13 @@ impl PcmChunker {
 }
 
 /// 窗口 RMS（i16 → f64 均方根）
-pub(crate) fn rms(samples: &[i16]) -> f64 {
+pub fn rms(samples: &[i16]) -> f64 {
     let sum: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
     (sum / samples.len().max(1) as f64).sqrt()
 }
 
 /// PCM（16k/16bit/mono i16 LE）→ WAV 文件字节（44 字节标准头，ASR 上传直接用）
-pub(crate) fn build_wav(pcm: &[u8]) -> Vec<u8> {
+pub fn build_wav(pcm: &[u8]) -> Vec<u8> {
     let byte_rate = SAMPLE_RATE * 2; // mono 16bit
     let mut out = Vec::with_capacity(44 + pcm.len());
     out.extend_from_slice(b"RIFF");
@@ -783,7 +783,7 @@ pub(crate) fn build_wav(pcm: &[u8]) -> Vec<u8> {
 /* ---------- 纪要产出（P7-M3，设计 §6） ---------- */
 
 /// 转写原文纯文本（附录 B / LLM 双源输入）：`> [MM:SS] 说话人: 内容` 逐行
-pub(crate) fn transcript_plain(s: &MeetingSession) -> String {
+pub fn transcript_plain(s: &MeetingSession) -> String {
     let mut out = String::new();
     for p in &s.transcripts {
         if p.text.is_empty() {
@@ -855,7 +855,7 @@ fn time_line(s: &MeetingSession) -> String {
 }
 
 /// 纪要标题行（主题缺省 = 项目名 + 会议）
-pub(crate) fn minutes_title(s: &MeetingSession) -> String {
+pub fn minutes_title(s: &MeetingSession) -> String {
     if s.title.trim().is_empty() {
         format!("{}会议", s.project)
     } else {
@@ -867,7 +867,7 @@ pub(crate) fn minutes_title(s: &MeetingSession) -> String {
 /// 转写用于补充遗漏与引述；两附录分列，Granola 模式：笔记为纲、转写为证）
 /// 超长材料截断（纯函数）：保留头 2/3 + 尾 1/3，中段以省略标注替代——
 /// 数小时会议全量转写拼入单条消息会超模型上下文直接 4xx（P1 修复）
-pub(crate) fn clamp_prompt_text(input: &str, max_chars: usize) -> String {
+pub fn clamp_prompt_text(input: &str, max_chars: usize) -> String {
     let total = input.chars().count();
     if total <= max_chars {
         return input.to_string();
@@ -887,7 +887,7 @@ pub(crate) fn clamp_prompt_text(input: &str, max_chars: usize) -> String {
 }
 
 /// minutes_prompt 的可注入形态（normalize 供单测对照）
-pub(crate) fn minutes_prompt_with(s: &MeetingSession, notes: &str, normalize: bool) -> String {
+pub fn minutes_prompt_with(s: &MeetingSession, notes: &str, normalize: bool) -> String {
     let notes = clamp_prompt_text(notes, 20_000);
     let transcript = clamp_prompt_text(&transcript_plain(s), 60_000);
     let normalize_rule = if normalize {
@@ -933,7 +933,7 @@ pub(crate) fn minutes_prompt_with(s: &MeetingSession, notes: &str, normalize: bo
 }
 
 /// 段级翻译 prompt（纯函数）：只输出译文，保留人名/数字/专名
-pub(crate) fn translate_prompt(text: &str, target_lang: &str) -> String {
+pub fn translate_prompt(text: &str, target_lang: &str) -> String {
     let target = if target_lang == "en" { "英文" } else { "简体中文" };
     format!(
         "你是会议转写翻译助手。请把下面的会议发言转写文本翻译成{target}，只输出译文本身，不要任何解释、引号或前后缀；保留人名、数字与专有名词；口语语序可适当理顺：
@@ -946,7 +946,7 @@ pub(crate) fn translate_prompt(text: &str, target_lang: &str) -> String {
 /// LLM 产出规范化（M3）：强约束结构补全——缺失的结论/待办/双附录段按模板补占位，
 /// 附录 A/B 以会话真实材料覆盖重建（LLM 丢页/篡改附录时保住原文献真），正文取 LLM 输出。
 /// 头部元信息（标题/时间/参会人）按会话权威值重建，仅保留 LLM 正文。
-pub(crate) fn complete_minutes(s: &MeetingSession, notes: &str, llm: &str) -> String {
+pub fn complete_minutes(s: &MeetingSession, notes: &str, llm: &str) -> String {
     // 附录 A/B（含变体空格）从 LLM 输出中摘除——原文由本函数重建；
     // 顶部 H1 标题同样摘除（头部由会话权威重建，防双 H1）
     let mut body = String::new();
@@ -1003,7 +1003,7 @@ pub(crate) fn complete_minutes(s: &MeetingSession, notes: &str, llm: &str) -> St
 
 /// 转写段确认整理（设计 §1 Otter 对标）：按 seq 改说话人/文本；人工确认后
 /// ok 置 true（失败占位段修正后不再挂失败徽标）；seq 未命中返回 false
-pub(crate) fn update_transcript(
+pub fn update_transcript(
     s: &mut MeetingSession,
     seq: u32,
     speaker: &str,
@@ -1023,7 +1023,7 @@ pub(crate) fn update_transcript(
 }
 
 /// 秒 → [MM:SS]（≥1h 进 H:MM:SS；与前端 formatMMSS 同形）
-pub(crate) fn format_mmss(total: i64) -> String {
+pub fn format_mmss(total: i64) -> String {
     let secs = total.max(0);
     let h = secs / 3600;
     let m = (secs % 3600) / 60;
@@ -1042,7 +1042,7 @@ const RECOVERY_SCAN_MAX_SESSIONS: usize = 64;
 
 /// WAV 时长毫秒（崩溃恢复重转用）：仅认本宿主 build_wav 产物的规范 44 字节头
 /// （16k/16bit/mono = 32000 B/s）；畸形/截断返回 None（调用方跳过该切片）
-pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
+pub fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
     if bytes.len() < 44 || &bytes[36..40] != b"data" {
         return None;
     }
@@ -1055,7 +1055,7 @@ pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
 
 /// Exact authoritative-file lookup used by commands that address one meeting.
 /// Unlike recovery discovery, this deliberately has no 16-session result cap.
-pub(crate) fn find_session_by_id(root: &Path, id: &str) -> Option<(PathBuf, MeetingSession)> {
+pub fn find_session_by_id(root: &Path, id: &str) -> Option<(PathBuf, MeetingSession)> {
     let projects = std::fs::read_dir(root).ok()?;
     for project in projects.flatten().filter(dir_without_reparse) {
         let Ok(dates) = std::fs::read_dir(project.path()) else {
@@ -1078,7 +1078,7 @@ pub(crate) fn find_session_by_id(root: &Path, id: &str) -> Option<(PathBuf, Meet
     None
 }
 
-pub(crate) fn prepare_start_draft(
+pub fn prepare_start_draft(
     current: Option<&MeetingSession>,
     meeting_id: &str,
     now_unix: i64,
@@ -1095,14 +1095,14 @@ pub(crate) fn prepare_start_draft(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArchiveDisposition {
+pub enum ArchiveDisposition {
     Current,
     Detached,
 }
 
 /// A different opened meeting proves the target cannot own this process's
 /// single capture/ASR pipeline; no opened meeting means it is crash residue.
-pub(crate) fn archive_disposition(
+pub fn archive_disposition(
     current: Option<&MeetingSession>,
     target: &MeetingSession,
 ) -> Result<ArchiveDisposition, String> {
@@ -1120,7 +1120,7 @@ pub(crate) fn archive_disposition(
 
 /// 会话扫描（会议历史列表，M4 后迭代）：only_active=false 时返回全部阶段会话
 /// （done/cancelled 也在列，供「查看纪要/回放」），排序同为最新优先
-pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, MeetingSession)> {
+pub fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, MeetingSession)> {
     let mut out: Vec<(PathBuf, MeetingSession)> = Vec::new();
     let Ok(projects) = std::fs::read_dir(root) else {
         return out;
@@ -1165,7 +1165,7 @@ pub(crate) fn find_sessions(root: &Path, only_active: bool) -> Vec<(PathBuf, Mee
     out
 }
 
-pub(crate) fn find_sessions_in_roots(
+pub fn find_sessions_in_roots(
     roots: &[PathBuf],
     only_active: bool,
 ) -> Result<Vec<(PathBuf, MeetingSession)>, String> {
@@ -1201,7 +1201,7 @@ pub(crate) fn find_sessions_in_roots(
     Ok(out)
 }
 
-pub(crate) fn find_session_by_id_in_roots(
+pub fn find_session_by_id_in_roots(
     roots: &[PathBuf],
     id: &str,
 ) -> Result<Option<(PathBuf, MeetingSession)>, String> {
@@ -1229,7 +1229,7 @@ pub(crate) fn find_session_by_id_in_roots(
 /// 标题消毒（复用 sanitize_component）；空/与现名相同 → None（无需重命名）；
 /// 目标已存在（同层冲突）→ 追加 -2/-3… 直到空闲（exists 回调注入便于测试）。
 /// 返回 (新目录名, 是否需要改名)。
-pub(crate) fn rename_target(
+pub fn rename_target(
     current_name: &str,
     title: &str,
     exists: &dyn Fn(&str) -> bool,
@@ -1262,7 +1262,7 @@ fn dir_without_reparse(entry: &std::fs::DirEntry) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MigrationSourceResult {
+pub struct MigrationSourceResult {
     pub source: PathBuf,
     pub copied: bool,
     pub verified: bool,
@@ -1271,7 +1271,7 @@ pub(crate) struct MigrationSourceResult {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MigrationReport {
+pub struct MigrationReport {
     pub sources: Vec<MigrationSourceResult>,
 }
 
@@ -1300,7 +1300,7 @@ struct PlannedSession {
 
 /// Safely moves only strict `<project>/<date>/<meeting>/...` meeting trees.
 /// A source is preflighted and staged completely before any target path changes.
-pub(crate) fn migrate_meeting_roots(sources: &[PathBuf], target: &Path) -> MigrationReport {
+pub fn migrate_meeting_roots(sources: &[PathBuf], target: &Path) -> MigrationReport {
     migrate_meeting_roots_with_hook(sources, target, &mut |_, _| Ok(()))
 }
 
@@ -1533,7 +1533,7 @@ fn migrate_one_root(
     Ok((true, true))
 }
 
-pub(crate) fn sessions_have_same_manifest(a: &Path, b: &Path) -> Result<bool, String> {
+pub fn sessions_have_same_manifest(a: &Path, b: &Path) -> Result<bool, String> {
     let a_files = collect_session_files(a, a)?;
     let b_files = collect_session_files(b, b)?;
     same_manifest(a, &a_files, b, &b_files)

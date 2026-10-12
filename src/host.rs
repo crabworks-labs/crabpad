@@ -12,9 +12,9 @@ use crate::find::{self, Condition};
 use crate::lang::{self, Encoding};
 
 /// 读取上限默认值（32MB；大文件阈值可配时由 main.rs 传入实际值）
-pub(crate) const MAX_FILE_BYTES_DEFAULT: u64 = 32 * 1024 * 1024;
+pub const MAX_FILE_BYTES_DEFAULT: u64 = 32 * 1024 * 1024;
 
-pub(crate) struct FileContent {
+pub struct FileContent {
     pub text: String,
     pub encoding: String,
     pub format: String,
@@ -23,7 +23,7 @@ pub(crate) struct FileContent {
 }
 
 /// 读取文件：编码自动检测 + 解码 + 格式识别（超过 max_bytes 拒绝——大文件改走只读窗口模式）
-pub(crate) fn read_file_with_cap(path: &str, max_bytes: u64) -> Result<FileContent, String> {
+pub fn read_file_with_cap(path: &str, max_bytes: u64) -> Result<FileContent, String> {
     let p = Path::new(path);
     let meta = std::fs::metadata(p).map_err(|e| format!("无法读取: {e}"))?;
     if meta.len() > max_bytes {
@@ -44,7 +44,7 @@ pub(crate) fn read_file_with_cap(path: &str, max_bytes: u64) -> Result<FileConte
 /// 按指定编码读文件（编码转换「以…重读」；不做自动检测）：BOM 位按目标编码判定
 /// （GBK 无 BOM 概念恒 false；UTF-8/UTF-16 查实际 BOM 头，decode 语义与检测通道一致——
 /// 剥 BOM + lossy/兜底）；超 max_bytes 拒绝（大文件走 readLines 窗口通道，不可整体重读）
-pub(crate) fn read_file_as(path: &str, encoding: &str, max_bytes: u64) -> Result<FileContent, String> {
+pub fn read_file_as(path: &str, encoding: &str, max_bytes: u64) -> Result<FileContent, String> {
     let enc = Encoding::from_name(encoding)
         .ok_or_else(|| format!("不支持的编码: {encoding}"))?;
     let p = Path::new(path);
@@ -75,7 +75,7 @@ pub(crate) fn read_file_as(path: &str, encoding: &str, max_bytes: u64) -> Result
 
 /// 写入文件：按指定编码写回，是否带 BOM 由第 4 参显式决定（None = 旧语义缺省）。
 /// encoding 省略（None）= UTF-8（bom 位为 true 时带 BOM，缺省无 BOM）。返回实际写入字节数。
-pub(crate) fn write_file(
+pub fn write_file(
     path: &str,
     text: &str,
     encoding: Option<&str>,
@@ -100,17 +100,17 @@ pub(crate) fn write_file(
 }
 
 /// 系统打开对话框（UI 线程；None = 用户取消）
-pub(crate) fn prompt_open() -> Option<PathBuf> {
+pub fn prompt_open() -> Option<PathBuf> {
     rfd::FileDialog::new().add_filter("所有文件", &["*"]).pick_file()
 }
 
 /// 系统另存为对话框（default_name 预填文件名；None = 用户取消）
-pub(crate) fn prompt_save(default_name: &str) -> Option<PathBuf> {
+pub fn prompt_save(default_name: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_file_name(default_name).save_file()
 }
 
 /// 系统目录选择对话框（P3 Task 7 缓存位置；None = 用户取消）
-pub(crate) fn prompt_pick_folder() -> Option<PathBuf> {
+pub fn prompt_pick_folder() -> Option<PathBuf> {
     rfd::FileDialog::new().pick_folder()
 }
 
@@ -134,7 +134,7 @@ fn image_mime(ext: &str) -> Option<&'static str> {
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// 标准 base64 编码（含尾部 '=' 填充；输出长度恒为 4 的倍数）
-pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+pub fn base64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
@@ -149,7 +149,7 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
 
 /// 读取本地图片 → data URL（P3 预览 readImage 桥的文件层）：
 /// 扩展名白名单 + 8MB 上限 + base64 内联（svg 亦走 base64，统一 data:<mime>;base64,… 形态）
-pub(crate) fn read_image(path: &str) -> Result<String, String> {
+pub fn read_image(path: &str) -> Result<String, String> {
     let p = Path::new(path);
     let ext = p
         .extension()
@@ -167,7 +167,7 @@ pub(crate) fn read_image(path: &str) -> Result<String, String> {
 
 /// 标准 base64 解码（与 base64_encode 配对；P3 截图粘贴用）。
 /// 输入须为含 '=' 填充、总长 4 的倍数的标准形态（前端 FileReader data URL 去前缀后即此形态）。
-pub(crate) fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     let body = s.trim_end_matches('=');
     if s.len() % 4 != 0 || s.len() - body.len() > 2 {
         return Err("非法 base64 长度".to_string());
@@ -215,7 +215,7 @@ fn sniff_image_ext(bytes: &[u8]) -> Option<&'static str> {
 
 /// 截图粘贴落盘（P3 imagePaste 桥的文件层）：md 文件目录下 assets/截图-yyyymmdd-hhmmss.<ext>；
 /// 同秒重名追加 -2/-3…（上限 99）；返回相对 md 目录的引用路径（'/' 分隔，可直接入 Markdown）
-pub(crate) fn save_pasted_image(md_path: &str, data_base64: &str) -> Result<String, String> {
+pub fn save_pasted_image(md_path: &str, data_base64: &str) -> Result<String, String> {
     let bytes = base64_decode(data_base64)?;
     if bytes.is_empty() {
         return Err("截图数据为空".to_string());
@@ -258,7 +258,7 @@ const MAX_WINDOW_LINES: u64 = 2000;
 const MAX_SEARCH_HITS: usize = 10000;
 
 /// 大文件信息（fileLarge 回包载荷）：大小 + 嗅探编码 + 扩展名格式 + 头部 BOM 位
-pub(crate) struct LargeInfo {
+pub struct LargeInfo {
     pub size_bytes: u64,
     pub encoding: String,
     pub format: String,
@@ -266,7 +266,7 @@ pub(crate) struct LargeInfo {
 }
 
 /// 大文件嗅探：只读前 64KB 检测编码（BOM 优先 + chardetng 启发式）+ 扩展名识别格式
-pub(crate) fn sniff_large(path: &str) -> Result<LargeInfo, String> {
+pub fn sniff_large(path: &str) -> Result<LargeInfo, String> {
     let p = Path::new(path);
     let meta = std::fs::metadata(p).map_err(|e| format!("无法读取: {e}"))?;
     let mut file = std::fs::File::open(p).map_err(|e| format!("无法读取: {e}"))?;
@@ -301,7 +301,7 @@ fn large_encoding(name: Option<&str>) -> Result<Encoding, String> {
 }
 
 /// 行窗口读取结果：窗口文本（\n 连接）+ 实际起点/行数 + 全文件总行数
-pub(crate) struct LinesWindow {
+pub struct LinesWindow {
     pub start_line: u64,
     pub count: u64,
     pub total_lines: u64,
@@ -312,7 +312,7 @@ pub(crate) struct LinesWindow {
 /// 逐行解码安全），收集 [start_line, start_line+count) 的解码文本。
 /// v1 取舍：totalLines 每请求全文件扫描一次（无宿主侧缓存；百 MB 级 BufReader
 /// 顺序读耗时可接受，换取实现无状态）。
-pub(crate) fn read_lines(
+pub fn read_lines(
     path: &str,
     encoding: Option<&str>,
     start_line: u64,
@@ -361,7 +361,7 @@ pub(crate) fn read_lines(
 /// 第二遍头/尾原样字节拷贝到同目录临时文件，中间写切片（同编码重编码、
 /// 行尾跟随主导风格、尾随换行与被替换区间一致），rename 覆盖原文件。
 /// total_lines_before 不符（文件被外部改动）拒绝。返回写回后的新总行数。
-pub(crate) fn write_slice(
+pub fn write_slice(
     path: &str,
     encoding: Option<&str>,
     start_line: u64,
@@ -497,7 +497,7 @@ const SEARCH_PROGRESS_EVERY_LINES: u64 = 8192;
 const SEARCH_PROGRESS_EVERY_MS: u64 = 350;
 
 /// 流式查找事件（后台线程驱动；回调返回 false = 上层已取消，立即停扫）
-pub(crate) enum SearchEvent {
+pub enum SearchEvent {
     /// 进度：scanned = 已扫行数；hits = 累计命中数；scanned_bytes = 已扫字节偏移
     /// （配合 total_bytes 供前端按真实字节比例画进度条）
     Progress { scanned: u64, hits: usize, scanned_bytes: u64, total_bytes: u64 },
@@ -507,7 +507,7 @@ pub(crate) enum SearchEvent {
 }
 
 /// 流式查找结局
-pub(crate) enum SearchOutcome {
+pub enum SearchOutcome {
     /// 扫描完成：rest = 未满一批的剩余命中；truncated = 达上限提前停扫
     Done { rest: Vec<u64>, truncated: bool },
     /// 上层取消（回调返回 false）：不再上送任何内容
@@ -518,7 +518,7 @@ pub(crate) enum SearchOutcome {
 /// on_event 上送进度/命中批次并兼作取消检查点（返回 false 立即停扫）；
 /// 首命中单条急送（不等满批）——稀疏命中场景前端第一时间拿到行号跳转；
 /// 返回 rest 为未满一批的剩余命中（与已上送批次按序拼接即全量）。
-pub(crate) fn search_file(
+pub fn search_file(
     path: &str,
     encoding: Option<&str>,
     conditions: &[Condition],
@@ -607,7 +607,7 @@ pub(crate) fn search_file(
 const EXTRACT_MAX_CHARS: usize = 8_000_000;
 
 /// 命中行提取结果（大文件查找「导出命中行」）
-pub(crate) struct ExtractResult {
+pub struct ExtractResult {
     /// 命中行按文件序拼接（\n 分隔，无尾随换行）
     pub text: String,
     /// 实际提取的命中行数
@@ -619,7 +619,7 @@ pub(crate) struct ExtractResult {
 /// 命中行流式提取：复用 find::line_matches 谓词（与 search_file 同语义同扫描口径），
 /// 收集命中行的解码文本而非仅行号——供查找面板「导出命中行」生成独立分析文档。
 /// 与 search_file 的差异：不带进度/批次（一次性回包），上限 = 行数 + 字符总量双闸。
-pub(crate) fn extract_matched_lines(
+pub fn extract_matched_lines(
     path: &str,
     encoding: Option<&str>,
     conditions: &[Condition],
@@ -668,7 +668,7 @@ pub(crate) fn extract_matched_lines(
 // ---------- 工作区目录列表（P4 文件夹工作区） ----------
 
 /// 目录条目（一层；dir 优先 + 名称不区分大小写排序）
-pub(crate) struct DirEntryInfo {
+pub struct DirEntryInfo {
     pub name: String,
     pub dir: bool,
     pub size: u64,
@@ -676,7 +676,7 @@ pub(crate) struct DirEntryInfo {
 
 /// 列目录一层。reparse point（符号链接/junction）的 file_type().is_dir() 为 false
 /// → 归为文件，天然不会展开成环
-pub(crate) fn list_dir(path: &str) -> Result<Vec<DirEntryInfo>, String> {
+pub fn list_dir(path: &str) -> Result<Vec<DirEntryInfo>, String> {
     let rd = std::fs::read_dir(path).map_err(|e| format!("无法读取目录: {e}"))?;
     let mut out = Vec::new();
     for entry in rd.flatten() {
@@ -706,13 +706,13 @@ const SIF_MAX_FILES: usize = 20000;
 const SIF_PREVIEW_CHARS: usize = 300;
 
 /// 单文件命中集合（行号 1-based + 预览文本）
-pub(crate) struct FileHits {
+pub struct FileHits {
     pub path: String,
     pub hits: Vec<(u64, String)>,
 }
 
 /// 整树查找结果
-pub(crate) struct SearchTreeResult {
+pub struct SearchTreeResult {
     pub results: Vec<FileHits>,
     pub truncated: bool,
     pub scanned: usize,
@@ -720,7 +720,7 @@ pub(crate) struct SearchTreeResult {
 }
 
 /// 替换统计
-pub(crate) struct ReplaceStats {
+pub struct ReplaceStats {
     pub files: usize,
     pub replacements: usize,
     pub errors: Vec<String>,
@@ -774,7 +774,7 @@ fn walk_files(root: &Path, filters: &[String]) -> (Vec<PathBuf>, bool) {
 
 /// 整树查找：逐文件读入（检测编码）→ 逐行 plain_find_all → 命中行入列。
 /// 二进制（解码后含 NUL）与超限文件计 skipped
-pub(crate) fn search_in_files(
+pub fn search_in_files(
     root: &str,
     pattern: &str,
     case_sensitive: bool,
@@ -827,7 +827,7 @@ pub(crate) fn search_in_files(
 }
 
 /// 按原编码回写（BOM 有无跟随原文件；与 write_file 的显式编码语义互补）
-pub(crate) fn write_file_preserve(path: &str, text: &str, encoding: &str, with_bom: bool) -> Result<(), String> {
+pub fn write_file_preserve(path: &str, text: &str, encoding: &str, with_bom: bool) -> Result<(), String> {
     let enc = Encoding::from_name(encoding).ok_or_else(|| format!("不支持的编码: {encoding}"))?;
     let mut bytes = enc.encode(text);
     if with_bom {
@@ -841,7 +841,7 @@ pub(crate) fn write_file_preserve(path: &str, text: &str, encoding: &str, with_b
 /// 整树替换：逐文件读入 → 逐行 plain_replace → 有变化先经 on_backup 留底
 /// （main 传 backup::write_backup，可从恢复目录找回原文本）再按原编码 + BOM 标志回写。
 /// 单文件失败计入 errors 继续（尽量完成其余文件）
-pub(crate) fn replace_in_files(
+pub fn replace_in_files(
     root: &str,
     pattern: &str,
     replacement: &str,

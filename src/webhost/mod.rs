@@ -1,12 +1,12 @@
 //! WebHost 集成：COM 手写 FFI（对照 assets/webhost/HostApi.h）、loader 装载、环境创建。
 
-pub(crate) mod com;
-pub(crate) mod drop;
-pub(crate) mod handlers;
+pub mod com;
+pub mod drop;
+pub mod handlers;
 
 /// 启动参数注册（转发 handlers::set_browser_args；create 前调用一次）
-pub(crate) use handlers::set_browser_args;
-pub(crate) mod loader;
+pub use handlers::set_browser_args;
+pub mod loader;
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use com::{HRESULT, ICoreHostControllerVtbl, ICoreHostEnvironmentVtbl, ICoreHostVtbl, S_OK};
 
 #[derive(Debug)]
-pub(crate) enum WebHostError {
+pub enum WebHostError {
     NoRuntime,
     Loader(String),
     CreateFailed(HRESULT),
@@ -38,7 +38,7 @@ impl std::fmt::Display for WebHostError {
     }
 }
 
-pub(crate) struct WebHost {
+pub struct WebHost {
     controller: *mut c_void,
     core: *mut c_void,
 }
@@ -54,7 +54,7 @@ static INSTANCE: Mutex<Option<WebHost>> = Mutex::new(None);
 
 /// 持锁借用实例执行操作（RAII：Mutex guard 作用域结束自动归还，panic 安全）。
 /// 实例未创建或锁 poison 时静默跳过。
-pub(crate) fn with_instance<F: FnOnce(&WebHost)>(f: F) {
+pub fn with_instance<F: FnOnce(&WebHost)>(f: F) {
     if let Ok(guard) = INSTANCE.lock() {
         if let Some(wv) = guard.as_ref() {
             f(wv);
@@ -62,12 +62,12 @@ pub(crate) fn with_instance<F: FnOnce(&WebHost)>(f: F) {
     }
 }
 
-pub(crate) fn set_message_sink(f: fn(&str)) {
+pub fn set_message_sink(f: fn(&str)) {
     handlers::set_message_sink(f);
 }
 
 /// 导航目标：内嵌资源（release）或 Vite dev server（开发 HMR）
-pub(crate) enum NavTarget {
+pub enum NavTarget {
     /// https://app.local/（资源拦截供给，单文件 exe）
     Embedded,
     /// dev server URL（如 http://localhost:5173/，不加资源拦截，直连）
@@ -77,7 +77,7 @@ pub(crate) enum NavTarget {
 /// 主题三值（settings.editor.theme）：宿主启动链路（splash 配色/背景刷/WebHost 底色/
 /// 导航参数）与前端 `<html data-theme>` 三值对齐；未知/缺失回退浅色。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum ThemeKind {
+pub enum ThemeKind {
     Light,
     Dark,
     Green,
@@ -85,7 +85,7 @@ pub(crate) enum ThemeKind {
 
 impl ThemeKind {
     /// editor.theme 字符串解析（settings::load 的 JSON Value 场景）
-    pub(crate) fn from_setting(v: Option<&str>) -> Self {
+    pub fn from_setting(v: Option<&str>) -> Self {
         match v {
             Some("dark") => ThemeKind::Dark,
             Some("green") => ThemeKind::Green,
@@ -94,7 +94,7 @@ impl ThemeKind {
     }
 
     /// AtomicU8 存取序列化（0=light / 1=dark / 2=green）
-    pub(crate) fn to_u8(self) -> u8 {
+    pub fn to_u8(self) -> u8 {
         match self {
             ThemeKind::Light => 0,
             ThemeKind::Dark => 1,
@@ -102,7 +102,7 @@ impl ThemeKind {
         }
     }
 
-    pub(crate) fn from_u8(v: u8) -> Self {
+    pub fn from_u8(v: u8) -> Self {
         match v {
             1 => ThemeKind::Dark,
             2 => ThemeKind::Green,
@@ -111,7 +111,7 @@ impl ThemeKind {
     }
 
     /// chrome 基色（styles.css --chrome；COLORREF = 0x00BBGGRR）
-    pub(crate) fn chrome_bg(self) -> u32 {
+    pub fn chrome_bg(self) -> u32 {
         match self {
             ThemeKind::Light => 0x00F7F5F5, // #f5f5f7
             ThemeKind::Dark => 0x00201E1E,  // #1e1e20
@@ -127,7 +127,7 @@ impl ThemeKind {
 /// - 调用线程必须已完成 STA COM 初始化（CoInitializeEx(APARTMENTTHREADED)）；
 /// - 全进程仅调用一次（单实例约定：重复调用会覆盖 INSTANCE 并泄漏旧引用）；
 /// - 阻塞期间泵消息派发回调，不得从窗口过程/WebHost 回调内重入调用。
-pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, theme: ThemeKind) -> Result<(), WebHostError> {
+pub fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, theme: ThemeKind) -> Result<(), WebHostError> {
     unsafe {
         diag("create: enter");
         let loader = loader::ensure().map_err(|e| {
@@ -282,13 +282,13 @@ pub(crate) fn create(hwnd: HWND, target: NavTarget, udf: std::path::PathBuf, the
 static DIAG_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 设置面板「诊断日志」开关注入（启动读 settings + settingsPut 即时翻转，无需重启）
-pub(crate) fn set_diag_enabled(on: bool) {
+pub fn set_diag_enabled(on: bool) {
     DIAG_ENABLED.store(on, std::sync::atomic::Ordering::Release);
 }
 
 /// P0 诊断日志：设 CRABPAD_DIAG=1 或设置面板开启「诊断日志」时追加到
 /// data_root()\diag.log（排查环境创建用；P3 Task 7 起随数据根走——便携模式日志落在 exe\Data\）
-pub(crate) fn diag(msg: &str) {
+pub fn diag(msg: &str) {
     // 原子位先查（热路径零系统调用）；设置开启与 env 任一即写盘，env 保留强制手段
     if !DIAG_ENABLED.load(std::sync::atomic::Ordering::Acquire)
         && std::env::var_os("CRABPAD_DIAG").is_none()
@@ -311,7 +311,7 @@ pub(crate) fn diag(msg: &str) {
 
 impl WebHost {
     /// JS → 宿主方向的宿主应答：postMessage(JSON)
-    pub(crate) fn post_json(&self, json: &str) {
+    pub fn post_json(&self, json: &str) {
         unsafe {
             let vtbl = com::vtbl::<ICoreHostVtbl>(self.core);
             let w = com::wstr(json);
@@ -320,7 +320,7 @@ impl WebHost {
     }
 
     #[allow(dead_code)] // P1 接线用（导航/历史前进后退）
-    pub(crate) fn navigate(&self, url: &str) {
+    pub fn navigate(&self, url: &str) {
         unsafe {
             let vtbl = com::vtbl::<ICoreHostVtbl>(self.core);
             let w = com::wstr(url);
@@ -329,7 +329,7 @@ impl WebHost {
     }
 
     /// 客户区坐标（相对父窗口）
-    pub(crate) fn resize(&self, r: RECT) {
+    pub fn resize(&self, r: RECT) {
         unsafe {
             let vtbl = com::vtbl::<ICoreHostControllerVtbl>(self.controller);
             ((*vtbl).put_bounds)(self.controller, r);
@@ -337,7 +337,7 @@ impl WebHost {
     }
 
     #[allow(dead_code)] // P1 接线用（窗口显示/隐藏）
-    pub(crate) fn set_visible(&self, v: bool) {
+    pub fn set_visible(&self, v: bool) {
         unsafe {
             let vtbl = com::vtbl::<ICoreHostControllerVtbl>(self.controller);
             ((*vtbl).put_is_visible)(self.controller, v as i32);
@@ -357,7 +357,7 @@ unsafe fn pump_one() {
 }
 
 /// 定时泵消息（--shot 工具：首帧渲染固定延迟等待）
-pub(crate) fn pump_ms(ms: u32) {
+pub fn pump_ms(ms: u32) {
     let start = unsafe { crate::ffi::GetTickCount() };
     loop {
         unsafe { pump_one() };
@@ -395,7 +395,7 @@ fn take_result(slot: &Mutex<Option<Result<handlers::RawPtr, HRESULT>>>) -> Resul
 /// P3 Task 8：当前 WebHost 内容截图为 PNG（--shot 回归工具）。
 /// 文件流直写（SHCreateStreamOnFileEx，免手写 IStream Write）；完成回调经消息循环
 /// 派发，就地泵等待（5s 超时）。调用契约：UI 线程（与 INSTANCE 同线程）、WebHost 就绪后。
-pub(crate) fn capture_preview_png(path: &str) -> Result<(), String> {
+pub fn capture_preview_png(path: &str) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     unsafe {
         diag(&format!("capture: begin -> {path}"));

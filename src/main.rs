@@ -4,26 +4,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(unsafe_op_in_unsafe_fn)]
 
-mod assets;
-mod backup;
-mod bridge;
-mod cache;
-mod db;
-mod ffi;
-mod find;
-mod host;
-mod http;
-mod lang;
-mod meeting;
-mod meeting_asr_local;
-mod meeting_audio;
-mod meeting_host;
-mod meminfo;
-mod plugins;
-mod session;
-mod settings;
-mod single_instance;
-mod webhost;
+// 模块挂 lib（src/lib.rs）：main 壳与 V 线 app 共用宿主模块（2026-10-12 lib 化）
+use crabpad::{assets, backup, bridge, cache, db, ffi, find, host, http, lang, meeting,
+    meeting_asr_local, meeting_audio, meeting_host, meminfo, plugins, session, settings,
+    single_instance, webhost, SETTINGS, WEBHOST_READY};
 
 use std::ffi::c_void;
 
@@ -43,15 +27,11 @@ const INIT_W: i32 = 1100;
 const INIT_H: i32 = 720;
 /// 主窗口句柄（isize 位模式存储：main 线程创建窗口后 Release 写一次，桥回调 Acquire 读）
 static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-/// 运行期设置（UI 线程独占；启动加载，关闭/更新时落盘）
-pub(crate) static SETTINGS: std::sync::Mutex<Option<settings::Settings>> = std::sync::Mutex::new(None);
+// SETTINGS/WEBHOST_READY/post_to_ui/open_dropped_files 已下沉 lib（crabpad::）
 /// 本次启动实际使用的 WebHost UDF（cacheInfo.restartNeeded 与设置期望值比对用）
 static STARTUP_UDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 /// 命令行待打开文件（shell 关联 "%1" 启动）：前端 ready（Init）后经 flow_open 下发
 static STARTUP_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-/// WebHost 是否就绪：false 期间 WM_PAINT 自绘「启动中」占位（壳先行，消除窗口白屏）；
-/// pub(crate) 供 single_instance 接收臂判定转发路径是直开还是暂存
-pub(crate) static WEBHOST_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 启动占位主题（settings.editor.theme 启动早期判定）：paint_splash 配色与
 /// 窗口类背景刷共同消费，保证深色/护眼用户无浅色闪变
 static SPLASH_THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -80,8 +60,9 @@ static FILE_OPEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// clear_for 不得并发（同路径竞态会让已保存文件的陈旧备份复活）
 static BACKUP_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// 后台线程投递回包：入队 + PostMessageW 唤醒 UI 线程派发（单消息循环约定）
-pub(crate) fn post_to_ui(json: String) {
+/// 后台线程投递回包：入队 + PostMessageW 唤醒 UI 线程派发（单消息循环约定）。
+/// lib 化后经 crabpad::post_to_ui 钩子到达此处（lib 模块统一出口）。
+fn post_to_ui_local(json: String) {
     let mut q = HOST_POST_QUEUE.lock().unwrap();
     q.push_back(json);
     let hwnd = main_hwnd();
@@ -96,7 +77,7 @@ pub(crate) fn post_to_ui(json: String) {
 fn spawn_bg(name: &'static str, work: impl FnOnce() -> String + Send + 'static) {
     let r = std::thread::Builder::new()
         .name(name.into())
-        .spawn(move || post_to_ui(work()));
+        .spawn(move || post_to_ui_local(work()));
     if let Err(e) = r {
         webhost::diag(&format!("spawn {name} 失败: {e}"));
     }
@@ -602,6 +583,11 @@ fn sanitize_window_geom(
 }
 
 fn main() {
+    // lib 化钩子安装（任何桥回调/后台线程启动之前）：lib 模块（meeting_host 等）
+    // 与 webhost/drop · single_instance 统一经 crabpad::post_to_ui /
+    // open_dropped_files 出口——本壳实现 = WM_APP 队列投递 + spawn_bg 串行打开。
+    crabpad::set_post_to_ui_hook(post_to_ui_local);
+    crabpad::set_open_dropped_hook(open_dropped_files_local);
     // 单实例门控（任何资源创建之前）：同谱系（同 exe 全路径）已有实例 → 双击
     // 文件经 WM_COPYDATA 转发至其窗口（open_dropped_files → fileOpen 链路开
     // tab）并激活，本进程即刻退出；无文件启动 = 仅激活既有窗口。
@@ -851,7 +837,7 @@ fn main() {
                         // 补开（接收臂对未就绪期到达的路径已暂存至此）
                         let forwarded = single_instance::drain_pending();
                         if !forwarded.is_empty() {
-                            open_dropped_files(forwarded);
+                            open_dropped_files_local(forwarded);
                         }
                     });
                 }
@@ -964,7 +950,7 @@ fn main() {
                             .name("meeting-migrate".into())
                             .spawn(|| {
                                 let reply = meeting_host::flow_meeting_storage_migrate();
-                                post_to_ui(reply);
+                                post_to_ui_local(reply);
                             });
                     }
                 }
@@ -1157,12 +1143,12 @@ fn main() {
                             }
                             match ev {
                                 host::SearchEvent::Progress { scanned, hits, scanned_bytes, total_bytes } => {
-                                    post_to_ui(bridge::outbound_search_progress(
+                                    post_to_ui_local(bridge::outbound_search_progress(
                                         &path, seq, scanned, hits, scanned_bytes, total_bytes,
                                     ));
                                 }
                                 host::SearchEvent::Batch(lines) => {
-                                    post_to_ui(bridge::outbound_search_result(
+                                    post_to_ui_local(bridge::outbound_search_result(
                                         &path, seq, &lines, false, false,
                                     ));
                                 }
@@ -1181,13 +1167,13 @@ fn main() {
                         }
                         match outcome {
                             Ok(host::SearchOutcome::Done { rest, truncated }) => {
-                                post_to_ui(bridge::outbound_search_result(
+                                post_to_ui_local(bridge::outbound_search_result(
                                     &path, seq, &rest, truncated, true,
                                 ));
                             }
                             Ok(host::SearchOutcome::Cancelled) => {}
                             Err(e) => {
-                                post_to_ui(bridge::outbound_file_io_error("search", &e));
+                                post_to_ui_local(bridge::outbound_file_io_error("search", &e));
                             }
                         }
                     });
@@ -1752,7 +1738,8 @@ fn large_file_threshold_mb() -> u64 {
 /// 拖放文件打开（webhost/drop.rs OLE 层 Drop 回调入口）：与桥 fileOpen 同链路——
 /// 每文件一个后台线程 + FILE_OPEN_LOCK 串行（保多文件拖入的标签顺序 = 拖入顺序）。
 /// 目录已由 drop.rs 剔除；未知扩展名前端 langIdFromPath 兜底 plaintext（txt 模式）
-pub(crate) fn open_dropped_files(paths: Vec<String>) {
+/// 拖放/单实例共用的打开入口（lib 钩子安装：本壳 = spawn_bg + FILE_OPEN_LOCK 串行）
+fn open_dropped_files_local(paths: Vec<String>) {
     for p in paths {
         spawn_bg("file-open", move || {
             let _g = FILE_OPEN_LOCK.lock().unwrap();

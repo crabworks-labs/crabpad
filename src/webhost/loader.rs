@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 
 /// create_env：环境创建导出（符号名经 sym_env_create 运行期拼出）
 /// get_version：版本查询导出（出参字符串需 CoTaskMemFree）
-pub(crate) struct Loader {
+pub struct Loader {
     pub create_env: unsafe extern "system" fn(
         browser_folder: PCWSTR,
         user_data_folder: PCWSTR,
@@ -57,14 +57,14 @@ fn sym_get_version() -> String {
 }
 
 /// 释放目标路径：%LOCALAPPDATA%\CrabPad\runtime\HostLoader.dll（纯函数，可测）
-pub(crate) fn loader_dest(base: &std::path::Path) -> PathBuf {
+pub fn loader_dest(base: &std::path::Path) -> PathBuf {
     base.join("CrabPad").join("runtime").join("HostLoader.dll")
 }
 
 /// 把内嵌 dll 写到 dest；已存在且内容一致则跳过（返回是否写入）。
 /// 注意：比较必须基于内容而非长度——不同版本 loader 字节数可能相同（本机实测
 /// 1.0.3800.47 与 1.0.4191.47 均为 160880 字节），按长度跳过会导致版本升级永不生效。
-pub(crate) fn extract_to(dest: &std::path::Path) -> std::io::Result<bool> {
+pub fn extract_to(dest: &std::path::Path) -> std::io::Result<bool> {
     if let Ok(existing) = std::fs::read(dest) {
         if existing == LOADER_DLL {
             return Ok(false);
@@ -81,7 +81,7 @@ pub(crate) fn extract_to(dest: &std::path::Path) -> std::io::Result<bool> {
 ///
 /// 单线程调用假设：仅 main/UI 线程经 `webhost::create` 调用；OnceLock 兜底保证
 /// 意外并发时也只装载一次——后到者直接复用先到者的 Loader（竞争失败方丢弃本份）。
-pub(crate) fn ensure() -> Result<&'static Loader, String> {
+pub fn ensure() -> Result<&'static Loader, String> {
     // 快路径：已装载直接返回（首次成功后所有调用都走这里）
     if let Some(l) = LOADER.get() {
         return Ok(l);
@@ -122,7 +122,7 @@ pub(crate) fn ensure() -> Result<&'static Loader, String> {
 
 impl Loader {
     /// 系统是否装有 Evergreen Runtime（版本串非空即有）
-    pub(crate) fn runtime_available(&self) -> bool {
+    pub fn runtime_available(&self) -> bool {
         unsafe {
             let mut ver: PCWSTR = std::ptr::null();
             if (self.get_version)(std::ptr::null(), &mut ver) != 0 {
@@ -141,7 +141,7 @@ impl Loader {
     /// 用途：回填自建 EnvironmentOptions 的 TargetCompatibleBrowserVersion——
     /// loader 读该属性做版本校验，空串 = E_INVALIDARG（2026-09-09 实测探针定位）；
     /// 返回运行时自身版本即"要求与现装版本兼容"，与 null options 默认语义等价
-    pub(crate) fn runtime_version(&self) -> Option<String> {
+    pub fn runtime_version(&self) -> Option<String> {
         unsafe {
             let mut ver: PCWSTR = std::ptr::null();
             if (self.get_version)(std::ptr::null(), &mut ver) != 0 {

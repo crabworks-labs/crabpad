@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 /// FNV-1a 32 位哈希（备份文件名去重后缀；无需密码学强度）
-pub(crate) fn fnv1a(bytes: &[u8]) -> u32 {
+pub fn fnv1a(bytes: &[u8]) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for &b in bytes {
         h ^= u32::from(b);
@@ -65,7 +65,7 @@ fn save_index(dir: &Path, index: &BTreeMap<String, String>) {
 }
 
 /// 写入一条备份（UTF-8 无 BOM）并登记 index
-pub(crate) fn write_backup(full_path: &str, text: &str) {
+pub fn write_backup(full_path: &str, text: &str) {
     let Some(dir) = backup_dir() else { return };
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -80,7 +80,7 @@ pub(crate) fn write_backup(full_path: &str, text: &str) {
 }
 
 /// 读回备份文本（按原路径确定性命名定位，无需 index；不存在/读失败 → Err）
-pub(crate) fn read_backup(full_path: &str) -> Result<String, String> {
+pub fn read_backup(full_path: &str) -> Result<String, String> {
     let dir = backup_dir().ok_or("无数据根目录，备份不可用")?;
     std::fs::read_to_string(dir.join(backup_name(full_path)))
         .map_err(|_| "未找到该文件的备份".to_string())
@@ -88,7 +88,7 @@ pub(crate) fn read_backup(full_path: &str) -> Result<String, String> {
 
 /// 启动检测：枚举 index 中「原文件存在且 bak 更新」的条目（bak mtime > 原文件 mtime）；
 /// 原文件已删除 / bak 丢失 / 原文件更新的条目跳过。返回 (原路径, bak 文件名)，按路径排序。
-pub(crate) fn list_recoverable() -> Vec<(String, String)> {
+pub fn list_recoverable() -> Vec<(String, String)> {
     let Some(dir) = backup_dir() else { return Vec::new() };
     let mut out = Vec::new();
     for (name, original) in load_index(&dir) {
@@ -109,7 +109,7 @@ pub(crate) fn list_recoverable() -> Vec<(String, String)> {
 }
 
 /// 删除指定路径的备份（该文件保存成功后调用——文件已比 bak 新，备份使命完成）
-pub(crate) fn clear_for(full_path: &str) {
+pub fn clear_for(full_path: &str) {
     let Some(dir) = backup_dir() else { return };
     let name = backup_name(full_path);
     let _ = std::fs::remove_file(dir.join(&name));
@@ -120,7 +120,7 @@ pub(crate) fn clear_for(full_path: &str) {
 }
 
 /// 清空备份目录（正常退出 WM_DESTROY / 横幅「忽略并清除」）：*.bak + index.json
-pub(crate) fn clear_all() {
+pub fn clear_all() {
     let Some(dir) = backup_dir() else { return };
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
     for e in entries.flatten() {

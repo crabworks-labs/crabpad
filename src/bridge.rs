@@ -31,12 +31,12 @@ const MEETING_PARTICIPANTS_MAX: usize = 128;
 const PARTICIPANT_FIELD_MAX: usize = 256;
 
 /// backupSave 单标签载荷（仅脏且有路径的标签；text = 当前编辑器内容）
-pub(crate) struct BackupTab {
+pub struct BackupTab {
     pub path: String,
     pub text: String,
 }
 
-pub(crate) enum Inbound {
+pub enum Inbound {
     Ready,
     WindowMin,
     WindowMax,
@@ -329,14 +329,14 @@ pub(crate) enum Inbound {
 
 /// 检索模式（与 ui/src/bridge/protocol.ts MeetingSearchMode 严格镜像）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MeetingSearchMode {
+pub enum MeetingSearchMode {
     Lexical,
     Semantic,
     Hybrid,
 }
 
 impl MeetingSearchMode {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             MeetingSearchMode::Lexical => "lexical",
             MeetingSearchMode::Semantic => "semantic",
@@ -354,7 +354,7 @@ impl MeetingSearchMode {
     }
 }
 
-pub(crate) enum HostAction {
+pub enum HostAction {
     Init,
     WindowMin,
     WindowMax,
@@ -611,7 +611,7 @@ fn parse_participants(v: Option<&Value>, command: &str) -> Result<Vec<Participan
         .collect()
 }
 
-pub(crate) fn parse_inbound(raw: &str) -> Result<Inbound, String> {
+pub fn parse_inbound(raw: &str) -> Result<Inbound, String> {
     let v: Value = serde_json::from_str(raw).map_err(|e| format!("JSON 解析失败: {e}"))?;
     let t = v
         .get("t")
@@ -1343,7 +1343,7 @@ fn parse_filters(v: Option<&Value>) -> Result<Vec<String>, String> {
     }
 }
 
-pub(crate) fn handle(msg: Inbound) -> HostAction {
+pub fn handle(msg: Inbound) -> HostAction {
     match msg {
         Inbound::Ready => HostAction::Init,
         Inbound::WindowMin => HostAction::WindowMin,
@@ -1571,13 +1571,13 @@ pub(crate) fn handle(msg: Inbound) -> HostAction {
     }
 }
 
-pub(crate) fn outbound_init() -> String {
+pub fn outbound_init() -> String {
     r#"{"t":"init","ok":true}"#.to_string()
 }
 
 /// 文件打开成功（text/encoding/format 供 Monaco 建模；bom = 头部检出 BOM，
 /// 前端挂 DocTab 决定保存是否写回 + 状态栏 BOM 菜单可用性）
-pub(crate) fn outbound_file_opened(
+pub fn outbound_file_opened(
     path: &str,
     text: &str,
     encoding: &str,
@@ -1588,13 +1588,13 @@ pub(crate) fn outbound_file_opened(
 }
 
 /// 文件打开取消（对话框被关掉）
-pub(crate) fn outbound_file_open_cancelled() -> String {
+pub fn outbound_file_open_cancelled() -> String {
     r#"{"t":"fileOpenCancelled"}"#.to_string()
 }
 
 /// 按指定编码重读完成（编码转换「以…重读」）：形状同 fileOpened（text 已按目标编码
 /// 解码；encoding = 目标编码名；bom = 目标编码下的 BOM 判定），前端挂既有标签替换内容
-pub(crate) fn outbound_file_reopened(
+pub fn outbound_file_reopened(
     path: &str,
     text: &str,
     encoding: &str,
@@ -1605,42 +1605,42 @@ pub(crate) fn outbound_file_reopened(
 }
 
 /// 对比目标读取完成（P4 文件对比）：形状同 fileOpened，但前端挂活动标签 diffTarget 不建标签
-pub(crate) fn outbound_diff_loaded(path: &str, text: &str, encoding: &str, format: &str) -> String {
+pub fn outbound_diff_loaded(path: &str, text: &str, encoding: &str, format: &str) -> String {
     serde_json::json!({ "t": "diffLoaded", "path": path, "text": text, "encoding": encoding, "format": format }).to_string()
 }
 
 /// 对比文件选择取消（P4 文件对比）
-pub(crate) fn outbound_diff_cancelled() -> String {
+pub fn outbound_diff_cancelled() -> String {
     r#"{"t":"diffCancelled"}"#.to_string()
 }
 
 /// 文件保存成功
-pub(crate) fn outbound_file_saved(path: &str) -> String {
+pub fn outbound_file_saved(path: &str) -> String {
     serde_json::json!({ "t": "fileSaved", "path": path }).to_string()
 }
 
 /// 原路径文件不存在（被移动/删除）且未带 force：先不写盘，交前端确认是否重建
-pub(crate) fn outbound_file_save_missing(path: &str) -> String {
+pub fn outbound_file_save_missing(path: &str) -> String {
     serde_json::json!({ "t": "fileSaveMissing", "path": path }).to_string()
 }
 
 /// 文件 IO 错误（op: "open" | "save" | "saveAs"）
-pub(crate) fn outbound_file_io_error(op: &str, error: &str) -> String {
+pub fn outbound_file_io_error(op: &str, error: &str) -> String {
     serde_json::json!({ "t": "fileIOError", "op": op, "error": error }).to_string()
 }
 
 /// 设置加载（editor 子树）
-pub(crate) fn outbound_settings_loaded(editor: &Value) -> String {
+pub fn outbound_settings_loaded(editor: &Value) -> String {
     serde_json::json!({ "t": "settingsLoaded", "editor": editor }).to_string()
 }
 
 /// 最近文件列表
-pub(crate) fn outbound_recent_files(files: &[String]) -> String {
+pub fn outbound_recent_files(files: &[String]) -> String {
     serde_json::json!({ "t": "recentFiles", "files": files }).to_string()
 }
 
 /// 最近工作区列表回包（P4 后迭代；paths 置顶最新；aliases = path→别名映射，仅含已设项）
-pub(crate) fn outbound_recent_workspaces(records: &[crate::settings::WorkspaceRecord]) -> String {
+pub fn outbound_recent_workspaces(records: &[crate::settings::WorkspaceRecord]) -> String {
     let paths: Vec<&str> = records.iter().map(|r| r.path.as_str()).collect();
     let aliases: serde_json::Map<String, Value> = records
         .iter()
@@ -1658,12 +1658,12 @@ pub(crate) fn outbound_recent_workspaces(records: &[crate::settings::WorkspaceRe
 }
 
 /// 会话恢复（启动期紧随 init 下发；null = 无可恢复会话，前端不必等待）
-pub(crate) fn outbound_session_restore(session: Option<&Value>) -> String {
+pub fn outbound_session_restore(session: Option<&Value>) -> String {
     serde_json::json!({ "t": "sessionRestore", "session": session }).to_string()
 }
 
 /// 格式化结果回包（reqId 关联）：成功无 error 字段；失败 text 为空串、error 为错误信息
-pub(crate) fn outbound_format_resp(req_id: i64, text: &str, error: Option<&str>) -> String {
+pub fn outbound_format_resp(req_id: i64, text: &str, error: Option<&str>) -> String {
     match error {
         Some(e) => {
             serde_json::json!({ "t": "formatTextResp", "reqId": req_id, "text": text, "error": e })
@@ -1675,7 +1675,7 @@ pub(crate) fn outbound_format_resp(req_id: i64, text: &str, error: Option<&str>)
 
 /// 图片读取回包（P3 预览）：成功无 error 字段、dataUrl = data:<mime>;base64,…；
 /// 失败 dataUrl 为空串、error 为错误信息
-pub(crate) fn outbound_image_data(path: &str, data_url: &str, error: Option<&str>) -> String {
+pub fn outbound_image_data(path: &str, data_url: &str, error: Option<&str>) -> String {
     match error {
         Some(e) => {
             serde_json::json!({ "t": "imageData", "path": path, "dataUrl": data_url, "error": e })
@@ -1686,18 +1686,18 @@ pub(crate) fn outbound_image_data(path: &str, data_url: &str, error: Option<&str
 }
 
 /// 截图粘贴成功（P3）：path = 相对 md 目录的引用路径（'/' 分隔，可直接入 Markdown）
-pub(crate) fn outbound_image_pasted(path: &str) -> String {
+pub fn outbound_image_pasted(path: &str) -> String {
     serde_json::json!({ "t": "imagePasted", "path": path }).to_string()
 }
 
 /// 截图粘贴失败（P3）：error 为用户可读提示（未保存标签 / 无法识别格式 / IO 失败等）
-pub(crate) fn outbound_image_paste_failed(error: &str) -> String {
+pub fn outbound_image_paste_failed(error: &str) -> String {
     serde_json::json!({ "t": "imagePasteFailed", "error": error }).to_string()
 }
 
 /// 崩溃恢复候选（P3 Task 5）：启动期紧随 sessionRestore 下发（空列表不下发）；
 /// files = [{path=原路径, bak=备份文件名}]，前端据此显示横幅并走恢复/清除
-pub(crate) fn outbound_recovery_candidates(files: &[(String, String)]) -> String {
+pub fn outbound_recovery_candidates(files: &[(String, String)]) -> String {
     let arr: Vec<_> = files
         .iter()
         .map(|(p, b)| serde_json::json!({ "path": p, "bak": b }))
@@ -1706,7 +1706,7 @@ pub(crate) fn outbound_recovery_candidates(files: &[(String, String)]) -> String
 }
 
 /// 备份文本回包（P3 Task 5）：成功无 error 字段；失败 text 为空串、error 为错误信息
-pub(crate) fn outbound_backup_content(path: &str, text: &str, error: Option<&str>) -> String {
+pub fn outbound_backup_content(path: &str, text: &str, error: Option<&str>) -> String {
     match error {
         Some(e) => {
             serde_json::json!({ "t": "backupContent", "path": path, "text": text, "error": e })
@@ -1718,7 +1718,7 @@ pub(crate) fn outbound_backup_content(path: &str, text: &str, error: Option<&str
 
 /// 大文件通知（P3 Task 6）：fileOpen 遇超阈值文件时以此代替 fileOpened——
 /// 前端进入只读窗口模式，按需 readLines 分窗加载（sizeBytes/encoding/format 来自 64KB 嗅探）
-pub(crate) fn outbound_file_large(
+pub fn outbound_file_large(
     path: &str,
     size_bytes: u64,
     encoding: &str,
@@ -1733,7 +1733,7 @@ pub(crate) fn outbound_file_large(
 }
 
 /// 行窗口回包（P3 Task 6）：startLine/count 为实际服务值（count 在 EOF 处可小于请求）
-pub(crate) fn outbound_lines_read(
+pub fn outbound_lines_read(
     path: &str,
     start_line: u64,
     count: u64,
@@ -1749,7 +1749,7 @@ pub(crate) fn outbound_lines_read(
 
 /// 流式查找进度回包（P4 后台化，2026-09-21 进度条重做）：scannedBytes/totalBytes
 /// 供前端画真实字节比例进度条（行数对 KB/MB 级行密集文件无感）
-pub(crate) fn outbound_search_progress(
+pub fn outbound_search_progress(
     path: &str,
     seq: i64,
     scanned_lines: u64,
@@ -1767,7 +1767,7 @@ pub(crate) fn outbound_search_progress(
 
 /// 流式查找回包（P3 Task 6，P4 后台化增量）：lines = 本批新增命中行号（1-based 升序）；
 /// done=false 为增量批次（先到先跳）；done=true 为终包（truncated = 达 10000 上限截断）
-pub(crate) fn outbound_search_result(
+pub fn outbound_search_result(
     path: &str,
     seq: i64,
     lines: &[u64],
@@ -1783,7 +1783,7 @@ pub(crate) fn outbound_search_result(
 
 /// 命中行提取回包（查找面板「导出命中行」）：text = 命中行按文件序拼接（无尾随换行）；
 /// hits = 提取行数；truncated = 达行数/字符上限截断
-pub(crate) fn outbound_search_extract_result(
+pub fn outbound_search_extract_result(
     path: &str,
     text: &str,
     hits: usize,
@@ -1797,14 +1797,14 @@ pub(crate) fn outbound_search_extract_result(
 }
 
 /// 切片写回成功（P3 Task 6）：totalLines = 写回后的新总行数（前端据此刷新映射）
-pub(crate) fn outbound_slice_saved(path: &str, total_lines: u64) -> String {
+pub fn outbound_slice_saved(path: &str, total_lines: u64) -> String {
     serde_json::json!({ "t": "sliceSaved", "path": path, "totalLines": total_lines }).to_string()
 }
 
 /// 缓存信息（P3 Task 7）：udfPath = 设置值（null = 默认）；sizeBytes 为当前生效 UDF
 /// 递归体积（超 5 万文件 -1 = 未知）；portable 为 marker 权威判定；
 /// restartNeeded = 期望 UDF 与本次启动实际使用的不一致（改缓存位置后未重启）
-pub(crate) fn outbound_cache_info(
+pub fn outbound_cache_info(
     udf_path: Option<&str>,
     size_bytes: i64,
     portable: bool,
@@ -1819,7 +1819,7 @@ pub(crate) fn outbound_cache_info(
 
 /// 缓存位置设置结果（P3 Task 7）：成功无 error 字段且 restartNeeded=true（重启生效）；
 /// 失败 restartNeeded=false + error 为用户可读提示（非绝对路径 / 目录不可写 / 便携锁定）
-pub(crate) fn outbound_cache_set_done(error: Option<&str>) -> String {
+pub fn outbound_cache_set_done(error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({ "t": "cacheSetDone", "restartNeeded": false, "error": e }),
         None => serde_json::json!({ "t": "cacheSetDone", "restartNeeded": true }),
@@ -1828,17 +1828,17 @@ pub(crate) fn outbound_cache_set_done(error: Option<&str>) -> String {
 }
 
 /// 目录选择结果（P3 Task 7）：path = null 表示用户取消
-pub(crate) fn outbound_cache_picked(path: Option<&str>) -> String {
+pub fn outbound_cache_picked(path: Option<&str>) -> String {
     serde_json::json!({ "t": "cachePicked", "path": path }).to_string()
 }
 
 /// 清理已计划（P3 Task 7）：下次启动时在 WebHost 创建前清空 UDF 内容
-pub(crate) fn outbound_cache_clean_scheduled() -> String {
+pub fn outbound_cache_clean_scheduled() -> String {
     r#"{"t":"cacheCleanScheduled"}"#.to_string()
 }
 
 /// 便携模式切换结果（P3 Task 7）：成功 restartNeeded=true（重启生效）；失败附 error
-pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
+pub fn outbound_portable_set_done(error: Option<&str>) -> String {
     match error {
         Some(e) => {
             serde_json::json!({ "t": "portableSetDone", "restartNeeded": false, "error": e })
@@ -1850,7 +1850,7 @@ pub(crate) fn outbound_portable_set_done(error: Option<&str>) -> String {
 
 /// 内存占用回包（关于对话框）：字节单位（host = 主进程，web = webhost 子进程合计）。
 /// error 存在 = 快照整体失败（前端数字区显示 --）；单进程读失败已按 0 跳过
-pub(crate) fn outbound_mem_info(
+pub fn outbound_mem_info(
     host_ws: u64,
     host_priv: u64,
     web_ws: u64,
@@ -1870,7 +1870,7 @@ pub(crate) fn outbound_mem_info(
 
 /// 工作集修剪结果（关于对话框）：released/failed = 成功/失败进程数；
 /// 部分失败不算整体错误（ok = true，前端按 failedProc 提示）；整体异常= error
-pub(crate) fn outbound_mem_release(released: u32, failed: u32, error: Option<&str>) -> String {
+pub fn outbound_mem_release(released: u32, failed: u32, error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({
             "t": "memReleaseResult", "ok": false, "releasedProc": released,
@@ -1884,12 +1884,12 @@ pub(crate) fn outbound_mem_release(released: u32, failed: u32, error: Option<&st
 }
 
 /// 工作区根目录选择结果（P4）：path = null 表示用户取消
-pub(crate) fn outbound_workspace_root(path: Option<&str>) -> String {
+pub fn outbound_workspace_root(path: Option<&str>) -> String {
     serde_json::json!({ "t": "workspaceRoot", "path": path }).to_string()
 }
 
 /// 目录条目回包（P4 工作区侧栏）：成功无 error 字段；失败 entries 为空数组 + error
-pub(crate) fn outbound_workspace_entries(
+pub fn outbound_workspace_entries(
     path: &str,
     entries: &[crate::host::DirEntryInfo],
     error: Option<&str>,
@@ -1908,12 +1908,12 @@ pub(crate) fn outbound_workspace_entries(
 }
 
 /// 通用目录选择结果（P4）：path = null 表示用户取消
-pub(crate) fn outbound_folder_picked(path: Option<&str>) -> String {
+pub fn outbound_folder_picked(path: Option<&str>) -> String {
     serde_json::json!({ "t": "folderPicked", "path": path }).to_string()
 }
 
 /// 跨文件查找结果（P4）：成功无 error 字段；results = [{path, hits: [{line, text}]}]
-pub(crate) fn outbound_search_in_files(
+pub fn outbound_search_in_files(
     results: &[crate::host::FileHits],
     truncated: bool,
     scanned: usize,
@@ -1945,7 +1945,7 @@ pub(crate) fn outbound_search_in_files(
 }
 
 /// 跨文件替换结果（P4）：成功无 error 字段；errors = 逐文件失败信息（部分成功语义）
-pub(crate) fn outbound_replace_in_files(
+pub fn outbound_replace_in_files(
     files: usize,
     replacements: usize,
     errors: &[String],
@@ -1965,7 +1965,7 @@ pub(crate) fn outbound_replace_in_files(
 }
 
 /// 运行外部命令结果（P4）：成功 ok=true；失败附 error
-pub(crate) fn outbound_run_command(ok: bool, error: Option<&str>) -> String {
+pub fn outbound_run_command(ok: bool, error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({ "t": "runCommandResult", "ok": ok, "error": e }),
         None => serde_json::json!({ "t": "runCommandResult", "ok": ok }),
@@ -1975,13 +1975,13 @@ pub(crate) fn outbound_run_command(ok: bool, error: Option<&str>) -> String {
 
 /// 插件列表回包（P-A）：items 为 plugins::list_payload 产出的摘要数组；
 /// pluginsDir = 安装目录（管理面板空态指引；None = 数据根不可定位）
-pub(crate) fn outbound_plugin_list(items: Vec<Value>, plugins_dir: Option<&str>) -> String {
+pub fn outbound_plugin_list(items: Vec<Value>, plugins_dir: Option<&str>) -> String {
     serde_json::json!({ "t": "pluginListResult", "plugins": items, "pluginsDir": plugins_dir })
         .to_string()
 }
 
 /// 插件启用/禁用结果（P-A）：成功无 error 字段
-pub(crate) fn outbound_plugin_set_enabled(ok: bool, error: Option<&str>) -> String {
+pub fn outbound_plugin_set_enabled(ok: bool, error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({ "t": "pluginSetEnabledResult", "ok": ok, "error": e }),
         None => serde_json::json!({ "t": "pluginSetEnabledResult", "ok": ok }),
@@ -1990,7 +1990,7 @@ pub(crate) fn outbound_plugin_set_enabled(ok: bool, error: Option<&str>) -> Stri
 }
 
 /// 插件卸载结果（P-A）：成功无 error 字段
-pub(crate) fn outbound_plugin_uninstall(ok: bool, error: Option<&str>) -> String {
+pub fn outbound_plugin_uninstall(ok: bool, error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({ "t": "pluginUninstallResult", "ok": ok, "error": e }),
         None => serde_json::json!({ "t": "pluginUninstallResult", "ok": ok }),
@@ -2000,7 +2000,7 @@ pub(crate) fn outbound_plugin_uninstall(ok: bool, error: Option<&str>) -> String
 
 /* ---------- 会议纪要（M1：4 出站） ---------- */
 
-pub(crate) fn outbound_meeting_create_result(
+pub fn outbound_meeting_create_result(
     meeting_id: Option<&str>,
     dir: Option<&str>,
     phase: Option<&str>,
@@ -2018,7 +2018,7 @@ pub(crate) fn outbound_meeting_create_result(
 
 /// 会话动作结果（pause/resume/stop/cancel/notes/recordOn/recordOff 共用回包）：
 /// action = 动作名；state/seconds 随包携带（前端据此对账本地计时）
-pub(crate) fn outbound_meeting_action_result(
+pub fn outbound_meeting_action_result(
     action: &str,
     state: &str,
     seconds: i64,
@@ -2039,7 +2039,7 @@ pub(crate) fn outbound_meeting_action_result(
 
 /// 完整录音合并回包（meetingAudioMerge）：meetingId 防旧会话迟到包串扰；
 /// ok=true 时前端可直接走 meeting-audio/recording-full.wav 回放通道
-pub(crate) fn outbound_meeting_audio_merge_result(meeting_id: &str, error: Option<&str>) -> String {
+pub fn outbound_meeting_audio_merge_result(meeting_id: &str, error: Option<&str>) -> String {
     match error {
         Some(e) => serde_json::json!({
             "t": "meetingAudioMergeResult", "meetingId": meeting_id, "ok": false, "error": e,
@@ -2053,7 +2053,7 @@ pub(crate) fn outbound_meeting_audio_merge_result(meeting_id: &str, error: Optio
 
 /// 状态查询回包（meetingStatus；事件丢失兜底轮询的对账源）。
 /// localEngine = 本地转写引擎状态 {bundled, running}（设置面板状态行 / 会议模式诊断）
-pub(crate) fn outbound_meeting_status_result(
+pub fn outbound_meeting_status_result(
     state: &str,
     seconds: i64,
     chunks_done: u32,
@@ -2080,7 +2080,7 @@ pub(crate) fn outbound_meeting_status_result(
 
 /// 纪要生成结果（meetingSummarize 回包）：成功 markdown = 纪要全文 + path = 落盘路径；
 /// 失败 error（LLM 未配置/请求失败，前端展示错误 + 重试）
-pub(crate) fn outbound_meeting_summary_result(
+pub fn outbound_meeting_summary_result(
     meeting_id: &str,
     markdown: Option<&str>,
     path: Option<&str>,
@@ -2096,7 +2096,7 @@ pub(crate) fn outbound_meeting_summary_result(
     .to_string()
 }
 
-pub(crate) fn outbound_meeting_storage_migrate_result(
+pub fn outbound_meeting_storage_migrate_result(
     report: &crate::meeting::MigrationReport,
 ) -> String {
     let sources: Vec<Value> = report
@@ -2126,24 +2126,24 @@ pub(crate) fn outbound_meeting_storage_migrate_result(
 }
 
 /// 会议历史列表（M4 后迭代）：sessions 按最新优先全阶段数组
-pub(crate) fn outbound_meeting_list_result(sessions: &Value) -> String {
+pub fn outbound_meeting_list_result(sessions: &Value) -> String {
     serde_json::json!({ "t": "meetingListResult", "sessions": sessions }).to_string()
 }
 
 /// 会议设置回包/广播（Get 回包与 Set 成功后全量广播同形状；settings = 完整子树 JSON）
-pub(crate) fn outbound_meeting_settings_result(settings: &Value) -> String {
+pub fn outbound_meeting_settings_result(settings: &Value) -> String {
     serde_json::json!({ "t": "meetingSettingsResult", "settings": settings }).to_string()
 }
 
 /// 参会人档案回包/广播（profiles = [{name,organization,title,contact}] JSON 数组）
-pub(crate) fn outbound_meeting_profiles_result(profiles: &Value) -> String {
+pub fn outbound_meeting_profiles_result(profiles: &Value) -> String {
     serde_json::json!({ "t": "meetingProfilesResult", "profiles": profiles }).to_string()
 }
 
 /// 会议检索回包（与前端 MeetingSearchResultMessage 镜像）：统一形状，
 /// degraded=true 表示宿主检索能力不可用已降级（前端回退本地扫描并提示）；
 /// items 条目形状见 ui/bridge/protocol.ts MeetingSearchItem。
-pub(crate) fn outbound_meeting_search_result(
+pub fn outbound_meeting_search_result(
     query: &str,
     mode: MeetingSearchMode,
     items: &Value,
@@ -2165,7 +2165,7 @@ pub(crate) fn outbound_meeting_search_result(
 
 /// 打开会话结果（历史进入）：成功带会话快照（转写/笔记/纪要全文一次下发），
 /// 失败 error（前端回列表并提示）
-pub(crate) fn outbound_meeting_open_result(
+pub fn outbound_meeting_open_result(
     meeting_id: &str,
     dir: &str,
     phase: &str,
@@ -2192,7 +2192,7 @@ pub(crate) fn outbound_meeting_open_result(
 
 /// 宿主事件推送（单向）：seq 会话内单调递增防乱序；
 /// kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+）
-pub(crate) fn outbound_meeting_event(seq: u64, kind: &str, payload: Value) -> String {
+pub fn outbound_meeting_event(seq: u64, kind: &str, payload: Value) -> String {
     serde_json::json!({ "t": "meetingEvent", "seq": seq, "kind": kind, "payload": payload })
         .to_string()
 }

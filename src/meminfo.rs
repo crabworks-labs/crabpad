@@ -15,23 +15,23 @@ use windows_sys::Win32::System::Threading::{
 };
 
 /// 快照条目（collect 阶段从 PROCESSENTRY32W 提取；exe 统一小写比较）
-pub(crate) struct ProcEntry {
+pub struct ProcEntry {
     pub pid: u32,
     pub ppid: u32,
     pub exe: String,
 }
 
 /// webhost 子进程可执行名（快照比较统一小写）
-pub(crate) const WEBVIEW_EXE: &str = "msedgewebview2.exe";
+pub const WEBVIEW_EXE: &str = "msedgewebview2.exe";
 
 /// 单进程内存读数（字节）
-pub(crate) struct ProcMem {
+pub struct ProcMem {
     pub ws: u64,
     pub priv_commit: u64,
 }
 
 /// 内存快照：主进程 + webhost 子进程合计（memInfo 回包载荷）
-pub(crate) struct MemSnapshot {
+pub struct MemSnapshot {
     pub host: ProcMem,
     pub web: ProcMem,
     /// 读数成功的子进程数（打开/读取失败的已跳过）
@@ -90,7 +90,7 @@ unsafe fn read_mem(handle: *mut core::ffi::c_void) -> Option<ProcMem> {
 /// 两层 BFS 纯函数：root 自身排除；仅收集 exe == WEBVIEW_EXE 的后代。
 /// crabpad → webhost browser → renderer/gpu/utility 链天然两层内；
 /// 非 webhost 直系子进程整棵剪枝；visited 集合防御异常快照中的环。
-pub(crate) fn descendant_pids(entries: &[ProcEntry], root: u32) -> Vec<u32> {
+pub fn descendant_pids(entries: &[ProcEntry], root: u32) -> Vec<u32> {
     // ppid → [pid] 子进程索引（快照一次遍历建立；快照内 PPID 自洽，无 PID 复用竞态）
     let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
     for e in entries {
@@ -117,7 +117,7 @@ pub(crate) fn descendant_pids(entries: &[ProcEntry], root: u32) -> Vec<u32> {
 
 /// 收集内存快照：主进程（伪句柄零开销）+ 全部 webhost 子进程求和。
 /// 单进程打开/读失败按 0 跳过；快照整体失败 => None（前端显示 --）
-pub(crate) fn collect() -> Option<MemSnapshot> {
+pub fn collect() -> Option<MemSnapshot> {
     let host = unsafe { read_mem(GetCurrentProcess()) }.unwrap_or(ProcMem { ws: 0, priv_commit: 0 });
     let mut web = ProcMem { ws: 0, priv_commit: 0 };
     let mut web_proc_count = 0u32;
@@ -141,7 +141,7 @@ pub(crate) fn collect() -> Option<MemSnapshot> {
 
 /// 释放内存（修剪工作集）：本进程 + 全部 webhost 子进程逐个 EmptyWorkingSet。
 /// 物理占用换出 standby 列表，再次访问按需换回，可逆零风险。返回 (成功数, 失败数)
-pub(crate) fn release_working_sets() -> (u32, u32) {
+pub fn release_working_sets() -> (u32, u32) {
     let self_pid = unsafe { GetCurrentProcessId() };
     let mut pids = vec![self_pid];
     pids.extend(webview_pids());

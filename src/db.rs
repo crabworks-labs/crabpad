@@ -59,7 +59,7 @@ fn is_real_dir(entry: &std::fs::DirEntry) -> Result<bool, String> {
     Ok(kind.is_dir() && !kind.is_symlink())
 }
 
-pub(crate) const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 5;
 
 /// FTS5 中文 tokenizer 策略（固定决策，勿回退 unicode61）：
 /// **trigram**——原文整体进索引（snippet/highlight 偏移与原文字节对齐），
@@ -78,7 +78,7 @@ DROP TABLE IF EXISTS search_documents_fts;";
 /// 全文索引重建/导入报告：meetings = 入索引会话数，documents = 全文文档数
 /// （元数据/notes/minutes/转写段），skipped = 扫描中损坏跳过的会话目录数。
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub(crate) struct IndexStats {
+pub struct IndexStats {
     pub meetings: usize,
     pub documents: usize,
     pub skipped: usize,
@@ -86,7 +86,7 @@ pub(crate) struct IndexStats {
 
 /// lexical 检索过滤条件（project 精确匹配；created_from/to 为会话创建时刻 UNIX 秒区间）
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SearchFilters {
+pub struct SearchFilters {
     pub project: Option<String>,
     pub created_from: Option<i64>,
     pub created_to: Option<i64>,
@@ -94,7 +94,7 @@ pub(crate) struct SearchFilters {
 
 /// 检索命中条目（与前端 MeetingSearchItem 镜像；dir = 会话目录）
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SearchItem {
+pub struct SearchItem {
     pub meeting_id: String,
     pub project: String,
     pub title: String,
@@ -109,11 +109,11 @@ pub(crate) struct SearchItem {
 /// 语义检索未启用：宿主不伪造向量结果，显式报告能力缺失（前端既有降级路径承接）
 #[derive(Debug, PartialEq, Eq)]
 #[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
-pub(crate) struct CapabilityUnavailable(pub(crate) &'static str);
+pub struct CapabilityUnavailable(pub &'static str);
 
 /// 参会人档案（会议域全局通讯录；与会内参会人 meeting_participants 区分）
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ParticipantProfile {
+pub struct ParticipantProfile {
     pub name: String,
     pub organization: String,
     pub title: String,
@@ -132,12 +132,12 @@ impl From<ParticipantProfile> for crate::meeting::Participant {
     }
 }
 
-pub(crate) struct DbStore {
+pub struct DbStore {
     connection: Mutex<Connection>,
 }
 
 impl DbStore {
-    pub(crate) fn open(path: &Path) -> Result<DbStore, String> {
+    pub fn open(path: &Path) -> Result<DbStore, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建数据库目录失败: {e}"))?;
         }
@@ -162,7 +162,7 @@ impl DbStore {
         })
     }
 
-    pub(crate) fn with_write<T>(
+    pub fn with_write<T>(
         &self,
         f: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -184,11 +184,11 @@ impl DbStore {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn rebuild_from_files(&self, root: &Path) -> Result<IndexStats, String> {
+    pub fn rebuild_from_files(&self, root: &Path) -> Result<IndexStats, String> {
         self.rebuild_from_roots(&[root.to_path_buf()])
     }
 
-    pub(crate) fn rebuild_from_roots(&self, roots: &[PathBuf]) -> Result<IndexStats, String> {
+    pub fn rebuild_from_roots(&self, roots: &[PathBuf]) -> Result<IndexStats, String> {
         let mut ordered = roots.to_vec();
         ordered.sort_by_key(|root| crate::settings::storage_path_key(root));
         ordered.dedup_by(|a, b| {
@@ -251,7 +251,7 @@ impl DbStore {
     /// `root` 为该会话所属存储根（保留签名供按根记账；当前导入仅需会话目录）。
     /// 损坏 meeting.json 显式报错——批量扫描路径（rebuild_from_roots）才跳过并计数。
     #[allow(dead_code)] // Task 7 契约接口：测试消费，前端接线属后续任务
-    pub(crate) fn index_meeting_from_files(
+    pub fn index_meeting_from_files(
         &self,
         _root: &Path,
         session_dir: &Path,
@@ -267,7 +267,7 @@ impl DbStore {
 
     /// FTS 索引完整性校验（rank=1：外部内容表模式下同时校验索引与内容表逐行一致）。
     /// 失败 = 索引损坏，调用方应走 rebuild_from_roots 自动重建。
-    pub(crate) fn check_fts_integrity(&self) -> Result<(), String> {
+    pub fn check_fts_integrity(&self) -> Result<(), String> {
         let connection = self
             .connection
             .lock()
@@ -283,7 +283,7 @@ impl DbStore {
 
     /// lexical 检索：≥3 字查询走 FTS trigram 精确子串（snippet 高亮 + BM25 排序），
     /// <3 字查询走 LIKE 兜底（trigram 无从成串），空查询返回空结果。
-    pub(crate) fn search_lexical(
+    pub fn search_lexical(
         &self,
         query: &str,
         filters: &SearchFilters,
@@ -414,7 +414,7 @@ impl DbStore {
         Ok(items)
     }
 
-    pub(crate) fn sync_session(
+    pub fn sync_session(
         &self,
         dir: &Path,
         session: &crate::meeting::MeetingSession,
@@ -422,7 +422,7 @@ impl DbStore {
         self.with_write(|connection| upsert_session(connection, dir, session).map(|_| ()))
     }
 
-    pub(crate) fn update_session_path(&self, meeting_id: &str, dir: &Path) -> Result<(), String> {
+    pub fn update_session_path(&self, meeting_id: &str, dir: &Path) -> Result<(), String> {
         self.with_write(|connection| {
             connection
                 .execute(
@@ -435,7 +435,7 @@ impl DbStore {
     }
 
     /// 会议设置子树（key → JSON 文本；当前唯一键 `meeting`）。
-    pub(crate) fn settings_get(&self, key: &str) -> Result<Option<String>, String> {
+    pub fn settings_get(&self, key: &str) -> Result<Option<String>, String> {
         let connection = self
             .connection
             .lock()
@@ -449,7 +449,7 @@ impl DbStore {
         Ok(rows.next().transpose().map_err(|e| format!("读取会议设置失败: {e}"))?)
     }
 
-    pub(crate) fn settings_put(&self, key: &str, value: &str) -> Result<(), String> {
+    pub fn settings_put(&self, key: &str, value: &str) -> Result<(), String> {
         self.with_write(|connection| {
             connection
                 .execute(
@@ -463,7 +463,7 @@ impl DbStore {
     }
 
     /// 参会人档案全量（updated_unix 倒序 = 最近使用优先）。
-    pub(crate) fn profiles_list(&self) -> Result<Vec<ParticipantProfile>, String> {
+    pub fn profiles_list(&self) -> Result<Vec<ParticipantProfile>, String> {
         let connection = self
             .connection
             .lock()
@@ -489,7 +489,7 @@ impl DbStore {
     }
 
     /// 参会人档案 upsert（按名唯一；重复保存刷新 updated_unix 前移排序）。
-    pub(crate) fn profile_upsert(
+    pub fn profile_upsert(
         &self,
         name: &str,
         organization: &str,
@@ -508,7 +508,7 @@ impl DbStore {
         })
     }
 
-    pub(crate) fn profile_delete(&self, name: &str) -> Result<bool, String> {
+    pub fn profile_delete(&self, name: &str) -> Result<bool, String> {
         self.with_write(|connection| {
             let changed = connection
                 .execute("DELETE FROM participant_profiles WHERE name=?1", params![name])

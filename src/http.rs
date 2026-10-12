@@ -13,7 +13,7 @@ use serde_json::Value;
 
 /// ASR 请求配置（editor.meeting 子树镜像，main.rs 装配）
 #[derive(Clone, Debug, Default)]
-pub(crate) struct AsrConfig {
+pub struct AsrConfig {
     /// 服务根地址（如 https://api.example.com/v1；尾部斜杠容忍）
     pub url: String,
     /// API 密钥（Bearer 头；仅进请求，不进日志）
@@ -34,7 +34,7 @@ const LLM_TIMEOUT_SECS: u64 = 240;
 
 /// LLM 请求配置（editor.meeting 子树 llm* 字段镜像，main.rs 装配）
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LlmConfig {
+pub struct LlmConfig {
     /// 服务根地址（如 https://api.example.com/v1；尾部斜杠容忍）
     pub url: String,
     /// API 密钥（Bearer 头；仅进请求，不进日志）
@@ -44,12 +44,12 @@ pub(crate) struct LlmConfig {
 }
 
 /// JSON POST（LLM 专用：240s 超时）→ 解析 JSON 响应
-pub(crate) fn post_json(url: &str, key: &str, body: &Value) -> Result<Value, String> {
+pub fn post_json(url: &str, key: &str, body: &Value) -> Result<Value, String> {
     post_json_with_timeout(url, key, body, LLM_TIMEOUT_SECS)
 }
 
 /// JSON POST（自定义超时：段级翻译等交互式调用用短超时，不占 240s 总结预算）
-pub(crate) fn post_json_with_timeout(
+pub fn post_json_with_timeout(
     url: &str,
     key: &str,
     body: &Value,
@@ -68,7 +68,7 @@ pub(crate) fn post_json_with_timeout(
 }
 
 /// multipart/form-data 上传 → 解析 JSON 响应（body 由 build_multipart 构造）
-pub(crate) fn post_multipart(
+pub fn post_multipart(
     url: &str,
     key: &str,
     boundary: &str,
@@ -96,7 +96,7 @@ fn http_err_msg(e: ureq::Error) -> String {
 
 /// multipart/form-data 请求体构造（RFC 7578）：普通字段在前、文件字段殿后（无结尾 CRLF
 /// 由本函数补齐终止行）。boundary 须保证不出现在载荷中（调用方用 random_boundary）
-pub(crate) fn build_multipart(
+pub fn build_multipart(
     boundary: &str,
     fields: &[(&str, &str)],
     file_field: &str,
@@ -124,7 +124,7 @@ pub(crate) fn build_multipart(
 }
 
 /// 随机 boundary（hex 24 位；crypto 非安全场景，进程内熵足够防撞）
-pub(crate) fn random_boundary() -> String {
+pub fn random_boundary() -> String {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -134,13 +134,13 @@ pub(crate) fn random_boundary() -> String {
 }
 
 /// ASR 服务地址拼接：根地址 + /audio/transcriptions（尾部斜杠容忍）
-pub(crate) fn asr_endpoint(root: &str) -> String {
+pub fn asr_endpoint(root: &str) -> String {
     let root = root.trim_end_matches('/');
     format!("{root}/audio/transcriptions")
 }
 
 /// openai-audio multipart 普通字段（纯函数）：language 非 auto/空时显式携带
-pub(crate) fn openai_multipart_fields(model: &str, language: &str) -> Vec<(String, String)> {
+pub fn openai_multipart_fields(model: &str, language: &str) -> Vec<(String, String)> {
     let mut fields = vec![("model".to_string(), model.to_string())];
     let lang = language.trim();
     if !lang.is_empty() && lang != "auto" {
@@ -153,7 +153,7 @@ pub(crate) fn openai_multipart_fields(model: &str, language: &str) -> Vec<(Strin
 /// 成功返回转写全文（openai-audio 取 resp.text）；失败 Err（调用方重试/标记段落）。
 /// 云端说话人分离（speaker 开关）为厂商方言，openai-audio 无标准参数——响应若带
 /// segments[].speaker 也不作拆分，整段返回，M3 确认整理阶段可改名。
-pub(crate) fn asr_transcribe(cfg: &AsrConfig, wav: &[u8], file_name: &str) -> Result<String, String> {
+pub fn asr_transcribe(cfg: &AsrConfig, wav: &[u8], file_name: &str) -> Result<String, String> {
     if cfg.url.trim().is_empty() {
         return Err("ASR 未配置（设置 → 会议纪要，填写服务地址与密钥）".to_string());
     }
@@ -194,13 +194,13 @@ pub(crate) fn asr_transcribe(cfg: &AsrConfig, wav: &[u8], file_name: &str) -> Re
 }
 
 /// LLM 服务地址拼接：根地址 + /chat/completions（尾部斜杠容忍）
-pub(crate) fn llm_endpoint(root: &str) -> String {
+pub fn llm_endpoint(root: &str) -> String {
     let root = root.trim_end_matches('/');
     format!("{root}/chat/completions")
 }
 
 /// chat/completions 请求体构造（纯函数）：单 user 消息携带完整 prompt
-pub(crate) fn build_chat_body(model: &str, prompt: &str) -> Value {
+pub fn build_chat_body(model: &str, prompt: &str) -> Value {
     serde_json::json!({
         "model": model,
         "messages": [ { "role": "user", "content": prompt } ],
@@ -209,7 +209,7 @@ pub(crate) fn build_chat_body(model: &str, prompt: &str) -> Value {
 
 /// LLM 纪要生成（适配层，设计 §6）：未配置（url/model 任一为空）直接拒绝不发请求；
 /// 成功返回生成全文（choices[0].message.content，trimmed）；失败 Err（调用方重试）。
-pub(crate) fn llm_summarize(cfg: &LlmConfig, prompt: &str) -> Result<String, String> {
+pub fn llm_summarize(cfg: &LlmConfig, prompt: &str) -> Result<String, String> {
     if cfg.url.trim().is_empty() || cfg.model.trim().is_empty() {
         return Err("LLM 未配置（设置 → 会议纪要，填写服务地址与模型名）".to_string());
     }
@@ -218,7 +218,7 @@ pub(crate) fn llm_summarize(cfg: &LlmConfig, prompt: &str) -> Result<String, Str
 }
 
 /// LLM 段级翻译（适配层）：未配置直接拒绝；60s 短超时（交互式按钮，不等总结预算）
-pub(crate) fn llm_translate(cfg: &LlmConfig, prompt: &str) -> Result<String, String> {
+pub fn llm_translate(cfg: &LlmConfig, prompt: &str) -> Result<String, String> {
     if cfg.url.trim().is_empty() || cfg.model.trim().is_empty() {
         return Err("LLM 未配置（设置 → 会议纪要，填写服务地址与模型名）".to_string());
     }

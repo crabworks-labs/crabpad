@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// 递归统计目录体积（字节）。文件数超 max_files 返回 None（调用方显示「未知」）；
 /// 目录不存在返回 Some(0)。DirEntry::metadata 在 Windows 不追踪 reparse point，无环回风险。
-pub(crate) fn dir_size_capped(dir: &Path, max_files: usize) -> Option<u64> {
+pub fn dir_size_capped(dir: &Path, max_files: usize) -> Option<u64> {
     let mut stack = vec![dir.to_path_buf()];
     let mut files = 0usize;
     let mut total = 0u64;
@@ -29,7 +29,7 @@ pub(crate) fn dir_size_capped(dir: &Path, max_files: usize) -> Option<u64> {
 
 /// 清空目录内容（保留目录本身）。仅在启动早期调用（Runtime 未持有锁）；
 /// 逐项忽略错误——清不掉的留给系统，不阻断启动。
-pub(crate) fn clean_contents(dir: &Path) {
+pub fn clean_contents(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -43,7 +43,7 @@ pub(crate) fn clean_contents(dir: &Path) {
 }
 
 /// 目录可写探测：建目录 + 写探测文件 + 删除（Err 为用户可读提示）
-pub(crate) fn probe_writable(dir: &Path) -> Result<(), String> {
+pub fn probe_writable(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录: {e}"))?;
     let probe = dir.join(".crabpad-probe");
     std::fs::write(&probe, b"probe").map_err(|e| format!("目录不可写: {e}"))?;

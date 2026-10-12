@@ -114,7 +114,7 @@ unsafe fn vtbl<T>(obj: *mut c_void) -> *const T {
 
 /* ---------- 对外接口 ---------- */
 
-pub(crate) enum CaptureEvent {
+pub enum CaptureEvent {
     /// 16k/16bit/mono 采样批次（meeting::SAMPLE_RATE）
     Pcm(Vec<i16>),
     /// 设备丢失/初始化失败（消息可直显；设计 §7 → 会议转 paused，手动继续）
@@ -130,20 +130,20 @@ enum CaptureCmd {
 }
 
 /// 采集句柄：命令通道 + 线程 Join；不隐式停止（stop 显式收尾）
-pub(crate) struct CaptureHandle {
+pub struct CaptureHandle {
     cmd_tx: Sender<CaptureCmd>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl CaptureHandle {
-    pub(crate) fn pause(&self) {
+    pub fn pause(&self) {
         let _ = self.cmd_tx.send(CaptureCmd::Pause);
     }
-    pub(crate) fn resume(&self) {
+    pub fn resume(&self) {
         let _ = self.cmd_tx.send(CaptureCmd::Resume);
     }
     /// 停止采集并等线程收尾（停止前余量以 Pcm 批次发出，先于本函数返回到达管线）
-    pub(crate) fn stop(mut self) {
+    pub fn stop(mut self) {
         let _ = self.cmd_tx.send(CaptureCmd::Stop);
         if let Some(j) = self.join.take() {
             let _ = j.join();
@@ -152,7 +152,7 @@ impl CaptureHandle {
 }
 
 /// 启动采集线程（事件推管线；setup 失败/设备丢失走 DeviceLost 事件，不 panic）
-pub(crate) fn start_capture(events: Sender<CaptureEvent>) -> Result<CaptureHandle, String> {
+pub fn start_capture(events: Sender<CaptureEvent>) -> Result<CaptureHandle, String> {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
     let join = std::thread::Builder::new()
         .name("meeting-capture".into())

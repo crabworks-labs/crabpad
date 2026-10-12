@@ -4,13 +4,13 @@ use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 
 #[link(name = "user32")]
 unsafe extern "system" {
-    pub(crate) fn GetDpiForWindow(hwnd: HWND) -> u32;
-    pub(crate) fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    pub fn GetDpiForWindow(hwnd: HWND) -> u32;
+    pub fn SetProcessDpiAwarenessContext(value: isize) -> i32;
 }
 
 #[link(name = "dwmapi")]
 unsafe extern "system" {
-    pub(crate) fn DwmSetWindowAttribute(
+    pub fn DwmSetWindowAttribute(
         hwnd: HWND,
         attr: u32,
         value: *const std::ffi::c_void,
@@ -32,16 +32,16 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    pub(crate) fn GetTickCount() -> u32;
-    pub(crate) fn GetCurrentThreadId() -> u32;
-    pub(crate) fn GetLocalTime(lpsystemtime: *mut SYSTEMTIME);
+    pub fn GetTickCount() -> u32;
+    pub fn GetCurrentThreadId() -> u32;
+    pub fn GetLocalTime(lpsystemtime: *mut SYSTEMTIME);
     fn GetLastError() -> u32;
 }
 
 /// 分离启动外部命令（P4 运行菜单）：整条命令行交 CreateProcessW 解析
 /// （DETACHED_PROCESS 不接管控制台、不等待、不重定向——N++ Run 同语义）。
 /// 命令行缓冲须传可变指针（CreateProcessW 约定可能写入该缓冲）。
-pub(crate) fn run_command_detached(command_line: &str) -> Result<(), String> {
+pub fn run_command_detached(command_line: &str) -> Result<(), String> {
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW, DETACHED_PROCESS,
     };
@@ -76,7 +76,7 @@ pub(crate) fn run_command_detached(command_line: &str) -> Result<(), String> {
 
 /// 本地时间戳 yyyymmdd-hhmmss（P3 截图文件名用；std SystemTime 无本地时区，
 /// 故走 Win32 本地钟——与 GetTickCount 等同为 ffi.rs 手写声明）
-pub(crate) fn local_timestamp() -> String {
+pub fn local_timestamp() -> String {
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut st) };
     format!(
@@ -85,11 +85,11 @@ pub(crate) fn local_timestamp() -> String {
     )
 }
 
-pub(crate) const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-pub(crate) const DWMWCP_ROUND: i32 = 2;
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+pub const DWMWCP_ROUND: i32 = 2;
 
 /// 资源管理器中定位文件（explorer /select；路径由调用方校验后传入）
-pub(crate) fn reveal_in_explorer(path: &str) {
+pub fn reveal_in_explorer(path: &str) {
     let exe: Vec<u16> = "explorer.exe".encode_utf16().chain(std::iter::once(0)).collect();
     let params: Vec<u16> = format!("/select,{path}").encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
