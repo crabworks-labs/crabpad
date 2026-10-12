@@ -148,10 +148,19 @@ const buildOnce = (entry, outfile, label) =>
     })
 
 // ui-entry = 组件适配工装；app-entry = App 骨架（chrome + overlay 层）
-buildOnce(path.join(__dirname, '..', 'ui-entry.js'), OUT, 'ui-bundle.cjs').then(() =>
-  buildOnce(
-    path.join(__dirname, '..', 'app-entry.js'),
-    path.join(__dirname, '..', 'app-bundle.cjs'),
-    'app-bundle.cjs'
+// chrome-entry = R1 真实 chrome（真实 MenuBar/TabBar/StatusBar + 真 stores + monaco shim）
+buildOnce(path.join(__dirname, '..', 'ui-entry.js'), OUT, 'ui-bundle.cjs')
+  .then(() =>
+    buildOnce(
+      path.join(__dirname, '..', 'app-entry.js'),
+      path.join(__dirname, '..', 'app-bundle.cjs'),
+      'app-bundle.cjs'
+    )
   )
-)
+  .then(() =>
+    buildOnce(
+      path.join(__dirname, '..', 'chrome-entry.js'),
+      path.join(__dirname, '..', 'chrome-bundle.cjs'),
+      'chrome-bundle.cjs'
+    )
+  )

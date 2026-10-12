@@ -221,6 +221,24 @@ fn app_bundle_path() -> PathBuf {
     panic!("app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
 }
 
+/// 真实 chrome bundle（R1-C）：真实 MenuBar/TabBar/StatusBar + 真 stores + monaco shim。
+/// 与 app_bundle_path 同解析序（exe 同目录 → CARGO_MANIFEST_DIR）。
+fn chrome_bundle_path() -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("chrome-bundle.cjs");
+    let candidates = [
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("chrome-bundle.cjs"))),
+        Some(manifest),
+    ];
+    for p in candidates.into_iter().flatten() {
+        if p.exists() {
+            return p;
+        }
+    }
+    panic!("chrome-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
+}
+
 /// 菜单定义（Rust 权威——overlay 弹出层由宿主装载；chrome JS 侧 menus 数组
 /// 仅驱动标题文案，两份表以本表为对账基准）
 fn menu_items(idx: usize) -> serde_json::Value {
@@ -417,6 +435,8 @@ pub struct AppShell {
     blink_epoch: Instant,
     /// --shot-app 脚本态
     shot: Option<ShotState>,
+    /// R1-C：用真实三件套 chrome（chrome-bundle）替代 JS 占位三件套
+    real_chrome: bool,
     // —— 桥通道（R1）——
     /// 编辑器设置（宿主权威；settingsGet/Put 往返。R2 接真实 settings.rs 持久化）
     settings: serde_json::Value,
@@ -461,9 +481,16 @@ impl AppShell {
             mouse: [0.0; 2],
             blink_epoch: Instant::now(),
             shot: shot_dir.map(|dir| ShotState { dir, step: 0, failures: Vec::new() }),
+            real_chrome: false,
             settings: default_editor_settings(),
             pending_session: None,
         })
+    }
+
+    /// R1-C：切到真实三件套 chrome（--chrome-real）
+    pub fn with_real_chrome(mut self: Box<Self>) -> Box<Self> {
+        self.real_chrome = true;
+        self
     }
 
     /// 设置回包（老架构 settingsLoaded 线形：{t:'settingsLoaded', editor:{...}}）
@@ -1418,10 +1445,16 @@ impl ApplicationHandler for AppShell {
 
         // chrome 常驻装载（初始状态：一个空白标签）
         self.new_tab();
-        let bundle = app_bundle_path();
         let scale = self.scale.0;
-        let chrome =
-            VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()));
+        // R1-C：真实三件套（MenuBar/TabBar/StatusBar + 真 stores）走 chrome-bundle；
+        // 未启用时回退 App 骨架期的 JS 占位三件套（app-bundle，作回归基线）
+        let chrome = if self.real_chrome {
+            let bundle = chrome_bundle_path();
+            VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()))
+        } else {
+            let bundle = app_bundle_path();
+            VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()))
+        };
         self.chrome = Some(chrome);
         self.push_state();
 
@@ -1981,6 +2014,16 @@ fn has_bright_pixel(px: &[u8], w: u32, y0: u32, y1: u32, x0: u32, x1: u32) -> bo
 /// --app / --shot-app 入口（独立线程调用：QuickJS 解析 ~178KB bundle 需 >1MB 栈）
 pub fn run_app(shot_dir: Option<String>) {
     let mut app = AppShell::new(shot_dir);
+    let event_loop = EventLoop::builder()
+        .with_any_thread(true)
+        .build()
+        .expect("event loop");
+    event_loop.run_app(&mut app).expect("run app");
+}
+
+/// R1-C：真实三件套 chrome 模式的 app 入口（--chrome-real）
+pub fn run_app_real_chrome(shot_dir: Option<String>) {
+    let mut app = AppShell::new(shot_dir).with_real_chrome();
     let event_loop = EventLoop::builder()
         .with_any_thread(true)
         .build()

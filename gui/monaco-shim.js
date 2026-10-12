@@ -385,6 +385,89 @@
     return due.length
   }
 
+  // —— document 最小实现（R1-C：真实 chrome 组件的全局监听器 + 剪贴板兜底）——
+  //
+  // 实测依赖面（probe-chrome.cjs）：MenuBar/StatusBar 的 onMounted 注册
+  // document.addEventListener('mousedown'|'keydown'|'pointerdown')，
+  // clipboard.ts 回退路径用 createElement('textarea') + execCommand。
+  // QuickJS 无 document → 组件 setup 抛 ReferenceError（整个 chrome 渲染中断），
+  // 故必须提供。语义：监听器登记到宿主可在需要时派发（点外部收起菜单等），
+  // 元素面是最小桩（真实布局/命中由 Rust 控件层负责，这里不模拟 DOM）。
+  if (!G.document) {
+    var docListeners = Object.create(null)
+    var docEl = {
+      style: {},
+      setAttribute: function () {},
+      removeAttribute: function () {},
+      appendChild: function () {},
+      removeChild: function () {},
+      addEventListener: function () {},
+      removeEventListener: function () {},
+      classList: { add: function () {}, remove: function () {}, toggle: function () {} },
+    }
+    G.document = {
+      addEventListener: function (type, fn) {
+        if (!docListeners[type]) docListeners[type] = []
+        docListeners[type].push(fn)
+      },
+      removeEventListener: function (type, fn) {
+        var arr = docListeners[type]
+        if (!arr) return
+        var i = arr.indexOf(fn)
+        if (i >= 0) arr.splice(i, 1)
+      },
+      createElement: function () {
+        return docEl
+      },
+      createTextNode: function () {
+        return {}
+      },
+      querySelector: function () {
+        return null
+      },
+      getElementById: function () {
+        return null
+      },
+      execCommand: function () {
+        return true
+      },
+      body: docEl,
+      head: docEl,
+      documentElement: docEl,
+      baseURI: 'https://app.local/',
+    }
+    /** 宿主派发文档级事件（点外部收起菜单/Escape 等；控件层命中后调用） */
+    G.__monacoShimDispatchDoc = function (type, ev) {
+      var arr = docListeners[type]
+      if (!arr) return 0
+      var n = 0
+      for (var i = 0; i < arr.slice().length; i++) {
+        try {
+          arr[i](ev || { type: type, target: null, preventDefault: function () {}, stopPropagation: function () {} })
+          n++
+        } catch (e) {
+          if (G.console && G.console.warn) G.console.warn('[monaco-shim] document 监听器异常')
+        }
+      }
+      return n
+    }
+  }
+
+  // —— navigator 最小实现（clipboard 通道）——
+  if (!G.navigator) {
+    G.navigator = {
+      clipboard: {
+        writeText: function () {
+          return Promise.resolve()
+        },
+        readText: function () {
+          return Promise.resolve('')
+        },
+      },
+      userAgent: 'CrabPad/QuickJS',
+    }
+  }
+
   // —— 诊断面（冒烟断言用）——
   G.__monacoShimDiag = function () {
     return JSON.stringify({
