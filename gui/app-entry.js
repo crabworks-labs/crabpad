@@ -521,6 +521,29 @@ const VLINE = {
     ACTS.length = 0
     return s
   },
+  /** 桥通道探针（R1）：排空出站队列（宿主 take_outbound 的 JS 侧等价物，
+   * 供 Node 预检/冒烟直接断言；真实链路由 Rust take_outbound 消费） */
+  takeOutbound() {
+    if (!globalThis.__vlineOut || !globalThis.__vlineOut.length) return '[]'
+    const s = JSON.stringify(globalThis.__vlineOut.slice())
+    globalThis.__vlineOut.length = 0
+    return s
+  },
+  /** 桥通道探针（R1）：把宿主回包派发给已注册监听器——供 Node 预检直调
+   *（真实链路走 Rust push_host，等价语义） */
+  pushHost(json) {
+    const obj = typeof json === 'string' ? JSON.parse(json) : json
+    let n = 0
+    for (const fn of globalThis.__vlineInHandlers || []) {
+      try {
+        fn({ data: obj })
+        n++
+      } catch (e) {
+        lastError = String((e && e.stack) || e)
+      }
+    }
+    return n
+  },
   diag() {
     let aboutOpen = false
     try {

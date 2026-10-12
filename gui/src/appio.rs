@@ -58,6 +58,44 @@ pub fn save_encode(text: &str, encoding: &str) -> Vec<u8> {
     }
 }
 
+/// 显式 BOM 位编码（「BOM 可见可控」语义，对齐主产品 write_file 的显式位口径）。
+///
+/// 血训（老架构 f856759）：打开**无 BOM 的 UTF-8** 文件后原样保存，曾被无条件塞
+/// BOM。因此此处 BOM 由调用方显式给出，不做「按编码名猜」：
+/// - `bom == true`  → UTF-8 前置 EF BB BF；UTF-16LE 前置 FF FE
+/// - `bom == false` → 一律不写 BOM 头（UTF-8 原样、UTF-16LE 无 BOM 直出）
+/// - GBK 无 BOM 概念，bom 参数被忽略
+pub fn save_encode_with_bom(text: &str, encoding: &str, bom: bool) -> Vec<u8> {
+    // 编码名归一：探测端可能给 "UTF-8 BOM"，显式位优先
+    let base = match encoding {
+        "UTF-8 BOM" => "UTF-8",
+        other => other,
+    };
+    match base {
+        "UTF-16LE" => {
+            let mut v = Vec::with_capacity(text.len() * 2 + 2);
+            if bom {
+                v.extend_from_slice(&[0xFF, 0xFE]);
+            }
+            v.extend(text.encode_utf16().flat_map(|u| u.to_le_bytes()));
+            v
+        }
+        "GBK" => {
+            let (enc, _, _) = encoding_rs::GBK.encode(text);
+            enc.into_owned()
+        }
+        // UTF-8（含缺省）：BOM 由显式位决定，不按编码名猜
+        _ => {
+            let mut v = Vec::with_capacity(text.len() + 3);
+            if bom {
+                v.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            }
+            v.extend_from_slice(text.as_bytes());
+            v
+        }
+    }
+}
+
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain([0]).collect()
 }

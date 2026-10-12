@@ -113,6 +113,33 @@ impl VlineApp {
     pub fn unmount(&self) {
         self.host.unmount();
     }
+
+    // —— 桥通道（R1）：宿主 ↔ JS 双向消息 ——
+
+    /// 排空出站队列（JS 经 chrome.webview.postMessage 推入的桥消息，JSON 串）
+    pub fn take_outbound(&mut self) -> Vec<String> {
+        self.host.take_outbound()
+    }
+
+    /// 派发宿主回包到 JS 监听器（真实 client.ts 的 onHostMessage 链）；
+    /// 派发后 sync 把 store 响应式变更反映到控件树
+    pub fn push_host(&mut self, json: &str) -> usize {
+        let n = self.host.push_host(json);
+        let _ = self.sync();
+        n
+    }
+
+    /// 出站队列长度（诊断）
+    pub fn outbound_len(&self) -> usize {
+        self.host.outbound_len()
+    }
+
+    /// 宿主引用（测试用：端到端桥往返要在 JS 侧直接 eval 装监听器/发命令，
+    /// 而 VlineApp 的公开面只覆盖 tx/rx 两侧的单一语义）
+    #[cfg(test)]
+    pub fn host_mut_for_test(&mut self) -> &mut VlineHost {
+        &mut self.host
+    }
 }
 
 fn log_ops(kind: &str, raw: &str, n: usize) {

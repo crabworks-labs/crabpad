@@ -52,15 +52,46 @@ impl Scale {
     }
 }
 
+/// 编辑器设置缺省（宿主权威；字段名镜像老架构 EditorSettings 主子集，
+/// R2 接真实 settings.rs 后此处退化为缺省常量）
+fn default_editor_settings() -> serde_json::Value {
+    serde_json::json!({
+        "fontFamily": "",
+        "fontSize": 14,
+        "lineHeight": 1.5,
+        "uiFontFamily": "",
+        "uiFontSize": 13,
+        "theme": "dark",
+        "wordWrap": false,
+        "tabSize": 4,
+        "autosaveSecs": 0,
+        "largeFileMB": 32,
+        "columnSelection": false,
+        "locale": "zh-CN",
+    })
+}
+
 /// 一个文档标签 = 完整编辑会话（surface 含 rope/事务/lexer/窗口调度/光标/选区）
 struct DocTab {
     id: u64,
     surface: EditorSurface,
     path: Option<PathBuf>,
-    /// 探测编码（保存原样写回；MVP 不转码）
-    encoding: &'static str,
+    /// 探测/指定编码（保存原样写回；「转为指定编码」改变此值）
+    encoding: String,
+    /// 是否写 BOM（BOM 可见可控，语义同老架构：内存标志 + 置脏，随下次保存落盘）
+    bom: bool,
     dirty: bool,
     scroll_y: f32,
+    /// 本标签正等待「另存为」对话框回填路径（桥 fileSaveAs 对账用）
+    pending_save_as: bool,
+}
+
+/// 桥命令处理结果（pump_bridge 消费）
+enum BridgeOutcome {
+    /// 回一条宿主消息给 JS
+    Reply(String),
+    /// 无回包（fire-and-forget 命令，如 sessionSave）
+    Silent,
 }
 
 impl DocTab {
@@ -386,6 +417,11 @@ pub struct AppShell {
     blink_epoch: Instant,
     /// --shot-app 脚本态
     shot: Option<ShotState>,
+    // —— 桥通道（R1）——
+    /// 编辑器设置（宿主权威；settingsGet/Put 往返。R2 接真实 settings.rs 持久化）
+    settings: serde_json::Value,
+    /// 最近一次 sessionSave 原文（R3 接真实 session.rs 落盘）
+    pending_session: Option<String>,
 }
 
 enum PendingAction {
@@ -425,7 +461,25 @@ impl AppShell {
             mouse: [0.0; 2],
             blink_epoch: Instant::now(),
             shot: shot_dir.map(|dir| ShotState { dir, step: 0, failures: Vec::new() }),
+            settings: default_editor_settings(),
+            pending_session: None,
         })
+    }
+
+    /// 设置回包（老架构 settingsLoaded 线形：{t:'settingsLoaded', editor:{...}}）
+    fn settings_get_reply(&self) -> String {
+        serde_json::json!({
+            "t": "settingsLoaded",
+            "editor": self.settings,
+        })
+        .to_string()
+    }
+
+    /// 设置写入（宿主权威；白名单清洗留 R2 接真实 settings.rs）
+    fn settings_put(&mut self, editor: &serde_json::Value) {
+        if editor.is_object() {
+            self.settings = editor.clone();
+        }
     }
 
     // ---------- 标签会话 ----------
@@ -442,9 +496,11 @@ impl AppShell {
             id: self.next_tab_id,
             surface,
             path: None,
-            encoding: "UTF-8",
+            encoding: "UTF-8".to_string(),
+            bom: false,
             dirty: false,
             scroll_y: 0.0,
+            pending_save_as: false,
         });
         self.next_tab_id += 1;
         self.active = self.tabs.len() - 1;
@@ -461,6 +517,10 @@ impl AppShell {
         }
         let bytes = std::fs::read(path).map_err(|e| format!("读取失败：{e}"))?;
         let (text, encoding) = appio::detect_and_decode(&bytes);
+        // BOM 可见可控：探测结果随标签落位（BOM 菜单据此判可用性）
+        let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+            || bytes.starts_with(&[0xFF, 0xFE])
+            || bytes.starts_with(&[0xFE, 0xFF]);
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -469,7 +529,8 @@ impl AppShell {
         // 已打开同路径 = 复用标签（主产品同语义）
         if let Some(idx) = self.tabs.iter().position(|t| t.path.as_deref() == Some(path)) {
             self.tabs[idx].surface = surface;
-            self.tabs[idx].encoding = encoding;
+            self.tabs[idx].encoding = encoding.to_string();
+            self.tabs[idx].bom = bom;
             self.tabs[idx].dirty = false;
             self.tabs[idx].scroll_y = 0.0;
             self.active = idx;
@@ -478,9 +539,11 @@ impl AppShell {
                 id: self.next_tab_id,
                 surface,
                 path: Some(path.to_path_buf()),
-                encoding,
+                encoding: encoding.to_string(),
+                bom,
                 dirty: false,
                 scroll_y: 0.0,
+                pending_save_as: false,
             });
             self.next_tab_id += 1;
             self.active = self.tabs.len() - 1;
@@ -505,8 +568,10 @@ impl AppShell {
             return self.action_save_as();
         };
         let text = self.tabs[self.active].surface.text();
-        let enc = self.tabs[self.active].encoding;
-        let bytes = appio::save_encode(&text, enc);
+        let enc = self.tabs[self.active].encoding.clone();
+        let bom = self.tabs[self.active].bom;
+        // BOM 位显式化——血训：无 BOM 的 UTF-8 原样保存曾被塞 BOM（老架构 f856759 修过）
+        let bytes = appio::save_encode_with_bom(&text, &enc, bom);
         std::fs::write(&path, bytes).map_err(|e| format!("写入失败：{e}"))?;
         self.tabs[self.active].dirty = false;
         Ok(())
@@ -545,7 +610,7 @@ impl AppShell {
                     t.surface.line_count(),
                     t.surface.caret_line(),
                     t.surface.caret_col(),
-                    t.encoding,
+                    t.encoding.as_str(),
                     t.path
                         .as_ref()
                         .map(|p| p.to_string_lossy().into_owned())
@@ -718,6 +783,210 @@ impl AppShell {
         }
         if state_dirty {
             self.push_state();
+        }
+    }
+
+    // ---------- 桥通道（R1）：JS chrome.webview.postMessage ↔ 宿主命令 ----------
+
+    /// 排空 chrome 出站队列并把每条桥消息派发到宿主命令处理，回包经 push_host
+    /// 送回落 JS（真实 client.ts 的 onHostMessage 链 → stores 消费）。
+    ///
+    /// 与 drain_acts 的分工：drain_acts 走的是 App 骨架期的「act 名 + 字符串参数」
+    /// 私有通道（菜单开合/标签点击）；本函数走**真实桥协议**（{t:...} 白名单），
+    /// 是 R2+ 各域命令的统一入口。
+    ///
+    /// 返回处理的消息数（>0 表示 JS 侧有桥请求）。
+    fn pump_bridge(&mut self) -> usize {
+        let Some(chrome) = self.chrome.as_mut() else {
+            return 0;
+        };
+        let msgs = chrome.take_outbound();
+        if msgs.is_empty() {
+            return 0;
+        }
+        let mut replies: Vec<String> = Vec::new();
+        for raw in &msgs {
+            match self.bridge_command(raw) {
+                BridgeOutcome::Reply(json) => replies.push(json),
+                BridgeOutcome::Silent => {}
+            }
+        }
+        // 回包统一投递（push_host 内部派发 + sync）
+        if let Some(chrome) = self.chrome.as_mut() {
+            for r in &replies {
+                chrome.push_host(r);
+            }
+        }
+        msgs.len()
+    }
+
+    /// 桥命令派发（入站白名单）。R1 先落文件域七条 + init 握手；
+    /// 未知命令静默忽略（与老架构 parse_inbound 的白名单外语义一致，
+    /// 且**不 panic**——JS 侧新增命令不得打死宿主）。
+    fn bridge_command(&mut self, raw: &str) -> BridgeOutcome {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return BridgeOutcome::Silent;
+        };
+        let Some(t) = v["t"].as_str() else {
+            return BridgeOutcome::Silent;
+        };
+        match t {
+            // 握手：前端 Init 后发 ready，宿主回 init（老架构 outbound_init 线形）
+            "ready" => BridgeOutcome::Reply(r#"{"t":"init","ok":true}"#.to_string()),
+            // 打开文件：带 path 直接开；不带 path 需弹系统对话框
+            "fileOpen" => {
+                let path = v["path"].as_str().filter(|s| !s.is_empty());
+                match path {
+                    Some(p) => {
+                        let p = PathBuf::from(p);
+                        match self.open_path(&p) {
+                            Ok(()) => {
+                                self.push_state();
+                                BridgeOutcome::Silent
+                            }
+                            Err(e) => BridgeOutcome::Reply(
+                                serde_json::json!({
+                                    "t": "fileIOError",
+                                    "op": "open",
+                                    "path": p.to_string_lossy(),
+                                    "message": e,
+                                })
+                                .to_string(),
+                            ),
+                        }
+                    }
+                    // 无 path：宿主侧弹对话框（UI 线程语义同老架构「臂内先弹窗」）
+                    None => match appio::open_dialog() {
+                        Some(p) => match self.open_path(&p) {
+                            Ok(()) => {
+                                self.push_state();
+                                BridgeOutcome::Silent
+                            }
+                            Err(e) => BridgeOutcome::Reply(
+                                serde_json::json!({
+                                    "t": "fileIOError",
+                                    "op": "open",
+                                    "path": p.to_string_lossy(),
+                                    "message": e,
+                                })
+                                .to_string(),
+                            ),
+                        },
+                        None => BridgeOutcome::Reply(r#"{"t":"fileOpenCancelled"}"#.to_string()),
+                    },
+                }
+            }
+            // 保存：path + text（老架构由前端给全量文本）
+            "fileSave" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                let text = v["text"].as_str().unwrap_or("").to_string();
+                let encoding = v["encoding"].as_str().unwrap_or("UTF-8").to_string();
+                let bom = v["bom"].as_bool();
+                if path.is_empty() {
+                    return BridgeOutcome::Reply(
+                        r#"{"t":"fileSaveMissing","path":""}"#.to_string(),
+                    );
+                }
+                let bytes = match bom {
+                    Some(b) => appio::save_encode_with_bom(&text, &encoding, b),
+                    None => appio::save_encode(&text, &encoding),
+                };
+                match std::fs::write(&path, &bytes) {
+                    Ok(()) => {
+                        // 落盘成功 → 清脏 + 回 fileSaved（前端按 path 对账）
+                        if let Some(t) = self
+                            .tabs
+                            .iter_mut()
+                            .find(|t| t.path.as_ref().is_some_and(|p| p == Path::new(&path)))
+                        {
+                            t.dirty = false;
+                            t.encoding = encoding.clone();
+                            if let Some(b) = bom {
+                                t.bom = b;
+                            }
+                        }
+                        self.push_state();
+                        BridgeOutcome::Reply(
+                            serde_json::json!({
+                                "t": "fileSaved",
+                                "path": path,
+                                "encoding": encoding,
+                            })
+                            .to_string(),
+                        )
+                    }
+                    Err(e) => BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "fileIOError",
+                            "op": "save",
+                            "path": path,
+                            "message": format!("写入失败：{e}"),
+                        })
+                        .to_string(),
+                    ),
+                }
+            }
+            // 另存为：宿主弹保存对话框 → 写盘 → 回 fileSaved
+            "fileSaveAs" => {
+                let text = v["text"].as_str().unwrap_or("").to_string();
+                let encoding = v["encoding"].as_str().unwrap_or("UTF-8").to_string();
+                let bom = v["bom"].as_bool();
+                match appio::save_dialog("未命名.txt") {
+                    Some(p) => {
+                        let bytes = match bom {
+                            Some(b) => appio::save_encode_with_bom(&text, &encoding, b),
+                            None => appio::save_encode(&text, &encoding),
+                        };
+                        match std::fs::write(&p, &bytes) {
+                            Ok(()) => {
+                                let path = p.to_string_lossy().to_string();
+                                if let Some(t) = self.tabs.iter_mut().find(|t| t.pending_save_as) {
+                                    t.path = Some(p.clone());
+                                    t.dirty = false;
+                                    t.encoding = encoding.clone();
+                                    t.pending_save_as = false;
+                                }
+                                self.push_state();
+                                BridgeOutcome::Reply(
+                                    serde_json::json!({
+                                        "t": "fileSaved",
+                                        "path": path,
+                                        "encoding": encoding,
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            Err(e) => BridgeOutcome::Reply(
+                                serde_json::json!({
+                                    "t": "fileIOError",
+                                    "op": "saveAs",
+                                    "path": p.to_string_lossy(),
+                                    "message": format!("写入失败：{e}"),
+                                })
+                                .to_string(),
+                            ),
+                        }
+                    }
+                    None => BridgeOutcome::Reply(r#"{"t":"fileOpenCancelled"}"#.to_string()),
+                }
+            }
+            // 设置读取（R1 用 appio 侧简化存储；R2 接真实 settings.rs）
+            "settingsGet" => BridgeOutcome::Reply(self.settings_get_reply()),
+            // 设置写入
+            "settingsPut" => {
+                self.settings_put(&v["editor"]);
+                BridgeOutcome::Reply(self.settings_get_reply())
+            }
+            // 最近文件（R1 回空表；R3 接真实 recent 存储）
+            "recentFiles" => {
+                BridgeOutcome::Reply(r#"{"t":"recentFiles","files":[]}"#.to_string())
+            }
+            // 会话保存（fire-and-forget，老架构不回包）
+            "sessionSave" => {
+                self.pending_session = Some(raw.to_string());
+                BridgeOutcome::Silent
+            }
+            _ => BridgeOutcome::Silent,
         }
     }
 
@@ -1305,6 +1574,8 @@ impl ApplicationHandler for AppShell {
                 if w == 0 || h == 0 {
                     return;
                 }
+                // 桥通道先于 act 排空（JS 侧桥请求可能改标签/状态，先落地再收敛视图）
+                let _bridged = self.pump_bridge();
                 self.drain_acts();
                 self.compose();
                 if self.shot.is_some() {
@@ -1882,5 +2153,210 @@ mod tests {
         assert_eq!(app.tabs[0].title(), "未命名");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---------- 桥通道集成（R1：真实 bundle × AppShell::bridge_command） ----------
+
+    /// 宿主侧桥命令直调（不经窗口——bridge_command 是纯宿主逻辑）
+    fn bridge_cmd(app: &mut AppShell, raw: &str) -> Option<String> {
+        match app.bridge_command(raw) {
+            BridgeOutcome::Reply(s) => Some(s),
+            BridgeOutcome::Silent => None,
+        }
+    }
+
+    /// ready → init 握手（前端 Init 后的第一条消息）
+    #[test]
+    fn bridge_ready_replies_init() {
+        let mut app = AppShell::new(None);
+        let r = bridge_cmd(&mut app, r#"{"t":"ready"}"#).expect("ready 应回包");
+        assert_eq!(r, r#"{"t":"init","ok":true}"#);
+    }
+
+    /// fileOpen（带 path）→ 开标签且状态推进；宿主不再回包（前端靠 setProps 收敛）
+    #[test]
+    fn bridge_file_open_with_path_opens_tab() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("hello.txt");
+        std::fs::write(&p, "桥通道内容").unwrap();
+
+        let mut app = AppShell::new(None);
+        let raw = serde_json::json!({ "t": "fileOpen", "path": p.to_string_lossy() }).to_string();
+        let r = bridge_cmd(&mut app, &raw);
+        assert!(r.is_none(), "成功打开不回包（老架构语义）");
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].title(), "hello.txt");
+        assert_eq!(app.tabs[0].surface.text(), "桥通道内容");
+        assert!(!app.tabs[0].dirty);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// fileOpen 打开不存在的文件 → fileIOError（不 panic、标签数不变）
+    #[test]
+    fn bridge_file_open_missing_reports_error() {
+        let mut app = AppShell::new(None);
+        let before = app.tabs.len();
+        let r = bridge_cmd(
+            &mut app,
+            r#"{"t":"fileOpen","path":"C:\\__crabpad_no_such_file__.txt"}"#,
+        )
+        .expect("应回 fileIOError");
+        assert!(r.contains("fileIOError"), "r={r}");
+        assert!(r.contains("\"op\":\"open\""), "r={r}");
+        assert_eq!(app.tabs.len(), before, "失败不应新增标签");
+    }
+
+    /// fileSave 全链路：写盘 + 清脏 + 回 fileSaved（前端按 path 对账）
+    #[test]
+    fn bridge_file_save_writes_and_clears_dirty() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("out.txt");
+
+        let mut app = AppShell::new(None);
+        // 先开个未保存标签，模拟前端编辑后保存
+        app.new_tab();
+        let raw = serde_json::json!({
+            "t": "fileSave",
+            "path": p.to_string_lossy(),
+            "text": "保存的正文",
+            "encoding": "UTF-8",
+        })
+        .to_string();
+        let r = bridge_cmd(&mut app, &raw).expect("应回 fileSaved");
+        assert!(r.contains("fileSaved"), "r={r}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "保存的正文");
+        // 盘上应为无 BOM 的纯 UTF-8（血训：无 BOM 文件保存不得被塞 BOM）
+        let bytes = std::fs::read(&p).unwrap();
+        assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "不应写入 BOM");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// fileSave 显式 bom=true → 写 BOM 头（BOM 可见可控语义）
+    #[test]
+    fn bridge_file_save_with_explicit_bom_writes_header() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("bom.txt");
+
+        let mut app = AppShell::new(None);
+        let raw = serde_json::json!({
+            "t": "fileSave",
+            "path": p.to_string_lossy(),
+            "text": "带 BOM",
+            "encoding": "UTF-8",
+            "bom": true,
+        })
+        .to_string();
+        let _ = bridge_cmd(&mut app, &raw).expect("应回包");
+        let bytes = std::fs::read(&p).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "应写入 BOM");
+        // 且回读探测必须仍识别为 UTF-8 BOM（round-trip 一致）
+        let (text, enc) = appio::detect_and_decode(&bytes);
+        assert_eq!(enc, "UTF-8 BOM");
+        assert_eq!(text, "带 BOM");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// fileSave 缺 path → fileSaveMissing（前端确认后带 force 重发）
+    #[test]
+    fn bridge_file_save_without_path_reports_missing() {
+        let mut app = AppShell::new(None);
+        let r = bridge_cmd(&mut app, r#"{"t":"fileSave","path":"","text":"x"}"#)
+            .expect("应回 fileSaveMissing");
+        assert!(r.contains("fileSaveMissing"), "r={r}");
+    }
+
+    /// settingsPut → settingsGet 往返（宿主权威，值不丢失）
+    #[test]
+    fn bridge_settings_put_get_roundtrip() {
+        let mut app = AppShell::new(None);
+        let put = r#"{"t":"settingsPut","editor":{"fontSize":18,"theme":"green"}}"#;
+        let r = bridge_cmd(&mut app, put).expect("settingsPut 应回 settingsLoaded");
+        assert!(r.contains("settingsLoaded"), "r={r}");
+        let r2 = bridge_cmd(&mut app, r#"{"t":"settingsGet"}"#).expect("settingsGet 应回包");
+        assert!(r2.contains("\"fontSize\":18"), "r={r2}");
+        assert!(r2.contains("\"theme\":\"green\""), "r={r2}");
+    }
+
+    /// 未知命令静默忽略（白名单外语义；不得 panic——JS 新增命令不打死宿主）
+    #[test]
+    fn bridge_unknown_command_is_silent() {
+        let mut app = AppShell::new(None);
+        assert!(bridge_cmd(&mut app, r#"{"t":"definitelyNotACommand"}"#).is_none());
+        assert!(bridge_cmd(&mut app, r#"{"noT":1}"#).is_none());
+        assert!(bridge_cmd(&mut app, "not json at all").is_none());
+    }
+
+    /// sessionSave 落暂存且不回包（fire-and-forget；老架构不回包）
+    #[test]
+    fn bridge_session_save_is_fire_and_forget() {
+        let mut app = AppShell::new(None);
+        let raw = r#"{"t":"sessionSave","tabs":[{"path":"C:\\a.txt","dirty":false}],"active":0}"#;
+        assert!(bridge_cmd(&mut app, raw).is_none(), "不应回包");
+        assert!(app.pending_session.is_some(), "应暂存快照");
+    }
+
+    /// recentFiles 回空表（R1 占位；R3 接真实存储）
+    #[test]
+    fn bridge_recent_files_replies_empty_list() {
+        let mut app = AppShell::new(None);
+        let r = bridge_cmd(&mut app, r#"{"t":"recentFiles"}"#).expect("应回包");
+        assert!(r.contains("recentFiles"), "r={r}");
+        assert!(r.contains("\"files\":[]"), "r={r}");
+    }
+
+    /// **端到端**：真实 app-bundle 经 chrome.webview.postMessage 发出的命令，
+    /// 能被 AppShell 的桥泵取出并处理，回包经 push_host 落到 JS 监听器。
+    ///
+    /// 这是 R1 的核心验收——不是「两侧各自单测绿」，而是**真产物 × 真链路**往返
+    /// （血训：单端补字段/镜像端漏透传，两端单测都绿仍全绿，只有真链路能暴露）。
+    #[test]
+    fn bridge_end_to_end_real_bundle_roundtrip() {
+        let bundle = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app-bundle.cjs");
+        assert!(bundle.exists(), "app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
+        let mut chrome = VlineApp::new(&bundle);
+
+        // JS 侧：装监听器（收宿主回包）+ 经真实 shim 发一条桥命令
+        //（模拟组件调 sendReady；不走 call_str——pushHost 有返回值不是 void 面）
+        {
+            let host = chrome.host_mut_for_test();
+            host.ctx.with(|ctx| {
+                let _ = ctx.eval::<(), _>(
+                    "globalThis.__recv = [];\
+                     chrome.webview.addEventListener('message', function (ev) { __recv.push(ev.data) });\
+                     chrome.webview.postMessage({t:'ready'});"
+                        .as_bytes()
+                        .to_vec(),
+                );
+            });
+        }
+
+        // 宿主侧：泵桥 → 处理 ready → 回 init → 派发给 JS
+        let msgs = chrome.take_outbound();
+        assert_eq!(msgs.len(), 1, "应取到 1 条出站消息: {msgs:?}");
+        assert!(msgs[0].contains("\"t\":\"ready\""), "msg={}", msgs[0]);
+
+        let mut app = AppShell::new(None);
+        let reply = bridge_cmd(&mut app, &msgs[0]).expect("ready 应回 init");
+        let fired = chrome.push_host(&reply);
+        assert_eq!(fired, 1, "回包应派发到 JS 监听器");
+
+        // JS 侧确认真的收到了（对象形态）
+        let seen: String = {
+            let host = chrome.host_mut_for_test();
+            host.ctx.with(|ctx| {
+                ctx.eval::<String, _>(
+                    "JSON.stringify(__recv)".as_bytes().to_vec(),
+                )
+                .unwrap_or_default()
+            })
+        };
+        assert!(seen.contains("\"t\":\"init\""), "JS 应收到 init: {seen}");
+        assert!(seen.contains("\"ok\":true"), "JS 应收到 ok:true: {seen}");
     }
 }

@@ -238,6 +238,104 @@ impl VlineHost {
         });
         let _ = drain_jobs(&self.rt);
     }
+
+    // —— 桥通道（本轮新增）：与老架构 WebView2 同语义的双向消息 ——
+
+    /// 排空出站队列（JS 经 `chrome.webview.postMessage(obj)` 推入的桥消息）。
+    /// 返回 JSON 字符串数组；JS 侧队列清空。宿主把每条按 `t` 派发到命令处理。
+    /// 血训遵守：本调用与微任务泵交替（with 外泵），不嵌套。
+    pub fn take_outbound(&self) -> Vec<String> {
+        let arr = self.ctx.with(|ctx| {
+            let g = ctx.globals();
+            let q: rquickjs::Array = match g.get("__vlineOut") {
+                Ok(o) => o,
+                Err(_) => return Vec::new(),
+            };
+            let len = q.len();
+            if len == 0 {
+                return Vec::new();
+            }
+            // 逐项 JSON.stringify（对象→字符串在 JS 侧做，Rust 只搬字符串；
+            // 顶层数组元素在 QuickJS 内是对象，Rust 侧无对应类型，必须走 JSON）
+            let mut out = Vec::with_capacity(len);
+            for i in 0..len {
+                let v: rquickjs::Value = match q.get(i) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                if let Ok(Some(s)) = ctx.json_stringify(v) {
+                    if let Ok(s) = s.to_string() {
+                        if !s.is_empty() {
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+            out
+        });
+        // 清空 JS 侧队列（另一次 eval；与上面的 with 分离以免借用交叉）
+        self.ctx
+            .with(|ctx| {
+                let _ = ctx.eval::<(), _>("__vlineOut.length = 0");
+            });
+        arr
+    }
+
+    /// 派发宿主 → JS 消息（把 JSON 解析为对象后交给每个 message 监听器）。
+    /// 回包经真实 `client.ts::ensureListening` 注册的 handler → parseHostMessage
+    /// 白名单校验 → 各 store 消费。返回触发的监听器数量。
+    pub fn push_host(&self, json: &str) -> usize {
+        let n = self.ctx.with(|ctx| {
+            let g = ctx.globals();
+            let hs: rquickjs::Array = match g.get("__vlineInHandlers") {
+                Ok(o) => o,
+                Err(_) => return 0usize,
+            };
+            let len = hs.len();
+            if len == 0 {
+                return 0usize;
+            }
+            // 监听器收到**已解析对象**（与 WebView2 语义一致：ev.data 为对象）
+            let data: rquickjs::Value = match ctx.json_parse(json) {
+                Ok(v) => v,
+                Err(_) => return 0usize,
+            };
+            let mut fired = 0usize;
+            for i in 0..len {
+                let f: rquickjs::Function = match hs.get(i) {
+                    Ok(f) => f,
+                    Err(_) => continue,
+                };
+                let ev = match rquickjs::Object::new(ctx.clone()) {
+                    Ok(o) => {
+                        let _ = o.set("data", data.clone());
+                        o
+                    }
+                    Err(_) => continue,
+                };
+                if f.call::<(rquickjs::Object,), rquickjs::Undefined>((ev,))
+                    .is_ok()
+                {
+                    fired += 1;
+                }
+            }
+            fired
+        });
+        // 监听器内可能触发响应式更新（store 赋值）→ 泵微任务让 Vue 刷 DOM ops
+        let _ = drain_jobs(&self.rt);
+        n
+    }
+
+    /// 出站队列长度（冒烟/单测对账用，不消费）
+    pub fn outbound_len(&self) -> usize {
+        self.ctx.with(|ctx| {
+            let g = ctx.globals();
+            match g.get::<_, rquickjs::Array>("__vlineOut") {
+                Ok(q) => q.len(),
+                Err(_) => 0,
+            }
+        })
+    }
 }
 
 fn drain_jobs(rt: &Runtime) -> usize {
@@ -246,4 +344,105 @@ fn drain_jobs(rt: &Runtime) -> usize {
         n += 1;
     }
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// 装载真实 app bundle（桥通道测试用真实产物，不用合成 JS——血训：合成
+    /// harness 两侧一致仍全绿，只有真实 entry 才能暴露接线缺口）。
+    fn app_host() -> VlineHost {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app-bundle.cjs");
+        assert!(p.exists(), "app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
+        VlineHost::new_overlay_entry(&p, "mount", "", "{}")
+    }
+
+    /// 出站：JS 经 chrome.webview.postMessage 入队的消息按序取出，队列清空
+    #[test]
+    fn bridge_take_outbound_preserves_order_and_clears() {
+        let h = app_host();
+        h.ctx.with(|ctx| {
+            let _ = ctx.eval::<(), _>(
+                "chrome.webview.postMessage({t:'ready'});\
+                 chrome.webview.postMessage({t:'fileOpen',path:'C:\\\\a.txt'});\
+                 chrome.webview.postMessage('drop-me');\
+                 chrome.webview.postMessage(null);",
+            );
+        });
+        // 字符串/ null 载荷被 shim 丢弃（血训：字符串会被再编码致宿主误判）
+        assert_eq!(h.outbound_len(), 2, "只应入队两个对象消息");
+        let msgs = h.take_outbound();
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[0].contains("\"t\":\"ready\""), "首条: {}", msgs[0]);
+        assert!(msgs[1].contains("fileOpen"), "第二条: {}", msgs[1]);
+        // 取走后队列清空（不重复消费）
+        assert_eq!(h.outbound_len(), 0);
+        assert!(h.take_outbound().is_empty());
+    }
+
+    /// 入站：push_host 把 JSON 解析为对象派发给真实 addEventListener 回调
+    #[test]
+    fn bridge_push_host_dispatches_parsed_object() {
+        let h = app_host();
+        let registered = h.ctx.with(|ctx| {
+            match ctx.eval::<(), _>(
+                "globalThis.__probe = [];\
+                 chrome.webview.addEventListener('message', function (ev) { __probe.push(ev.data) });"
+                    .as_bytes()
+                    .to_vec(),
+            ) {
+                Ok(()) => true,
+                Err(e) => {
+                    let c = ctx.catch();
+                    eprintln!("probe 注册失败: {e:?} / {c:?}");
+                    false
+                }
+            }
+        });
+        assert!(registered, "探针 addEventListener 注册应成功");
+        let listeners: i32 = h
+            .ctx
+            .with(|ctx| ctx.eval::<i32, _>("__vlineInHandlers.length".as_bytes().to_vec()).unwrap_or(-1));
+        assert_eq!(listeners, 1, "应登记 1 个监听器");
+        let fired = h.push_host(r#"{"t":"init","ok":true}"#);
+        assert_eq!(fired, 1, "应触发 1 个监听器");
+        let seen: String = h.ctx.with(|ctx| {
+            ctx.eval::<String, _>(
+                "JSON.stringify(__probe[0]) + '|' + (typeof __probe[0])".as_bytes().to_vec(),
+            )
+            .unwrap_or_default()
+        });
+        assert!(seen.contains("\"t\":\"init\""), "载荷应可达: {seen}");
+        // 对象形态（非字符串）——与 WebView2 语义一致
+        assert!(seen.contains("object"), "ev.data 应为对象: {seen}");
+    }
+
+    /// 非法 JSON 不 panic、不派发（宿主回包串损坏时的健壮性）
+    #[test]
+    fn bridge_push_host_invalid_json_is_noop() {
+        let h = app_host();
+        h.ctx.with(|ctx| {
+            let _ = ctx.eval::<(), _>(
+                "globalThis.__n = 0;\
+                 chrome.webview.addEventListener('message', () => { __n++ });",
+            );
+        });
+        assert_eq!(h.push_host("{not json"), 0, "非法 JSON 不应派发");
+        let n: i32 = h
+            .ctx
+            .with(|ctx| ctx.eval::<i32, _>("__n".as_bytes().to_vec()).unwrap_or(-1));
+        assert_eq!(n, 0, "监听器不应被调用");
+    }
+
+    /// 无监听器时派发不 panic（组件尚未订阅的早期窗口）
+    #[test]
+    fn bridge_push_host_without_listeners_is_safe() {
+        let h = app_host();
+        h.ctx.with(|ctx| {
+            let _ = ctx.eval::<(), _>("__vlineInHandlers.length = 0");
+        });
+        assert_eq!(h.push_host(r#"{"t":"init"}"#), 0);
+    }
 }
