@@ -225,7 +225,22 @@
         return disposed
       },
     }
-    return model
+    // 模型同样用 Proxy 兜底：Monaco 的 ITextModel 面很宽（setProperty/
+    // getOptions/detectIndentation/pushStackElement/applyEdits/…），新架构下
+    // 文本与编辑语义在 Rust rope，未实现的方法不应让整壳崩。
+    // 返回 undefined 的错误用法会在日志里现形（__missing 可诊断）。
+    var recorded = model
+    return new Proxy(recorded, {
+      get: function (target, prop) {
+        if (prop in target) return target[prop]
+        if (typeof prop !== 'string') return undefined
+        if (!target.__missing) target.__missing = []
+        target.__missing.push(prop)
+        return function () {
+          return undefined
+        }
+      },
+    })
   }
 
   // —— monaco 全局形状 ——
@@ -250,36 +265,155 @@
     setModelLanguage: function (model, langId) {
       if (model && typeof model.setLanguageId === 'function') model.setLanguageId(langId)
     },
-    /** 编辑器实例面（R1：控件树由 vline 承载，此处只满足 store 的调用点） */
+    /** 编辑器实例面（R1：控件树由 vline 承载，此处只满足 store/组件的调用点）。
+     *  addCommand/addAction 是真实组件注册键位命令的入口（KeyMod|KeyCode 组合）——
+     *  新架构下按键由宿主 winit 侧按 keys.ts 键位表分发，故此处**登记但不触发**，
+     *  返回可 dispose 的句柄（组件在 onUnmounted 里 dispose）。 */
     create: function () {
-      return {
+      var commands = []
+      var inst = {
         getModel: function () { return null },
         setModel: function () {},
-        onDidChangeModelContent: function () { return { dispose: function () {} } },
+        addCommand: function (keybinding, handler) {
+          var e = { keybinding: keybinding, handler: handler }
+          commands.push(e)
+          return String(commands.length)
+        },
+        addAction: function (desc) {
+          commands.push(desc)
+          return { dispose: function () {}, id: 'stub-action' }
+        },
+        getAction: function () { return null },
+        trigger: function () {},
         getPosition: function () { return { lineNumber: 1, column: 1 } },
         setPosition: function () {},
+        getSelection: function () { return null },
+        setSelection: function () {},
+        revealLine: function () {},
+        revealLineInCenter: function () {},
+        revealPosition: function () {},
         focus: function () {},
-        dispose: function () {},
+        hasTextFocus: function () { return false },
         updateOptions: function () {},
         layout: function () {},
+        dispose: function () {},
+        getOption: function () { return undefined },
+        setValue: function () {},
+        getValue: function () { return '' },
+        executeEdits: function () { return true },
+        pushUndoStop: function () { return true },
+        getScrollTop: function () { return 0 },
+        setScrollTop: function () {},
+        getVisibleRanges: function () { return [] },
+        getDomNode: function () { return null },
+        getContribution: function () { return null },
+        /** 装饰集合（查找命中高亮/当前行/括号匹配）：新架构下高亮由 Rust 侧
+         *  EditorSurface 按 find_hits 绘制，此处返回可 set/clear 的空句柄
+         *  ——组件调用后不崩，视觉由 Rust 出（不假装 JS 能画）。 */
+        createDecorationsCollection: function (decorations) {
+          var current = decorations || []
+          return {
+            set: function (d) { current = d || [] },
+            get: function () { return current },
+            clear: function () { current = [] },
+            append: function (d) { current = current.concat(d || []) },
+            getRanges: function () { return current },
+            length: 0,
+          }
+        },
+        deltaDecorations: function (oldDec, newDec) { void oldDec; return (newDec || []).map(function (_, i) { return 'd' + i }) },
+        getModelDecorations: function () { return [] },
+        /** 视图状态（切标签存/取滚动与光标） */
+        saveViewState: function () { return null },
+        restoreViewState: function () {},
+        setScrollPosition: function () {},
+        getScrollHeight: function () { return 0 },
+        getLayoutInfo: function () { return { width: 0, height: 0, contentWidth: 0, contentHeight: 0 } },
+        onDidLayoutChange: function () { return { dispose: function () {} } },
       }
+      inst.__commands = commands
+      // 兜底：Monaco 的编辑器实例有大量 onXxx 事件订阅 + 少量杂项方法。
+      // 逐个列举既不可靠（漏一个就 TypeError，且错误信息只给压缩后的属性名）
+      // 也无意义——新架构下这些事件全部由 Rust 控件层产出。故用 Proxy 兜底：
+      //   · 未定义的 on* 方法 → 返回可 dispose 的订阅句柄
+      //   · 其它未定义方法 → 记录到 __missing 供诊断，返回 undefined 不抛
+      // 用 Proxy 而非穷举：血训「逐个补 API 会一直漏」（本轮已连补 KeyMod/
+      // addCommand/createDecorationsCollection/onMouseMove 四次）。
+      var recorded = inst
+      return new Proxy(recorded, {
+        get: function (target, prop) {
+          if (prop in target) return target[prop]
+          if (typeof prop !== 'string') return undefined
+          if (prop.charCodeAt(0) === 111 /* 'o' */ && prop.charCodeAt(1) === 110 /* 'n' */) {
+            return function () {
+              return { dispose: function () {} }
+            }
+          }
+          if (!target.__missing) target.__missing = []
+          target.__missing.push(prop)
+          return function () {
+            return undefined
+          }
+        },
+      })
     },
     defineTheme: function () {},
     setTheme: function () {},
+    /** DiffEditor（P4 文件对比/三栏合并）：新架构由 Rust 内核 edit/diff.rs 承担，
+     *  此处仅满足组件调用点（getLineChanges 空 = 无差异） */
     createDiffEditor: function () {
       return {
         setModel: function () {},
+        getModel: function () { return { original: null, modified: null } },
         getLineChanges: function () { return [] },
         onDidUpdateDiff: function () { return { dispose: function () {} } },
-        dispose: function () {},
+        updateOptions: function () {},
         layout: function () {},
+        dispose: function () {},
       }
     },
+    /** 编辑器可选项/枚举（组件读取 updateOptions 时可能引用） */
+    EditorOption: {},
+    ScrollType: { Smooth: 0, Immediate: 1 },
+    WrappingIndent: { None: 0, Same: 1, Indent: 2, DeepIndent: 3 },
+    CursorChangeReason: { NotSet: 0, ContentFlush: 1, RecoverFromMarkers: 2, Explicit: 3 },
   }
 
   var monacoApi = {
     editor: editorApi,
     Uri: { parse: makeUri },
+    // —— KeyMod / KeyCode（键位常量）——
+    // 真实链路的用途：EditorHost 用 monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF 注册
+    // Monaco 命令；真实组件的键位解析也读这两个表。数值取 Monaco 官方常量
+    //（KeyMod: CtrlCmd=2048 WinCtrl=256 Shift=1024 Alt=512；
+    //  KeyCode 为 US 键盘扫描码+偏移，此处只覆盖链路用到的常用键）。
+    // 取值不参与新架构的按键分发（键位表在 keys.ts，宿主侧 winit 分发），
+    // 仅供组件做位运算组合与显示。
+    KeyMod: {
+      CtrlCmd: 2048,
+      Shift: 1024,
+      Alt: 512,
+      WinCtrl: 256,
+      chord: function (a, b) {
+        return (a | b) >>> 0
+      },
+    },
+    KeyCode: {
+      KeyA: 31, KeyB: 32, KeyC: 33, KeyD: 34, KeyE: 35, KeyF: 36, KeyG: 37,
+      KeyH: 38, KeyI: 39, KeyJ: 40, KeyK: 41, KeyL: 42, KeyM: 43, KeyN: 44,
+      KeyO: 45, KeyP: 46, KeyQ: 47, KeyR: 48, KeyS: 49, KeyT: 50, KeyU: 51,
+      KeyV: 52, KeyW: 53, KeyX: 54, KeyY: 55, KeyZ: 56,
+      Digit0: 21, Digit1: 22, Digit2: 23, Digit3: 24, Digit4: 25,
+      Digit5: 26, Digit6: 27, Digit7: 28, Digit8: 29, Digit9: 30,
+      Enter: 3, Escape: 9, Space: 10, Tab: 2, Backspace: 1, Delete: 20,
+      LeftArrow: 15, RightArrow: 17, UpArrow: 16, DownArrow: 18,
+      Home: 14, End: 13, PageUp: 11, PageDown: 12,
+      F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66,
+      F9: 67, F10: 68, F11: 69, F12: 70,
+      US_SEMICOLON: 85, US_EQUAL: 86, US_COMMA: 87, US_MINUS: 88,
+      US_PERIOD: 89, US_SLASH: 90, US_BACKTICK: 91, US_OPEN_SQUARE_BRACKET: 92,
+      US_BACKSLASH: 93, US_CLOSE_SQUARE_BRACKET: 94, US_QUOTE: 95,
+    },
     languages: {
       register: function () {},
       registerTokensProviderFactory: function () {},
@@ -395,11 +529,43 @@
   // 元素面是最小桩（真实布局/命中由 Rust 控件层负责，这里不模拟 DOM）。
   if (!G.document) {
     var docListeners = Object.create(null)
+    // CSS 变量表（App.vue 经 document.documentElement.style.setProperty 写主题/字体变量，
+    // 经 <style> 元素 textContent 写 :root[data-theme] 覆盖层）——新架构下这些变量
+    // 由 Rust 渲染层消费（sheet.rs 的受控样式表按变量取值），故此表**必须真存**
+    // 并经 __monacoShimCssDiag 暴露给宿主读取，不能做空桩。
+    var cssVars = Object.create(null)
+    var cssTexts = []
+    var makeStyleObj = function () {
+      return {
+        setProperty: function (k, v) {
+          cssVars[k] = String(v)
+        },
+        removeProperty: function (k) {
+          var old = cssVars[k]
+          delete cssVars[k]
+          return old
+        },
+        getPropertyValue: function (k) {
+          return cssVars[k] || ''
+        },
+        cssText: '',
+      }
+    }
     var docEl = {
-      style: {},
+      style: makeStyleObj(),
+      // dataset：App.vue 用 document.documentElement.dataset.theme = 'dark'|'light'|'green'
+      // 设主题（CSS 选择器 :root[data-theme]）。新架构下主题由宿主读取后转
+      // Rust ThemeKind，故 dataset 必须真存（不能空对象——赋值会 TypeError）。
+      dataset: {},
       setAttribute: function () {},
       removeAttribute: function () {},
-      appendChild: function () {},
+      getAttribute: function () { return null },
+      appendChild: function (child) {
+        // <style> 注入：记录其 textContent（主题覆盖层）
+        if (child && typeof child.textContent === 'string' && child.textContent) {
+          cssTexts.push(child.textContent)
+        }
+      },
       removeChild: function () {},
       addEventListener: function () {},
       removeEventListener: function () {},
@@ -416,14 +582,30 @@
         var i = arr.indexOf(fn)
         if (i >= 0) arr.splice(i, 1)
       },
-      createElement: function () {
-        return docEl
+      createElement: function (tag) {
+        var el = {
+          tagName: String(tag).toUpperCase(),
+          style: makeStyleObj(),
+          textContent: '',
+          setAttribute: function () {},
+          removeAttribute: function () {},
+          getAttribute: function () { return null },
+          appendChild: function () {},
+          removeChild: function () {},
+          addEventListener: function () {},
+          removeEventListener: function () {},
+          classList: { add: function () {}, remove: function () {}, toggle: function () {} },
+        }
+        return el
       },
       createTextNode: function () {
         return {}
       },
       querySelector: function () {
         return null
+      },
+      querySelectorAll: function () {
+        return []
       },
       getElementById: function () {
         return null
@@ -435,6 +617,14 @@
       head: docEl,
       documentElement: docEl,
       baseURI: 'https://app.local/',
+    }
+    /** 宿主读取 CSS 变量 / 主题 / 注入样式（主题与字体落到 Rust 渲染层） */
+    G.__monacoShimCssDiag = function () {
+      return JSON.stringify({
+        vars: cssVars,
+        styles: cssTexts,
+        theme: docEl.dataset.theme || '',
+      })
     }
     /** 宿主派发文档级事件（点外部收起菜单/Escape 等；控件层命中后调用） */
     G.__monacoShimDispatchDoc = function (type, ev) {
