@@ -265,11 +265,6 @@ const VLINE = {
         case 'newTab':
           docs.newTab()
           return 'ok'
-        case 'openPath': {
-          // 经真实 store 的宿主打开链路（等价 fileOpened 桥消息消费）
-          const p = arguments[1]
-          return 'n/a'
-        }
         default:
           return 'null'
       }
@@ -286,15 +281,6 @@ const VLINE = {
     } catch (e) {
       return 'ERR: ' + String((e && e.message) || e)
     }
-  },
-  /** 模拟点击（按文本定位节点，冒烟用） */
-  tapText(text) {
-    for (const [id, hs] of HANDLERS) {
-      void hs
-      void id
-    }
-    void text
-    return 0
   },
   diag() {
     return JSON.stringify({

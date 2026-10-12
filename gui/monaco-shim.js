@@ -24,16 +24,21 @@
   var G = globalThis
 
   // —— 内核桥（宿主注入 __kb；缺失时退化为纯内存模型，供 Node 预检）——
+  // R1-E：宿主 `install_kernel_bridge` 注入 Rust 编辑内核（rope）的同步函数面。
+  // 同步是硬要求：store 在同步路径读 getValue（保存取全文/查找取文本），异步桥会
+  // 让 store 读到陈旧文本（表现为「保存写回旧内容」这类难定位故障）。
   var kb = G.__kb || null
   var nextModelId = 1
-  /** id → { text, langId, uriStr, listeners: [], disposed } */
+  /** id → { text, langId, uriStr, listeners: [], disposed }（无 __kb 时的退化表） */
   var models = new Map()
 
   function kbCreate(text, langId) {
     if (kb && typeof kb.kernelCreate === 'function') {
       return kb.kernelCreate(text, langId)
     }
-    return nextModelId++
+    var id = nextModelId++
+    models.set(id, { text: text, langId: langId })
+    return id
   }
   function kbGetValue(id) {
     if (kb && typeof kb.kernelGetValue === 'function') return kb.kernelGetValue(id)
@@ -44,6 +49,15 @@
     if (kb && typeof kb.kernelSetValue === 'function') return kb.kernelSetValue(id, text)
     var m = models.get(id)
     if (m) m.text = text
+  }
+  function kbReplaceRange(id, start, end, text) {
+    if (kb && typeof kb.kernelReplaceRange === 'function') {
+      return kb.kernelReplaceRange(id, start, end, text)
+    }
+    var m = models.get(id)
+    if (!m) return false
+    m.text = m.text.slice(0, start) + text + m.text.slice(end)
+    return true
   }
   function kbGetLanguage(id) {
     if (kb && typeof kb.kernelGetLanguage === 'function') return kb.kernelGetLanguage(id)
@@ -57,6 +71,29 @@
   }
   function kbDispose(id) {
     if (kb && typeof kb.kernelDispose === 'function') return kb.kernelDispose(id)
+    models.delete(id)
+  }
+  /** 行/位换算优先走内核（CJK 与 Monaco 口径由 Rust 单一实现兜底） */
+  function kbLineCount(id) {
+    if (kb && typeof kb.kernelLineCount === 'function') return kb.kernelLineCount(id)
+    return lineCount(kbGetValue(id))
+  }
+  function kbLineContent(id, line) {
+    if (kb && typeof kb.kernelLineContent === 'function') return kb.kernelLineContent(id, line)
+    return lineContent(kbGetValue(id), line)
+  }
+  function kbPositionAt(id, offset) {
+    if (kb && typeof kb.kernelPositionAt === 'function') {
+      var s = String(kb.kernelPositionAt(id, offset)).split(',')
+      return { lineNumber: Number(s[0]), column: Number(s[1]) }
+    }
+    return positionAt(kbGetValue(id), offset)
+  }
+  function kbOffsetAt(id, pos) {
+    var ln = pos && pos.lineNumber ? pos.lineNumber : 1
+    var col = pos && pos.column ? pos.column : 1
+    if (kb && typeof kb.kernelOffsetAt === 'function') return kb.kernelOffsetAt(id, ln, col)
+    return offsetAt(kbGetValue(id), { lineNumber: ln, column: col })
   }
 
   /** 模型内容变更后广播（documents.ts 的 onDidChangeContent → 置脏/状态刷新） */
@@ -163,19 +200,19 @@
         return kbGetValue(handle).length
       },
       getLineCount: function () {
-        return lineCount(kbGetValue(handle))
+        return kbLineCount(handle)
       },
       getLineContent: function (lineNumber) {
-        return lineContent(kbGetValue(handle), lineNumber)
+        return kbLineContent(handle, lineNumber)
       },
       getLineMaxColumn: function (lineNumber) {
-        return lineMaxColumn(kbGetValue(handle), lineNumber)
+        return lineMaxColumn(kbLineContent(handle, lineNumber))
       },
       getPositionAt: function (offset) {
-        return positionAt(kbGetValue(handle), offset)
+        return kbPositionAt(handle, offset)
       },
       getOffsetAt: function (pos) {
-        return offsetAt(kbGetValue(handle), pos)
+        return kbOffsetAt(handle, pos)
       },
       getLanguageId: function () {
         return kbGetLanguage(handle)
@@ -183,24 +220,32 @@
       setLanguageId: function (id) {
         kbSetLanguage(handle, id)
       },
-      /** 编辑操作：以「整段替换」语义落到 rope（R1 面；R2 细化增量） */
+      /** 编辑操作：逐个 op 落到内核 rope（range → offset 换算由内核口径统一）。
+       *  多次 op 时按**从后往前**应用，避免前一次编辑使后一次的 offset 漂移
+       *  （Monaco 的 ops 语义是相对当前内容顺序应用，但它们的 range 都在同一
+       *   次调用内按原始文本给出——倒序应用才不互相污染）。 */
       pushEditOperations: function (_sel, ops, _cursorState) {
         if (disposed) return null
-        var text = kbGetValue(handle)
+        var list = []
         for (var i = 0; i < (ops ? ops.length : 0); i++) {
           var op = ops[i]
-          var range = op.range
+          var range = op && op.range
           if (!range) continue
-          var start = offsetAt(text, range.getStartPosition())
-          var end = offsetAt(text, range.getEndPosition())
+          var start = kbOffsetAt(handle, range.getStartPosition())
+          var end = kbOffsetAt(handle, range.getEndPosition())
           if (end < start) {
             var t = start
             start = end
             end = t
           }
-          text = text.slice(0, start) + (op.text || '') + text.slice(end)
+          list.push({ start: start, end: end, text: op.text || '' })
         }
-        kbSetValue(handle, text)
+        list.sort(function (a, b) {
+          return b.start - a.start
+        })
+        for (var j = 0; j < list.length; j++) {
+          kbReplaceRange(handle, list[j].start, list[j].end, list[j].text)
+        }
         fireContentChanged(handle, false, [])
         return null
       },
@@ -658,12 +703,104 @@
     }
   }
 
+  // —— URL（R1-E 实测缺口：QuickJS 无 URL 构造器）——
+  //
+  // 用途（真实链路，非测试专属）：plugins/host.ts 模块加载期即算
+  // `new URL('plugins/', document.baseURI).href`；plugins/registry.ts 用
+  // new URL(路径, 根).href 拼主题/图标/monarch 资源 URL。缺它会在**模块求值期**
+  // 抛 ReferenceError → 整壳装载失败（不是运行时小故障）。
+  //
+  // 语义：实现 RFC 3986 的常用子集——绝对 URL 原样返回；相对路径按 base 解析
+  // （含 "./" "../" 归一）。新架构下资源由宿主提供（app.local 协议映射），
+  // 拼出的 URL 字符串即宿主侧要解析的键，故此处**只需正确拼接**，不需真实取网络。
+  if (!G.URL) {
+    var parseUrl = function (input, base) {
+      var s = String(input == null ? '' : input)
+      var b = base == null ? '' : String(base)
+      // 已是绝对 URL（scheme:）→ 原样
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return s
+      // base 的 scheme://host 前缀（含末尾 / 的目录部分）
+      var m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*)([^?#]*)/.exec(b)
+      if (!m) {
+        // base 非绝对 → 退化为裸拼接（无 scheme 场景）
+        return s
+      }
+      var origin = m[1]
+      var basePath = m[2] || '/'
+      var merged
+      if (s.charAt(0) === '/') {
+        merged = s
+      } else {
+        // 相对：base 目录 + 相对段
+        var dir = basePath.slice(0, basePath.lastIndexOf('/') + 1)
+        merged = dir + s
+      }
+      // 归一 "./" 与 "../"
+      var segs = merged.split('/')
+      var out = []
+      for (var i = 0; i < segs.length; i++) {
+        var seg = segs[i]
+        if (seg === '.' || seg === '') {
+          if (i === segs.length - 1) out.push('')
+          continue
+        }
+        if (seg === '..') {
+          if (out.length > 0) out.pop()
+          continue
+        }
+        out.push(seg)
+      }
+      return origin + out.join('/')
+    }
+    G.URL = function URL(input, base) {
+      this.href = parseUrl(input, base)
+      this.toString = function () {
+        return this.href
+      }
+      var mm = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)/.exec(this.href)
+      this.protocol = mm ? mm[1] : ''
+      this.host = mm ? mm[2] : ''
+      this.pathname = mm ? mm[3] : this.href
+    }
+    G.URL.prototype.toString = function () {
+      return this.href
+    }
+    /** 供宿主取资源键（拼出的 URL 即宿主 app.local 映射键） */
+    G.URL.createObjectURL = function () {
+      return 'blob:stub'
+    }
+    G.URL.revokeObjectURL = function () {}
+  }
+
+  // —— Blob（仅被 Worker 兜底路径引用；QuickJS 无 Worker，给最小桩防装载期崩）——
+  if (!G.Blob) {
+    G.Blob = function Blob(parts) {
+      this.size = (parts && parts.length) || 0
+      this.type = ''
+    }
+  }
+
+  // —— fetch（插件资源装载用）：新架构下资源经宿主提供，故返回受控失败而非抛错 ——
+  // 真实插件装载（R5）会接宿主资源通道；此处保证模块求值期不因 fetch 缺失而崩。
+  if (!G.fetch) {
+    G.fetch = function fetch(url) {
+      return Promise.reject(new Error('fetch 未接线（新架构资源经宿主通道）: ' + String(url)))
+    }
+  }
+
   // —— 诊断面（冒烟断言用）——
   G.__monacoShimDiag = function () {
+    var ks = null
+    try {
+      ks = kb && typeof kb.kernelStats === 'function' ? JSON.parse(kb.kernelStats()) : null
+    } catch (e) {
+      ks = 'ERR'
+    }
     return JSON.stringify({
       models: models.size,
       timers: timers.length,
       hasKb: kb !== null,
+      kernel: ks,
       installed: true,
     })
   }

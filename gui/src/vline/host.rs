@@ -31,6 +31,8 @@ impl VlineHost {
         ctx.with(|ctx| {
             ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
                 .expect("cjs shim");
+            // R1-E：装载前注入内核桥（monaco-shim 的 __kb 优先取它；缺失则退化内存桩）
+            install_kernel_bridge(&ctx);
             if let Err(e) = ctx.eval::<(), _>(bundle.as_bytes().to_vec()) {
                 let msg = if let rquickjs::Error::Exception = &e {
                     let v = ctx.catch();
@@ -74,6 +76,9 @@ impl VlineHost {
         ctx.with(|ctx| {
             ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
                 .expect("cjs shim");
+            // R1-E：与 new_no_mount 同口径——装载前注入内核桥，否则 monaco-shim
+            // 读不到 __kb（退化为 JS 内存表，文本就不在 Rust rope 了）
+            install_kernel_bridge(&ctx);
             // eval 异常显式处理（rquickjs::Error::Exception 的 Display 恒为
             // "Exception"——须 catch 捉逃逸值 toString 才能定位根因）
             let eval_result = ctx.eval::<(), _>(bundle.as_bytes().to_vec());
@@ -346,6 +351,114 @@ fn drain_jobs(rt: &Runtime) -> usize {
     n
 }
 
+/// R1-E：注入内核桥到 QuickJS 全局 `__kb`（monaco-shim 的 createModel/getValue/…
+/// 经它直连 Rust 编辑内核）。
+///
+/// 同步语义（关键）：`documents.ts` 在同步路径读 `model.getValue()`（保存取全文、
+/// 查找取文本），故桥必须是**立即返回**的普通函数，不能是 Promise/队列——
+/// 异步会让 store 读到陈旧文本（表现为「保存写回旧内容」）。
+///
+/// 共享方式：`Rc<RefCell<KernelBridge>>` 克隆进每个 JS 闭包（QuickJS 单线程，
+/// 无跨线程共享；闭包内的 borrow 都不跨调用边界，故不冲突）。
+fn install_kernel_bridge(ctx: &rquickjs::Ctx<'_>) {
+    use crate::edit::KernelBridge;
+    use rquickjs::{Function, Object};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let kb: Rc<RefCell<KernelBridge>> = Rc::new(RefCell::new(KernelBridge::new()));
+    let obj = Object::new(ctx.clone()).expect("__kb 对象");
+    let g = ctx.globals();
+
+    macro_rules! install {
+        ($name:literal, $f:expr) => {{
+            let f = $f;
+            let func = Function::new(ctx.clone(), f).expect(concat!("__kb.", $name));
+            obj.set($name, func).expect(concat!("set ", $name));
+        }};
+    }
+
+    {
+        let kb = kb.clone();
+        install!("kernelCreate", move |text: String, lang: String| -> u32 {
+            kb.borrow_mut().create(&text, &lang)
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelGetValue", move |id: u32| -> String {
+            kb.borrow().get_value(id)
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelSetValue", move |id: u32, text: String| -> bool {
+            kb.borrow_mut().set_value(id, &text)
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!(
+            "kernelReplaceRange",
+            move |id: u32, start: u32, end: u32, text: String| -> bool {
+                kb.borrow_mut().replace_range(id, start as usize, end as usize, &text)
+            }
+        );
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelGetLanguage", move |id: u32| -> String {
+            kb.borrow().get_language(id)
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelSetLanguage", move |id: u32, lang: String| {
+            kb.borrow_mut().set_language(id, &lang)
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelLineCount", move |id: u32| -> u32 {
+            kb.borrow().line_count(id) as u32
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelLineContent", move |id: u32, line: u32| -> String {
+            kb.borrow().line_content(id, line as usize)
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelPositionAt", move |id: u32, offset: u32| -> String {
+            let (l, c) = kb.borrow().position_at(id, offset as usize);
+            format!("{l},{c}")
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelOffsetAt", move |id: u32, line: u32, col: u32| -> u32 {
+            kb.borrow().offset_at(id, line as usize, col as usize) as u32
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelDispose", move |id: u32| {
+            kb.borrow_mut().dispose(id)
+        });
+    }
+    {
+        let kb = kb.clone();
+        install!("kernelStats", move || -> String {
+            let b = kb.borrow();
+            format!("{{\"live\":{},\"disposed\":{}}}", b.live_count(), b.disposed_count())
+        });
+    }
+
+    g.set("__kb", obj).expect("挂 __kb 全局");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +557,128 @@ mod tests {
             let _ = ctx.eval::<(), _>("__vlineInHandlers.length = 0");
         });
         assert_eq!(h.push_host(r#"{"t":"init"}"#), 0);
+    }
+
+    // ---------- R1-E：内核桥（JS monaco-shim ↔ Rust rope） ----------
+
+    /// 宿主注入的 `__kb` 必须存在且是可调用的函数面
+    #[test]
+    fn kernel_bridge_is_injected() {
+        let h = app_host();
+        let missing: String = h.ctx.with(|ctx| {
+            ctx.eval::<String, _>(
+                "['kernelCreate','kernelGetValue','kernelSetValue','kernelReplaceRange',\
+                  'kernelGetLanguage','kernelSetLanguage','kernelLineCount','kernelLineContent',\
+                  'kernelPositionAt','kernelOffsetAt','kernelDispose','kernelStats']\
+                 .filter(function(k){ return typeof __kb[k] !== 'function' }).join(',')"
+                    .as_bytes()
+                    .to_vec(),
+            )
+            .unwrap_or_default()
+        });
+        assert!(missing.is_empty(), "缺失的 __kb 函数: {missing}");
+    }
+
+    /// **端到端**：真实 App.vue 整壳 + 真实 documents store 建模型，文本必须落在
+    /// **Rust KernelBridge**（而非 JS 内存表）。
+    ///
+    /// 判据：经 store 的真实宿主入口 openFromHost 建标签后，
+    /// `__kb.kernelStats().live >= 1` 且 `__kb.kernelGetValue(1)` 读出注入文本
+    /// ——即 store 的 model 背后真的是 Rust rope。
+    #[test]
+    fn kernel_bridge_backs_real_store_model() {
+        let bundle = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app-full-bundle.cjs");
+        if !bundle.exists() {
+            eprintln!("app-full-bundle.cjs 缺失，跳过");
+            return;
+        }
+        let mut chrome = crate::vline::VlineApp::new(&bundle);
+
+        // 经真实 store 的宿主打开链路建一个标签（openFromHost 是 store 的真实入口）
+        let payload = serde_json::json!({
+            "t": "fileOpened",
+            "path": "C:\\demo\\k.txt",
+            "text": "甲\n乙\n丙",
+            "encoding": "UTF-8",
+            "format": "纯文本",
+            "bom": false,
+            "dirty": false,
+        })
+        .to_string();
+        let opened: String = {
+            let host = chrome.host_mut_for_test();
+            host.ctx.with(|ctx| {
+                ctx.eval::<String, _>(
+                    format!("VLINE.openFromHost({})", serde_json::to_string(&payload).unwrap())
+                        .as_bytes()
+                        .to_vec(),
+                )
+                .unwrap_or_default()
+            })
+        };
+        assert_eq!(opened, "ok", "openFromHost 应受理");
+        // openFromHost 是 async（await loadMonaco）——等微任务落定
+        for _ in 0..8 {
+            let _ = chrome.host_mut_for_test().drain_jobs();
+        }
+
+        // 内核里应有一个活跃句柄，且内容 = 注入文本
+        let (stats, value): (String, String) = {
+            let host = chrome.host_mut_for_test();
+            host.ctx.with(|ctx| {
+                let stats: String = match ctx.eval::<String, _>("String(__kb.kernelStats())".as_bytes().to_vec()) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let c = ctx.catch();
+                        let mut detail = String::new();
+                        if let Some(o) = c.as_object() {
+                            let n: String = o.get("name").unwrap_or_default();
+                            let m: String = o.get("message").unwrap_or_default();
+                            detail = format!("{n}: {m}");
+                        }
+                        if detail.is_empty() {
+                            detail = c
+                                .as_string()
+                                .and_then(|s| s.to_string().ok())
+                                .unwrap_or_else(|| "(no cast)".into());
+                        }
+                        format!("EVAL_ERR {e:?} :: {detail}")
+                    }
+                };
+                let v: String = ctx
+                    .eval::<String, _>("String(__kb.kernelGetValue(1))".as_bytes().to_vec())
+                    .unwrap_or_else(|_| "<err>".into());
+                (stats, v)
+            })
+        };
+        let live: i32 = serde_json::from_str::<serde_json::Value>(&stats)            .ok()
+            .and_then(|v| v["live"].as_i64())
+            .map(|v| v as i32)
+            .unwrap_or(-1);
+        assert!(live >= 1, "内核应有活跃句柄，实得 {live}");
+        assert_eq!(value, "甲\n乙\n丙", "内核 rope 应持有注入文本");
+    }
+
+    /// 内核桥的行/位换算与 Monaco 口径一致（CJK：char 计非字节）
+    #[test]
+    fn kernel_bridge_line_semantics_via_js() {
+        let h = app_host();
+        let got: String = h.ctx.with(|ctx| {
+            ctx.eval::<String, _>(
+                "(function(){\
+                   var id = __kb.kernelCreate('中文abc\\n下一行','plaintext');\
+                   var n = __kb.kernelLineCount(id);\
+                   var l2 = __kb.kernelLineContent(id,2);\
+                   var off = __kb.kernelOffsetAt(id,1,3);\
+                   var pos = __kb.kernelPositionAt(id,off);\
+                   __kb.kernelDispose(id);\
+                   return n+'|'+l2+'|'+off+'|'+pos;\
+                 })()"
+                    .as_bytes()
+                    .to_vec(),
+            )
+            .unwrap_or_default()
+        });
+        assert_eq!(got, "2|下一行|2|1,3", "行/位换算结果: {got}");
     }
 }
