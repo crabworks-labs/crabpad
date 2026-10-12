@@ -86,6 +86,17 @@ struct DocTab {
     pending_save_as: bool,
 }
 
+/// chrome 档位（R1：占位 → 真实三件套 → 真实 App.vue 整壳）
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChromeMode {
+    /// App 骨架期的 JS 占位三件套（app-bundle）——回归基线
+    Placeholder,
+    /// 真实 MenuBar/TabBar/StatusBar（chrome-bundle，R1-C 手写壳）
+    RealTriple,
+    /// 真实 App.vue 整壳（app-full-bundle，R1-D/E）——壳层接线全复用
+    AppFull,
+}
+
 /// 桥命令处理结果（pump_bridge 消费）
 enum BridgeOutcome {
     /// 回一条宿主消息给 JS
@@ -219,6 +230,24 @@ fn app_bundle_path() -> PathBuf {
         }
     }
     panic!("app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
+}
+
+/// 真实整壳 bundle（R1-D/E）：真实 App.vue + 真 stores + monaco shim + 内核桥。
+/// 与 app_bundle_path / chrome_bundle_path 同解析序。
+fn app_full_bundle_path() -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app-full-bundle.cjs");
+    let candidates = [
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("app-full-bundle.cjs"))),
+        Some(manifest),
+    ];
+    for p in candidates.into_iter().flatten() {
+        if p.exists() {
+            return p;
+        }
+    }
+    panic!("app-full-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
 }
 
 /// 真实 chrome bundle（R1-C）：真实 MenuBar/TabBar/StatusBar + 真 stores + monaco shim。
@@ -435,8 +464,8 @@ pub struct AppShell {
     blink_epoch: Instant,
     /// --shot-app 脚本态
     shot: Option<ShotState>,
-    /// R1-C：用真实三件套 chrome（chrome-bundle）替代 JS 占位三件套
-    real_chrome: bool,
+    /// chrome 档位（占位三件套 / 真实三件套 / 真实 App.vue 整壳）
+    chrome_mode: ChromeMode,
     // —— 桥通道（R1）——
     /// 编辑器设置（宿主权威；settingsGet/Put 往返。R2 接真实 settings.rs 持久化）
     settings: serde_json::Value,
@@ -481,15 +510,21 @@ impl AppShell {
             mouse: [0.0; 2],
             blink_epoch: Instant::now(),
             shot: shot_dir.map(|dir| ShotState { dir, step: 0, failures: Vec::new() }),
-            real_chrome: false,
+            chrome_mode: ChromeMode::Placeholder,
             settings: default_editor_settings(),
             pending_session: None,
         })
     }
 
-    /// R1-C：切到真实三件套 chrome（--chrome-real）
+    /// R1-C：切到真实三件套 chrome
     pub fn with_real_chrome(mut self: Box<Self>) -> Box<Self> {
-        self.real_chrome = true;
+        self.chrome_mode = ChromeMode::RealTriple;
+        self
+    }
+
+    /// R1-D/E：切到真实 App.vue 整壳
+    pub fn with_app_full(mut self: Box<Self>) -> Box<Self> {
+        self.chrome_mode = ChromeMode::AppFull;
         self
     }
 
@@ -1446,14 +1481,23 @@ impl ApplicationHandler for AppShell {
         // chrome 常驻装载（初始状态：一个空白标签）
         self.new_tab();
         let scale = self.scale.0;
-        // R1-C：真实三件套（MenuBar/TabBar/StatusBar + 真 stores）走 chrome-bundle；
-        // 未启用时回退 App 骨架期的 JS 占位三件套（app-bundle，作回归基线）
-        let chrome = if self.real_chrome {
-            let bundle = chrome_bundle_path();
-            VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()))
-        } else {
-            let bundle = app_bundle_path();
-            VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()))
+        // chrome 装载三档：
+        //   app-full（R1-D/E）真实 App.vue 整壳 —— 壳层接线全复用
+        //   chrome-real（R1-C）真实三件套（手写壳）—— 中间态，保留作对照
+        //  缺省（App 骨架期）JS 占位三件套 —— 回归基线
+        let chrome = match self.chrome_mode {
+            ChromeMode::AppFull => {
+                let bundle = app_full_bundle_path();
+                VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()))
+            }
+            ChromeMode::RealTriple => {
+                let bundle = chrome_bundle_path();
+                VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()))
+            }
+            ChromeMode::Placeholder => {
+                let bundle = app_bundle_path();
+                VlineApp::new_scene(&bundle, None, Some(&json!({ "scale": scale }).to_string()))
+            }
         };
         self.chrome = Some(chrome);
         self.push_state();
@@ -2024,6 +2068,16 @@ pub fn run_app(shot_dir: Option<String>) {
 /// R1-C：真实三件套 chrome 模式的 app 入口（--chrome-real）
 pub fn run_app_real_chrome(shot_dir: Option<String>) {
     let mut app = AppShell::new(shot_dir).with_real_chrome();
+    let event_loop = EventLoop::builder()
+        .with_any_thread(true)
+        .build()
+        .expect("event loop");
+    event_loop.run_app(&mut app).expect("run app");
+}
+
+/// R1-D/E：真实 App.vue 整壳模式的 app 入口（--app-full）
+pub fn run_app_full(shot_dir: Option<String>) {
+    let mut app = AppShell::new(shot_dir).with_app_full();
     let event_loop = EventLoop::builder()
         .with_any_thread(true)
         .build()

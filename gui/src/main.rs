@@ -134,8 +134,8 @@ fn main() {
     // --shot-app <dir> 三帧脚本出图（base/menu/dialog）+ 像素断言
     let mut app_mode = false;
     let mut shot_app: Option<String> = None;
-    // R1-C：真实三件套 chrome（chrome-bundle）开关——真实 MenuBar/TabBar/StatusBar
-    let mut real_chrome = false;
+    // chrome 档位：0=占位（基线）1=真实三件套 2=真实 App.vue 整壳
+    let mut chrome_mode = 0u8;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--shot" {
@@ -146,12 +146,18 @@ fn main() {
             shot_app = args.next();
             app_mode = true;
         } else if a == "--chrome-real" {
-            real_chrome = true;
+            chrome_mode = 1;
             app_mode = true;
         } else if a == "--shot-chrome" {
-            // 真实 chrome 三帧出图（同 --shot-app 结构，验真实组件视觉）
             shot_app = args.next();
-            real_chrome = true;
+            chrome_mode = 1;
+            app_mode = true;
+        } else if a == "--app-full" {
+            chrome_mode = 2;
+            app_mode = true;
+        } else if a == "--shot-app-full" {
+            shot_app = args.next();
+            chrome_mode = 2;
             app_mode = true;
         } else if a == "--shot-m5" {
             shot_m5 = args.next();
@@ -206,10 +212,10 @@ fn main() {
     if app_mode {
         // App 骨架：QuickJS 解析 ~178KB bundle 需 >1MB 栈（血训三，与 vline-ui 同口径）
         let shot = shot_app.take();
-        let entry: fn(Option<String>) = if real_chrome {
-            gui_poc::appshell::run_app_real_chrome
-        } else {
-            gui_poc::appshell::run_app
+        let entry: fn(Option<String>) = match chrome_mode {
+            2 => gui_poc::appshell::run_app_full,
+            1 => gui_poc::appshell::run_app_real_chrome,
+            _ => gui_poc::appshell::run_app,
         };
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
