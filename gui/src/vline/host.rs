@@ -155,8 +155,12 @@ impl VlineHost {
 
     /// 带返回值的动作调用（drainActs 等 JS → 宿主数据通道）：调用 + 泵微任务，
     /// 返回 JS String（血训：JS 返回 String 时 Rust 须按 String 接收，否则 FromJs panic）。
+    ///
+    /// **泵微任务是必需的**（R2 实证）：Vue 的响应式变更把重渲染排进微任务队列，
+    /// 不泵则组件树的 DOM ops 永不产生——表现为「store 改了、返回值 ok、但画面不动」。
+    /// 文档注释一直写着「+ 泵微任务」，代码却漏了（本轮补上）。
     pub fn call_str_ret(&self, name: &str, arg: &str) -> String {
-        self.ctx.with(|ctx| {
+        let s = self.ctx.with(|ctx| {
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline.get(name).unwrap_or_else(|_| panic!("VLINE.{name} 缺失"));
             match f.call::<(String,), String>((arg.to_string(),)) {
@@ -166,7 +170,9 @@ impl VlineHost {
                     String::new()
                 }
             }
-        })
+        });
+        let _ = drain_jobs(&self.rt);
+        s
     }
 
     /// 泵空 QuickJS 微任务队列（Vue 调度器 flushJobs 载体），返回执行的任务数

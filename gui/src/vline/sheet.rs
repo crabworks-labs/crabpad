@@ -274,6 +274,25 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
         s.border_edges = edges(1.0, 0.0, 0.0, 0.0);
     }
     if has("settings-section") { s.padding = edges(10.0, 0.0, 10.0, 0.0); s.flex_direction = Some(FlexDir::Column); }
+    // R2：设置面板表单行（styles.css .field-row{display:flex;align-items:center;
+    // gap:12px;padding:6px 0}；.field-row>label{width:64px;flex-shrink:0}）
+    if has("field-row") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.gap = [0.0, 12.0];
+        s.padding = edges(6.0, 0.0, 6.0, 0.0);
+    }
+    if has("hint") {
+        s.color = rgb(p.text2);
+        s.font_size = Some(11.0);
+    }
+    // 设置面板内的 <select> / <input>（.modal select / input[type=number]）
+    if tag == "select" || tag == "option" {
+        s.flex_shrink = Some(0.0);
+    }
+    if tag == "input" || tag == "select" {
+        s.min_width = Some(Dim::Px(58.0));
+    }
     if has("about-desc") { s.color = rgb(p.text2); s.font_size = Some(11.0); s.padding.top = 2.0; }
     if has("about-mem-table") { s.width = Some(Dim::Percent(1.0)); s.margin.top = 8.0; s.flex_direction = Some(FlexDir::Column); }
     if matches!(tag, "thead" | "tbody") && under("about-mem-table") { s.width = Some(Dim::Percent(1.0)); s.flex_direction = Some(FlexDir::Column); }

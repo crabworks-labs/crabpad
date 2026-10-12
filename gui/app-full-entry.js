@@ -65,6 +65,36 @@ function attachDomFace(el) {
   el.scrollLeft = 0
   el.scrollTop = 0
   el.style = {}
+  // —— <select> / <input> 面（R2 实证缺口）——
+  // Vue 的 v-model 在 <select> 上走 `el.options.length` / `el.selectedIndex` /
+  // `el.value`（settings 面板的主题、界面语言、ASR 引擎都是 <option> 选择器）。
+  // 缺 options 会抛 "Cannot read properties of undefined (reading 'length')"，
+  // 且**只在面板 mounted 时炸**（普通按钮交互不触发）——典型易漏点。
+  el.options = el.options || []
+  el.selectedIndex = el.selectedIndex ?? -1
+  el.value = el.value ?? ''
+  el.checked = false
+  el.disabled = false
+  el.textContent = ''
+  el.innerHTML = ''
+  el.tagName = String(el.__tag || '').toUpperCase()
+  el.tabIndex = 0
+  el.dataset = {}
+  el.attributes = {}
+  el.getAttribute = (k) => el.attributes[k] ?? null
+  el.setAttribute = (k, v) => {
+    el.attributes[k] = String(v)
+  }
+  el.removeAttribute = (k) => {
+    delete el.attributes[k]
+  }
+  el.hasAttribute = (k) => k in el.attributes
+  el.contains = () => false
+  el.closest = () => null
+  el.matches = () => false
+  el.scrollIntoView = () => {}
+  el.setSelectionRange = () => {}
+  el.select = () => {}
   return el
 }
 
@@ -100,6 +130,12 @@ const nodeOps = {
       parent.__children.push(child)
     }
     child.__parent = parent
+    // <select> 的 options 由 <option> 子节点维护（Vue v-model 读 el.options.length）
+    if (parent.__tag === 'select' && child.__tag === 'option') {
+      const idx = anchor ? parent.options.indexOf(anchor) : -1
+      if (idx >= 0) parent.options.splice(idx, 0, child)
+      else parent.options.push(child)
+    }
     ops.push(`i${SEP_F}${child.__id}${SEP_F}${parent.__id}${SEP_F}${anchor ? anchor.__id : '-'}`)
   },
   remove(child) {
@@ -107,6 +143,10 @@ const nodeOps = {
     if (parent) {
       const idx = parent.__children.indexOf(child)
       if (idx >= 0) parent.__children.splice(idx, 1)
+      if (parent.__tag === 'select' && child.__tag === 'option') {
+        const oi = parent.options.indexOf(child)
+        if (oi >= 0) parent.options.splice(oi, 1)
+      }
     }
     child.__parent = null
     ops.push(`r${SEP_F}${child.__id}`)
@@ -126,6 +166,24 @@ const nodeOps = {
 }
 
 const patchProp = (node, key, prev, next) => {
+  // DOM 值面同步（R2）：Vue 把 value/selected/checked 走 props 而非 attribute，
+  // v-model 的 <select> 读 el.value / el.selectedIndex，<input> 读 el.checked。
+  // 不同步会让面板显示的选项与实际状态不一致（静默错值，不报错）。
+  if (key === 'value') {
+    node.value = next == null ? '' : String(next)
+  } else if (key === 'selected') {
+    if (next === true || next === '') {
+      const p = node.__parent
+      if (p && p.__tag === 'select') {
+        const i = p.options.indexOf(node)
+        if (i >= 0) p.selectedIndex = i
+      }
+    }
+  } else if (key === 'checked') {
+    node.checked = next === true || next === ''
+  } else if (key === 'disabled') {
+    node.disabled = next === true || next === ''
+  }
   if (key === 'style') {
     if (prev && typeof prev === 'object') {
       for (const k in prev) {
@@ -278,6 +336,49 @@ const VLINE = {
       const msg = JSON.parse(payloadJson)
       void useDocuments().openFromHost(msg)
       return 'ok'
+    } catch (e) {
+      return 'ERR: ' + String((e && e.message) || e)
+    }
+  },
+  /** 直接驱动真实 ui store（冒烟用：打开设置/查找/预览等面板，不经 DOM 点击）。
+   *  参数形态：'methodName' 或 '["methodName", arg]'（后者便于宿主 call_str 透传） */
+  probeUi(method, arg) {
+    try {
+      let name = method
+      let value = arg
+      // 数组形态：["openSettings"] / ["setX", 1]
+      if (typeof method === 'string' && method.trim().startsWith('[')) {
+        const arr = JSON.parse(method)
+        name = arr[0]
+        value = arr.length > 1 ? arr[1] : undefined
+      }
+      const ui = useUi()
+      if (typeof ui[name] === 'function') {
+        ui[name](value)
+        return 'ok'
+      }
+      if (name in ui) {
+        ui[name] = value === 'true' ? true : value === 'false' ? false : value
+        return 'ok'
+      }
+      return 'ERR: 无此成员 ' + name
+    } catch (e) {
+      return 'ERR: ' + String((e && e.message) || e)
+    }
+  },
+  /** 直接驱动真实 settings store（冒烟用：改主题/字号/键位） */
+  probeSettings(method, arg) {
+    try {
+      const st = useSettings()
+      if (typeof st[method] === 'function') {
+        st[method](arg === '' ? undefined : arg)
+        return 'ok'
+      }
+      if (arg !== undefined && method in st) {
+        st[method] = arg
+        return 'ok'
+      }
+      return 'null'
     } catch (e) {
       return 'ERR: ' + String((e && e.message) || e)
     }

@@ -1963,10 +1963,11 @@ impl AppShell {
             0 => "base",
             1 => "menu",
             2 => "dialog",
+            3 => "dialog-hold",
+            4 => "settings",
             _ => "done",
         }
-        .to_string();
-        let path = format!("{}/app-{name}.bmp", dir.trim_end_matches('/'));
+        .to_string();        let path = format!("{}/app-{name}.bmp", dir.trim_end_matches('/'));
         write_bmp(&path, rw, rh, &data);
         let ok = self.shot_assert(&name, rw, rh, &data);
         if !ok {
@@ -2018,6 +2019,27 @@ impl AppShell {
                 self.ask("shot", "这是一条冒烟确认消息。", false);
                 self.request_redraw();
             }
+            3 => {
+                // R2：本步收弹窗 + 打开真实设置面板（App.vue v-if="ui.settingsOpen"）。
+                //
+                // 时序要害：compose() 跑在 shot_step() **之前**（RedrawRequested 顺序），
+                // 且 bmp 在 shot_step 里回读→本步的改动映在**下一帧**。故 step3 的帧
+                // 仍是弹窗画面（命名 "settings" 保留为过渡帧），step4 才是面板画面。
+                //
+                // probeUi 有返回值（'ok'/错误串）→ 用 call_str_ret_arg；用 call_str
+                // （按 Undefined 接）会 FromJs panic（本轮实证）。
+                self.close_overlay();
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome.call_str_ret_arg("probeUi", r#"["openSettings"]"#);
+                    println!("shot-app: open_settings -> {r}");
+                    let _ = chrome.sync();
+                }
+                self.request_redraw();
+            }
+            4 => {
+                // 设置面板已映于本帧（step3 打开 → step4 捕获）；此处直接收尾
+                self.request_redraw();
+            }
             _ => {
                 let fails = self.shot.as_ref().map(|s| s.failures.len()).unwrap_or(0);
                 let diag = self.chrome.as_ref().map(|c| c.diag()).unwrap_or_default();
@@ -2028,7 +2050,7 @@ impl AppShell {
                 println!(
                     "shot-app: done fails={fails} chrome_diag={diag} overlay_diag={odiag} {}",
                     if fails == 0 {
-                        "PASS(App 骨架三帧)"
+                        "PASS(App 骨架四帧)"
                     } else {
                         "FAIL"
                     }
@@ -2074,6 +2096,24 @@ impl AppShell {
                 // 遮罩生效：弹窗卡片/按钮（亮色）出现在上半区
                 let card = has_bright_pixel(px, w, h / 8, h * 3 / 8, w / 3, w * 2 / 3);
                 menubar_ok && status_ok && card
+            }
+            "dialog-hold" => {
+                // 过渡帧（弹窗画面）——不强制断言
+                true
+            }
+            "settings" => {
+                // 第 4 帧：真实设置面板（modal 卡片 surface 色 + 面板内文本）；
+                // 且弹窗应已收起（下半区不再有亮色遮罩卡片）
+                let mut card_hit = false;
+                for y in (h / 6)..(h * 2 / 3) {
+                    let p = at(w / 2, y);
+                    if (p[0] as i32 - 37).abs() <= 12 && (p[1] as i32 - 37).abs() <= 12 {
+                        card_hit = true;
+                        break;
+                    }
+                }
+                let text = has_bright_pixel(px, w, h / 5, h * 3 / 5, w / 3, w * 2 / 3);
+                menubar_ok && status_ok && card_hit && text
             }
             _ => true,
         }
