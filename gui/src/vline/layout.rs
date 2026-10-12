@@ -35,9 +35,20 @@ pub struct VLayout {
 }
 
 impl VLayout {
-    /// 从控件树构建布局。
-    /// 返回 None = 树没有根或 taffy 计算失败（极少——通常 Stretch 不会报错）。
+    /// 从控件树构建布局（用内部裸 FontSystem 测量——**仅供无字体依赖的单测**）。
+    /// 生产路径必须用 `build_with_font` 传绘制同源字体，否则测量与绘制字形不一致。
     pub fn build(tree: &Tree, viewport_w: f32, viewport_h: f32) -> Option<Self> {
+        Self::build_with_font(tree, viewport_w, viewport_h, None)
+    }
+
+    /// 从控件树构建布局，measure 用调用方提供的 FontSystem（**与绘制同源**）。
+    /// 返回 None = 树没有根或 taffy 计算失败（极少——通常 Stretch 不会报错）。
+    pub fn build_with_font(
+        tree: &Tree,
+        viewport_w: f32,
+        viewport_h: f32,
+        measure_font: Option<&mut FontSystem>,
+    ) -> Option<Self> {
         let root = tree.root?;
 
         // 1. 创建全部 taffy 节点（递归 dfs，map id → NodeId）
@@ -49,8 +60,23 @@ impl VLayout {
         set_children(&mut taffy, tree, root, &tmap)?;
 
         // 3. 计算布局
+        //
+        // 血训（R1-F）：测量用的 FontSystem **必须与绘制同源**。原先此处裸建
+        // `FontSystem::new()`（未装 bundled 字体），度量走系统回退字形的 advance，
+        // 与 Paint 阶段（已装 bundled 字体）算出的宽度不一致 → taffy 给文本节点的
+        // 可用宽偏窄（实测 title='CrabPad' 得 51px 而实需 ~58px）→ cosmo 折成两行
+        // （出图实证：标题显示成 "CrabPa" + "d"）。用调用方传入的同一个 FontSystem
+        // 后，测量与绘制共用字形，宽高一致。
+        let mut owned_font;
+        let mut font_ref: &mut FontSystem = match measure_font {
+            Some(f) => f,
+            None => {
+                owned_font = FontSystem::new();
+                &mut owned_font
+            }
+        };
+        // 3. 计算布局
         let t_root = tmap[&root];
-        let mut font = FontSystem::new();
         taffy.compute_layout_with_measure(
             t_root,
             Size {
@@ -68,13 +94,13 @@ impl VLayout {
                         AvailableSpace::Definite(w) => Some(w),
                         _ => None,
                     });
-                    let mut buffer = Buffer::new(&mut font, Metrics::new(size, line));
+                    let mut buffer = Buffer::new(&mut font_ref, Metrics::new(size, line));
                     buffer.set_size(width.filter(|w| *w > 0.0), None);
                     buffer.set_text(&node.text, &Attrs::new().weight(if node.style.bold { Weight::BOLD } else { Weight::NORMAL }), Shaping::Advanced, None);
-                    buffer.shape_until_scroll(&mut font, false);
+                    buffer.shape_until_scroll(&mut font_ref, false);
                     let (mut max_width, mut rows) = (0.0_f32, 0usize);
                     for run in buffer.layout_runs() { max_width = max_width.max(run.line_w); rows += 1; }
-                    Size { width: max_width, height: rows.max(1) as f32 * line }
+                    Size { width: max_width.ceil() + 1.0, height: rows.max(1) as f32 * line }
                 })
             },
         ).ok()?;

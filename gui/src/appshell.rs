@@ -296,8 +296,18 @@ fn menu_items(idx: usize) -> serde_json::Value {
 
 /// 编辑器视口推导（chrome 树 tabbar/statusbar rect；单一几何权威）
 fn editor_rect_from(tree: &Tree, layout: &VLayout, w: u32, h: u32) -> Option<[f32; 4]> {
-    let tabbar = tree.find_by_tag("tabbar")?;
-    let statusbar = tree.find_by_tag("statusbar")?;
+    // R1-F：真实 App.vue 用的 tag 是原生 HTML（header/footer/div），
+    // 而 App 骨架期的占位 chrome 用合成 tag（menubar/tabbar/statusbar）。
+    // 两种都认，兼容三档 chrome（Placeholder / RealTriple / AppFull）。
+    let tag_of = |names: &[&str]| -> Option<u32> {
+        names.iter().find_map(|n| tree.find_by_tag(n))
+    };
+    // 上边界：标签条（真实 App.vue 里 TabBar 在 .editor-main 内，用类定位；
+    // 此处退化为 titlebar 底 —— 编辑器视口上限）
+    let tabbar = tag_of(&["tabbar", "header"]);
+    let statusbar = tag_of(&["statusbar", "footer"]);
+    let tabbar = tabbar?;
+    let statusbar = statusbar?;
     let tr = layout.rects.get(&tabbar)?;
     let sr = layout.rects.get(&statusbar)?;
     let top = tr.y + tr.h;
@@ -1354,7 +1364,7 @@ impl AppShell {
         // 1) chrome：解析副本 → layout → paint
         let mut tree = chrome.tree().clone();
         tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
-        let layout = match VLayout::build(&tree, w as f32, h as f32) {
+        let layout = match VLayout::build_with_font(&tree, w as f32, h as f32, Some(font)) {
             Some(l) => l,
             None => return,
         };
@@ -1370,7 +1380,9 @@ impl AppShell {
             };
             let mut otree = app.tree().clone();
             otree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
-            if let Some(olayout) = VLayout::build(&otree, w as f32, h as f32) {
+            if let Some(olayout) =
+                VLayout::build_with_font(&otree, w as f32, h as f32, Some(font))
+            {
                 overlay_painted = Some(vpaint(&otree, &olayout, font));
             }
         }
@@ -1966,6 +1978,32 @@ impl AppShell {
             "shot-app: {name} saved={path} assert={}",
             if ok { "PASS" } else { "FAIL" }
         );
+        // R1-F 诊断：base 帧后 dump 关键节点的 layout rect（三带几何真值）。
+        // 像素目检只能看出「叠在一起」，rect 才能定位是谁的宽度/高度塌了。
+        if step == 0 {
+            if let (Some(chrome), Some(layout)) = (self.chrome.as_ref(), self.chrome_layout.as_ref())
+            {
+                println!("shot-app: layout_dump {}", chrome.layout_dump(layout));
+                // 文本落点（R1-F：布局正确但文本糊成一团时，看 origin 判归属）
+                if let Some(font) = self.font.as_mut() {
+                    let p = crate::vline::paint::paint(chrome.tree(), layout, font);
+                    let items: Vec<String> = p
+                        .texts
+                        .iter()
+                        .take(28)
+                        .map(|t| {
+                            format!(
+                                "'{}'@{:.0},{:.0}",
+                                t.text.chars().take(16).collect::<String>(),
+                                t.origin[0],
+                                t.origin[1]
+                            )
+                        })
+                        .collect();
+                    println!("shot-app: text_dump {}", items.join(" | "));
+                }
+            }
+        }
         let next = step + 1;
         if let Some(shot) = self.shot.as_mut() {
             shot.step = next;

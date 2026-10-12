@@ -58,6 +58,191 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
     if matches!(tag, "h2" | "h3") { s.bold = true; }
     if tag == "h2" { s.font_size = Some(15.0); }
     if tag == "h3" { s.font_size = Some(12.0); }
+
+    // ---------- R1-F：真实 App.vue 的布局骨架 ----------
+    //
+    // 来源 = ui/src/styles.css（1180 行）的脊柱类，逐条对齐（非猜测）：
+    //   .app-shell{flex column;height:100%}  .titlebar{flex row}
+    //   .app-body{flex:1;flex row}  .editor-cols{flex:1;flex row}
+    //   .editor-main{flex:1;flex column}  .editor-area{flex:1;flex column}
+    //   .editor-stack{flex:1;flex column}  .editor-split{flex:1;flex row}
+    //
+    // 为什么必须显式补：sheet.rs 是手写受控规则（不解析 CSS），未登记的 class
+    // 静默忽略 → taffy 拿不到 flex-direction/尺寸 → 整壳退化成纵向线性堆叠
+    // （R1-E 出图实证：菜单/窗控/空态/状态栏全挤在一行）。
+    if has("app-shell") {
+        s.width = Some(Dim::Percent(1.0));
+        s.height = Some(Dim::Percent(1.0));
+        s.flex_direction = Some(FlexDir::Column);
+        s.background = rgb(p.chrome);
+    }
+    if has("titlebar") {
+        s.width = Some(Dim::Percent(1.0));
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        // styles.css：.titlebar{min-height:44px; padding-left:16px; gap:8px;
+        //                     background:var(--surface); border-bottom}
+        s.height = Some(Dim::Px(44.0));
+        s.min_height = Some(Dim::Px(44.0));
+        s.padding = edges(0.0, 0.0, 0.0, 16.0);
+        s.gap = [0.0, 8.0];
+        s.flex_shrink = Some(0.0);
+        s.background = rgb(p.surface);
+        s.border_color = rgb(p.border);
+        s.border_edges = edges(0.0, 0.0, 1.0, 0.0);
+    }
+    if has("title") {
+        s.bold = true;
+    }
+    if has("drag-region") {
+        // .titlebar .drag-region{flex:1;height:100%}
+        s.flex_grow = Some(1.0);
+        s.height = Some(Dim::Percent(1.0));
+    }
+    if has("window-controls") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.height = Some(Dim::Percent(1.0));
+        s.flex_shrink = Some(0.0);
+    }
+    // .window-controls button{width:46px;height:100%;居中;color:var(--text2);font-size:14px}
+    if tag == "button" && under("window-controls") {
+        s.width = Some(Dim::Px(46.0));
+        s.height = Some(Dim::Percent(1.0));
+        s.flex_shrink = Some(0.0);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.color = rgb(p.text2);
+        s.font_size = Some(14.0);
+    }
+    if has("app-body") {
+        s.width = Some(Dim::Percent(1.0));
+        s.flex_grow = Some(1.0);
+        s.min_height = Some(Dim::Px(0.0));
+        s.flex_direction = Some(FlexDir::Row);
+    }
+    if has("editor-area") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(0.0));
+        s.min_height = Some(Dim::Px(0.0));
+        s.flex_direction = Some(FlexDir::Column);
+    }
+    if has("editor-cols") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(0.0));
+        s.min_height = Some(Dim::Px(0.0));
+        s.flex_direction = Some(FlexDir::Row);
+    }
+    if has("editor-main") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(0.0));
+        s.min_height = Some(Dim::Px(0.0));
+        s.flex_direction = Some(FlexDir::Column);
+    }
+    if has("editor-stack") {
+        s.flex_grow = Some(1.0);
+        s.min_height = Some(Dim::Px(0.0));
+        s.flex_direction = Some(FlexDir::Column);
+    }
+    if has("editor-split") {
+        s.flex_grow = Some(1.0);
+        s.min_height = Some(Dim::Px(0.0));
+        s.min_width = Some(Dim::Px(0.0));
+        s.flex_direction = Some(FlexDir::Row);
+    }
+    if has("editor-host") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(0.0));
+        s.height = Some(Dim::Percent(1.0));
+    }
+    if has("main-area") {
+        // 空态（App.vue：docs.tabs.length === 0 时显示）
+        s.flex_grow = Some(1.0);
+        s.flex_direction = Some(FlexDir::Column);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.gap = [8.0, 0.0];
+        s.color = rgb(p.text2);
+    }
+    if has("main-area-buttons") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.gap = [0.0, 10.0];
+        s.margin.top = 6.0;
+    }
+    if has("menubar") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.height = Some(Dim::Percent(1.0));
+        s.padding = edges(0.0, 2.0, 0.0, 2.0);
+        s.flex_shrink = Some(0.0);
+    }
+    // .menu-root{position:relative}（每项外包一层）
+    if has("menu-root") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.flex_shrink = Some(0.0);
+    }
+    // .menu-title{padding:8px 12px; border-radius:6px}——菜单项间距的真源
+    if has("menu-title") {
+        s.padding = edges(8.0, 12.0, 8.0, 12.0);
+        s.border_radius = 6.0;
+        s.flex_shrink = Some(0.0);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.color = rgb(p.text);
+    }
+    // .titlebar .title{flex-shrink:0}——防标题换行（R1-F 出图：CrabPad 曾被折成两行）
+    // flex:0 0 auto + 内容测宽：titlebar 是 flex row，仅声明 shrink:0 时 taffy 仍可能
+    // 在父级空间计算阶段给出过窄可用宽 → cosmo 按窄宽折行。basis:Auto 明确「按内容」。
+    if has("title") {
+        s.flex_shrink = Some(0.0);
+        s.flex_grow = Some(0.0);
+        s.flex_basis = Some(Dim::Auto);
+    }
+    // .mi-shortcut/.mi-arrow/.mi-label（下拉项内部）
+    if has("mi-label") {
+        s.flex_grow = Some(1.0);
+    }
+    if has("mi-shortcut") || has("mi-arrow") {
+        s.flex_shrink = Some(0.0);
+        s.margin.left = 24.0;
+        s.color = rgb(p.text2);
+    }
+    if has("mi-check") {
+        s.width = Some(Dim::Px(16.0));
+        s.margin.right = 8.0;
+        s.flex_shrink = Some(0.0);
+    }
+    if has("dropdown") {
+        s.flex_direction = Some(FlexDir::Column);
+        s.min_width = Some(Dim::Px(220.0));
+        s.padding = edges(4.0, 4.0, 4.0, 4.0);
+        s.background = rgb(p.surface);
+        s.border_color = rgb(p.border);
+        s.border_width = 1.0;
+        s.border_radius = 8.0;
+    }
+    if has("statusbar") {
+        s.width = Some(Dim::Percent(1.0));
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.height = Some(Dim::Px(24.0));
+        s.flex_shrink = Some(0.0);
+        s.padding = edges(0.0, 10.0, 0.0, 10.0);
+        s.gap = [0.0, 14.0];
+        s.background = rgb(p.chrome);
+        s.color = rgb(p.text2);
+        s.font_size = Some(11.0);
+    }
+    if has("sb-spacer") {
+        s.flex_grow = Some(1.0);
+    }
+    if has("tabbar") || has("tab-strip") {
+        s.width = Some(Dim::Percent(1.0));
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::FlexEnd);
+        s.flex_shrink = Some(0.0);
+        s.background = rgb(p.chrome);
+    }
     if has("modal-overlay") || has("msgbox-overlay") {
         s.width = Some(Dim::Px(viewport.0));
         s.height = Some(Dim::Px(viewport.1));
@@ -199,4 +384,66 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
     if has("menu-item") { s.flex_direction = Some(FlexDir::Row); s.color = rgb(p.text); }
     if has("dialog-root") { /* 透明容器：overlay 视口即 ROOT，无需自绘 */ }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R1-F 回归：真实 App.vue 的布局脊柱必须解析出 flex 语义。
+    /// 未登记 = taffy 拿不到 flex-direction/尺寸 → 整壳退化成线性堆叠
+    /// （R1-E 出图实证：菜单/窗控/空态/状态栏全挤一行）。
+    #[test]
+    fn app_shell_spine_resolves_flex() {
+        let vp = (1080.0_f32, 720.0_f32);
+
+        // .app-shell：纵向 + 撑满
+        let s = resolve("div", &["app-shell"], &[], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_direction, Some(FlexDir::Column), "app-shell 应纵向");
+        assert_eq!(s.height, Some(Dim::Percent(1.0)), "app-shell 应撑满高");
+
+        // .titlebar：横向 + 44px + surface 底
+        let s = resolve("header", &["titlebar"], &["app-shell"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_direction, Some(FlexDir::Row), "titlebar 应横向");
+        assert_eq!(s.min_height, Some(Dim::Px(44.0)), "titlebar 应 44px 高");
+        assert_eq!(s.flex_shrink, Some(0.0), "titlebar 不应被压缩");
+
+        // .app-body：吸收剩余高度
+        let s = resolve("div", &["app-body"], &["app-shell"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_grow, Some(1.0), "app-body 应吸收剩余高");
+        assert_eq!(s.flex_direction, Some(FlexDir::Row));
+
+        // .editor-area / .editor-stack / .editor-split：纵向链
+        for cls in ["editor-area", "editor-stack", "editor-split"] {
+            let s = resolve("div", &[cls], &[], false, ThemeKind::Dark, vp);
+            assert_eq!(s.flex_grow, Some(1.0), "{cls} 应吸收剩余");
+        }
+        let s = resolve("div", &["editor-split"], &[], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_direction, Some(FlexDir::Row), "editor-split 应横向");
+
+        // .statusbar：24px + 底部不压缩
+        let s = resolve("footer", &["statusbar"], &[], false, ThemeKind::Dark, vp);
+        assert_eq!(s.height, Some(Dim::Px(24.0)), "statusbar 应 24px");
+        assert_eq!(s.flex_shrink, Some(0.0));
+
+        // .sb-spacer 吸收剩余宽（右侧行列靠右）
+        let s = resolve("span", &["sb-spacer"], &["statusbar"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_grow, Some(1.0), "sb-spacer 应吸收剩余宽");
+    }
+
+    /// 窗控按钮：无 class 的裸 <button> 在 .window-controls 下应有 46px 宽
+    /// （styles.css：.window-controls button{width:46px}）
+    #[test]
+    fn window_control_buttons_have_width() {
+        let s = resolve(
+            "button",
+            &[],
+            &["window-controls"],
+            false,
+            ThemeKind::Dark,
+            (1080.0, 720.0),
+        );
+        assert_eq!(s.width, Some(Dim::Px(46.0)), "窗控按钮应 46px 宽");
+        assert_eq!(s.flex_shrink, Some(0.0));
+    }
 }

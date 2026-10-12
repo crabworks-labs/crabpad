@@ -319,6 +319,37 @@ impl Tree {
             .map(|i| i as u32)
     }
 
+    /// 首个含指定 class 的节点（R1-F：真实 App.vue 的布局类定位——
+    /// `.app-shell` / `.titlebar` / `.statusbar` 等，tag 是原生 HTML 不利于区分）
+    pub fn find_by_class(&self, class: &str) -> Option<u32> {
+        self.nodes.iter().position(|n| {
+            n.as_ref()
+                .map(|n| Self::class_list(n).any(|c| c == class))
+                .unwrap_or(false)
+        }).map(|i| i as u32)
+    }
+
+    /// 含指定 class 的全部节点 id（R1-F 诊断：同名类多实例时需逐一看 rect）
+    pub fn node_ids_with_class(&self, class: &str) -> Vec<u32> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                n.as_ref()
+                    .map(|n| Self::class_list(n).any(|c| c == class))
+                    .unwrap_or(false)
+            })
+            .map(|(i, _)| i as u32)
+            .collect()
+    }
+
+    /// 节点的 class 属性拆词迭代（`class="a b c"` → a/b/c）
+    fn class_list<'a>(n: &'a Node) -> impl Iterator<Item = &'a str> {
+        n.prop("class")
+            .unwrap_or("")
+            .split_ascii_whitespace()
+    }
+
     /// 从根可达的存活节点数与文本集（子树 remove 只置 None 被摘节点的槽位，
     /// 其子槽位残留——不可达即视为已销毁，冒烟断言以可达为准）。返回 (节点数, 文本列表)
     pub fn reachable(&self) -> (usize, Vec<String>) {

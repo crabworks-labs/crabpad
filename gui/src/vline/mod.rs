@@ -134,6 +134,40 @@ impl VlineApp {
         self.host.outbound_len()
     }
 
+    /// R1-F 诊断：dump 关键 class/tag 节点的 layout rect（三带几何真值）。
+    /// 目检只能看出「叠在一起」，rect 才能定位谁的宽/高塌了。
+    pub fn layout_dump(&self, layout: &VLayout) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for cls in [
+            "app-shell",
+            "titlebar",
+            "title",
+            "menubar",
+            "menu-title",
+            "app-body",
+            "editor-area",
+            "main-area",
+            "statusbar",
+        ] {
+            if let Some(id) = self.tree.find_by_class(cls) {
+                if let Some(r) = layout.rects.get(&id) {
+                    parts.push(format!("{cls}={:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.w, r.h));
+                }
+            }
+        }
+        // 单节点文本的 rect（标题换行定位用：rect 宽 < 文本宽 → cosmo 折行）
+        for id in self.tree.node_ids_with_class("title") {
+            if let Some(r) = layout.rects.get(&id) {
+                let txt = self.tree.node_text(id);
+                parts.push(format!(
+                    "title#{id}='{txt}' rect={:.0}x{:.0}",
+                    r.w, r.h
+                ));
+            }
+        }
+        parts.join(" | ")
+    }
+
     /// 宿主引用（测试用：端到端桥往返要在 JS 侧直接 eval 装监听器/发命令，
     /// 而 VlineApp 的公开面只覆盖 tx/rx 两侧的单一语义）
     #[cfg(test)]

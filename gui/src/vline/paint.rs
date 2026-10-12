@@ -125,7 +125,12 @@ fn walk(tree: &Tree, layout: &VLayout, font: &mut FontSystem, id: u32, alpha: f3
         let content_h = (rect.h - node.style.padding.top - node.style.padding.bottom - 2.0 * stroke).max(0.0);
         if content_w > 0.0 && content_h > 0.0 {
             let mut buffer = Buffer::new(font, Metrics::new(font_size, line_height));
-            buffer.set_size(Some(content_w), None);
+            // 血训（R1-F）：绘制可用宽必须**略宽于测得的行宽**，否则测量与绘制
+            // 的取整差会让 cosmo 在临界处折行（实测 title='CrabPad' 测宽 51.05px，
+            // rect 宽 51.0px → 绘制按 51.0 折行，渲染成 'Crab' + 换行）。
+            // 加 1px 容差：文本节点的 rect 宽本就是测量结果，不该再被当作硬约束；
+            // 需要真正换行的容器（段落文本）由 Node 自身多行测量给出高，不受影响。
+            buffer.set_size(Some(content_w + 1.0), None);
             buffer.set_text(&node.text, &Attrs::new().weight(if bold { Weight::BOLD } else { Weight::NORMAL }), Shaping::Advanced, None);
             buffer.shape_until_scroll(font, false);
             let runs: Vec<(String, f32)> = buffer.layout_runs().filter_map(|run| {
