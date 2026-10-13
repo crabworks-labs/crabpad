@@ -402,6 +402,135 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
     if has("menu-sep") { s.background = rgb(p.border); }
     if has("menu-item") { s.flex_direction = Some(FlexDir::Row); s.color = rgb(p.text); }
     if has("dialog-root") { /* 透明容器：overlay 视口即 ROOT，无需自绘 */ }
+
+    // ---------- R3-B：查找面板（styles.css 623-710 逐条对齐） ----------
+    //
+    // 为什么必须补：真实 FindPanel 的 class 经 renderer-ops 正确到达控件层，
+    // 但 sheet.rs 无对应规则 → taffy 拿不到尺寸 → 面板塌成 18px 高
+    //（实证：find_probe #401=0,44 2160x18），画面看起来「什么都没渲染」。
+    // 与 R1-F（真实 App.vue 脊柱类）同一类缺口。
+    if has("find-panel") {
+        // position:absolute;top:8px;right:12px; width:min(620,100%-24px);
+        // max-height:100%-16px; flex column; gap:5px; padding:8px; surface 底
+        s.width = Some(Dim::Px(620.0));
+        s.max_width = Some(Dim::Px((viewport.0 - 24.0).max(0.0)));
+        s.max_height = Some(Dim::Px((viewport.1 - 16.0).max(0.0)));
+        s.flex_direction = Some(FlexDir::Column);
+        s.flex_shrink = Some(0.0);
+        s.gap = [5.0, 0.0];
+        s.padding = edges(8.0, 8.0, 8.0, 8.0);
+        s.background = rgb(p.surface);
+        s.border_color = rgb(p.border);
+        s.border_width = 1.0;
+        s.border_radius = 10.0;
+        // 绝对定位右上锚 → align-self:flex-end（控件层无绝对定位的等价表达）
+        s.align_self_end = true;
+    }
+    // .find-cond{display:flex;align-items:center;gap:4px;min-width:0}
+    if has("find-cond") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.gap = [0.0, 4.0];
+        s.width = Some(Dim::Percent(1.0));
+    }
+    // .find-conn{width:50px;height:28px;border} / .find-rule{width:82px;height:28px;border}
+    if has("find-conn") {
+        s.width = Some(Dim::Px(50.0));
+        s.height = Some(Dim::Px(28.0));
+        s.flex_shrink = Some(0.0);
+        s.border_color = rgb(p.border);
+        s.border_width = 1.0;
+        s.border_radius = 6.0;
+        s.background = rgb(p.chrome);
+    }
+    if has("find-rule") {
+        s.width = Some(Dim::Px(82.0));
+        s.height = Some(Dim::Px(28.0));
+        s.flex_shrink = Some(0.0);
+        s.border_color = rgb(p.border);
+        s.border_width = 1.0;
+        s.border_radius = 6.0;
+        s.background = rgb(p.chrome);
+    }
+    // .find-field{flex:1;min-width:120px;height:28px;flex row;border}
+    if has("find-field") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(120.0));
+        s.height = Some(Dim::Px(28.0));
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.gap = [0.0, 4.0];
+        s.padding = edges(0.0, 3.0, 0.0, 7.0);
+        s.border_color = rgb(p.border);
+        s.border_width = 1.0;
+        s.border_radius = 6.0;
+        s.background = rgb(p.surface);
+    }
+    // .find-field .find-glass{width:14px;height:14px;color:var(--text2)}
+    if has("find-glass") {
+        s.width = Some(Dim::Px(14.0));
+        s.height = Some(Dim::Px(14.0));
+        s.flex_shrink = Some(0.0);
+        s.color = rgb(p.text2);
+    }
+    // .find-count{color:var(--text2);flex-shrink:0}
+    if has("find-count") {
+        s.color = rgb(p.text2);
+        s.font_size = Some(11.0);
+        s.flex_shrink = Some(0.0);
+    }
+    // .find-inbtn{22x22;居中} / .find-icon-btn{26x26;居中}
+    if has("find-inbtn") {
+        s.width = Some(Dim::Px(22.0));
+        s.height = Some(Dim::Px(22.0));
+        s.flex_shrink = Some(0.0);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.border_radius = 5.0;
+        s.color = rgb(p.text2);
+    }
+    if has("find-icon-btn") {
+        s.width = Some(Dim::Px(26.0));
+        s.height = Some(Dim::Px(26.0));
+        s.flex_shrink = Some(0.0);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.border_radius = 6.0;
+        s.color = rgb(p.text2);
+    }
+    // .find-field input[type=text]{flex:1;min-width:0;height:100%}
+    if tag == "input" && under("find-field") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(0.0));
+        s.height = Some(Dim::Percent(1.0));
+    }
+    // .find-progress / 进度条（大文件后台扫描进度行，styles.css 后续段）
+    if has("find-progress") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.gap = [0.0, 8.0];
+        s.width = Some(Dim::Percent(1.0));
+        s.padding = edges(4.0, 0.0, 4.0, 0.0);
+    }
+    if has("find-progress-label") {
+        s.color = rgb(p.text2);
+        s.font_size = Some(11.0);
+    }
+    if has("find-progress-track") {
+        s.flex_grow = Some(1.0);
+        s.height = Some(Dim::Px(4.0));
+        s.background = rgb(p.border);
+        s.border_radius = 2.0;
+    }
+    if has("find-progress-fill") {
+        s.height = Some(Dim::Percent(1.0));
+        s.background = rgb(p.accent);
+        s.border_radius = 2.0;
+    }
+    if has("find-status") {
+        s.color = rgb(p.text2);
+        s.font_size = Some(11.0);
+    }
     s
 }
 

@@ -112,8 +112,12 @@
   }
 
   // —— 文本工具（与 Monaco 语义对齐）——
-  /** 行数（Monaco：空文本 = 1 行；末尾换行不额外计一行） */
+  /** 行数（Monaco：空文本 = 1 行；末尾换行不额外计一行）。
+   *  入参防御（R3）：句柄未就绪时 kbGetValue 可能返回 undefined——新标签建模型与
+   *  store 落位之间有一拍空窗。按空文本处理而非抛错，否则 undefined.length 会把
+   *  整壳读炸（实证：probe-find 全链路 error）。 */
   function lineCount(text) {
+    if (typeof text !== 'string') return 1
     if (text.length === 0) return 1
     var n = 1
     for (var i = 0; i < text.length; i++) {
@@ -123,8 +127,9 @@
     if (text.charCodeAt(text.length - 1) === 10) n--
     return n
   }
-  /** 第 lineNumber(1-based) 行内容（不含换行） */
+  /** 第 lineNumber(1-based) 行内容（不含换行）；入参防御同 lineCount */
   function lineContent(text, lineNumber) {
+    if (typeof text !== 'string') return ''
     var lines = text.split('\n')
     var idx = lineNumber - 1
     if (idx < 0 || idx >= lines.length) return ''

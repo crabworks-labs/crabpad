@@ -1,7 +1,47 @@
-# R3 查找面板：调查结论（未落地，需专项）
+# R3 查找面板：调查结论 → **已解决**（见文末 R3-B 章节）
 
-本轮目标「打通真实 FindPanel」**未达成**，但把根因定位到了单点，且**未污染已验证基线**
-（R2 五帧仍全 PASS，196+304 单测、六个探针全绿）。
+> 状态更新：本文原记录「未落地」。R3-B 专项（RendererOptions 全量对齐 + 查找面板
+> 样式）已完成，查找面板真机渲染通过。原始调查记录保留在下方作为过程证据。
+
+## R3-B 最终结论（已解决）
+
+两处根因，**都已修**：
+
+### ① Vue RendererOptions 未全量对齐（系统性缺口）
+自定义 renderer 只实现了 11 个必需 nodeOp 中的一部分，缺 3 个可选的：
+`setScopeId` / `cloneNode` / `insertStaticContent`。
+后者是 FindPanel（大模板含静态提升节点）首挂即炸的直接原因。
+
+修法：新建 `gui/renderer-ops.js`——**按 `@vue/runtime-core` 的 RendererOptions
+全量接口（11 必需 + 3 可选）一次性实现**，而不是按报错逐个补。
+参考实现来源：`@vue/runtime-dom/dist/runtime-dom.esm-bundler.js:26-89`。
+配套 `gui/dom-ops.js` = 受控 HTML 片段解析器（insertStaticContent 的 content 是
+HTML 字符串，需解析成节点树 + anchor 语义，**不能文本化**）。
+
+### ② sheet.rs 无 `find-*` 规则（与 R1-F 同类缺口）
+class 经 renderer-ops 正确到达控件层，但受控样式表没有对应规则 → taffy 拿不到
+尺寸 → 面板塌成 18px（实证：`find_probe #401=0,44 2160x18`，画面看起来空白）。
+
+修法：按 `styles.css` 623-710 逐条补 `.find-panel/.find-cond/.find-conn/.find-rule/
+.find-field/.find-glass/.find-count/.find-inbtn/.find-icon-btn/.find-progress*`；
+并给 `Style` 增 `align_self_end`（CSS `position:absolute` 右锚在无绝对定位的
+控件层用 `align-self:flex-end` 等价表达）。
+
+### 验证
+- `--shot-app-full` 八帧全 PASS（新增 settings/find 两组面板帧 + 过渡帧）
+- 面板实测 rect：`#401=1540,44 620x117`（尺寸/右锚均正确）
+- 出图可读真实内容：「请填写条件文本按行匹配·不支持跨行」+ 条件行输入框 + 边框圆角
+- `probe-find.cjs` 13/13 PASS（含真实 find 引擎匹配 + searchFile 桥出站）
+- gui-poc 196 + 宿主 304 单测全绿；七个探针全绿
+
+### 方法论（本轮最重要的一条，已固化为规则）
+遇到「自定义 renderer 报某 nodeOp 不是函数」时，**不要按报错逐个补**——
+应直接对照框架的完整接口清单（Vue 是 `RendererOptions`）一次对齐。
+R3 前 6 次尝试都是「补一个、炸下一个」，根源是没先看接口全貌。
+
+---
+
+## 以下为原始调查记录（过程证据，保留）
 
 ## 已确认的事实（都有实证）
 

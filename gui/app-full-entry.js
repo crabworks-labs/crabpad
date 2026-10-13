@@ -16,10 +16,16 @@ import './host-shims.js'
 import './monaco-shim.js'
 import { createRenderer, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
+// Vue RendererOptions 完整实现（R3-B 专项：全量对齐 11 必需 + 3 可选 nodeOp）
+import { createDomOps } from './renderer-ops.js'
 
 // —— 真实整壳（源码零改动）——
 import App from 'D:/cache/code_agent/workspace/te/ui/src/App.vue'
 import MessageBox from 'D:/cache/code_agent/workspace/te/ui/src/components/MessageBox.vue'
+// 真实查找引擎（与宿主 src/find.rs 同语义；探针直接调它，不复制实现）
+import { matchLines as matchLinesInText } from 'D:/cache/code_agent/workspace/te/ui/src/find/engine'
+// 真实桥发送面（探针验出站命令用）
+import { sendSearchFile as sendSearchFileRaw } from 'D:/cache/code_agent/workspace/te/ui/src/bridge/client'
 
 import { msgState, confirmBox, settleMsgBox } from 'D:/cache/code_agent/workspace/te/ui/src/msgbox'
 import { useDocuments, basename } from 'D:/cache/code_agent/workspace/te/ui/src/stores/documents'
@@ -43,127 +49,24 @@ function act(name, arg) {
 /** 元素 DOM 面（R1-C 血训：几何权威在 Rust 控件层——querySelector 恒 null、
  *  几何恒 0，绝不返回假元素，否则 getBoundingClientRect 给 0 几何会产生错误的
  *  scrollTo 调用；真实组件都有 `if (!el) return` 守卫，自然降级为 JS 不滚动） */
-function attachDomFace(el) {
-  el.querySelector = () => null
-  el.querySelectorAll = () => []
-  el.getBoundingClientRect = () => ({
-    left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
-  })
-  el.scrollTo = () => {}
-  el.focus = () => {}
-  el.blur = () => {}
-  el.classList = { add() {}, remove() {}, toggle() {}, contains: () => false }
-  el.setAttribute = () => {}
-  el.removeAttribute = () => {}
-  el.appendChild = () => {}
-  el.removeChild = () => {}
-  el.addEventListener = () => {}
-  el.removeEventListener = () => {}
-  el.dispatchEvent = () => true
-  el.clientWidth = 0
-  el.clientHeight = 0
-  el.scrollLeft = 0
-  el.scrollTop = 0
-  el.style = {}
-  // —— <select> / <input> 面（R2 实证缺口）——
-  // Vue 的 v-model 在 <select> 上走 `el.options.length` / `el.selectedIndex` /
-  // `el.value`（settings 面板的主题、界面语言、ASR 引擎都是 <option> 选择器）。
-  // 缺 options 会抛 "Cannot read properties of undefined (reading 'length')"，
-  // 且**只在面板 mounted 时炸**（普通按钮交互不触发）——典型易漏点。
-  el.options = el.options || []
-  el.selectedIndex = el.selectedIndex ?? -1
-  el.value = el.value ?? ''
-  el.checked = false
-  el.disabled = false
-  el.textContent = ''
-  el.innerHTML = ''
-  el.tagName = String(el.__tag || '').toUpperCase()
-  el.tabIndex = 0
-  el.dataset = {}
-  el.attributes = {}
-  el.getAttribute = (k) => el.attributes[k] ?? null
-  el.setAttribute = (k, v) => {
-    el.attributes[k] = String(v)
-  }
-  el.removeAttribute = (k) => {
-    delete el.attributes[k]
-  }
-  el.hasAttribute = (k) => k in el.attributes
-  el.contains = () => false
-  el.closest = () => null
-  el.matches = () => false
-  el.scrollIntoView = () => {}
-  el.setSelectionRange = () => {}
-  el.select = () => {}
-  return el
-}
+// —— DOM 面：交给 renderer-ops.js 的完整 RendererOptions 实现（R3-B 专项）——
+//
+// 全量对齐 @vue/runtime-core 的 RendererOptions（11 必需 + 3 可选），
+// 见 renderer-ops.js 头部说明。此前本文件内联了部分 nodeOps（缺 setScopeId/
+// cloneNode/insertStaticContent），是 R3 查找面板首挂即炸的根因。
+const domOps = createDomOps({
+  SEP_F,
+  pushOp: (s) => ops.push(s),
+  handlers: HANDLERS,
+  fmt,
+})
 
-const nodeOps = {
-  createElement(tag) {
-    const id = ++nodeId
-    const el = attachDomFace({ __id: id, __tag: tag, __children: [], __parent: null })
-    ops.push(`c${SEP_F}${id}${SEP_F}${tag}`)
-    return el
-  },
-  createText(text) {
-    const id = ++nodeId
-    ops.push(`t${SEP_F}${id}${SEP_F}${text}`)
-    return { __id: id, __text: text }
-  },
-  createComment() {
-    const id = ++nodeId
-    ops.push(`m${SEP_F}${id}`)
-    return { __id: id }
-  },
-  setText(node, text) {
-    ops.push(`s${SEP_F}${node.__id}${SEP_F}${text}`)
-  },
-  setElementText(el, text) {
-    ops.push(`s${SEP_F}${el.__id}${SEP_F}${text}`)
-  },
-  insert(child, parent, anchor) {
-    if (anchor) {
-      const idx = parent.__children.indexOf(anchor)
-      if (idx >= 0) parent.__children.splice(idx, 0, child)
-      else parent.__children.push(child)
-    } else {
-      parent.__children.push(child)
-    }
-    child.__parent = parent
-    // <select> 的 options 由 <option> 子节点维护（Vue v-model 读 el.options.length）
-    if (parent.__tag === 'select' && child.__tag === 'option') {
-      const idx = anchor ? parent.options.indexOf(anchor) : -1
-      if (idx >= 0) parent.options.splice(idx, 0, child)
-      else parent.options.push(child)
-    }
-    ops.push(`i${SEP_F}${child.__id}${SEP_F}${parent.__id}${SEP_F}${anchor ? anchor.__id : '-'}`)
-  },
-  remove(child) {
-    const parent = child.__parent
-    if (parent) {
-      const idx = parent.__children.indexOf(child)
-      if (idx >= 0) parent.__children.splice(idx, 1)
-      if (parent.__tag === 'select' && child.__tag === 'option') {
-        const oi = parent.options.indexOf(child)
-        if (oi >= 0) parent.options.splice(oi, 1)
-      }
-    }
-    child.__parent = null
-    ops.push(`r${SEP_F}${child.__id}`)
-  },
-  parentNode(node) {
-    return node.__parent || null
-  },
-  nextSibling(node) {
-    const parent = node.__parent
-    if (!parent) return null
-    const idx = parent.__children.indexOf(node)
-    return idx >= 0 && idx + 1 < parent.__children.length ? parent.__children[idx + 1] : null
-  },
-  querySelector() {
-    return null
-  },
-}
+/** 元素 DOM 面（R1-C 血训：几何权威在 Rust 控件层——querySelector 恒 null、
+ *  几何恒 0，绝不返回假元素，否则 getBoundingClientRect 给 0 几何会产生错误的
+ *  scrollTo 调用；真实组件都有 `if (!el) return` 守卫，自然降级为 JS 不滚动） */
+const attachDomFace = domOps.attachDomFace
+
+const nodeOps = domOps.nodeOps
 
 const patchProp = (node, key, prev, next) => {
   // DOM 值面同步（R2）：Vue 把 value/selected/checked 走 props 而非 attribute，
@@ -379,6 +282,54 @@ const VLINE = {
         return 'ok'
       }
       return 'null'
+    } catch (e) {
+      return 'ERR: ' + String((e && e.message) || e)
+    }
+  },
+  /** 建测试标签（探针用）。注意 newTab 是 async（await loadMonaco）——
+   *  建标签与写文本必须分两拍（R1-B 血训），故返回 'pending' 而非最终态。 */
+  seedText() {
+    try {
+      useDocuments().newTab()
+      return 'pending'
+    } catch (e) {
+      return 'ERR: ' + String((e && e.message) || e)
+    }
+  },
+  /** 写文本到活动标签（seedText 的第二拍） */
+  seedApply(text) {
+    try {
+      const tab = useDocuments().activeTab
+      if (!tab) return 'ERR: 无标签'
+      tab.model.setValue(text)
+      return 'ok'
+    } catch (e) {
+      return 'ERR: ' + String((e && e.message) || e)
+    }
+  },
+  /** 真实 find 引擎 / 查找桥命令探针（走真实 ui/src/find/engine.ts 与 bridge/client） */
+  probeFind(what) {
+    try {
+      const docs = useDocuments()
+      switch (what) {
+        case 'matchLines': {
+          const tab = docs.activeTab
+          if (!tab) return 'ERR: 无活动标签'
+          const text = tab.model.getValue()
+          if (typeof text !== 'string') return 'ERR: model 文本非字符串'
+          // FindCondition 形状 { rule, text, caseSensitive }；matchLines 返回 0-based 下标
+          const conditions = [{ rule: 'contains', text: '匹配', caseSensitive: false }]
+          return JSON.stringify(matchLinesInText(conditions, text.split('\n')))
+        }
+        case 'sendSearchFile': {
+          sendSearchFileRaw(1, 'C:\\demo\\big.log', 'UTF-8', [
+            { connector: null, rule: 'contains', text: 'x', caseSensitive: false },
+          ])
+          return 'ok'
+        }
+        default:
+          return 'null'
+      }
     } catch (e) {
       return 'ERR: ' + String((e && e.message) || e)
     }

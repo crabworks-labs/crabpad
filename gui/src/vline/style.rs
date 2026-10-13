@@ -74,6 +74,9 @@ pub struct Style {
     pub flex_direction: Option<FlexDir>,
     pub justify_content: Option<ContentAlign>,
     pub align_items: Option<ItemsAlign>,
+    /// 自身在交叉轴的对齐（CSS align-self:flex-end）。控件层无绝对定位，
+    /// 浮层（查找面板等 position:absolute 右锚）用它在父行内右靠。
+    pub align_self_end: bool,
     pub flex_grow: Option<f32>,
     pub flex_shrink: Option<f32>,
     pub flex_basis: Option<Dim>,

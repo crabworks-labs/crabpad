@@ -1965,9 +1965,13 @@ impl AppShell {
             2 => "dialog",
             3 => "dialog-hold",
             4 => "settings",
+            5 => "settings-hold",
+            6 => "find-frame",
+            7 => "find",
             _ => "done",
         }
-        .to_string();        let path = format!("{}/app-{name}.bmp", dir.trim_end_matches('/'));
+        .to_string();
+        let path = format!("{}/app-{name}.bmp", dir.trim_end_matches('/'));
         write_bmp(&path, rw, rh, &data);
         let ok = self.shot_assert(&name, rw, rh, &data);
         if !ok {
@@ -2037,7 +2041,30 @@ impl AppShell {
                 self.request_redraw();
             }
             4 => {
-                // 设置面板已映于本帧（step3 打开 → step4 捕获）；此处直接收尾
+                // 第 4 帧 = "settings"：设置面板画面。
+                // 本步**不做状态变更**——shot_assert 用的是本帧缓冲，变更会与断言口径
+                // 打架（R3 实证：step4 同时收面板导致该帧断言失败）。变更放下一步。
+                self.request_redraw();
+            }
+            5 => {
+                // 第 5 帧 = "settings-hold"（过渡）：本步收设置面板，
+                // 映在下一帧。ui store 只有 openSettings 没有 closeSettings——
+                // 直接赋属性（probeUi 对非函数成员走赋值分支）。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let _ = chrome.call_str_ret_arg("probeUi", r#"["settingsOpen",false]"#);
+                }
+                self.request_redraw();
+            }
+            6 => {
+                // 第 6 帧 = "find-frame"（过渡）：本步打开真实查找面板，映在下一帧
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome.call_str_ret_arg("probeUi", r#"["openFindPanel"]"#);
+                    println!("shot-app: open_find -> {r}");
+                }
+                self.request_redraw();
+            }
+            7 => {
+                // 第 7 帧 = "find"：查找面板画面
                 self.request_redraw();
             }
             _ => {
@@ -2113,6 +2140,29 @@ impl AppShell {
                     }
                 }
                 let text = has_bright_pixel(px, w, h / 5, h * 3 / 5, w / 3, w * 2 / 3);
+                menubar_ok && status_ok && card_hit && text
+            }
+            "settings-hold" | "find-frame" => {
+                // 过渡帧：不强制断言（画面处于两个面板交接的中间态）
+                true
+            }
+            "find" => {
+                // 第 7 帧：真实查找面板（IDEA 式浮层，锚定编辑区右上）。
+                // 实测口径：面板起点 y≈50（titlebar 44 之下）、底色 #262628(38)。
+                let mut card_hit = false;
+                for y in 44..(h / 2) {
+                    for x in (w / 2)..(w - 40) {
+                        let p = at(x, y);
+                        if (p[0] as i32 - 38).abs() <= 12 && (p[1] as i32 - 38).abs() <= 12 {
+                            card_hit = true;
+                            break;
+                        }
+                    }
+                    if card_hit {
+                        break;
+                    }
+                }
+                let text = has_bright_pixel(px, w, 44, h / 3, w / 2, w - 40);
                 menubar_ok && status_ok && card_hit && text
             }
             _ => true,

@@ -252,6 +252,12 @@ fn to_taffy_style(s: &Style) -> taffy::Style {
             ItemsAlign::FlexStart => AlignItems::FLEX_START,
             ItemsAlign::FlexEnd => AlignItems::FLEX_END,
         }),
+        // align-self:flex-end（浮层右锚；控件层无绝对定位时的等价表达）
+        align_self: if s.align_self_end {
+            Some(taffy::AlignSelf::FLEX_END)
+        } else {
+            None
+        },
         gap: taffy::Size {
             // taffy gap: width=column, height=row
             width: LengthPercentage::length(s.gap[1]),
