@@ -26,30 +26,37 @@ use std::time::Instant;
 
 use crate::edit::find::{line_matches, Condition, Rule};
 
-/// 单次扫描的硬上限（同时决定 UI 阻塞上界）。
+/// 单次扫描的硬上限。
+///
+/// **口径对齐老架构**（`src/host.rs`：`SIF_MAX_FILES` 20000 / `SIF_MAX_FILE_BYTES`
+/// 32MB / `SIF_MAX_TOTAL_HITS` 2000 / `SIF_PREVIEW_CHARS` 300）——这些数字是用户
+/// 看得见的行为（哪些文件被扫、结果被截断、预览行长度），不是内部调参：A.12 首版
+/// 我按「感觉合理」写了 5000/1MB/5000 且预览不截断，导致 1~32MB 的文件被静默跳过
+/// （老版会扫）、超长行可能把桥消息撑爆（老版有 300 字上限）。已按老架构改正。
+///
+/// `max_millis` 是**本实现特有**（老架构无时间闸）：新架构没有「后台线程→UI 回包」
+/// 设施，扫描同步跑在 UI 线程，故用时间闸封顶卡顿，到点 `truncated=true` 收工。
 #[derive(Clone, Copy)]
 pub struct Caps {
     pub max_files: usize,
     pub max_file_bytes: u64,
     pub max_hits: usize,
+    /// 回包预览行字符上限（超出静默截断，无省略号——与老架构同）
+    pub preview_chars: usize,
     pub max_millis: u128,
 }
 
 impl Default for Caps {
     fn default() -> Self {
         Self {
-            max_files: 5000,
-            max_file_bytes: 1024 * 1024,
-            max_hits: 5000,
+            max_files: 20000,
+            max_file_bytes: 32 * 1024 * 1024,
+            max_hits: 2000,
+            preview_chars: 300,
             max_millis: 1500,
         }
     }
 }
-
-/// 恒定跳过的目录名（重目录；命中即整棵跳过，不递归）。
-const SKIP_DIRS: &[&str] = &[
-    ".git", ".svn", ".hg", "node_modules", "target", "dist", ".idea", "__pycache__",
-];
 
 /// 单文件命中集合。
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +195,7 @@ pub fn scan(
 
     let start = Instant::now();
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+    let mut total_hits = 0usize;
     'walk: while let Some((dir, rel)) = stack.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
@@ -213,10 +221,9 @@ pub fn scan(
                 Err(_) => continue,
             };
             if ft.is_dir() {
-                if SKIP_DIRS.iter().any(|d| *d == name) {
-                    out.skipped += 1;
-                    continue;
-                }
+                // 与老架构一致：不收任何「跳过目录清单」——用户搜到的结果集必须与
+                // 老版相同（.git/node_modules/target 里命中就是命中）。reparse point
+                // 目录 file_type() 非 dir → 不入栈，天然无环（同老架构注释）。
                 stack.push((entry.path(), child_rel));
                 continue;
             }
@@ -227,6 +234,9 @@ pub fn scan(
                 out.truncated = true;
                 break 'walk;
             }
+            // 口径对齐老架构：scanned = 进入扫描的候选文件数（后续因超限/不可读/
+            // 二进制被跳过的**同时计入** skipped）。
+            out.scanned += 1;
             let path = entry.path();
             let meta = match entry.metadata() {
                 Ok(m) => m,
@@ -246,37 +256,34 @@ pub fn scan(
                     continue;
                 }
             };
-            // 二进制嗅探：前 8KB 含 NUL 即跳过（与老架构同口径的粗筛）
-            if bytes.iter().take(8192).any(|b| *b == 0) {
+            let (text, _enc) = crate::appio::detect_and_decode(&bytes);
+            // 二进制判据同老架构：**解码后**文本含 NUL（不是裸字节嗅探）
+            if text.contains('\0') {
                 out.skipped += 1;
                 continue;
             }
-            out.scanned += 1;
-            let (text, _enc) = crate::appio::detect_and_decode(&bytes);
             let mut hits: Vec<(usize, String)> = Vec::new();
             for (i, line) in text.split('\n').enumerate() {
                 let line = line.strip_suffix('\r').unwrap_or(line);
                 if line_matches(&conds, line) {
-                    hits.push((i + 1, line.to_string()));
-                    if out.results.iter().map(|f| f.hits.len()).sum::<usize>() + hits.len()
-                        >= caps.max_hits
-                    {
-                        out.truncated = true;
-                        break;
-                    }
+                    // 预览行截断（无省略号，同老架构 SIF_PREVIEW_CHARS）
+                    hits.push((i + 1, line.chars().take(caps.preview_chars).collect()));
                 }
             }
             if !hits.is_empty() {
+                total_hits += hits.len();
                 out.results.push(FileHits {
                     path: path.to_string_lossy().to_string(),
                     hits,
                 });
-            }
-            if out.truncated {
-                break 'walk;
+                if total_hits >= caps.max_hits {
+                    out.truncated = true;
+                    break 'walk;
+                }
             }
         }
     }
+    // 结果按路径排序（确定性 UI；老架构为遍历序——小偏离，已在台账注明）
     out.results.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }
@@ -316,6 +323,241 @@ pub fn reply_from_payload(v: &serde_json::Value, caps: &Caps) -> String {
         &cancel,
     );
     reply_json(&out, None)
+}
+
+/// 跨文件替换结果（回包字段一一对应）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReplaceOutcome {
+    pub files: usize,
+    pub replacements: usize,
+    pub errors: Vec<String>,
+}
+
+/// 构造与前端 `ReplaceInFilesResultMessage` 严格同形的 JSON（`errors` 恒为数组）。
+pub fn replace_reply_json(outcome: &ReplaceOutcome, error: Option<&str>) -> String {
+    let mut obj = serde_json::Map::new();
+    obj.insert("t".into(), serde_json::json!("replaceInFilesResult"));
+    obj.insert("files".into(), serde_json::json!(outcome.files));
+    obj.insert(
+        "replacements".into(),
+        serde_json::json!(outcome.replacements),
+    );
+    obj.insert(
+        "errors".into(),
+        serde_json::Value::Array(
+            outcome
+                .errors
+                .iter()
+                .map(|e| serde_json::json!(e))
+                .collect(),
+        ),
+    );
+    if let Some(e) = error {
+        obj.insert("error".into(), serde_json::json!(e));
+    }
+    serde_json::Value::Object(obj).to_string()
+}
+
+/// 行内字面量替换（无 `$1` 反向引用——与老架构 `find::plain_replace` 同语义）。
+/// 命中区间是 **char 偏移**（`edit::find::HitSpan` 口径），故按 char 切片拼接。
+pub fn plain_replace_line(conds: &[Condition], line: &str, replacement: &str) -> String {
+    let hits = crate::edit::find::line_hits(conds, line);
+    if hits.is_empty() {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    for h in &hits {
+        if h.start > cursor && h.start <= chars.len() {
+            out.extend(chars[cursor..h.start].iter());
+        }
+        out.push_str(replacement);
+        cursor = (h.start + h.len).min(chars.len());
+    }
+    if cursor < chars.len() {
+        out.extend(chars[cursor..].iter());
+    }
+    out
+}
+
+/// 原文件是否带 BOM（老架构 `Encoding::detect` 的第二返回值；新 appio 只回文本与
+/// 编码名，故在此按编码族看字节前缀）。
+fn had_bom(bytes: &[u8], enc: &str) -> bool {
+    if enc.starts_with("UTF-8") {
+        bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+    } else if enc.eq_ignore_ascii_case("UTF-16LE") {
+        bytes.starts_with(&[0xFF, 0xFE])
+    } else if enc.eq_ignore_ascii_case("UTF-16BE") {
+        bytes.starts_with(&[0xFE, 0xFF])
+    } else {
+        false
+    }
+}
+
+/// 跨文件替换（P4）。语义逐条镜像老架构 `host::replace_in_files`：
+/// - root 非目录 → `Err("目录不存在或不可访问: {root}")`
+/// - 超限文件（>max_file_bytes）**静默跳过**（不计 errors，同查找侧 skipped 语义）
+/// - 读失败/写失败 → 计入 `errors` 并继续（**部分成功语义**：尽量完成其余文件）
+/// - 解码后含 NUL（二进制）→ 跳过
+/// - 逐行字面量替换，**保留原行尾**（剥 `\r` 匹配、回拼 `\r`；`\n` 由 join 复原）
+/// - `replacements` = **变化行数**（同一行多处命中只算 1，与老架构 zip/filter 口径同）
+/// - 写盘前先 `backup(path, 原文本)` 留底（崩溃恢复目录可找回），再按原编码 + BOM 标志回写
+pub fn replace_in_files(
+    root: &Path,
+    pattern: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    filters: &[String],
+    caps: &Caps,
+    cancel: &AtomicBool,
+    backup: &dyn Fn(&str, &str),
+) -> Result<ReplaceOutcome, String> {
+    if !root.is_dir() {
+        return Err(format!("目录不存在或不可访问: {}", root.display()));
+    }
+    let rule = if whole_word { Rule::WholeWord } else { Rule::Contains };
+    let conds = vec![Condition {
+        connector: None,
+        rule,
+        text: pattern.to_string(),
+        case_sensitive,
+    }];
+    let mut out = ReplaceOutcome::default();
+    let start = Instant::now();
+
+    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+    let mut visited = 0usize;
+    'walk: while let Some((dir, rel)) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            if cancel.load(Ordering::Relaxed) || start.elapsed().as_millis() > caps.max_millis {
+                break 'walk;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let child_rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let ft = match entry.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            if ft.is_dir() {
+                stack.push((entry.path(), child_rel));
+                continue;
+            }
+            if !ft.is_file() || !filters_allow(filters, &name, &child_rel) {
+                continue;
+            }
+            if visited >= caps.max_files {
+                break 'walk;
+            }
+            visited += 1;
+            let path = entry.path();
+            let ps = path.to_string_lossy().to_string();
+            if std::fs::metadata(&path)
+                .map(|m| m.len() > caps.max_file_bytes)
+                .unwrap_or(true)
+            {
+                continue; // 与查找侧一致：超限静默跳过
+            }
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    out.errors.push(format!("{ps}: 读取失败 {e}"));
+                    continue;
+                }
+            };
+            let (text, enc) = crate::appio::detect_and_decode(&bytes);
+            if text.contains('\0') {
+                continue; // 二进制内容跳过
+            }
+            let bom = had_bom(&bytes, enc);
+            let replaced: String = text
+                .split('\n')
+                .map(|line| {
+                    let (body, cr) = match line.strip_suffix('\r') {
+                        Some(b) => (b, "\r"),
+                        None => (line, ""),
+                    };
+                    format!(
+                        "{}{cr}",
+                        plain_replace_line(&conds, body, replacement)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if replaced == text {
+                continue;
+            }
+            let n = text
+                .split('\n')
+                .zip(replaced.split('\n'))
+                .filter(|(a, b)| a != b)
+                .count();
+            // 留底：替换前文本经回调写入崩溃备份目录（恢复横幅可找回）
+            backup(&ps, &text);
+            // 与老架构 write_file_preserve 同构：编码器出字节 + 直写（save_encode_with_bom
+            // 是纯编码函数，含 BOM 位），失败计入 errors 继续下一个文件。
+            let bytes_out = crate::appio::save_encode_with_bom(&replaced, enc, bom);
+            if let Err(e) = std::fs::write(&path, &bytes_out) {
+                out.errors.push(format!("{ps}: 写入失败 {e}"));
+                continue;
+            }
+            out.files += 1;
+            out.replacements += n;
+        }
+    }
+    Ok(out)
+}
+
+/// 便捷入口：桥命令载荷 → 回包（含 root/pattern 校验的错误分支）。
+pub fn replace_from_payload(
+    v: &serde_json::Value,
+    caps: &Caps,
+    backup: &dyn Fn(&str, &str),
+) -> String {
+    let root = v["root"].as_str().unwrap_or("");
+    let pattern = v["pattern"].as_str().unwrap_or("");
+    let replacement = v["replacement"].as_str().unwrap_or("");
+    if pattern.is_empty() {
+        // 老架构此处无守卫（空模式会命中每行/退化成逐字符插入），新架构显式拒绝
+        return replace_reply_json(
+            &ReplaceOutcome::default(),
+            Some("缺少 pattern（查找内容）"),
+        );
+    }
+    let case_sensitive = v["caseSensitive"].as_bool().unwrap_or(false);
+    let whole_word = v["wholeWord"].as_bool().unwrap_or(false);
+    let filters: Vec<String> = v["filters"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let cancel = AtomicBool::new(false);
+    match replace_in_files(
+        Path::new(root),
+        pattern,
+        replacement,
+        case_sensitive,
+        whole_word,
+        &filters,
+        caps,
+        &cancel,
+        backup,
+    ) {
+        Ok(outcome) => replace_reply_json(&outcome, None),
+        Err(e) => replace_reply_json(&ReplaceOutcome::default(), Some(&e)),
+    }
 }
 
 #[cfg(test)]
@@ -377,14 +619,16 @@ mod tests {
     }
 
     #[test]
-    fn scan_finds_lines_across_files_and_skips_binary() {
+    fn scan_mirrors_old_walk_semantics() {
         let dir = tmp_tree("basic");
         write(&dir, "a.md", "hello\nZZMARK here\nbye\n");
         write(&dir, "sub/b.md", "no hit\nZZMARK again\n");
         write(&dir, "bin.dat", "ZZMARK\0binary");
-        write(&dir, "node_modules/c.md", "ZZMARK should be skipped\n");
+        // 老架构**不收任何跳过目录清单**：.git/node_modules/target 里命中就是命中。
+        // 我 A.12 首版自作主张跳了 node_modules/target 等 → 结果集与老版不同，已撤。
+        write(&dir, "node_modules/c.md", "ZZMARK in node_modules\n");
         let out = scan(&dir, "ZZMARK", false, false, &[], &caps(), &AtomicBool::new(false));
-        let paths: Vec<String> = out
+        let names: Vec<String> = out
             .results
             .iter()
             .map(|f| {
@@ -395,13 +639,199 @@ mod tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(paths, vec!["a.md".to_string(), "b.md".to_string()]);
+        // 按路径排序：a.md < node_modules/c.md < sub/b.md
+        assert_eq!(
+            names,
+            vec!["a.md".to_string(), "c.md".to_string(), "b.md".to_string()]
+        );
         assert_eq!(out.results[0].hits, vec![(2usize, "ZZMARK here".to_string())]);
-        assert_eq!(out.results[1].hits, vec![(2usize, "ZZMARK again".to_string())]);
-        // 二进制与重目录不计入 scanned
-        assert_eq!(out.scanned, 2);
+        assert_eq!(out.results[2].hits, vec![(2usize, "ZZMARK again".to_string())]);
+        // 口径同老架构：scanned = 候选文件数（含被跳过的）；binary 同时计入 skipped
+        assert_eq!(out.scanned, 4);
+        assert_eq!(out.skipped, 1);
         assert!(!out.truncated);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_truncates_preview_like_old_sif_preview_chars() {
+        let dir = tmp_tree("preview");
+        let long = format!("ZZMARK{}", "x".repeat(500));
+        write(&dir, "a.txt", &format!("{long}\n"));
+        let c = Caps {
+            preview_chars: 8,
+            ..Caps::default()
+        };
+        let out = scan(&dir, "ZZMARK", false, false, &[], &c, &AtomicBool::new(false));
+        assert_eq!(out.results[0].hits[0].1, "ZZMARKxx"); // 无省略号，同老架构
+        let d = scan(&dir, "ZZMARK", false, false, &[], &caps(), &AtomicBool::new(false));
+        assert_eq!(d.results[0].hits[0].1.chars().count(), 300); // 缺省 SIF_PREVIEW_CHARS
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_counts_oversize_as_scanned_and_skipped() {
+        let dir = tmp_tree("oversize");
+        write(&dir, "big.txt", &"x".repeat(64));
+        let c = Caps {
+            max_file_bytes: 16,
+            ..Caps::default()
+        };
+        let out = scan(&dir, "x", false, false, &[], &c, &AtomicBool::new(false));
+        assert_eq!((out.scanned, out.skipped), (1, 1));
+        assert!(out.results.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_counts_changed_lines_and_records_backup() {
+        let dir = tmp_tree("repl");
+        write(&dir, "a.txt", "hello foo\nbar foo foo\n");
+        write(&dir, "b.txt", "nothing here\n");
+        write(&dir, "c.txt", "foo\r\nfoo\r\n"); // CRLF 保真
+        let backups: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+        let bk = |p: &str, t: &str| {
+            backups.lock().unwrap().push((p.to_string(), t.to_string()));
+        };
+        let out = replace_in_files(
+            &dir,
+            "foo",
+            "baz",
+            false,
+            false,
+            &[],
+            &caps(),
+            &AtomicBool::new(false),
+            &bk,
+        )
+        .unwrap();
+        // 无命中的 b.txt 不计 files；replacements = 变化行数（a.txt 2 行 + c.txt 2 行）
+        assert_eq!(out.files, 2);
+        assert_eq!(out.replacements, 4);
+        assert!(out.errors.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "hello baz\nbar baz baz\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "baz\r\nbaz\r\n",
+            "行尾必须保真"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "nothing here\n"
+        );
+        let b = backups.lock().unwrap();
+        assert_eq!(b.len(), 2, "每个改动文件留底一次");
+        assert!(b.iter().any(|(_, t)| t.contains("hello foo")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_preserves_utf8_bom_and_gbk() {
+        let dir = tmp_tree("enc");
+        // UTF-8 + BOM
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice("foo here\n".as_bytes());
+        std::fs::write(dir.join("bom.txt"), &bytes).unwrap();
+        // GBK（"中" = D6 D0）+ ASCII 命中词
+        let mut gbk = vec![0xD6u8, 0xD0];
+        gbk.extend_from_slice(b"foo\n");
+        std::fs::write(dir.join("gbk.txt"), &gbk).unwrap();
+        let out = replace_in_files(
+            &dir,
+            "foo",
+            "baz",
+            false,
+            false,
+            &[],
+            &caps(),
+            &AtomicBool::new(false),
+            &|_: &str, _: &str| {},
+        )
+        .unwrap();
+        assert_eq!(out.files, 2);
+        let got_bom = std::fs::read(dir.join("bom.txt")).unwrap();
+        assert!(got_bom.starts_with(&[0xEF, 0xBB, 0xBF]), "BOM 应保留");
+        assert_eq!(&got_bom[3..], b"baz here\n");
+        let got_gbk = std::fs::read(dir.join("gbk.txt")).unwrap();
+        assert_eq!(&got_gbk[..2], &[0xD6, 0xD0], "GBK 双字节应原样保留");
+        assert_eq!(&got_gbk[2..], b"baz\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_is_literal_not_regex() {
+        let dir = tmp_tree("literal");
+        write(&dir, "a.txt", "foo\n");
+        replace_in_files(
+            &dir,
+            "foo",
+            "$1\\n",
+            false,
+            false,
+            &[],
+            &caps(),
+            &AtomicBool::new(false),
+            &|_: &str, _: &str| {},
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "$1\\n\n",
+            "替换文本按字面量写入（无反向引用/转义展开，同老架构）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_leaves_binary_untouched() {
+        let dir = tmp_tree("replbin");
+        std::fs::write(dir.join("b.dat"), b"foo\0foo").unwrap();
+        let out = replace_in_files(
+            &dir,
+            "foo",
+            "baz",
+            false,
+            false,
+            &[],
+            &caps(),
+            &AtomicBool::new(false),
+            &|_: &str, _: &str| {},
+        )
+        .unwrap();
+        assert_eq!((out.files, out.replacements), (0, 0));
+        assert_eq!(std::fs::read(dir.join("b.dat")).unwrap(), b"foo\0foo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_reply_json_matches_frontend_contract() {
+        let out = ReplaceOutcome {
+            files: 3,
+            replacements: 9,
+            errors: vec!["x: 读取失败 拒绝访问".to_string()],
+        };
+        let v: serde_json::Value = serde_json::from_str(&replace_reply_json(&out, None)).unwrap();
+        assert_eq!(v["t"], "replaceInFilesResult");
+        assert_eq!(v["files"], 3);
+        assert_eq!(v["replacements"], 9);
+        assert_eq!(v["errors"].as_array().unwrap().len(), 1);
+        assert!(v.get("error").is_none(), "无错时不应出现 error 键");
+        // root 非目录 → error + 零计数 + 空数组合集
+        let v2 = serde_json::json!({"t":"replaceInFiles","root":"C:/nope/nope","pattern":"x","replacement":"y"});
+        let j2: serde_json::Value =
+            serde_json::from_str(&replace_from_payload(&v2, &caps(), &|_: &str, _: &str| {})).unwrap();
+        assert_eq!(j2["files"], 0);
+        assert_eq!(j2["replacements"], 0);
+        assert_eq!(j2["errors"].as_array().unwrap().len(), 0);
+        assert!(j2["error"].as_str().unwrap().contains("目录不存在"));
+        // 空 pattern 显式拒绝（老架构无守卫会退化成逐字符插入）
+        let v3 = serde_json::json!({"t":"replaceInFiles","root":"C:/x","pattern":"","replacement":"y"});
+        let j3: serde_json::Value =
+            serde_json::from_str(&replace_from_payload(&v3, &caps(), &|_: &str, _: &str| {})).unwrap();
+        assert!(j3["error"].as_str().unwrap().contains("pattern"));
     }
 
     #[test]

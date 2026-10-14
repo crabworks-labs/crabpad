@@ -3,14 +3,14 @@
 > 生成时间：2026-10-14 · 轮次 18/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
 >
 > **口径**：本表只写「可复现证据」。每一项的判定都能用下面三条命令之一重放，
-> 不写印象、不写推断。已实测项（`已对齐 23` / `未对齐 52`）来自桥台账工具；
+> 不写印象、不写推断。已实测项（`已对齐 24` / `未对齐 51`）来自桥台账工具；
 > 组件面与按设计不支持项来自模块清单与前端源码行号。
 
 ## 0. 复现口径（三条命令）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 23 / 75 = 30.7%，未实现 52** |
+| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 24 / 75 = 32.0%，未实现 51** |
 | 样式 class 覆盖 | `gui/tools/coverage-sheet.py` | `python gui/tools/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
 | 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **225 passed 0 failed** / 12 探针全绿 |
 
@@ -22,7 +22,7 @@
 
 老架构权威面 = `src/bridge.rs::parse_inbound` 顶层白名单臂（**75 条**，按臂缩进提取，与 `^ {8}"[A-Za-z]` 行数逐一致）。新架构实现面 = `gui/src/appshell.rs::bridge_command`。
 
-### 1.1 已对齐（23 条）
+### 1.1 已对齐（24 条）
 
 | 命令 | 证据 |
 |---|---|
@@ -36,13 +36,13 @@
 | `recentWorkspaces` | `appshell.rs:1188` |
 | `backupSave` / `readBackup` / `clearBackups` | `appshell.rs:1212/1227/1249` |
 
-### 1.2 未对齐（52 条，按域）
+### 1.2 未对齐（51 条，按域）
 
 | 域 | 缺口 | 备注（含可见后果） |
 |---|---|---|
 | **会议 24** | `meetingStartDraft/Pause/Resume/Stop/Cancel/Status/Notes/RecordOn/RecordOff/Summarize/List/Open/Search/Archive/Reveal/AudioMerge/SettingsGet/SettingsSet/ProfilesGet/ProfileSave/ProfileDelete/TranslateSeg/RetrySeg/UpdateTranscript/Rename/ModeOn/ModeOff/StorageMigrate/CreateDraft/UpdateParticipants` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂 |
 | **编辑/大文件 6** | `readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` | 大文件只读窗口/切片编辑/流式查找/截图粘贴/命中行导出不可用 |
-| **查找替换 2** | `replaceInFiles` `searchCancel` | `searchInFiles` 已按 A.12 实施（同步 + 硬上限，见 §1.3）；替换与取消未实现——其中「取消」需先有后台设施才有意义 |
+| **查找替换 1** | `searchCancel` | 跨文件查找/替换均已实施（A.12/A.13，同步 + 时间闸，见 §1.3）；「取消」需先有后台设施才有意义，故意不实现空壳 |
 | **插件 2** | `pluginSetEnabled` `pluginUninstall` | `pluginList` 已按 A.10 补齐（即时应答，见 §1.3）；原**每次启动卡满 2s**——`ui/src/plugins/host.ts:77-95` 发 `pluginList` 后等回包，超时 2000ms 才空列表放行，而该超时在 `App.vue` ready 门控链上，sessionRestore/启动文件排队其后 |
 | **编码 1** | `fileReinterpret` | 「以指定编码重读」不可用（`appio.rs` 只有检测式 `detect_and_decode`，无名编码读入口） |
 | **格式化 1** | `formatTextReq` | JSON/XML/SQL/Markdown 格式化不可用；老架构 `src/lang.rs` 100KB，新架构无对应模块 |
@@ -80,7 +80,30 @@ truncated,scanned,skipped,error?}`），且**有形状单测**兜底（旧宿主
 文件数 5000 + 单文件 1MB + 命中 5000 + 跳过 `.git`/`node_modules`/`target` 等重目录与二进制。
 `searchCancel` 因此在同步模型下**无意义**（扫描期间 UI 线程收不到取消消息），故意不实现空壳。
 验证：单测 8 个（通配/过滤/跨文件命中/上限截断/大小写与整词/回包形状/错误分支）→ 全套
-**233 passed / 0 failed**；十一帧截图 `fails=0`；桥台账 22/75 → **23/75 = 30.7%**。'
+**233 passed / 0 failed**；十一帧截图 `fails=0`；桥台账 22/75 → **23/75 = 30.7%**。
+**A.13 `replaceInFiles`（跨文件替换）+ A.12 口径纠偏**：`workspace_find` 增 `replace_in_files`
+/`plain_replace_line`/`replace_reply_json`/`replace_from_payload`，`bridge_command` 增臂
+（留底回调 = `appstore::write_backup`，即老架构 `backup::write_backup` 的新架构对应物）。
+逐条镜像老架构 `host::replace_in_files`：root 非目录 → error；超限文件静默跳过；读/写失败
+进 `errors` 继续（**部分成功语义**）；解码后含 NUL 跳过（二进制不写）；逐行**字面量**替换并
+保真行尾（剥 `\r` 匹配、回拼）；`replacements` = **变化行数**（同行多处只算 1，老架构
+zip/filter 口径）；按原编码 + BOM 标志回写（`save_encode_with_bom` + `fs::write` 与老
+`write_file_preserve` 同构）。
+
+**同时纠偏 A.12 里「自作主张」的口径**（本轮通读老 `host.rs` 才发现，属于上一轮我引入的
+**假对齐**）：① 上限数字——老架构 20000 文件 / 32MB 单文件 / 2000 命中 / **300 字预览截断**，
+我写了 5000 / 1MB / 5000 且预览不截断；后果：1~32MB 的文件被静默跳过（老版能搜到）、超长行
+可能撑爆桥消息（老版有 300 字闸）→ 已改回老架构数字 + 补预览截断（无省略号，同老架构）。
+② **跳过目录清单**——老架构 `walk_files` 一个都不跳（.git/node_modules/target 里命中就是
+命中），我自作主张跳了 8 个重目录 → 结果集与老版不同 → **已撤**（不跳任何目录；reparse
+point 目录靠 `file_type()` 非 dir 天然不递归，与老架构同）。③ `scanned` 口径——老架构 =
+候选文件数（被跳过的也计入），我算的是「成功读取数」→ 已改；二进制判据也从「前 8KB 裸字节
+含 NUL」改回老架构的「**解码后**文本含 NUL」。④ 保留一处显式更严：空 pattern 直接 error
+（老架构无守卫，空模式会退化成逐字符插入）。小偏离一处：结果按路径排序（老架构为遍历序）。
+
+验证：单测 **240 passed / 0 failed**（workspace_find 新增/改写 8 个：老遍历口径对照、预览
+截断、超限计数、替换计数+留底、UTF-8 BOM 与 **GBK 双字节原样保留**、字面量非正则、二进制
+不写、回包形状与错误分支）；十一帧截图 `fails=0`；桥台账 23/75 → **24/75 = 32.0%**。'
 
 `windowMin` `windowMax` `windowClose` `windowDrag` 四条此前**全落进 `_ => Silent` 静默无效**——`ui/src/App.vue:557-558` 的 – / □ 按钮、`:106` 标题栏拖拽、`ui/src/bridge/client.ts:57` 的 ✕ 都在发它们。已实现（winit 同义 API）+ 同时把窗口改为**无边框**（老架构即无边框 + 自绘标题栏，此前系统标题栏与自绘标题栏双层并存）。
 
@@ -149,8 +172,8 @@ truncated,scanned,skipped,error?}`），且**有形状单测**兜底（旧宿主
 
 ## 5. 结论
 
-- **桥命令：23/75 = 30.7% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、窗口（4/4，本轮补齐）**。
-- **三个大块 0 起步**：会议 24、编辑/大文件 6、查找替换 2（其中 `searchInFiles` 已按 A.12 实施）；另有插件 2、格式化 1、编码 1、缓存 1。
-- **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）② 查找替换 2（其中 `searchInFiles` 已按 A.12 实施） ③ 编辑/大文件 6 ④ 格式化 1 ⑤ 编码/缓存 ⑥ 插件系统全量 ⑦ 会议 24。
+- **桥命令：24/75 = 32.0% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、窗口（4/4，本轮补齐）**。
+- **三个大块 0 起步**：会议 24、编辑/大文件 6、查找替换 1（`searchInFiles`/`replaceInFiles` 已按 A.12/A.13 实施，余 `searchCancel`）；另有插件 2、格式化 1、编码 1、缓存 1。
+- **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）② 查找替换 1（`searchInFiles`/`replaceInFiles` 已按 A.12/A.13 实施，余 `searchCancel`） ③ 编辑/大文件 6 ④ 格式化 1 ⑤ 编码/缓存 ⑥ 插件系统全量 ⑦ 会议 24。
 - **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
 - 回归基线：单测 **225 passed / 0 failed**、十一帧截图 **fails=0**、12 个 JS 探针全绿；发行版 `gui/target/dist-app/crabpad-vline.zip`（约 16.4MB，`Data\portable.marker` 便携隔离）。

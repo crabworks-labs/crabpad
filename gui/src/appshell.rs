@@ -1349,6 +1349,18 @@ impl AppShell {
             "searchInFiles" => BridgeOutcome::Reply(
                 crate::workspace_find::reply_from_payload(&v, &crate::workspace_find::Caps::default()),
             ),
+            // R6/A.13 跨文件替换（P4）。语义镜像老架构 host::replace_in_files：
+            // 部分成功（逐文件 errors 不中断）、写盘前经既有崩溃备份通道留底
+            // （appstore::write_backup = 老架构 backup::write_backup 的新架构对应物）、
+            // 原编码 + BOM 标志回写。同步执行的偏离与 searchInFiles 同（见模块头）。
+            "replaceInFiles" => {
+                let store_root = self.store.root();
+                BridgeOutcome::Reply(crate::workspace_find::replace_from_payload(
+                    &v,
+                    &crate::workspace_find::Caps::default(),
+                    &|p: &str, t: &str| crate::appstore::write_backup(store_root, p, t),
+                ))
+            }
             _ => BridgeOutcome::Silent,
         }
     }
