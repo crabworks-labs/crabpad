@@ -121,15 +121,18 @@ function specOf(chain) {
   }
   return ids * 1_000_000 + clss * 1_000 + tags;
 }
+// 段字段：comb,tag,id,classes,pseudos,pseudoElements,attrs
+// 必须带 attrs：主题是**属性选择器**（`:root[data-theme='dark']`）——
+// 不编码属性，三座主题块会全部塌成同一个 `,,,,:root,`，深浅绿互相覆盖（A.1 缺陷）。
+// attrs 内的 `,` 转义为 %2C，避免与字段分隔符冲突。
+const attrCode = (a) => clean(a).replace(/,/g, '%2C');
 function chainCode(chain) {
-  // 段字段：comb,tag,id,classes,pseudos,+pseudoElements
-  // 必须带上伪类：`:root` 是**主题变量声明块**（light/dark/green 三座），
-  // 丢掉它就会与裸规则混淆（A.1 首版的编码缺陷）。
   return chain
     .map(
       (c) =>
         `${combCode[c.combinator] ?? 'd'},${c.tag || ''},${c.id || ''},${c.classes.join(' ')},` +
-        `${(c.pseudos || []).join(' ')},${(c.pseudoElements || []).join(' ')}`,
+        `${(c.pseudos || []).join(' ')},${(c.pseudoElements || []).join(' ')},` +
+        `${(c.attrs || []).map(attrCode).join(' ')}`,
     )
     .join('|');
 }
@@ -137,7 +140,7 @@ const lines = [
   '# native-styles.tbl — 由 gui/tools/vue-nativec/compile-styles.mjs 生成，请勿手改',
   `# 源: ${report.sources.join(', ')}`,
   '# 行: specificity \\t chain \\t prop \\t value \\t ...',
-  '# chain 段: comb,tag,id,classes,pseudos,pseudoElements（comb: ""|d|c|a|s）；段间 |',
+  '# chain 段: comb,tag,id,classes,pseudos,pseudoElements,attrs（comb: ""|d|c|a|s）；段间 |',
   '# 值可能是 var(--x) / calc() / clamp()：消费方须先按主题解 :root 变量再求值',
 ];
 let tblRules = 0;
