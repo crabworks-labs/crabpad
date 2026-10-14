@@ -2253,7 +2253,10 @@ impl AppShell {
         );
         // R1-F 诊断：base 帧后 dump 关键节点的 layout rect（三带几何真值）。
         // 像素目检只能看出「叠在一起」，rect 才能定位是谁的宽度/高度塌了。
-        if step == 0 {
+        // R6/A.5：第 11 帧（tabs）也 dump——标签栏带只在该帧存在，CSS 层与手写
+        // 注册表的几何差异要读 rect 才判得清（styles.css 声明
+        // `.tabbar-row{min-height:34px}` → 逻辑 34 → 物理 68 @scale2）。
+        if step == 0 || step == 10 {
             if let (Some(chrome), Some(layout)) = (self.chrome.as_ref(), self.chrome_layout.as_ref())
             {
                 println!("shot-app: layout_dump {}", chrome.layout_dump(layout));

@@ -161,6 +161,10 @@ impl VlineApp {
             "editor-area",
             "main-area",
             "statusbar",
+            // R6/A.5：标签栏带（CSS 声明 min-height:34px 逻辑 → 68 物理 @scale2）
+            "tabbar-row",
+            "tabbar",
+            "tab",
         ] {
             if let Some(id) = self.tree.find_by_class(cls) {
                 if let Some(r) = layout.rects.get(&id) {
