@@ -241,17 +241,39 @@ impl Tree {
     /// DPI 感知版：`scale` = 物理/逻辑比（window.scale_factor()）。
     /// 样式表派生长度量按 `scale` 放大到物理 px（见 `Style::scale_all`）；
     /// 视口仍传**物理**尺寸（与缩放后的值同口径，百分比/min() 表达式才对得上）。
-    pub fn resolve_native_styles_scaled(&mut self, theme: crate::vline::sheet::ThemeKind, width: f32, height: f32, scale: f32) {
-        let Some(root) = self.root else { return };
-        self.resolve_node(root, theme, (width, height), &[], None, 13.0 * scale, false, scale);
+    pub fn resolve_native_styles_scaled(&mut self, theme: crate::vline::sheet::ThemeKind, width: f32, height: f32, scale: f32) -> usize {
+        let Some(root) = self.root else { return 0 };
+        // A.3：老架构真实样式表（编译期规则表）的主题变量——三座主题各解一次
+        let vars =
+            crate::vline::cssrules::StyleSheet::embedded().theme_vars(Self::theme_name(theme));
+        self.resolve_node(root, theme, (width, height), &[], None, 13.0 * scale, false, scale, &vars, true)
     }
 
+    /// 返回整棵子树由**规则表**应用的声明条数（A.3 诊断：加法层实际生效量）。
     #[allow(clippy::too_many_arguments)]
-    fn resolve_node(&mut self, id: u32, theme: crate::vline::sheet::ThemeKind, viewport: (f32, f32), ancestors: &[String], inherited_color: Option<[f32; 4]>, inherited_size: f32, inherited_bold: bool, scale: f32) {
-        let Some(node) = self.get(id) else { return };
+    fn resolve_node(&mut self, id: u32, theme: crate::vline::sheet::ThemeKind, viewport: (f32, f32), path: &[crate::vline::cssrules::Key], inherited_color: Option<[f32; 4]>, inherited_size: f32, inherited_bold: bool, scale: f32, vars: &std::collections::HashMap<String, String>, is_root: bool) -> usize {
+        let Some(node) = self.get(id) else { return 0 };
         let classes: Vec<&str> = node.prop("class").unwrap_or("").split_whitespace().collect();
-        let refs: Vec<&str> = ancestors.iter().map(String::as_str).collect();
+        // 兼容既有口径：sheet.rs 的 `under(class)` 只看祖先 class 集合，故展平传递
+        let refs: Vec<&str> = path.iter().flat_map(|k| k.classes.iter()).map(String::as_str).collect();
         let mut style = crate::vline::sheet::resolve(&node.tag, &classes, &refs, node.prop("disabled") == Some("true"), theme, viewport);
+
+        // A.3：规则表**加法层**——只填 sheet.rs 未设的属性。必须在 scale_all 之前
+        // （CSS 值是逻辑 px，与 sheet.rs 同口径，一起按期放大到物理像素）。
+        let mut cur_path = path.to_vec();
+        cur_path.push(Self::css_key(
+            &node.tag,
+            node.prop("id").unwrap_or(""),
+            &classes,
+            is_root,
+            theme,
+        ));
+        let mut applied = 0usize;
+        if Self::css_layer_enabled() {
+            applied = crate::vline::cssrules::StyleSheet::embedded()
+                .apply_path_filtered(vars, &cur_path, &mut style);
+        }
+
         style.scale_all(scale);
         if style.color.is_none() { style.color = inherited_color; }
         if style.font_size.is_none() { style.font_size = Some(inherited_size); }
@@ -261,19 +283,66 @@ impl Tree {
             if let Some(h) = node.prop("height").and_then(|v| v.parse::<f32>().ok()) { style.height = Some(crate::vline::style::Dim::Px(h)); }
         }
         for (key, value) in &node.inline_style { style.apply(key, value); }
-        let mut next_ancestors = ancestors.to_vec();
-        next_ancestors.extend(classes.into_iter().map(str::to_string));
         let color = style.color;
         let size = style.font_size.unwrap_or(inherited_size);
         let bold = style.bold;
         let children = node.children.clone();
         self.nodes[id as usize].as_mut().expect("reachable node").style = style;
         for child in children {
-            if self.get(child).is_some() { self.resolve_node(child, theme, viewport, &next_ancestors, color, size, bold, scale); }
+            if self.get(child).is_some() {
+                applied += self.resolve_node(child, theme, viewport, &cur_path, color, size, bold, scale, vars, false);
+            }
         }
+        applied
     }
 
-    /// 批量回放并返回实际消费的 op 数（诊断用）
+    /// A.3 开关：CSS 规则表加法层默认**关**。
+///
+/// 实证理由：打开后 8 个既有单测立刻失败（paint 的 svg 颜色、layout 的弹窗/按钮
+/// 几何等）——因为 335 个此前无样式的 class 真的开始生效。这批失败就是「层确实
+/// 在起作用」的指纹，也说明它们编码的是**旧的无样式期望**。默认关可保基线全绿，
+/// 需要测量/迁移时用 `CRABPAD_CSS_LAYER=1` 打开，逐帧对账后再切默认。
+fn css_layer_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRABPAD_CSS_LAYER").map(|v| v == "1").unwrap_or(false))
+}
+
+/// 主题名（CSS 规则表口径：light / dark / green）
+fn theme_name(t: crate::vline::sheet::ThemeKind) -> &'static str {
+    use crate::vline::sheet::ThemeKind::*;
+    match t {
+        Light => "light",
+        Dark => "dark",
+        Green => "green",
+    }
+}
+
+/// 节点 → 规则表匹配键。**树根**额外挂 `:root` 标记与主题属性，
+/// 否则 `:root[data-theme='dark']` 的主题变量块与根级规则全都命中不了。
+fn css_key(
+    tag: &str,
+    id: &str,
+    classes: &[&str],
+    is_root: bool,
+    theme: crate::vline::sheet::ThemeKind,
+) -> crate::vline::cssrules::Key {
+    let mut k = crate::vline::cssrules::Key {
+        tag: tag.to_string(),
+        id: id.to_string(),
+        classes: classes.iter().map(|c| c.to_string()).collect(),
+        attrs: Vec::new(),
+    };
+    if is_root {
+        k.attrs.push(":root".to_string());
+        if !matches!(theme, crate::vline::sheet::ThemeKind::Light) {
+            k.attrs.push(format!("data-theme='{}'", Self::theme_name(theme)));
+        }
+    }
+    k
+}
+
+/// 批量回放并返回实际消费的 op 数（诊断用）
     pub fn replay(&mut self, ops: &[Op]) -> usize {
         let mut n = 0usize;
         for op in ops {

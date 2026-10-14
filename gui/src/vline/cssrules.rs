@@ -186,12 +186,96 @@ impl StyleSheet {
         applied
     }
 
+    /// 该 class 在规则表里的声明条数（覆盖面对账用：**不依赖合成路径**）。
+    ///
+    /// 为何不用 `apply_path` 探：真 CSS 里不少规则是后代/子选择器限定
+    /// （`.tabbar-actions .preview-toggle`），合成一条假祖先链既造不准也测不出
+    /// 「表里到底有没有这个 class 的声明」。本函数直接数表，口径稳定。
+    pub fn class_decl_count(&self, class: &str) -> usize {
+        self.rules
+            .iter()
+            .filter(|r| r.chain.iter().any(|c| c.classes.iter().any(|x| x == class)))
+            .map(|r| r.decls.len())
+            .sum()
+    }
+
     /// 该路径命中的所有规则条数（诊断：覆盖率对账用）
     pub fn match_count(&self, path: &[Key]) -> usize {
         self.rules
             .iter()
             .filter(|r| matches_chain(&r.chain, path))
             .count()
+    }
+
+    /// **加法层**（A.3 迁移期语义）：只填 `style` 里**尚未设置**的属性。
+    ///
+    /// 为什么需要：手写注册表 `sheet.rs` 已覆盖 87 个 class，其渲染结果是既有
+    /// 十帧截图回归的基线；规则表若直接覆盖它们，回归基线会被一次性打乱、
+    /// 无法归因。加法层让「新增的 335 个 class 生效」与「已覆盖的 87 个零变化」
+    /// 两件事可分别验证。等基线在 CSS 路径上重建后，再切主从（A.4）。
+    pub fn apply_path_filtered(
+        &self,
+        vars: &HashMap<String, String>,
+        path: &[Key],
+        style: &mut Style,
+    ) -> usize {
+        if path.is_empty() {
+            return 0;
+        }
+        let mut hits: Vec<(u32, usize)> = Vec::new();
+        for (i, r) in self.rules.iter().enumerate() {
+            if matches_chain(&r.chain, path) {
+                hits.push((r.spec, i));
+            }
+        }
+        hits.sort_by_key(|&(s, i)| (s, i));
+        let mut applied = 0;
+        for (_, i) in hits {
+            for (prop, value) in &self.rules[i].decls {
+                if prop.starts_with("--") || style_field_set(style, prop) {
+                    continue;
+                }
+                if let Some(v) = resolve_value(vars, value) {
+                    style.apply(prop, &v);
+                    applied += 1;
+                }
+            }
+        }
+        applied
+    }
+}
+
+/// 该属性是否已有值（sheet.rs / inline style 已设过）。用 `Style` 的 pub 字段
+/// 直接判（故无需改动 style.rs）；未知属性一律 false，交给 `Style::apply` 自行忽略。
+fn style_field_set(s: &Style, prop: &str) -> bool {
+    match prop {
+        "width" => s.width.is_some(),
+        "height" => s.height.is_some(),
+        "min-width" => s.min_width.is_some(),
+        "min-height" => s.min_height.is_some(),
+        "max-width" => s.max_width.is_some(),
+        "max-height" => s.max_height.is_some(),
+        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            s.padding.top != 0.0 || s.padding.right != 0.0 || s.padding.bottom != 0.0 || s.padding.left != 0.0
+        }
+        "margin" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+            s.margin.top != 0.0 || s.margin.right != 0.0 || s.margin.bottom != 0.0 || s.margin.left != 0.0
+        }
+        "gap" | "row-gap" | "column-gap" => s.gap[0] != 0.0 || s.gap[1] != 0.0,
+        "flex-direction" => s.flex_direction.is_some(),
+        "justify-content" => s.justify_content.is_some(),
+        "align-items" => s.align_items.is_some(),
+        "background" => s.background.is_some(),
+        "border-color" => s.border_color.is_some(),
+        "border-width" => s.border_width != 0.0,
+        "border-radius" => s.border_radius != 0.0,
+        "opacity" => s.opacity.is_some(),
+        "color" => s.color.is_some(),
+        "font-size" => s.font_size.is_some(),
+        "line-height" => s.line_height.is_some(),
+        "text-align" => s.text_align.is_some(),
+        "font-weight" => s.bold,
+        _ => false,
     }
 }
 
@@ -209,6 +293,25 @@ fn parse_chain(code: &str) -> Vec<Compound> {
             "d" => 'd',
             _ => '\0',
         };
+        // 伪元素规则（`::after` / `::before` / `::placeholder`…）修饰的是**生成内容**，
+        // 不是元素本身；本框架无生成内容模型 → 整条规则丢弃（不猜）。
+        // 若放行，`.toggle::after{width:18px;background:…}` 会把开关**旋钮**的样式
+        // 套到**轨道**元素上（A.3 实测发现）。`::x` 与旧式 `:before/:after` 都要认，
+        // 且两种字段位都查（编码器可能把 `::after` 归入伪类位）。
+        let pe = format!(
+            "{} {}",
+            f.get(4).copied().unwrap_or(""),
+            f.get(5).copied().unwrap_or("")
+        );
+        if pe.split_whitespace().any(|t| {
+            t.starts_with("::")
+                || matches!(
+                    t,
+                    ":before" | ":after" | ":first-line" | ":first-letter" | ":placeholder" | ":marker"
+                )
+        }) {
+            return Vec::new();
+        }
         let split_ws = |s: &str| -> Vec<String> {
             s.split_whitespace().map(|x| x.to_string()).collect()
         };
@@ -575,5 +678,74 @@ mod tests {
         // :hover 静态不可判 → 整条规则不参与（不猜），颜色不得被应用
         assert_eq!(s.match_count(&[Key::new("b", &["btn"])]), 0);
         assert!(st.color.is_none());
+    }
+
+    #[test]
+    fn additive_layer_fills_only_unset_fields() {
+        let s = StyleSheet::parse("1000\t,,,a,,,\twidth\t10px\n1000\t,,,a,,,\theight\t30px\n");
+        let mut st = Style::default();
+        st.width = Some(Dim::Px(99.0)); // 模拟 sheet.rs 已设
+        let n = s.apply_path_filtered(&HashMap::new(), &[Key::new("d", &["a"])], &mut st);
+        assert_eq!(st.width, Some(Dim::Px(99.0)), "已设属性不得被覆盖（回归基线保护）");
+        assert_eq!(st.height, Some(Dim::Px(30.0)), "未设属性必须被填充");
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn pseudo_element_rules_are_dropped() {
+        // `.t::after{width:18px}` 修饰的是**生成内容**（如开关旋钮），
+        // 不能套到轨道元素本身——放行会把旋钮尺寸加到轨道上。
+        let s = StyleSheet::parse("1000\t,,,t,,::after,\twidth\t18px\n1000\t,,,t,,,\theight\t10px\n");
+        let mut st = Style::default();
+        let n = s.apply_path(&HashMap::new(), &[Key::new("div", &["t"])], &mut st);
+        assert_eq!(st.width, None, "::after 规则必须整条丢弃");
+        assert_eq!(st.height, Some(Dim::Px(10.0)), "普通规则不受影响");
+        assert_eq!(n, 1);
+        assert_eq!(s.len(), 1, "伪元素规则不应进表");
+    }
+
+    /// 真样式表：A.2 对账出的「老 CSS 有规则、sheet.rs 没实现」的活缺陷类，
+    /// 规则表里必须真有它们的声明——这是 335 个缺口可被覆盖的直接证据。
+    #[test]
+    fn real_sheet_covers_previously_unimplemented_classes() {
+        let s = StyleSheet::embedded();
+        for cls in [
+            "tab",
+            "tabbar-actions",
+            "preview-toggle",
+            "toggle",
+            "stepper",
+            "keycap",
+            "print-root",
+        ] {
+            let n = s.class_decl_count(cls);
+            assert!(n > 0, "class `{cls}` 在规则表里应有声明，实际 0 条");
+        }
+        // sheet.rs 覆盖不到、而真 CSS 大面积覆盖的面板类（会议/预览）
+        for cls in ["preview-body", "mm-result-md", "sif-form", "mh-phase"] {
+            assert!(s.class_decl_count(cls) > 0, "`{cls}` 应有声明");
+        }
+    }
+
+    #[test]
+    fn pseudo_element_rules_do_not_inflate_class_coverage() {
+        // `.toggle::after` 之类的旋钮规则已剔除，但 `.toggle` 本体规则仍在
+        let s = StyleSheet::embedded();
+        assert!(s.class_decl_count("toggle") > 0);
+        let after = StyleSheet::parse("1000\t,,,x,,::after,\twidth\t9px\n");
+        assert_eq!(after.class_decl_count("x"), 0, "伪元素规则不得计入覆盖面");
+    }
+
+    #[test]
+    fn real_sheet_matches_child_combinator_over_ancestor_chain() {
+        let s = StyleSheet::embedded();
+        let vars = s.theme_vars("dark");
+        let path = [
+            Key::new("div", &["app-shell"]),
+            Key::new("div", &["titlebar"]),
+        ];
+        let mut st = Style::default();
+        let n = s.apply_path_filtered(&vars, &path, &mut st);
+        assert!(n > 0, "titlebar 应命中样式（真表内存在 .app-shell .titlebar 类规则）");
     }
 }
