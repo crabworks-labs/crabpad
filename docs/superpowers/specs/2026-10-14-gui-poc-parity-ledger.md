@@ -49,6 +49,17 @@
 | **缓存 1** | `cacheInfo` | 设置里缓存占用/清理入口不可用 |
 | **未归类 15** | `cacheSetUdf` `cacheBrowse` `cacheClean` `portableSet` `pickFolder` `runCommand` `diffPick` `memInfo` `memRelease` `meetingCreateDraft` `meetingStartDraft` `meetingUpdateParticipants` `meetingRename` `meetingModeOn` `meetingModeOff` | 便携模式/缓存位置/选择目录/运行命令/文件对比/内存信息/会议草稿族 |
 
+### 1.2b 结构性缺口（不是某条命令，但同属启动/文件面）
+
+| 缺口 | 根因（读代码实测，非推断） | 后果 |
+|---|---|---|
+| **启动文件 / 文件关联完全不可用** | ① `gui/src/main.rs:150-217` 参数循环只有 `--x` 分支，**无 bare 位置参数兜底** —— OS 双击关联文件的形式是 `crabpad.exe <路径>`（不带旗标），该路径被静默丢弃；② `--file <路径>` 虽解析进 `file_arg`，但只在 `:224`/`:245` 交给 `bench_m5_run`/`shot_m5_run`，**app 档从未接收**；③ `appshell.rs:2746 pub fn run_app_full(shot_dir, diag_frame)` 签名里根本没有启动文件参数，`:230` 入口表签名 `fn(Option<String>, bool)` 也只传 shot/diag | 双击关联文件或带路径启动 → 开窗但**不打开该文件**。老架构此能力早已实施（2026-09-17「双击启动文件标签定位修复」）且修过焦点仲裁 |
+
+**判定为真实缺口的证据链**：三轮窗口探针（`--file` 相对路径 / 绝对路径 / 抓宿主 stdout）标题始终
+`未命名 — CrabPad`、宿主 stdout 空 → 转读代码路径，上表三条独立命中（解析丢弃 + 传递缺失 + 签名无此参数），
+根因闭合。**先前（A.10）记为「未能确认打开」的开放项，本轮定位为确认缺口**。
+修法（下一轮）：`main.rs` 位置参数兜底 + 把启动文件传进 app 档 + ready 门控后发 `fileOpen`
+（老架构 `STARTUP_OPEN` 同模式）+ 标签焦点仲裁（新架构前端已有 `resolveRestoredActiveIndex` 可复用）。
 ### 1.3 近期已修（A.8 / A.10，从「未对齐」移出）
 
 `windowMin` `windowMax` `windowClose` `windowDrag` 四条此前**全落进 `_ => Silent` 静默无效**——`ui/src/App.vue:557-558` 的 – / □ 按钮、`:106` 标题栏拖拽、`ui/src/bridge/client.ts:57` 的 ✕ 都在发它们。已实现（winit 同义 API）+ 同时把窗口改为**无边框**（老架构即无边框 + 自绘标题栏，此前系统标题栏与自绘标题栏双层并存）。
