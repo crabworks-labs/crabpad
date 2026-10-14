@@ -1,0 +1,116 @@
+# gui-poc（E5 新架构）对 WebView2 老架构的功能对齐台账
+
+> 生成时间：2026-10-14 · 轮次 18/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
+>
+> **口径**：本表只写「可复现证据」。每一项的判定都能用下面三条命令之一重放，
+> 不写印象、不写推断。已实测项（`已对齐 21` / `未对齐 54`）来自桥台账工具；
+> 组件面与按设计不支持项来自模块清单与前端源码行号。
+
+## 0. 复现口径（三条命令）
+
+| 面 | 工具 | 命令 | 当前实测 |
+|---|---|---|---|
+| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 21 / 75 = 28.0%，未实现 54** |
+| 样式 class 覆盖 | `gui/tools/coverage-sheet.py` | `python gui/tools/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
+| 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **225 passed 0 failed** / 12 探针全绿 |
+
+判定用词：**已对齐** = 老架构行为在新架构有等效实现且有实测证据；**未对齐** = 老架构有、新架构没有（缺口）；**按设计不支持** = 新架构按四项决策**有意不做**（Monaco / WebView2 / Vue 运行期 / JS 引擎），不算缺陷。
+
+---
+
+## 1. 桥命令面：75 条逐项
+
+老架构权威面 = `src/bridge.rs::parse_inbound` 顶层白名单臂（**75 条**，按臂缩进提取，与 `^ {8}"[A-Za-z]` 行数逐一致）。新架构实现面 = `gui/src/appshell.rs::bridge_command`。
+
+### 1.1 已对齐（21 条）
+
+| 命令 | 证据 |
+|---|---|
+| `ready` | `appshell.rs:985` → `init_sequence()`（init → sessionRestore → workspaceRoot → recoveryCandidates），对齐老架构 Init 后同序多包 |
+| `fileOpen` | `appshell.rs:987`；十一帧截图 base 帧渲染出文件文本 |
+| `fileSave` / `fileSaveAs` | `appshell.rs:1030/1083`；宿主单测含 BOM 写头往返 |
+| `settingsGet` / `settingsPut` | `appshell.rs:1129/1131`；`probe-settings.cjs` PASS |
+| `recentFiles` | `appshell.rs:1136` |
+| `sessionSave` | `appshell.rs:1144`；截图非确定性修复依赖它 |
+| `workspaceOpen` / `workspaceOpenPath` / `workspaceList` / `workspaceRemove` / `workspaceAliasSet` | `appshell.rs:1153/1158/1168/1190/1199`；`probe-workspace.cjs` PASS；第 9/10 帧工作区树断言（`.workspace-pane` + `ws-node` 行 > 0 + 夹具三文本） |
+| `recentWorkspaces` | `appshell.rs:1188` |
+| `backupSave` / `readBackup` / `clearBackups` | `appshell.rs:1212/1227/1249` |
+
+### 1.2 未对齐（54 条，按域）
+
+| 域 | 缺口 | 备注（含可见后果） |
+|---|---|---|
+| **会议 24** | `meetingStartDraft/Pause/Resume/Stop/Cancel/Status/Notes/RecordOn/RecordOff/Summarize/List/Open/Search/Archive/Reveal/AudioMerge/SettingsGet/SettingsSet/ProfilesGet/ProfileSave/ProfileDelete/TranslateSeg/RetrySeg/UpdateTranscript/Rename/ModeOn/ModeOff/StorageMigrate/CreateDraft/UpdateParticipants` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂 |
+| **编辑/大文件 6** | `readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` | 大文件只读窗口/切片编辑/流式查找/截图粘贴/命中行导出不可用 |
+| **查找替换 3** | `searchInFiles` `replaceInFiles` `searchCancel` | 跨文件查找替换不可用（`probe-find.cjs` 绿只覆盖前端链路） |
+| **插件 3** | `pluginList` `pluginSetEnabled` `pluginUninstall` | **可见后果：每次启动卡满 2s**——`ui/src/plugins/host.ts:77-95` 发 `pluginList` 后等回包，超时 2000ms 才空列表放行，而该超时在 `App.vue` ready 门控链上，sessionRestore/启动文件排队其后 |
+| **编码 1** | `fileReinterpret` | 「以指定编码重读」不可用（`appio.rs` 只有检测式 `detect_and_decode`，无名编码读入口） |
+| **格式化 1** | `formatTextReq` | JSON/XML/SQL/Markdown 格式化不可用；老架构 `src/lang.rs` 100KB，新架构无对应模块 |
+| **缓存 1** | `cacheInfo` | 设置里缓存占用/清理入口不可用 |
+| **未归类 15** | `cacheSetUdf` `cacheBrowse` `cacheClean` `portableSet` `pickFolder` `runCommand` `diffPick` `memInfo` `memRelease` `meetingCreateDraft` `meetingStartDraft` `meetingUpdateParticipants` `meetingRename` `meetingModeOn` `meetingModeOff` | 便携模式/缓存位置/选择目录/运行命令/文件对比/内存信息/会议草稿族 |
+
+### 1.3 本轮已修（A.8，从「未对齐」移出）
+
+`windowMin` `windowMax` `windowClose` `windowDrag` 四条此前**全落进 `_ => Silent` 静默无效**——`ui/src/App.vue:557-558` 的 – / □ 按钮、`:106` 标题栏拖拽、`ui/src/bridge/client.ts:57` 的 ✕ 都在发它们。已实现（winit 同义 API）+ 同时把窗口改为**无边框**（老架构即无边框 + 自绘标题栏，此前系统标题栏与自绘标题栏双层并存）。
+
+证据：`gui/tools/probe-window-style.ps1` —— 无边框时**窗口 rect == 客户区**（边框差 **0px**）；反事实（临时注释该行重建）客户区 0x0、边框差 **25px**。WM_CLOSE 退出码 0。
+**遗留**：端到端点击（真点 – / □ / ✕ / 拖标题栏）需人工或物理输入注入，本轮只到「编译通过 + 与既有 `request_exit()` 同路径」。
+
+---
+
+## 2. 组件面：23 个
+
+### 2.1 未对齐（前端齐备、宿主缺失 —— 结构性缺口）
+
+新架构 `gui/src` 模块清单（实测）**没有** `meeting*`、`plugins.rs`、`lang.rs`、`cache.rs`、`find.rs`（工作区级）、`db.rs`、`http.rs`、`session.rs`、`backup.rs`、`single_instance.rs`、`meminfo.rs`。老架构对应模块体量：`meeting_host.rs` 184KB、`meeting.rs` 123KB、`lang.rs` 100KB、`db.rs` 78KB、`host.rs` 69KB、`plugins.rs` 26KB。
+
+| 组件 | 状态 | 证据 |
+|---|---|---|
+| `MeetingMode.vue` / `MeetingHome.vue` / `MeetingSettingsDialog.vue` / `TranscriptStream.vue` / `ParticipantAddDialog.vue` / `ParticipantManagerDialog.vue` | **未对齐** | §1.2 会议 24 条桥令全缺 + 无 `meeting*` 模块 → 进入工作台无任何回包 |
+| `PreviewPane.vue` | **未对齐** | 新架构以 `gui/stubs/PreviewPane.vue`（905B）替换，仅满足接口契约；Markdown/SVG/图片预览无宿主管线 |
+| `SearchInFilesPanel.vue` / `sif-form` | **未对齐** | 依赖 `searchInFiles`/`replaceInFiles`（缺） |
+| 设置面板插件管理区 | **未对齐** | 依赖 `pluginList`（缺），且启动因此卡 2s |
+| 查找面板 `FindPanel.vue` | **部分**：前端链路已验（`probe-find.cjs` PASS），宿主跨文件命令缺 | 同 §1.2 查找 3 |
+
+### 2.2 已对齐（本轮及既往验证）
+
+| 面 | 证据 |
+|---|---|
+| 整壳 chrome（标题栏/菜单栏/标签栏/状态栏/编辑区五带） | 十一帧截图；`check-app.cjs`「store 变更驱动整壳重渲染」PASS |
+| 标签栏空态 → 建标签迁移 | 第 11 帧 `probeStore("newTab")` → `bar=true n_tab=1 named=true` assert=PASS |
+| 样式引擎 | CSS 规则表 673 规则**已切默认样式源**；`.tabbar-row` = 1680x**68**（34 逻辑 × scale2，与 `styles.css` `min-height:34px` 逐位相符），`CRABPAD_CSS_LAYER=0` 可回退旧行为 |
+| DPI 缩放 | `--diag-frame`：titlebar 88 / statusbar 48 / 文本 26px（scale=2 全链路） |
+| 编辑内核 | `gui/src/edit/`（`doc.rs` rope、`txn.rs` 事务、`monarch/` 高亮、`window_sched.rs` 大文件换窗、`find.rs` 文内查找、`diff.rs`）——Monaco 已按设计丢弃，文本编辑自研；Rust 侧绘制编辑表面（`EditorSurface`），前端 `EditorHost.vue` 为契约桩（`gui/stubs/EditorHost.vue`，`emit('ready')` 必须保留，否则会话恢复永久排队） |
+| 内核桥 `__kb` | 12 个同步函数，QuickJS 装载期注入；`check-kernel.cjs` PASS（含无 `__kb` 退化路径） |
+| 桥客户端零改动 | `ui/src/bridge/client.ts` 未改，靠 `window.chrome?.webview.postMessage` shim；`check-bridge.cjs` PASS |
+
+---
+
+## 3. 按设计不支持（不算缺陷）
+
+| 项 | 依据 |
+|---|---|
+| Monaco 编辑器与 `ui/public/vendor/monaco/**` | 用户明确「Monaco 不再计划内，所有文本编辑自研」；新架构 `edit/` 自研内核替代 |
+| WebView2 / WebHost COM | 四项决策②「运行期去 JS 引擎，全部编译到 Rust」；新架构 = wgpu + winit 自绘 |
+| Vue 运行期（`vue` runtime-core + RendererOptions 补丁） | 决策①「产物 = 原生 IR + 极薄运行期」；`ui/src/**` 零改动红线保留（前端源码仍按老架构书写，由 gui-poc 侧承载） |
+| 插件 `main.js`（UMD，`CrabPadPlugin.activate(ctx)`）在宿主内执行 | 决策②后插件 JS 无处运行 —— **待用户拍板**（规格 §4-C）：(a) 插件一并编译 (b) 仅插件保留受限 JS 引擎 (c) 声明式清单 + 内建 Rust 实现。**这是当前唯一阻塞项** |
+| `meetingExportDocx` | 老架构自身即未实施（P7-M4 记录：按「新增依赖先确认」约定留待确认） |
+
+---
+
+## 4. 已知缺陷与开放项（与对齐无关，但要跟踪）
+
+1. **启动 2s 停顿**（§1.2 插件行）：`pluginList` 无回包 → `host.ts` 2s 超时。修此需移植插件扫描（老 `plugins.rs` 26KB 含清单校验/系统插件枚举/资源映射），非小活。
+2. **`*` 通用选择器规则被丢弃**：`compile-styles.mjs` 的 `parseCss` 对无 tag/id/class 的 compound 产出空 chain → 老 CSS `*{box-sizing:border-box;margin:0;padding:0}` reset 未进规则表，需先有框架侧 box-sizing 语义。
+3. **伪元素规则整条丢弃**：`:before/:after/::x` 规则载入期过滤（17 行），策略待定（当前丢弃是有意的，见 A.4 修复）。
+4. **探针自身教训（已写进工具注释）**：覆盖面工具的分母必须独立计数校正（A.7 三次假数 71→36→75）；窗口样式判定必须用 rect vs 客户区（样式位保留 WS_CAPTION，A.8 误判过一次）；`cargo test` 只重建测试骨架，行为验证必须 rebuilt bin（A.6 踩坑）。
+
+---
+
+## 5. 结论
+
+- **桥命令：21/75 = 28.0% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、窗口（4/4，本轮补齐）**。
+- **三个大块 0 起步**：会议 24、编辑/大文件 6、查找替换 3；另有插件 3、格式化 1、编码 1、缓存 1。
+- **可见优先级建议**（按「用户打开就会碰到」排序）：① `pluginList`（消除启动 2s 停顿）② 查找替换 3 ③ 编辑/大文件 6 ④ 格式化 1 ⑤ 编码/缓存 ⑥ 插件系统全量 ⑦ 会议 24。
+- **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
+- 回归基线：单测 **225 passed / 0 failed**、十一帧截图 **fails=0**、12 个 JS 探针全绿；发行版 `gui/target/dist-app/crabpad-vline.zip`（约 16.4MB，`Data\portable.marker` 便携隔离）。
