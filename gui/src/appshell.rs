@@ -135,11 +135,18 @@ static BG_PROXY: std::sync::Mutex<Option<winit::event_loop::EventLoopProxy<BgEve
     std::sync::Mutex::new(None);
 /// 后台线程产出的出站消息（UI 线程 drain 后经 chrome.push_host 投给 JS）
 static BG_OUTBOX: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-/// 跨文件查找/替换的取消位（老架构 SEARCH_IN_FILES_LOCK 语义的替代：并发控制
-/// 交给「一次只跑一个后台搜索」+ 取消位；searchCancel 现在**真的能生效**）
-static SEARCH_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 在途**大文件流式查找**的活动序号（老架构 `main.rs` 的 `SEARCH_SEQ`）：
+/// `searchFile` 登记 seq，每个事件先比「是否仍为活动查询」，`searchCancel` 置 0
+/// 使一切在途查询失效（旧查询在下一个检查点静默退出、**不回任何包**）。
+/// 注意：老架构的 `searchCancel` **只**作用于这里，不作用于 searchInFiles
+/// （`host::search_in_files` 签名里没有取消位）——A.14 曾把它接到 searchInFiles 上，
+/// A.15 已纠偏。
+static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// 诊断自检一次性开关（`CRABPAD_DIAG_BG_SEARCH=<目录>`）
 static DIAG_BG_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A.15：`CRABPAD_DIAG_BG_SEARCHFILE=<文件>` 的一次性开关（多包投递自检）
+static DIAG_BG_SF_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 入口点在 `run_app*` 里建好事件循环后登记（进程级单例）。
 pub fn set_bg_proxy(proxy: winit::event_loop::EventLoopProxy<BgEvent>) {
@@ -150,6 +157,30 @@ pub fn set_bg_proxy(proxy: winit::event_loop::EventLoopProxy<BgEvent>) {
 
 /// 后台执行 + 回包投递。`work` 在独立命名线程里跑，产出文本入 outbox 并唤醒事件循环。
 /// 无事件循环（单测）时同步执行——结果仍入 outbox，可由 `drain_bg_outbox` 取出。
+/// 入 outbox。空串是「本次工作已用 `post_to_ui` 逐条投递完毕」的哨兵，不入队
+/// （事件型命令如 searchFile 会先投递若干 progress/批次，最后无独立终包）。
+fn bg_enqueue(s: String) {
+    if s.is_empty() {
+        return;
+    }
+    if let Ok(mut q) = BG_OUTBOX.lock() {
+        q.push(s);
+    }
+}
+
+/// 后台线程向 UI 线程投递**一条**出站消息（老架构 `post_to_ui` 同名能力）。
+/// 事件型命令在工作闭包内直接调用它上送中间消息（如 searchFile 的进度与命中批次）。
+pub fn post_to_ui(msg: String) {
+    if msg.is_empty() {
+        return;
+    }
+    bg_enqueue(msg);
+    let wake = BG_PROXY.lock().ok().and_then(|g| g.clone());
+    if let Some(p) = wake {
+        let _ = p.send_event(BgEvent::Wake);
+    }
+}
+
 pub fn spawn_bg<F>(name: &str, work: F) -> bool
 where
     F: FnOnce() -> String + Send + 'static,
@@ -160,10 +191,7 @@ where
         if diag {
             println!("diag-bg: 无事件循环 → 同步执行[{name}]（单测路径）");
         }
-        let out = work();
-        if let Ok(mut q) = BG_OUTBOX.lock() {
-            q.push(out);
-        }
+        bg_enqueue(work());
         return false;
     };
     // work 先进槽：`Builder::spawn` 在启动失败时会**吞掉**闭包，放槽里才能在
@@ -177,14 +205,10 @@ where
             let job = slot_thread.lock().ok().and_then(|mut g| g.take());
             let Some(job) = job else { return };
             let out = job();
-            if let Ok(mut q) = BG_OUTBOX.lock() {
-                q.push(out.clone());
-            }
+            let n = out.len();
+            bg_enqueue(out);
             if diag {
-                println!(
-                    "diag-bg: 线程[{owned}] 产出 {} 字节 → 入 outbox + 唤醒事件循环",
-                    out.len()
-                );
+                println!("diag-bg: 线程[{owned}] 产出 {n} 字节 → 入 outbox + 唤醒事件循环");
             }
             let _ = p.send_event(BgEvent::Wake);
         });
@@ -196,10 +220,7 @@ where
             }
             let job = slot.lock().ok().and_then(|mut g| g.take());
             if let Some(job) = job {
-                let out = job();
-                if let Ok(mut q) = BG_OUTBOX.lock() {
-                    q.push(out);
-                }
+                bg_enqueue(job());
             }
             false
         }
@@ -247,6 +268,38 @@ fn maybe_diag_bg_search(app: &mut AppShell, root: &str) {
         match out {
             BridgeOutcome::Deferred => "Deferred（已交后台）".to_string(),
             BridgeOutcome::Silent => "Silent".to_string(),
+            BridgeOutcome::Reply(_) => "Reply（同步回包）".to_string(),
+            BridgeOutcome::Replies(v) => format!("Replies({})", v.len()),
+        }
+    );
+}
+
+/// A.15 诊断自检：`CRABPAD_DIAG_BG_SEARCHFILE=<文件路径>` 时，往真实桥入口发一条
+/// `searchFile`，验证**多包**后台投递全链路（`post_to_ui` × N → 唤醒 → user_event
+/// → 逐条 push_host）。A.14 自检只覆盖单包（searchInFiles 只回一条），本轮新增的
+/// 进度/命中批次是「一次工作产出多条消息」，必须单独实证——否则「outbox 逐条投递」
+/// 这条不变式就只在单测同步兜底路径上被验证过。
+/// 命中用 `CrabPad`（与 A.14 自检同一关键词，便于对照）。
+fn maybe_diag_bg_searchfile(app: &mut AppShell, path: &str) {
+    use std::sync::atomic::Ordering;
+    if DIAG_BG_SF_DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let payload = serde_json::json!({
+        "t": "searchFile",
+        "seq": 99,
+        "path": path,
+        "encoding": "UTF-8",
+        "conditions": [{ "connector": null, "rule": "contains", "text": "CrabPad", "caseSensitive": false }],
+    })
+    .to_string();
+    println!("diag-bg-sf: 自检派发 searchFile(path={path}) 到桥入口（多包投递）");
+    let out = app.bridge_command(&payload);
+    println!(
+        "diag-bg-sf: 桥入口返回 {}",
+        match out {
+            BridgeOutcome::Deferred => "Deferred（已交后台，回包经 post_to_ui 逐条投递）".to_string(),
+            BridgeOutcome::Silent => "Silent（conditions 非法被丢弃）".to_string(),
             BridgeOutcome::Reply(_) => "Reply（同步回包）".to_string(),
             BridgeOutcome::Replies(v) => format!("Replies({})", v.len()),
         }
@@ -1183,7 +1236,7 @@ impl AppShell {
                                     "t": "fileIOError",
                                     "op": "open",
                                     "path": p.to_string_lossy(),
-                                    "message": e,
+                                    "error": e,
                                 })
                                 .to_string(),
                             ),
@@ -1201,7 +1254,7 @@ impl AppShell {
                                     "t": "fileIOError",
                                     "op": "open",
                                     "path": p.to_string_lossy(),
-                                    "message": e,
+                                    "error": e,
                                 })
                                 .to_string(),
                             ),
@@ -1257,7 +1310,7 @@ impl AppShell {
                             "t": "fileIOError",
                             "op": "save",
                             "path": path,
-                            "message": format!("写入失败：{e}"),
+                            "error": format!("写入失败：{e}"),
                         })
                         .to_string(),
                     ),
@@ -1300,7 +1353,7 @@ impl AppShell {
                                     "t": "fileIOError",
                                     "op": "saveAs",
                                     "path": p.to_string_lossy(),
-                                    "message": format!("写入失败：{e}"),
+                                    "error": format!("写入失败：{e}"),
                                 })
                                 .to_string(),
                             ),
@@ -1495,12 +1548,13 @@ impl AppShell {
                 )
             }
             // R6/A.12+A.14 跨文件查找（P4 工作区级）：**后台线程**执行（老架构
-            // 2026-09-15「编辑器域命令后台化」同款整改），回包经事件循环唤醒投递
-            // → 扫描期间 UI 不冻，`searchCancel` 也真的能生效（取消位在扫描循环里
-            // 逐条目检查）。`SEARCH_LOCK` = 老架构 SEARCH_IN_FILES_LOCK：查找与替换
-            // 互斥（回包无 reqId，靠串行保证「先请求先回包」，防旧结果覆写新结果）。
+            // 2026-09-15「编辑器域命令后台化」同款整改），回包经事件循环唤醒投递。
+            // `SEARCH_LOCK` = 老架构 SEARCH_IN_FILES_LOCK：查找与替换互斥（回包无
+            // reqId，靠串行保证「先请求先回包」，防旧结果覆写新结果）。
+            // A.15 纠偏：老架构**不**让 searchCancel 取消本命令（`search_in_files`
+            // 无取消位、SearchCancel 臂只动 SEARCH_SEQ）——A.14 曾把两者接反，现改回
+            // 「本命令不可取消」（传恒 false 位，函数保留以便将来接真正的中断）。
             "searchInFiles" => {
-                SEARCH_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
                 let payload = v.clone();
                 spawn_bg("search-in-files", move || {
                     let _g = crate::workspace_find::SEARCH_LOCK
@@ -1509,17 +1563,17 @@ impl AppShell {
                     crate::workspace_find::reply_from_payload_cancellable(
                         &payload,
                         &crate::workspace_find::Caps::default(),
-                        &SEARCH_CANCEL,
+                        &std::sync::atomic::AtomicBool::new(false),
                     )
                 });
                 BridgeOutcome::Deferred
             }
-            // 取消在途跨文件查找（老架构 searchCancel 同名命令；同步实现下它结构上
-            // 不可能生效——扫描占着 UI 线程收不到这条消息）
+            // 取消在途**大文件流式查找**（老架构 SearchCancel = SEARCH_SEQ.store(0)：
+            // 使一切在途 searchFile 查询失效，扫描线程下个检查点静默退出、不回包）
             "searchCancel" => {
-                SEARCH_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+                SEARCH_SEQ.store(0, std::sync::atomic::Ordering::Release);
                 if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
-                    println!("diag-bridge: searchCancel -> 置取消位（后台扫描逐条目检查）");
+                    println!("diag-bridge: searchCancel -> SEARCH_SEQ=0（在途 searchFile 失效）");
                 }
                 BridgeOutcome::Silent
             }
@@ -1544,6 +1598,178 @@ impl AppShell {
                     )
                 });
                 BridgeOutcome::Deferred
+            }
+            // ---- A.15 大文件模式 / 图片域（老架构 6 条命令）----
+            // readLines / writeSlice / searchFile / searchFileExtract / readImage 在老架构
+            // 2026-09-15 整改里均已后台化（`spawn_bg` + `post_to_ui`）；imagePaste 老架构
+            // **有意留同步**（百 KB 级毫秒耗时无收益），本实现照做。
+            // 大文件行窗口读取：前端按 fileLarge 嗅探出的 encoding 传回
+            "readLines" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                let encoding = v["encoding"].as_str().map(|s| s.to_string());
+                let start = v["startLine"].as_u64().unwrap_or(1);
+                let count = v["count"].as_u64().unwrap_or(500);
+                spawn_bg("read-lines", move || {
+                    match crate::large::read_lines(&path, encoding.as_deref(), start, count) {
+                        Ok(w) => crate::large::outbound_lines_read(
+                            &path,
+                            w.start_line,
+                            w.count,
+                            w.total_lines,
+                            &w.text,
+                        ),
+                        Err(e) => crate::large::outbound_file_io_error("readLines", &e),
+                    }
+                });
+                BridgeOutcome::Deferred
+            }
+            // 大文件切片写回（原子替换 [startLine, endLine]）
+            "writeSlice" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                let encoding = v["encoding"].as_str().map(|s| s.to_string());
+                let start = v["startLine"].as_u64().unwrap_or(1);
+                let end = v["endLine"].as_u64().unwrap_or(1);
+                let total_before = v["totalLinesBefore"].as_u64().unwrap_or(0);
+                let text = v["text"].as_str().unwrap_or("").to_string();
+                spawn_bg("write-slice", move || {
+                    match crate::large::write_slice(
+                        &path,
+                        encoding.as_deref(),
+                        start,
+                        end,
+                        total_before,
+                        &text,
+                    ) {
+                        Ok(total) => crate::large::outbound_slice_saved(&path, total),
+                        Err(e) => crate::large::outbound_file_io_error("slice", &e),
+                    }
+                });
+                BridgeOutcome::Deferred
+            }
+            // 大文件流式全文查找：seq 登记活动序号 + 逐事件投递进度/批次
+            // （与老 `main.rs` SearchFile 臂同构：每事件先比失效；被取代则静默退出不回包）
+            "searchFile" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                let encoding = v["encoding"].as_str().map(|s| s.to_string());
+                let seq = v["seq"].as_i64().unwrap_or(0);
+                match crate::large::parse_conditions(&v) {
+                    Ok(conds) => {
+                        SEARCH_SEQ.store(seq, std::sync::atomic::Ordering::Release);
+                        spawn_bg("search-file", move || {
+                            let p_ev = path.clone();
+                            let mut on_event = move |ev: crate::large::SearchEvent| -> bool {
+                                if SEARCH_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+                                    return false; // 被新查询/取消取代：立即停扫
+                                }
+                                match ev {
+                                    crate::large::SearchEvent::Progress {
+                                        scanned,
+                                        hits,
+                                        scanned_bytes,
+                                        total_bytes,
+                                    } => post_to_ui(crate::large::outbound_search_progress(
+                                        &p_ev,
+                                        seq,
+                                        scanned,
+                                        hits,
+                                        scanned_bytes,
+                                        total_bytes,
+                                    )),
+                                    crate::large::SearchEvent::Batch(lines) => post_to_ui(
+                                        crate::large::outbound_search_result(
+                                            &p_ev, seq, &lines, false, false,
+                                        ),
+                                    ),
+                                }
+                                true
+                            };
+                            let outcome = crate::large::search_file(
+                                &path,
+                                encoding.as_deref(),
+                                &conds,
+                                &mut on_event,
+                            );
+                            // 终包/错误仅在仍为活动查询时回送（取消路径静默退出）
+                            if SEARCH_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+                                return String::new();
+                            }
+                            match outcome {
+                                Ok(crate::large::SearchOutcome::Done { rest, truncated }) => {
+                                    crate::large::outbound_search_result(
+                                        &path, seq, &rest, truncated, true,
+                                    )
+                                }
+                                Ok(crate::large::SearchOutcome::Cancelled) => String::new(),
+                                // 老架构 op = "search"（不是 "searchFile"）
+                                Err(e) => {
+                                    post_to_ui(crate::large::outbound_file_io_error("search", &e));
+                                    String::new()
+                                }
+                            }
+                        });
+                        BridgeOutcome::Deferred
+                    }
+                    // 条件非法 = 老架构 parse_inbound 失败 → 整条命令静默丢弃（不回包）
+                    Err(e) => {
+                        if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                            println!("diag-bridge: searchFile 条件非法，静默丢弃：{e}");
+                        }
+                        BridgeOutcome::Silent
+                    }
+                }
+            }
+            // 命中行提取（查找面板「导出命中行」）；老架构 op = "extract"
+            "searchFileExtract" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                let encoding = v["encoding"].as_str().map(|s| s.to_string());
+                match crate::large::parse_conditions(&v) {
+                    Ok(conds) => {
+                        spawn_bg("search-extract", move || {
+                            match crate::large::extract_matched_lines(
+                                &path,
+                                encoding.as_deref(),
+                                &conds,
+                            ) {
+                                Ok(r) => crate::large::outbound_search_extract_result(
+                                    &path, &r.text, r.hits, r.truncated,
+                                ),
+                                Err(e) => crate::large::outbound_file_io_error("extract", &e),
+                            }
+                        });
+                        BridgeOutcome::Deferred
+                    }
+                    Err(e) => {
+                        if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                            println!("diag-bridge: searchFileExtract 条件非法，静默丢弃：{e}");
+                        }
+                        BridgeOutcome::Silent
+                    }
+                }
+            }
+            // 读取本地图片 → data URL（Markdown 预览；扩展名白名单 + 8MB 上限）
+            "readImage" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                spawn_bg("read-image", move || match crate::large::read_image(&path) {
+                    Ok(url) => crate::large::outbound_image_data(&path, &url, None),
+                    Err(e) => crate::large::outbound_image_data(&path, "", Some(&e)),
+                });
+                BridgeOutcome::Deferred
+            }
+            // 截图粘贴：老架构**有意留同步**（同 UI 线程，毫秒级）；未保存标签直接失败提示
+            "imagePaste" => {
+                let data = v["dataBase64"].as_str().unwrap_or("").to_string();
+                let md_path = v["mdPath"].as_str().map(|s| s.to_string());
+                match md_path {
+                    None => BridgeOutcome::Reply(crate::large::outbound_image_paste_failed(
+                        "请先保存文件，再粘贴截图",
+                    )),
+                    Some(md) => BridgeOutcome::Reply(
+                        match crate::large::save_pasted_image(&md, &data) {
+                            Ok(rel) => crate::large::outbound_image_pasted(&rel),
+                            Err(e) => crate::large::outbound_image_paste_failed(&e),
+                        },
+                    ),
+                }
             }
             _ => BridgeOutcome::Silent,
         }
@@ -2087,6 +2313,10 @@ impl ApplicationHandler<BgEvent> for AppShell {
         // 全链路。默认不设置该变量 → 行为零变化（十一帧基线不受扰）。
         if let Ok(root) = std::env::var("CRABPAD_DIAG_BG_SEARCH") {
             maybe_diag_bg_search(self, &root);
+        }
+        // A.15 多包投递自检（仅 CRABPAD_DIAG_BG_SEARCHFILE 设置时跑一次）
+        if let Ok(f) = std::env::var("CRABPAD_DIAG_BG_SEARCHFILE") {
+            maybe_diag_bg_searchfile(self, &f);
         }
         if self.window.as_ref().is_none_or(|w| w.id() != id) {
             return;
@@ -3790,5 +4020,190 @@ mod tests {
 
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&docs).ok();
+    }
+
+    // ───────────── A.15 大文件/图片域桥命令（后台化命令经 outbox 回流） ─────────────
+
+    /// readLines → linesRead：窗口字段逐一对齐（startLine/count/totalLines/text）
+    #[test]
+    fn bridge_read_lines_returns_window() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-rl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.txt");
+        std::fs::write(&p, "l1\nl2\nl3\nl4\nl5\n").unwrap();
+
+        let mut app = AppShell::new(None);
+        let raw = json!({
+            "t": "readLines", "path": p.to_string_lossy(),
+            "encoding": "UTF-8", "startLine": 2, "count": 2,
+        })
+        .to_string();
+        let msgs = bridge_cmds(&mut app, &raw);
+        assert_eq!(msgs.len(), 1, "readLines 恰一回包: {msgs:?}");
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "linesRead");
+        assert_eq!(v["startLine"].as_u64(), Some(2));
+        assert_eq!(v["count"].as_u64(), Some(2));
+        assert_eq!(v["totalLines"].as_u64(), Some(5));
+        assert_eq!(v["text"], "l2\nl3");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// writeSlice → sliceSaved（新总行数），写回后 readLines 复核内容
+    #[test]
+    fn bridge_write_slice_round_trip() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.txt");
+        std::fs::write(&p, "l1\nl2\nl3\nl4\nl5\n").unwrap();
+
+        let mut app = AppShell::new(None);
+        let raw = json!({
+            "t": "writeSlice", "path": p.to_string_lossy(), "encoding": "UTF-8",
+            "startLine": 2, "endLine": 3, "totalLinesBefore": 5, "text": "X\nY\nZ",
+        })
+        .to_string();
+        let msgs = bridge_cmds(&mut app, &raw);
+        assert_eq!(msgs.len(), 1, "writeSlice 恰一回包: {msgs:?}");
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "sliceSaved");
+        assert_eq!(v["totalLines"].as_u64(), Some(6), "5 - 2 + 3");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "l1\nX\nY\nZ\nl4\nl5\n");
+
+        // 行数不符 → fileIOError（op=slice，前端 FileIOErrorMessage 的键名是 error）
+        let bad = json!({
+            "t": "writeSlice", "path": p.to_string_lossy(), "encoding": "UTF-8",
+            "startLine": 1, "endLine": 1, "totalLinesBefore": 999, "text": "q",
+        })
+        .to_string();
+        let emsgs = bridge_cmds(&mut app, &bad);
+        assert_eq!(emsgs.len(), 1);
+        let ev: serde_json::Value = serde_json::from_str(&emsgs[0]).unwrap();
+        assert_eq!(ev["t"], "fileIOError");
+        assert_eq!(ev["op"], "slice");
+        assert!(ev["error"].as_str().unwrap().contains("行数已变化"), "{ev}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// searchFile → 首命中急送批次 + 终包（done=true 带 rest），全程经 outbox
+    #[test]
+    fn bridge_search_file_streams_batches_then_done() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-sf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.log");
+        let mut body = String::new();
+        for i in 1..=50u64 {
+            if i % 10 == 0 {
+                body.push_str(&format!("ERROR line {i}\n"));
+            } else {
+                body.push_str(&format!("ok line {i}\n"));
+            }
+        }
+        std::fs::write(&p, &body).unwrap();
+
+        let mut app = AppShell::new(None);
+        let raw = json!({
+            "t": "searchFile", "seq": 7, "path": p.to_string_lossy(), "encoding": "UTF-8",
+            "conditions": [{ "connector": null, "rule": "contains", "text": "ERROR", "caseSensitive": false }],
+        })
+        .to_string();
+        let msgs = bridge_cmds(&mut app, &raw);
+        assert!(msgs.len() >= 2, "首命中急送 + 终包 ≥ 2 条: {msgs:?}");
+        let first: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(first["t"], "searchResult");
+        assert_eq!(first["done"].as_bool(), Some(false));
+        assert_eq!(first["seq"].as_i64(), Some(7));
+        assert_eq!(first["lines"].as_array().unwrap().len(), 1, "首命中单条急送");
+        let last: serde_json::Value = serde_json::from_str(msgs.last().unwrap()).unwrap();
+        assert_eq!(last["done"].as_bool(), Some(true));
+        assert_eq!(last["truncated"].as_bool(), Some(false));
+        // 全量命中 = 各批次 + 终包 rest 拼接 = {10,20,30,40,50}
+        let mut all: Vec<u64> = Vec::new();
+        for m in &msgs {
+            let v: serde_json::Value = serde_json::from_str(m).unwrap();
+            if v["t"] == "searchResult" {
+                all.extend(v["lines"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()));
+            }
+        }
+        all.sort_unstable();
+        assert_eq!(all, vec![10, 20, 30, 40, 50]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// searchCancel 不回包（老架构语义：置失效位即静默）；searchFileExtract → 全文命中行
+    #[test]
+    fn bridge_search_cancel_silent_and_extract_full_lines() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-se-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.log");
+        std::fs::write(&p, "hit 甲\nmiss\nhit 乙\n").unwrap();
+
+        let mut app = AppShell::new(None);
+        assert!(bridge_cmds(&mut app, r#"{"t":"searchCancel"}"#).is_empty(), "searchCancel 不回包");
+
+        let raw = json!({
+            "t": "searchFileExtract", "path": p.to_string_lossy(), "encoding": "UTF-8",
+            "conditions": [{ "connector": null, "rule": "contains", "text": "hit", "caseSensitive": false }],
+        })
+        .to_string();
+        let msgs = bridge_cmds(&mut app, &raw);
+        assert_eq!(msgs.len(), 1);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "searchExtractResult");
+        assert_eq!(v["text"], "hit 甲\nhit 乙");
+        assert_eq!(v["hits"].as_u64(), Some(2));
+        assert_eq!(v["truncated"].as_bool(), Some(false));
+
+        // 条件非法 → 静默丢弃（老架构 parse_inbound 失败即丢包）
+        let bad = json!({
+            "t": "searchFile", "seq": 1, "path": p.to_string_lossy(), "encoding": "UTF-8",
+            "conditions": [{ "rule": "regex", "text": "x" }],
+        })
+        .to_string();
+        assert!(bridge_cmds(&mut app, &bad).is_empty(), "非法 conditions 不回包");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// readImage → imageData（data URL / error）；imagePaste → imagePasted / imagePasteFailed
+    #[test]
+    fn bridge_read_image_and_image_paste() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("i.png");
+        std::fs::write(&png, [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        let md = dir.join("doc.md");
+        std::fs::write(&md, "# x").unwrap();
+
+        let mut app = AppShell::new(None);
+        let raw = json!({ "t": "readImage", "path": png.to_string_lossy() }).to_string();
+        let msgs = bridge_cmds(&mut app, &raw);
+        assert_eq!(msgs.len(), 1);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "imageData");
+        assert!(v["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"), "{v}");
+        assert!(v.get("error").is_none(), "成功不带 error 键");
+
+        let miss = json!({ "t": "readImage", "path": dir.join("nope.png").to_string_lossy() }).to_string();
+        let emsgs = bridge_cmds(&mut app, &miss);
+        let ev: serde_json::Value = serde_json::from_str(&emsgs[0]).unwrap();
+        assert_eq!(ev["dataUrl"], "");
+        assert!(ev["error"].as_str().unwrap().contains("无法读取"), "{ev}");
+
+        // imagePaste：mdPath=null → 失败提示；正常 → assets/截图-… 落盘并回相对路径
+        let nullmd = json!({ "t": "imagePaste", "dataBase64": "AAAA", "mdPath": null }).to_string();
+        let nmsgs = bridge_cmds(&mut app, &nullmd);
+        let nv: serde_json::Value = serde_json::from_str(&nmsgs[0]).unwrap();
+        assert_eq!(nv["t"], "imagePasteFailed");
+        assert!(nv["error"].as_str().unwrap().contains("先保存"), "{nv}");
+
+        let b64 = crate::large::base64_encode(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        let ok = json!({ "t": "imagePaste", "dataBase64": b64, "mdPath": md.to_string_lossy() }).to_string();
+        let omsgs = bridge_cmds(&mut app, &ok);
+        let ov: serde_json::Value = serde_json::from_str(&omsgs[0]).unwrap();
+        assert_eq!(ov["t"], "imagePasted");
+        let rel = ov["path"].as_str().unwrap();
+        assert!(rel.starts_with("assets/") && rel.ends_with(".png"), "{rel}");
+        assert!(dir.join(rel.replace('/', "\\")).exists(), "落盘文件应存在");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

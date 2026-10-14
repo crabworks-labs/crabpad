@@ -3,14 +3,15 @@
 > 生成时间：2026-10-14 · 轮次 18/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
 >
 > **口径**：本表只写「可复现证据」。每一项的判定都能用下面三条命令之一重放，
-> 不写印象、不写推断。已实测项（`已对齐 25` / `未对齐 50`）来自桥台账工具；
+> 不写印象、不写推断。已实测项（`已对齐 31` / `未对齐 44`）来自桥台账工具；
 > 组件面与按设计不支持项来自模块清单与前端源码行号。
 
 ## 0. 复现口径（三条命令）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 25 / 75 = 33.3%，未实现 50** |
+| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 31 / 75 = 41.3%，未实现 44** |
+| 已实现命令的 UI 可达性 | `gui/tools/coverage-reach.py` | `python gui/tools/coverage-reach.py` | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点在桩文件 / 被大文件标签门控） |
 | 样式 class 覆盖 | `gui/tools/coverage-sheet.py` | `python gui/tools/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
 | 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **225 passed 0 failed** / 12 探针全绿 |
 
@@ -22,7 +23,11 @@
 
 老架构权威面 = `src/bridge.rs::parse_inbound` 顶层白名单臂（**75 条**，按臂缩进提取，与 `^ {8}"[A-Za-z]` 行数逐一致）。新架构实现面 = `gui/src/appshell.rs::bridge_command`。
 
-### 1.1 已对齐（25 条）
+### 1.1 已对齐（31 条）
+
+> **可达性别混淆**：本表判定的是**桥命令面**（老架构有此命令 + 新架构有等效实现 + 实测证据），
+> **不等于**「用户点得到」。A.15 的六条大文件/图片命令即为「命令已对齐、UI 暂不可达」，
+> 机械事实与根因见 §1.2c。
 
 | 命令 | 证据 |
 |---|---|
@@ -35,13 +40,19 @@
 | `workspaceOpen` / `workspaceOpenPath` / `workspaceList` / `workspaceRemove` / `workspaceAliasSet` | `appshell.rs:1153/1158/1168/1190/1199`；`probe-workspace.cjs` PASS；第 9/10 帧工作区树断言（`.workspace-pane` + `ws-node` 行 > 0 + 夹具三文本） |
 | `recentWorkspaces` | `appshell.rs:1188` |
 | `backupSave` / `readBackup` / `clearBackups` | `appshell.rs:1212/1227/1249` |
+| `searchInFiles` / `replaceInFiles` / `searchCancel` | A.12/A.13/A.14（见 §1.3）；注意 A.15 纠偏：`searchCancel` 的真实作用对象是 `searchFile`（老 `SEARCH_SEQ`），不是 `searchInFiles` |
+| `pluginList` | A.10（见 §1.3） |
+| `windowMin` / `windowMax` / `windowClose` / `windowDrag` | A.8（见 §1.3）；`probe-window-style.ps1` 无边框 rect==客户区（边框差 0px） |
+| `readLines` / `writeSlice` | A.15：`gui/src/large.rs` 行窗口（BOM/CRLF 剥除、`count` clamp 2000、每次全文件数总行数）+ 切片写回（两遍流式、主导行尾重排、头尾原样字节、tmp+rename、`totalLinesBefore` 校验、返回新总行数） |
+| `searchFile` / `searchFileExtract` | A.15：首命中急送 + 每 500 一批 + 进度双闸（8192 行 / 350ms，带 `scannedBytes/totalBytes`）+ 命中上限 10000 截断 + `seq` 失效取消；提取命中行**全文**（10000 行 / 800 万字符双闸） |
+| `readImage` / `imagePaste` | A.15：扩展名白名单 + 8MB 上限 + data URL；截图落 `assets/截图-<stamp>.<ext>`（同秒 `-N` 去重，返回 `/` 分隔相对路径） |
 
-### 1.2 未对齐（50 条，按域）
+### 1.2 未对齐（44 条，按域）
 
 | 域 | 缺口 | 备注（含可见后果） |
 |---|---|---|
 | **会议 24** | `meetingStartDraft/Pause/Resume/Stop/Cancel/Status/Notes/RecordOn/RecordOff/Summarize/List/Open/Search/Archive/Reveal/AudioMerge/SettingsGet/SettingsSet/ProfilesGet/ProfileSave/ProfileDelete/TranslateSeg/RetrySeg/UpdateTranscript/Rename/ModeOn/ModeOff/StorageMigrate/CreateDraft/UpdateParticipants` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂 |
-| **编辑/大文件 6** | `readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` | 大文件只读窗口/切片编辑/流式查找/截图粘贴/命中行导出不可用 |
+| ~~**编辑/大文件 6**~~ | — | **六条全实施（A.15，见 §1.3）**：`readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` |
 | 查找替换 | — | **三条全实施**（A.12 查找 / A.13 替换 / A.14 取消）；A.14 起走后台线程 + outbox 投递，不再有「同步 + 时间闸」偏离 |
 | **插件 2** | `pluginSetEnabled` `pluginUninstall` | `pluginList` 已按 A.10 补齐（即时应答，见 §1.3）；原**每次启动卡满 2s**——`ui/src/plugins/host.ts:77-95` 发 `pluginList` 后等回包，超时 2000ms 才空列表放行，而该超时在 `App.vue` ready 门控链上，sessionRestore/启动文件排队其后 |
 | **编码 1** | `fileReinterpret` | 「以指定编码重读」不可用（`appio.rs` 只有检测式 `detect_and_decode`，无名编码读入口） |
@@ -68,7 +79,91 @@
 根因闭合。**先前（A.10）记为「未能确认打开」的开放项，本轮定位为确认缺口**。
 修法（下一轮）：`main.rs` 位置参数兜底 + 把启动文件传进 app 档 + ready 门控后发 `fileOpen`
 （老架构 `STARTUP_OPEN` 同模式）+ 标签焦点仲裁（新架构前端已有 `resolveRestoredActiveIndex` 可复用）。
-'### 1.3 近期已修（A.8 / A.10 / A.12，从「未对齐」移出）
+### 1.2c UI 可达性（「已对齐」≠「用户点得到」——A.15 新增口径）
+
+**为什么单列**：§1 判的是**桥命令面**（老架构有命令、新架构有等效实现 + 实测证据）。
+但 A.15 撞到一个必须说清的区别——六条大文件/图片命令**宿主侧全部实现并过了桥级 +
+真实事件循环实证**，可是**驱动它们的前端组件在新架构里是桩**，或被「必须存在大文件
+标签」的前置条件门控 → **当前 UI 上 0/6 可用**。把这两种状态混为一谈，就会得出
+「已对齐 = 能用」的假结论。
+
+**机械事实（工具产出，判定人工写）**：`python gui/tools/coverage-reach.py`
+（口径与 `coverage-bridge.py` **同源**：按 `"ready"` 臂缩进动态探测顶层臂、分组臂一次
+收全；分母漂移会告警）。输出「命令 / 宿主臂 / 前端发送函数 / 调用文件（是否桩）」：
+
+| 命令 | 前端调用点 | 机械事实 | 当前可达性 |
+|---|---|---|---|
+| `readImage` | `ui/src/components/PreviewPane.vue:198` | 该组件在新架构用 **桩** 替换（`gui/stubs/PreviewPane.vue`，905B） | ✗ 不可达（无 Markdown 预览管线） |
+| `imagePaste` | `ui/src/components/EditorHost.vue:780` | 该组件在新架构用 **桩** 替换（`gui/stubs/EditorHost.vue`：只 `emit('ready')`，视口由 Rust `EditorSurface` 画） | ✗ 不可达（桩内无粘贴处理） |
+| `readLines` / `writeSlice` | `ui/src/stores/documents.ts`（5 + 1 处） | 调用点全在**大文件标签**逻辑里；而大文件标签由前端 `case 'fileLarge'` 创建 | ✗ 不可达（宿主从不发 `fileLarge`） |
+| `searchFile` / `searchFileExtract` | `ui/src/components/FindPanel.vue` | 组件是**真组件**（非桩），但这两条只在活动标签为**大文件标签**时发送 | ✗ 不可达（同上，无大文件标签） |
+
+**为什么不可达（读到代码的根因，非推断）**：
+- 新架构的编辑视口是**宿主原生** `DocTab.surface`（`appshell.rs:866 make_surface` +
+  原生绘制），前端 `EditorHost` 只是「留给宿主画编辑表面的洞」→ 编辑器域的
+  `imagePaste` 自然没有调用点。
+- 宿主 → 前端的状态走 **`setProps`**（`appshell.rs:934 push_state` 推
+  `{tabs,activeId,status,scale}`），**不是**桥出站消息；新架构出站词表里**没有**
+  `fileOpened` 也**没有** `fileLarge` → 前端的大文件模式（`openLargeFromHost`）永不触发。
+- `open_path` 只做「> 32MB 报错 / 以下全量读入」两档，**没有**大文件窗口概念
+  （老架构 `flow_open` 有超阈值 → `sniff_large` → `fileLarge` 分流）。
+
+**结论**：A.15 交付的是**命令面 6/6 对齐**（§1.1，证据充分）；**功能面（大文件窗口 +
+编辑器粘贴 + 预览图片）仍是未对齐**，且不是「缺命令」而是「缺宿主原生实现 + 前端桩
+未落地」。这是本轮**最重要的边界收敛**：下一轮若只按 §1.2 的名单补命令，会继续
+产出「实现了但没人调用」的代码。
+
+**顺带确认的好消息**：`ui/src/App.vue:354-366 ioOpLabel` 的 op 表含
+`open/saveAs/reinterpret/readLines/search/slice/diff` —— 恰好覆盖 A.15 选用的
+`readLines`/`search`/`slice`（错误提示文案能正确显示「读取/搜索/写回失败」）；
+`extract` 不在表内 → 回落「保存失败」，**老架构同样如此**（老 `main.rs:1227` 也用
+`"extract"`），属忠实而非缺陷。
+
+### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15，从「未对齐」移出）
+
+**A.15 大文件/图片域六条（`readLines` `writeSlice` `searchFile` `searchFileExtract` `readImage` `imagePaste`）**：
+新模块 `gui/src/large.rs`——**逐字段照抄老 `src/host.rs`，不自造口径**（A.12 那次自造上限/自造跳过目录的教训是反面教材），
++ `appshell.rs` 六个臂。
+
+- **后台化对齐老架构 2026-09-15 整改**：五条走 `spawn_bg`；`imagePaste` 老架构**有意留同步**
+  （百 KB 级毫秒耗时、无收益），本实现照做——同步在这里**不是**缺口。
+- **新增「多包后台通道」（本轮真正的基建）**：老架构的 `post_to_ui` 能被一次工作调用**多次**
+  （`searchFile` 的进度与命中批次是多条消息），而 A.14 的 `spawn_bg` 只回收单条 `String`。
+  新增 `appshell::post_to_ui`（入 outbox + 唤醒事件循环）与 `bg_enqueue` 空串哨兵
+  （工作已逐条投递完毕时不再补一条空包），`spawn_bg` 的返回值语义扩展为「还可带一条终包」。
+- **纠偏 A.14 的一处自造语义**：老 `SearchCancel` 臂只有 `SEARCH_SEQ.store(0)`（令在途
+  **`searchFile`** 失效），**不**作用于 `searchInFiles`（老 `host::search_in_files` 签名里
+  根本没有取消位）。A.14 把 `searchCancel` 接在 searchInFiles 上是错的 → 已改为
+  `SEARCH_SEQ`（登记 seq + 每事件先比失效 + 被取代即静默退出**不回包**），
+  searchInFiles 传恒 false 位（函数保留，供将来接真正的中断）。
+- **顺手修复一处既有缺陷（真 bug，非本轮引入，非 A.12/A.14 那类自造口径）**：
+  `bridge_command` 的 `fileIOError` 包原先写成 `{t, op, path, message}`，而权威前端
+  `ui/src/bridge/protocol/editor.ts:255/461-463` 要求 `{t, op, error}` 且
+  `typeof o.error === 'string'`——**校验不过则整包被丢弃** → 文件打开/保存失败在 UI 上
+  **完全静默**（4 处：`fileOpen`×2、`fileSave`、`fileSaveAs`；A.11 的启动文件路径本来就写对了
+  `error`）。这是「看似有回包、实际被前端吞掉」的第三例（前两例：`minutes:null` 整包被弃、
+  `searchProgress` 漏透传字节字段），已全部改回 `error`。
+- **错误路径 op 逐字对齐老实现**：`searchFile` → `"search"`、`searchFileExtract` → `"extract"`、
+  `writeSlice` → `"slice"`（取老 `main.rs:1205/1227` 原文，**不是**命令名）。
+- **如实记录的差异**：① 截图文件名时间戳用固定 UTC+8 计算（老取系统本地时间）——非 UTC+8
+  机器上时间戳会偏；② 老 `searchFile` 的 `Err` 分支只发 `fileIOError("search")`、**不补终包**，
+  本实现照此（前端 spinner 由新查询/取消收尾，而非靠错误包）。
+
+**证据**：
+- 单测 **240 → 259 passed / 0 failed / 1 ignored**：`large.rs` 14 条（base64 已知向量 / 行窗口+总行数+EOF 收窄 / CRLF+BOM+GBK 解码 / 切片写回+行数不符拒绝不动文件 / CRLF+BOM+GBK+末行无换行四边界 / 首命中急送与 `rest` / 取消即停 / 进度行闸单调 / 命中行提取 / 图片守卫与 data URL / 截图命名与同秒去重 / 六种回包形状 / `conditions` 白名单 / 编码名与 UTF-16 拒绝）
+  + `appshell.rs` 桥级 5 条（readLines 窗口 / writeSlice 往返+错误包 / searchFile 多包+终包拼接 / searchCancel 静默+extract / readImage+imagePaste）。
+  **两处失败是「我的测试期望错」而非实现错**：切片尾段存在时本就该补行尾（否则尾段粘在切片末行）、
+  `search_file` 的首条急送使 `SearchOutcome::Done.rest` 非空（前端 batches+rest 拼接才是全量）——
+  判定依据都回到老实现逐行读，**没有**「把期望改成实现输出」了事。
+- **真实事件循环多包投递自检**（新增 `CRABPAD_DIAG_BG_SEARCHFILE=<文件>`；夹具 20000 行、每
+  100 行一条命中 = 200 命中）：
+  `自检派发 searchFile → 桥入口返回 Deferred（已交后台）→ 线程[search-file] 产出 1261 字节
+  → 入 outbox + 唤醒 → user_event 唤醒 → 投递 4 条回包给 JS`（其后唤醒均投递 0 条）。
+  **4 = 1 急送批次 + 2 进度（8192/16384 行闸）+ 1 终包**，与算术精确吻合——A.14 自检只覆盖
+  单包（searchInFiles 只回一条），「一次后台工作产出多条消息、逐条投递」的不变式本轮才被真正实证。
+- 十一帧 `--shot-app-full`：`fails=0 / PASS(App 骨架十一帧)`（含 diag 变量在场时，默认不设变量则行为零变化）。
+- 桥台账 `gui/tools/coverage-bridge.py`：25/75 → **31/75 = 41.3%**，未实现 50 → **44**。
+- 打包版同项复核见 §5（`crabpad.exe` PE Subsystem=2 + 十一帧 `fails=0`）。
 
 **A.12 `searchInFiles`（跨文件查找，P4）**：新模块 `gui/src/workspace_find.rs` + `bridge_command`
 增臂。**匹配核心复用 `edit::find`**（`Condition`/`Rule`/`line_matches`），不复制第三份条件模型
@@ -205,13 +300,46 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 2. **`*` 通用选择器规则被丢弃**：`compile-styles.mjs` 的 `parseCss` 对无 tag/id/class 的 compound 产出空 chain → 老 CSS `*{box-sizing:border-box;margin:0;padding:0}` reset 未进规则表，需先有框架侧 box-sizing 语义。
 3. **伪元素规则整条丢弃**：`:before/:after/::x` 规则载入期过滤（17 行），策略待定（当前丢弃是有意的，见 A.4 修复）。
 4. **探针自身教训（已写进工具注释）**：覆盖面工具的分母必须独立计数校正（A.7 三次假数 71→36→75）；窗口样式判定必须用 rect vs 客户区（样式位保留 WS_CAPTION，A.8 误判过一次）；`cargo test` 只重建测试骨架，行为验证必须 rebuilt bin（A.6 踩坑）。
+5. ~~**`fileIOError` 键名不符前端校验（静默失败）**~~ **已修（A.15）**：新架构发 `{op,path,message}`，
+   前端 `editor.ts:461-463` 要求 `{op,error}` 且 `typeof o.error === 'string'`，不符即 `null`
+   → **整包被前端丢弃** → 文件打开/保存失败在 UI 上完全无提示（真静默，不是提示文案问题）。
+   4 处已改（`fileOpen`×2 / `fileSave` / `fileSaveAs`）。**同类风险面**：桥命令面 75 条的出站形状
+   目前靠「跑起来看」，尚无**自动化**「宿主出站形状 × 前端校验器」对账工具——`coverage-bridge.py`
+   只数入站命令条数。建议下一轮加形状对账（前端校验器是唯一权威，且它「多一个键容忍、少一个键弃包」）。
+6. **自检验证习惯（本轮再次获益）**：先看 `cargo test` **尾部原文**再看结论（A.14 教训）本轮又救一次
+   ——`large.rs` 的测试体有 borrow 错误（E0716），`cargo build --release` 却是绿的（测试体不进 bin），
+   只筛 `^test result` 会把它误判成「输出被吞」。
+7. **「命令实现了」与「有人调用」是两件事（建议纳入每轮检查）**：A.15 六条命令宿主侧全绿、
+   真实事件循环也实证了多包投递，但前端调用点落在桩文件 / 被大文件标签门控 → UI 上 0/6 可用。
+   已加 `gui/tools/coverage-reach.py`（机械列出「命令 → 前端发送函数 → 调用文件（是否桩）」，
+   分母与 `coverage-bridge.py` 同源并带漂移告警）。**判定（前置门控/是否真会到达）仍须人工读代码**，
+   工具不代答。
+8. **分母必须复用权威工具**：`coverage-reach.py` 首版自写正则取老架构命令面得 **71**（漏了分组臂
+   `"a" | "b" =>`），与权威 `coverage-bridge.py` 的 **75** 对不上——这正是台账 §4.4 记过的
+   「分母必须独立计数校正」第 N 次复现。已改为照抄 `top_arm_names`（按 `"ready"` 臂缩进动态探测 +
+   分组臂一次收全）并加 `EXPECT_OLD/EXPECT_NEW` 漂移告警。
 
 ---
 
 ## 5. 结论
 
-- **桥命令：25/75 = 33.3% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、窗口（4/4，本轮补齐）**。
-- **三个大块 0 起步**：会议 24、编辑/大文件 6、查找替换 0（三条全实施：A.12/A.13/A.14）；另有插件 2、格式化 1、编码 1、缓存 1。
-- **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）② 查找替换 0（三条全实施：A.12/A.13/A.14） ③ 编辑/大文件 6 ④ 格式化 1 ⑤ 编码/缓存 ⑥ 插件系统全量 ⑦ 会议 24。
+- **桥命令：31/75 = 41.3% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、
+  窗口（4/4）、查找替换（3/3）、编辑/大文件（6/6，本轮）、插件 1/3**。
+- **本轮变动**：编辑/大文件 6 条从未对齐移入已对齐（A.15），并在此过程中修复一处**既有静默缺陷**
+  （`fileIOError` 包键名不符前端校验 → 文件打开/保存失败在 UI 上完全无提示）与一处**A.14 自造语义**
+  （`searchCancel` 的作用对象搞错：真实对象是 `searchFile`，不是 `searchInFiles`）。
+- **新增 §1.2c 可达性口径（本轮最重要的边界收敛）**：A.15 的六条**命令面已对齐、功能面 0/6 可达**
+  ——前端驱动它们的组件是桩（`EditorHost`/`PreviewPane`），或被「需先有大文件标签」门控，
+  而宿主从不发 `fileLarge`、编辑视口是原生 `DocSurface`、状态走 `setProps` 而非桥出站。
+  **下一轮若只按 §1.2 名单继续补命令，会继续产出「实现了但没人调用」的代码**；正确顺序是
+  ①宿主原生大文件窗口（`sniff_large` → `fileLarge` 等价入口 + 换窗）②编辑器粘贴/预览管线
+  （或把两个桩换成真实现）。
+- **剩余三大块**：会议 24（`meeting*` 模块整体缺失）、插件 2（`pluginSetEnabled`/`pluginUninstall`，
+  且受 §3 末行阻塞决策约束）、格式化 1 / 编码 1 / 缓存 4 / 未归类 15。
+- **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）
+  ② ~~查找替换~~（A.12/A.13/A.14 三条全实施）③ ~~编辑/大文件 6~~（A.15 六条全实施）
+  ④ 格式化 1 ⑤ 编码/缓存/便携 ⑥ 插件系统全量（待决策）⑦ 会议 24。
 - **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
-- 回归基线：单测 **225 passed / 0 failed**、十一帧截图 **fails=0**、12 个 JS 探针全绿；发行版 `gui/target/dist-app/crabpad-vline.zip`（约 16.4MB，`Data\portable.marker` 便携隔离）。
+- 回归基线：单测 **259 passed / 0 failed / 1 ignored**、十一帧截图 **fails=0**（dev 与打包版各一次）、
+  12 个 JS 探针全绿；发行版 `gui/target/dist-app/crabpad-vline.zip`（`Data\portable.marker` 便携隔离、
+  `crabpad.exe` PE Subsystem=2 无控制台黑窗）。
