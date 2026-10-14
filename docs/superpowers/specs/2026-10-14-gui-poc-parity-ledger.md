@@ -95,20 +95,26 @@
 |---|---|---|---|
 | `readImage` | `ui/src/components/PreviewPane.vue:198` | 该组件在新架构用 **桩** 替换（`gui/stubs/PreviewPane.vue`，905B） | ✗ 不可达（无 Markdown 预览管线） |
 | `imagePaste` | `ui/src/components/EditorHost.vue:780` | 该组件在新架构用 **桩** 替换（`gui/stubs/EditorHost.vue`：只 `emit('ready')`，视口由 Rust `EditorSurface` 画） | ✗ 不可达（桩内无粘贴处理） |
-| `readLines` / `writeSlice` | `ui/src/stores/documents.ts`（5 + 1 处） | 调用点全在**大文件标签**逻辑里；而大文件标签由前端 `case 'fileLarge'` 创建 | ✗ 不可达（宿主从不发 `fileLarge`） |
-| `searchFile` / `searchFileExtract` | `ui/src/components/FindPanel.vue` | 组件是**真组件**（非桩），但这两条只在活动标签为**大文件标签**时发送 | ✗ 不可达（同上，无大文件标签） |
+| `readLines` / `writeSlice` | `ui/src/stores/documents.ts`（5 + 1 处） | 调用点全在**大文件标签**逻辑里；而大文件标签由前端 `case 'fileLarge'` 创建。A.18 后宿主已发 `fileLarge`（open_path 超阈值 → sniff + 首窗 + 出站 fileLarge）。 | 部分（宿主触发已就位；前端大文件逻辑仍 gated 于 large 标签 + EditorHost 桩） |
+| `searchFile` / `searchFileExtract` | `ui/src/components/FindPanel.vue` | 组件是**真组件**（非桩），但这两条只在活动标签为**大文件标签**时发送。A.18 后可触发条件（宿主发 fileLarge）。 | 部分（同上） |
 
 **为什么不可达（读到代码的根因，非推断）**：
 - 新架构的编辑视口是**宿主原生** `DocTab.surface`（`appshell.rs:866 make_surface` +
   原生绘制），前端 `EditorHost` 只是「留给宿主画编辑表面的洞」→ 编辑器域的
   `imagePaste` 自然没有调用点。
-- 宿主 → 前端的状态**曾经一条都没走通**（A.16 实测纠正）：`push_state`
-  （`appshell.rs push_state`）只发 `setProps`，而 app-full 的 `setProps` 是**空实现**
-  （`gui/app-full-entry.js:172-175`「App.vue 不需要宿主 props（状态全走真实 store +
-  桥协议）」）；宿主又**从不发** `fileOpened`/`fileLarge` → 前端真实 store 恒为空。
-  **实测**（`CRABPAD_DIAG_STORE=1` + `--shot-app-full --file <f>`）：宿主 `tabs=2`
-  且活动标签正是该文件、宿主行数 5，而**前端 store `count=0 tabs=[]`**。
-  后果不止「大文件不可达」：标签栏不出现、状态栏无路径、`sessionSave` 快照为空
+- 宿主 → 前端的状态在 A.16 之前确实一条都没走通（A.16 修通 fileOpened）。A.18 后
+  宿主**会发 fileLarge**（open_path 超阈值 → sniff + 首窗 + `file_opened_message` 回
+  `fileLarge`）。**此后 readLines/writeSlice/searchFile/searchFileExtract 的宿主触发
+  条件已具备**。
+- 仍不可达的剩余原因：
+  ① 前端 `EditorHost.vue` / `PreviewPane.vue` 仍是**桩**（`gui/stubs/`），没有大文件
+     标签的完整渲染/事件通路。
+  ② 大文件标签的创建依赖前端收到 `fileLarge` 后走 `openLargeFromHost` + `appendTab`
+    （`documents.ts:263`），而 EditorHost 桩不提供完整的 large 标签模型/滚动换窗环境。
+  ③ 查找面板等调用点有 `if (tab.large)` 守卫，没有 large 标签就发不出命令。
+- **实测（A.18 后）**：42MB 多行文件 `--shot-app-full --file <big>` 能让宿主打
+  `large_total_lines`、回 `fileLarge`、前端 store 出现该路径、`single_rope` 对窗口
+  文本通过（`fails=0`）。但因为桩，UI 层的大文件窗口/换窗/查找仍不可用。
   （`appshell.rs` 的 `sessionSave` 臂直接落前端 payload）→ 重启不恢复任何文件。
 - `open_path` 只做「> 32MB 报错 / 以下全量读入」两档，**没有**大文件窗口概念
   （老架构 `flow_open` 有超阈值 → `sniff_large` → `fileLarge` 分流）。A.16 补了

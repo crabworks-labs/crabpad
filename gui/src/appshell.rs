@@ -4266,6 +4266,34 @@ mod tests {
         assert!(tabs[0].large_total_lines.is_none());
     }
 
+    /// A.18：连续 readLines 换窗应正确更新同一大文件标签的 surface（多窗场景）。
+    #[test]
+    fn apply_lines_read_updates_window_on_subsequent_reads() {
+        let mut tabs: Vec<DocTab> = Vec::new();
+        let s = EditorSurface::new("init", None, Theme::dark(), LARGE_WINDOW).unwrap();
+        tabs.push(DocTab {
+            id: 99,
+            surface: s,
+            path: Some(std::path::PathBuf::from("C:\\huge.txt")),
+            encoding: "UTF-8".into(),
+            bom: false,
+            dirty: false,
+            scroll_y: 0.0,
+            pending_save_as: false,
+            large_total_lines: Some(50000),
+        });
+
+        let m1 = r#"{"t":"linesRead","path":"C:\\huge.txt","startLine":1,"count":2,"totalLines":50000,"text":"a\nb"}"#;
+        assert!(apply_lines_read(&mut tabs, m1));
+        assert_eq!(tabs[0].surface.text(), "a\nb");
+        assert_eq!(tabs[0].large_total_lines, Some(50000));
+
+        let m2 = r#"{"t":"linesRead","path":"C:\\huge.txt","startLine":100,"count":3,"totalLines":50000,"text":"x\ny\nz"}"#;
+        assert!(apply_lines_read(&mut tabs, m2));
+        assert_eq!(tabs[0].surface.text(), "x\ny\nz");
+        assert_eq!(tabs[0].large_total_lines, Some(50000));
+    }
+
     /// fileSave 缺 path → fileSaveMissing（前端确认后带 force 重发）
     #[test]
     fn bridge_file_save_without_path_reports_missing() {
