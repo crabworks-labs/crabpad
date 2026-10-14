@@ -156,6 +156,74 @@ impl EditorSurface {
         Ok(s)
     }
 
+    /// 大文件**窗口模式**构造（A.18）：`doc` 只装**当前窗口**文本，`total_lines`
+    /// 是文件真实行数（窗口外不持有任何文本/token）。与老架构前端 `largeState`
+    /// 同口径：窗口 = 500 行，换窗由 readLines 驱动。
+    pub fn new_windowed(
+        window_text: &str,
+        total_lines: usize,
+        start_line: usize,
+        lang_json: Option<&str>,
+        theme: Theme,
+        window_size: usize,
+    ) -> Result<Self, String> {
+        let mut s = Self::new(window_text, lang_json, theme, window_size)?;
+        s.is_large = true;
+        s.win = WindowScheduler::new(total_lines.max(1), window_size.max(1));
+        s.win.start_line = start_line.max(1);
+        s.win.window_lines = window_text.lines().count().max(1);
+        s.window_dirty = true;
+        s.checkpoints.clear();
+        s.dirty_from = usize::MAX;
+        s.win_tokens.clear();
+        let wl = s.win.window_lines;
+        s.tokenize_range(1, wl);
+        Ok(s)
+    }
+
+    /// 换窗（A.18）：把新窗口文本装进**同一份 rope**（前端绑定的 model 同步可见），
+    /// 并更新窗口起点与文件总行数。返回是否发生了变化。
+    pub fn set_window(&mut self, start_line: usize, total_lines: usize, text: &str) -> bool {
+        {
+            let d = self.doc.clone();
+            let mut d = d.borrow_mut();
+            let len = d.len_chars();
+            if len > 0 {
+                d.remove(0..len);
+            }
+            if !text.is_empty() {
+                d.insert(0, text);
+            }
+        }
+        let wl = self.doc.borrow().line_count().max(1);
+        self.is_large = true;
+        self.win.total_lines = total_lines.max(1);
+        self.win.start_line = start_line.max(1);
+        self.win.window_lines = wl;
+        self.checkpoints.clear();
+        self.dirty_from = usize::MAX;
+        self.win_tokens.clear();
+        self.window_dirty = true;
+        self.caret = Pos { line: 1, col: 1 };
+        self.anchor = None;
+        self.tokenize_range(1, wl);
+        true
+    }
+
+    /// 文件真行数（大文件 = 窗口调度器口径；小文档 = rope 行数）
+    pub fn total_lines(&self) -> usize {
+        if self.is_large {
+            self.win.total_lines
+        } else {
+            self.line_count()
+        }
+    }
+
+    /// 窗口起点（1 起；小文档恒 1）
+    pub fn window_start(&self) -> usize {
+        self.win.start_line
+    }
+
     pub fn line_count(&self) -> usize {
         self.doc.borrow().line_count()
     }
@@ -913,5 +981,39 @@ mod tests {
         let mut font = font();
         let plan = s.plan_frame(&mut font, vp(), 0.0);
         assert!(plan.lines.iter().all(|l| l.spans.is_empty()));
+    }
+
+    // ---- A.18 大文件窗口模式构造与换窗（与前端 largeState 同口径）----
+
+    #[test]
+    fn windowed_surface_loads_window_and_updates_total() {
+        // 构造一个“窗口”：3 行内容，宣称文件总行 12345
+        let win = "w1\nw2\nw3";
+        let mut s = EditorSurface::new_windowed(win, 12345, 10, None, Theme::dark(), LARGE_WINDOW)
+            .expect("windowed");
+        assert!(s.is_large());
+        assert_eq!(s.total_lines(), 12345);
+        assert_eq!(s.window_start(), 10);
+        assert_eq!(s.line_count(), 3);
+        // rope 内容即窗口
+        assert_eq!(s.text(), "w1\nw2\nw3");
+
+        // 换窗：替换 rope 内容 + 更新窗口元数据
+        let win2 = "x1\nx2";
+        let changed = s.set_window(42, 99999, win2);
+        assert!(changed);
+        assert_eq!(s.window_start(), 42);
+        assert_eq!(s.total_lines(), 99999);
+        assert_eq!(s.line_count(), 2);
+        assert_eq!(s.text(), "x1\nx2");
+    }
+
+    #[test]
+    fn windowed_then_small_toggle_keeps_is_large_until_explicit() {
+        // new_windowed 显式置 is_large；后续 set_window 也保持
+        let mut s = EditorSurface::new_windowed("a\nb", 100, 1, None, Theme::dark(), LARGE_WINDOW).unwrap();
+        assert!(s.is_large());
+        s.set_window(1, 100, "c");
+        assert!(s.is_large());
     }
 }

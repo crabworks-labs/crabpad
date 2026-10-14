@@ -85,6 +85,10 @@ struct DocTab {
     scroll_y: f32,
     /// 本标签正等待「另存为」对话框回填路径（桥 fileSaveAs 对账用）
     pending_save_as: bool,
+    /// A.18 大文件窗口模式：`Some(total_lines)` = 本标签 surface 只持有**当前窗口**，
+    /// 文件真行数在此。此类标签**禁止 fileSave 落盘**（宿主只有一窗文本，
+    /// 落盘会截断文件——老架构 Ctrl+S 在大文件标签上就有这个隐患，本实现不复制）。
+    large_total_lines: Option<usize>,
 }
 
 /// chrome 档位（R1：占位 → 真实三件套 → 真实 App.vue 整壳）
@@ -235,14 +239,57 @@ fn drain_bg_outbox() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 把后台回包投给 JS（UI 线程调用）。
-fn flush_bg_to_js(chrome: &mut VlineApp) -> usize {
+/// A.18：后台回包投递的**宿主侧前处理**——`linesRead` 到达时把该窗口装进对应大文件
+/// 标签的 `EditorSurface`（宿主编辑视口与前端 model 共用同一份 rope，A.17），
+/// 再把消息投给 JS。
+///
+/// 为什么放在投递点而不是 readLines 臂里：`readLines` 走 `spawn_bg`（后台线程），
+/// 而 `EditorSurface` 归 UI 线程所有；回包在此处回到 UI 线程，是唯一的合法时机。
+fn deliver_bg(app: &mut AppShell) -> usize {
+    let Some(chrome) = app.chrome.as_mut() else {
+        return 0;
+    };
     let msgs = drain_bg_outbox();
-    let n = msgs.len();
+    let mut n = 0usize;
     for m in &msgs {
+        // linesRead → 装窗（仅大文件标签；普通标签收到属异常，忽略）
+        apply_lines_read(&mut app.tabs, m);
         chrome.push_host(m);
+        n += 1;
     }
     n
+}
+
+/// 把一条 `linesRead` 出站包装进对应大文件标签的 `EditorSurface`（纯数据变换，
+/// 独立成函数以便单测直接覆盖分支——`deliver_bg` 需要 chrome，单测构造不了）。
+///
+/// 返回是否真的装了窗（诊断/测试用）。
+fn apply_lines_read(tabs: &mut [DocTab], msg: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(msg) else {
+        return false;
+    };
+    if v["t"].as_str() != Some("linesRead") {
+        return false;
+    }
+    let path = v["path"].as_str().unwrap_or("");
+    let start = v["startLine"].as_u64().unwrap_or(1) as usize;
+    let total = v["totalLines"].as_u64().unwrap_or(0) as usize;
+    let text = v["text"].as_str().unwrap_or("");
+    let Some(tab) = tabs.iter_mut().find(|t| {
+        t.path
+            .as_deref()
+            .map(|p| p.to_string_lossy() == path)
+            .unwrap_or(false)
+    }) else {
+        return false;
+    };
+    // 只对大文件标签装窗：普通标签的模型是全文，装窗会把文档替换成 500 行
+    if tab.large_total_lines.is_none() {
+        return false;
+    }
+    tab.surface.set_window(start, total, text);
+    tab.large_total_lines = Some(total.max(1));
+    true
 }
 
 /// 诊断自检：`CRABPAD_DIAG_BG_SEARCH=<目录>` 时，往真实桥入口发一条 searchInFiles，
@@ -548,7 +595,7 @@ fn lang_display(monarch: &str) -> &'static str {
 /// 用**插件语言名**升级状态栏显示」。若宿主对 .rs/.xml 直接报 "Rust"/"XML"，
 /// 前端就不再走插件专名分支（老架构里这些正是靠「纯文本」升级出来的），
 /// 显示名会与老版漂移。故此处严格复刻老口径。
-fn file_format_display(ext: &str) -> &'static str {
+pub(crate) fn file_format_display(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "md" | "markdown" => "Markdown",
         "json" | "jsonc" => "JSON",
@@ -988,6 +1035,18 @@ impl AppShell {
     fn file_opened_message(&self) -> Option<String> {
         let t = self.tabs.get(self.active)?;
         let path = t.path.as_ref()?.to_string_lossy().into_owned();
+        // A.18 大文件窗口模式：改发 fileLarge（前端 openLargeFromHost 只认这条，
+        // 收到后按需 readLines 分窗加载；发 fileOpened 会把整窗当全文载入）
+        if t.large_total_lines.is_some() {
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            return Some(crate::large::outbound_file_large(
+                &path,
+                size,
+                &t.encoding,
+                file_format_display(&t.ext()),
+                t.bom,
+            ));
+        }
         Some(outbound_file_opened(
             &path,
             &t.surface.text(),
@@ -1066,6 +1125,7 @@ impl AppShell {
             dirty: false,
             scroll_y: 0.0,
             pending_save_as: false,
+            large_total_lines: None,
         });
         self.next_tab_id += 1;
         self.active = self.tabs.len() - 1;
@@ -1073,12 +1133,64 @@ impl AppShell {
 
     fn open_path(&mut self, path: &Path) -> Result<(), String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("无法读取文件元数据：{e}"))?;
+        // A.18 大文件分流（照抄老架构 flow_open 判据）：超阈值不整体读入，走只读窗口模式
+        // ——64KB 嗅探（编码 + 格式），UTF-16 拒绝（多字节切行不安全，老架构同口径），
+        // 首个窗口就地载入（宿主立即可画；前端 fileLarge 后的 readLines 幂等重载同窗）。
         if meta.len() > appio::MAX_OPEN_BYTES {
-            return Err(format!(
-                "文件过大（{} MB > 上限 {} MB）",
-                meta.len() / 1024 / 1024,
-                appio::MAX_OPEN_BYTES / 1024 / 1024
-            ));
+            let info = crate::large::sniff_large(&path.to_string_lossy())?;
+            if info.encoding.starts_with("UTF-16") {
+                return Err("大文件模式暂不支持 UTF-16 编码".to_string());
+            }
+            let w = crate::large::read_lines(
+                &path.to_string_lossy(),
+                Some(&info.encoding),
+                1,
+                LARGE_WINDOW as u64,
+            )?;
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let monarch = monarch_name(&ext).and_then(load_monarch);
+            let surface = EditorSurface::new_windowed(
+                &w.text,
+                w.total_lines as usize,
+                1,
+                monarch.as_deref(),
+                Theme::dark(),
+                LARGE_WINDOW,
+            )
+            .unwrap_or_else(|e| panic!("monarch 编译失败: {e}"));
+            self.store.push_recent_file(&path.to_string_lossy());
+            self.store.persist();
+            let total = w.total_lines as usize;
+            let enc = info.encoding.clone();
+            if let Some(idx) = self.tabs.iter().position(|t| t.path.as_deref() == Some(path)) {
+                self.tabs[idx].surface = surface;
+                self.tabs[idx].encoding = enc;
+                self.tabs[idx].bom = info.bom;
+                self.tabs[idx].dirty = false;
+                self.tabs[idx].scroll_y = 0.0;
+                self.tabs[idx].large_total_lines = Some(total);
+                self.active = idx;
+                self.register_tab_rope(idx);
+            } else {
+                self.tabs.push(DocTab {
+                    id: self.next_tab_id,
+                    surface,
+                    path: Some(path.to_path_buf()),
+                    encoding: enc,
+                    bom: info.bom,
+                    dirty: false,
+                    scroll_y: 0.0,
+                    pending_save_as: false,
+                    large_total_lines: Some(total),
+                });
+                self.next_tab_id += 1;
+                self.active = self.tabs.len() - 1;
+                self.register_tab_rope(self.active);
+            }
+            return Ok(());
         }
         let bytes = std::fs::read(path).map_err(|e| format!("读取失败：{e}"))?;
         let (text, encoding) = appio::detect_and_decode(&bytes);
@@ -1113,6 +1225,7 @@ impl AppShell {
                 dirty: false,
                 scroll_y: 0.0,
                 pending_save_as: false,
+                large_total_lines: None,
             });
             self.next_tab_id += 1;
             self.active = self.tabs.len() - 1;
@@ -1402,10 +1515,10 @@ impl AppShell {
             for r in &replies {
                 chrome.push_host(r);
             }
-            let n_bg = flush_bg_to_js(chrome);
-            if n_bg > 0 && std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
-                println!("diag-bg: pump_bridge 兜底投递 {n_bg} 条后台回包");
-            }
+        }
+        let n_bg = deliver_bg(self);
+        if n_bg > 0 && std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+            println!("diag-bg: pump_bridge 兜底投递 {n_bg} 条后台回包");
         }
         msgs.len()
     }
@@ -1525,12 +1638,31 @@ impl AppShell {
                 // 内核里的陈旧副本覆盖（静默丢数据）。故有同路径宿主标签时以宿主
                 // 文本落盘，无（单测 / 纯前端未保存标签）才沿用前端文本。
                 let mut text = v["text"].as_str().unwrap_or("").to_string();
+                let mut is_large_tab = false;
                 if let Some(t) = self
                     .tabs
                     .iter()
                     .find(|t| t.path.as_ref().is_some_and(|p| p == Path::new(&path)))
                 {
                     text = t.surface.text();
+                    is_large_tab = t.large_total_lines.is_some();
+                }
+                // A.18：大文件标签**拒绝整文件落盘**——宿主持有的只是**当前窗口**
+                // （500 行），按它写盘会把文件截断成一窗。老架构此处无守卫：Ctrl+S
+                // 在大文件标签上发出 `fileSave{text: <窗口>}`，前端 `saveActive` 也没有
+                // large 门控（`ui/src/stores/documents.ts:730`），即**老架构存在这条
+                // 静默截断路径**。本实现有意不复制该缺陷（偏离已在台账登记）：
+                // 大文件的编辑走 `writeSlice`（原子写回区间），`fileSave` 明示拒绝。
+                if is_large_tab {
+                    return BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "fileIOError",
+                            "op": "save",
+                            "path": path,
+                            "error": "大文件为只读窗口模式，不支持整文件保存；请使用区间写回",
+                        })
+                        .to_string(),
+                    );
                 }
                 let encoding = v["encoding"].as_str().unwrap_or("UTF-8").to_string();
                 let bom = v["bom"].as_bool();
@@ -2515,10 +2647,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
     /// A.14：后台线程唤醒 → 在 UI 线程把 outbox 里的回包投给 JS，并请求重绘，
     /// 让 JS 侧派发与上屏不必等下一个输入事件（空闲事件循环本来会一直阻塞）。
     fn user_event(&mut self, _el: &ActiveEventLoop, _event: BgEvent) {
-        let mut posted = 0usize;
-        if let Some(chrome) = self.chrome.as_mut() {
-            posted = flush_bg_to_js(chrome);
-        }
+        let posted = deliver_bg(self);
         if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
             println!("diag-bg: user_event 唤醒 → 投递 {posted} 条回包给 JS");
         }
@@ -4010,6 +4139,131 @@ mod tests {
         assert_eq!(text, "带 BOM");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---------- A.18 大文件模式桥通道测试 ----------
+
+    /// A.18：超阈值文件 open_path → 走大文件窗口路径：
+    /// - 回 fileLarge（而非 fileOpened）
+    /// - 标签打 large_total_lines
+    /// - surface 只持有首个窗口文本（非全文）
+    #[test]
+    fn bridge_file_open_large_emits_file_large_and_marks_tab() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("crabpad-large-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.log");
+        // 构造 > MAX_OPEN_BYTES（32MB）的文件；用重复块快速写
+        {
+            let mut f = std::fs::File::create(&p).unwrap();
+            let chunk = vec![b'x'; 1024];
+            // 33MB
+            for _ in 0..(33 * 1024) {
+                let _ = f.write_all(&chunk);
+            }
+        }
+        assert!(std::fs::metadata(&p).unwrap().len() > appio::MAX_OPEN_BYTES);
+
+        let mut app = AppShell::new(None);
+        let raw = serde_json::json!({ "t": "fileOpen", "path": p.to_string_lossy() }).to_string();
+        let r = bridge_cmd(&mut app, &raw).expect("大文件打开应回 fileLarge");
+
+        assert_eq!(app.tabs.len(), 1);
+        let t = &app.tabs[0];
+        assert!(t.large_total_lines.is_some(), "须标记为大文件标签");
+        // 表面持有的是窗口（<=500 行），不是 33MB 全文
+        let surf_lines = t.surface.line_count();
+        assert!(surf_lines <= LARGE_WINDOW, "surface 只应持有窗口，实际行={surf_lines}");
+        // 出站必须是 fileLarge
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["t"], "fileLarge");
+        assert_eq!(v["path"], p.to_string_lossy().as_ref());
+        assert!(v["sizeBytes"].as_u64().unwrap() > appio::MAX_OPEN_BYTES);
+        assert_eq!(v.get("text"), None, "fileLarge 不带全文 text");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A.18：大文件标签 fileSave 须拒绝（避免把一窗文本当全文截断文件）。
+    /// 老架构此处无守卫（潜在截断 bug），本实现有意拒绝并说明走 writeSlice。
+    #[test]
+    fn bridge_file_save_on_large_tab_refuses() {
+        let mut app = AppShell::new(None);
+        // 手工造一个大文件标签（不真开 32MB 文件）
+        let p = std::path::PathBuf::from("C:\\fake\\big.log");
+        let surf = EditorSurface::new("window line 1\nwindow line 2", None, Theme::dark(), LARGE_WINDOW)
+            .expect("surf");
+        app.tabs.push(DocTab {
+            id: 1,
+            surface: surf,
+            path: Some(p.clone()),
+            encoding: "UTF-8".into(),
+            bom: false,
+            dirty: false,
+            scroll_y: 0.0,
+            pending_save_as: false,
+            large_total_lines: Some(12345),
+        });
+        app.active = 0;
+
+        let raw = serde_json::json!({
+            "t": "fileSave",
+            "path": p.to_string_lossy(),
+            "text": "window line 1\nwindow line 2",
+            "encoding": "UTF-8",
+            "bom": false
+        })
+        .to_string();
+        let r = bridge_cmd(&mut app, &raw).expect("应回 fileIOError");
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["t"], "fileIOError");
+        assert_eq!(v["op"], "save");
+        assert!(v["error"].as_str().unwrap().contains("大文件"), "错误须说明大文件只读窗口");
+
+        // 确认没有落盘（这里路径是假的，关键是命令被拒绝）
+    }
+
+    /// A.18：apply_lines_read 纯函数单测（不依赖 chrome）：
+    /// 只有打了大文件标记的标签才会把窗口装进 surface。
+    #[test]
+    fn apply_lines_read_only_affects_large_tabs() {
+        let mut tabs: Vec<DocTab> = Vec::new();
+        // 小标签
+        let small = EditorSurface::new("small\ncontent", None, Theme::dark(), LARGE_WINDOW).unwrap();
+        tabs.push(DocTab {
+            id: 1,
+            surface: small,
+            path: Some(std::path::PathBuf::from("C:\\a.txt")),
+            encoding: "UTF-8".into(),
+            bom: false,
+            dirty: false,
+            scroll_y: 0.0,
+            pending_save_as: false,
+            large_total_lines: None,
+        });
+        // 大标签
+        let big = EditorSurface::new("old window", None, Theme::dark(), LARGE_WINDOW).unwrap();
+        tabs.push(DocTab {
+            id: 2,
+            surface: big,
+            path: Some(std::path::PathBuf::from("C:\\big.log")),
+            encoding: "UTF-8".into(),
+            bom: false,
+            dirty: false,
+            scroll_y: 0.0,
+            pending_save_as: false,
+            large_total_lines: Some(10000),
+        });
+
+        let msg = r#"{"t":"linesRead","path":"C:\\big.log","startLine":10,"count":2,"totalLines":10000,"text":"n1\nn2"}"#;
+        let did = apply_lines_read(&mut tabs, msg);
+        assert!(did);
+        // 大标签的 surface 现在是新窗口
+        assert_eq!(tabs[1].surface.text(), "n1\nn2");
+        assert_eq!(tabs[1].large_total_lines, Some(10000));
+        // 小标签不受影响
+        assert_eq!(tabs[0].surface.text(), "small\ncontent");
+        assert!(tabs[0].large_total_lines.is_none());
     }
 
     /// fileSave 缺 path → fileSaveMissing（前端确认后带 force 重发）

@@ -253,6 +253,66 @@ pub fn save_pasted_image(md_path: &str, data_base64: &str) -> Result<String, Str
 
 // ───────────────────────────── 行窗口读取 ─────────────────────────────
 
+/// 大文件信息（fileLarge 回包载荷）：大小 + 嗅探编码 + 扩展名格式 + 头部 BOM 位。
+/// 字段名/语义照抄老架构 `host::LargeInfo`（src/host.rs:261）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LargeInfo {
+    pub size_bytes: u64,
+    pub encoding: String,
+    pub format: String,
+    pub bom: bool,
+}
+
+/// 大文件嗅探（A.18）：只读前 64KB 检测编码（BOM 优先 + UTF-8 严格校验 + GBK 回退，
+/// 与 `appio::detect_and_decode` 同口径）+ 扩展名识别格式。**不整体读入**。
+pub fn sniff_large(path: &str) -> Result<LargeInfo, String> {
+    use std::io::Read;
+    let p = std::path::Path::new(path);
+    let meta = std::fs::metadata(p).map_err(|e| format!("无法读取: {e}"))?;
+    let mut file = std::fs::File::open(p).map_err(|e| format!("无法读取: {e}"))?;
+    let mut buf = vec![0u8; SNIFF_BYTES];
+    let mut n = 0usize;
+    while n < buf.len() {
+        match file.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("无法读取: {e}")),
+        }
+    }
+    buf.truncate(n);
+    // 编码名沿用 appio 口径（含 "UTF-8 BOM" 这一写法），前端按名原样回传 readLines
+    let (_, enc_name) = crate::appio::detect_and_decode(&buf);
+    let bom = buf.starts_with(&[0xEF, 0xBB, 0xBF])
+        || buf.starts_with(&[0xFF, 0xFE])
+        || buf.starts_with(&[0xFE, 0xFF]);
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    Ok(LargeInfo {
+        size_bytes: meta.len(),
+        encoding: enc_name.to_string(),
+        format: crate::appshell::file_format_display(&ext).to_string(),
+        bom,
+    })
+}
+
+/// fileLarge 出站包（字段名照抄老架构 `bridge::outbound_file_large`）
+pub fn outbound_file_large(
+    path: &str,
+    size_bytes: u64,
+    encoding: &str,
+    format: &str,
+    bom: bool,
+) -> String {
+    serde_json::json!({
+        "t": "fileLarge", "path": path, "sizeBytes": size_bytes,
+        "encoding": encoding, "format": format, "bom": bom,
+    })
+    .to_string()
+}
+
 /// 行窗口读取结果：窗口文本（\n 连接）+ 实际起点/行数 + 全文件总行数
 #[derive(Debug, PartialEq, Eq)]
 pub struct LinesWindow {
@@ -801,6 +861,69 @@ mod tests {
         assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
         assert!(base64_decode("aGVsbG8").is_err(), "缺填充须拒绝（老架构严格口径）");
         assert!(base64_decode("aGVs!G8=").is_err(), "非法字符须拒绝");
+    }
+
+    // ---- A.18 大文件嗅探 + fileLarge 出站包（字段名/语义照抄老架构）----
+
+    #[test]
+    fn sniff_large_detects_encoding_format_and_bom() {
+        let dir = tmp_tree("sniff");
+        // UTF-8 无 BOM + .md
+        let a = dir.join("a.md");
+        std::fs::write(&a, "# 标题\n正文\n").unwrap();
+        let ia = sniff_large(a.to_str().unwrap()).unwrap();
+        assert_eq!(ia.encoding, "UTF-8");
+        assert_eq!(ia.format, "Markdown");
+        assert!(!ia.bom);
+        assert_eq!(ia.size_bytes, 16); // "# 标题\n正文\n" = 16 bytes in UTF-8 (标/题/正/文 each 3 bytes)
+        // UTF-8 BOM
+        let b = dir.join("b.json");
+        let mut bb = vec![0xEF, 0xBB, 0xBF];
+        bb.extend_from_slice(b"{\"a\":1}");
+        std::fs::write(&b, &bb).unwrap();
+        let ib = sniff_large(b.to_str().unwrap()).unwrap();
+        assert_eq!(ib.encoding, "UTF-8 BOM");
+        assert_eq!(ib.format, "JSON");
+        assert!(ib.bom, "BOM 位须为真");
+        // GBK（非法 UTF-8 字节）→ GBK 回退
+        let c = dir.join("c.log");
+        std::fs::write(&c, [0xB2, 0xE2, 0xCA, 0xD4]).unwrap();
+        let ic = sniff_large(c.to_str().unwrap()).unwrap();
+        assert_eq!(ic.encoding, "GBK");
+        assert_eq!(ic.format, "Log");
+        assert!(!ic.bom);
+        // 不存在的路径须报错而非 panic
+        assert!(sniff_large(dir.join("nope.md").to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn sniff_large_only_reads_head_of_huge_file() {
+        // 只读 64KB：构造 1MB 文件（首行 UTF-8 中文、其余为 0xB2 0xE2 噪声），
+        // 断言嗅探仍能给出编码/格式，且不会因整体读入而变慢/爆内存。
+        let dir = tmp_tree("sniff-big");
+        let p = dir.join("big.txt");
+        let mut v = String::from("# 头\n").into_bytes();
+        v.extend(std::iter::repeat([0xB2u8, 0xE2]).take(512 * 1024).flatten());
+        std::fs::write(&p, &v).unwrap();
+        let i = sniff_large(p.to_str().unwrap()).unwrap();
+        assert_eq!(i.size_bytes as usize, v.len());
+        assert_eq!(i.format, "纯文本");
+        assert!(!i.encoding.is_empty());
+    }
+
+    #[test]
+    fn outbound_file_large_shape_matches_legacy() {
+        let s = outbound_file_large("C:/big.log", 104857600, "GBK", "Log", false);
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["t"], "fileLarge");
+        assert_eq!(v["path"], "C:/big.log");
+        assert_eq!(v["sizeBytes"], 104857600u64);
+        assert_eq!(v["encoding"], "GBK");
+        assert_eq!(v["format"], "Log");
+        assert_eq!(v["bom"], false);
+        // 键集合与老架构一致（不得多出 totalLines 之类自造键）
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+        assert_eq!(keys, vec!["bom", "encoding", "format", "path", "sizeBytes", "t"]);
     }
 
     #[test]

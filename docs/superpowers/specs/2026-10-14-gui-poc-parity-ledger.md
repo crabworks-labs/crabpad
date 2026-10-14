@@ -166,6 +166,24 @@
 
 ### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15 / A.16 / A.17，从「未对齐」移出）
 
+**A.18 大文件窗口模式（宿主原生 fileLarge + 窗口装载，解锁 4 条已实现命令的先决条件）**：
+- 宿主 `open_path` 超 32MB（`appio::MAX_OPEN_BYTES`）时走窗口路径：
+  - 64KB 嗅探（`large::sniff_large`）得 encoding/format/bom（与老 `host::sniff_large` 同口径）。
+  - 首窗（500 行）载入 `EditorSurface::new_windowed`（`is_large=true`，`large_total_lines` 置真总行数，surface 只持窗口文本）。
+  - 出站改发 `fileLarge{path,sizeBytes,encoding,format,bom}`（老 `outbound_file_large` 形状），前端 `openLargeFromHost` 收到后发 `sendReadLines`。
+- `readLines` 后台读窗 → `deliver_bg` / `apply_lines_read` 在 UI 线程把窗口装进**对应大文件标签的 surface**（`set_window` 替换 rope 内容 + 更新 win 元数据）。
+  - A.17 单一 rope：前端 model 经 `kernelCreateAt(uri)` 绑定宿主 rope，`handleLinesRead` 的 `model.setValue(window)` 即改宿主 rope → 宿主视口与前端 model 同步。
+- `fileSave` 在大文件标签上**明示拒绝**（`fileIOError`，提示走 `writeSlice`）。这是对老架构**潜在截断 bug** 的有意偏离（老 `saveActive` 对 large 无守卫，会把一窗文本当全文写盘）。
+- 证据：
+  - 单测新增：`large.rs`（sniff_large 编码/格式/BOM/只读头、outbound 形状）、`surface.rs`（`new_windowed` + `set_window` + total/window_start）、`appshell.rs`（bridge 大文件 open 回 fileLarge + 打标、save 拒绝、纯函数 `apply_lines_read` 只作用于 large 标签）。
+  - E2E（真实 42MB 多行文件，`--shot-app-full --file <big>`）：
+    - `shot-app: startup_tab 前端 paths=[...big40m.txt] 宿主文件标签=[...]`（前端 store 出现大文件标签）。
+    - `single_rope 宿主写入前端可见=true 已还原=true`（宿主 ~1.1M 字符窗口与前端 model 同一 rope，双向证明）。
+    - `shot-app: done fails=0`、`PASS(App 骨架十一帧)`。
+  - 回归基线：全量 `cargo test --release --lib` **276 passed / 0 failed / 1 ignored**（+3）；十一帧无文件/有文件均 `fails=0`；6 离线 JS 检查全 PASS；打包版 31.3 MB 复核同绿。
+- 现状：命令面 4 条（readLines/writeSlice/searchFile/searchFileExtract）**宿主已对齐**（A.15 实现 + A.18 触发/窗口装载）。UI 可达性仍 0/6（前端组件桩 + “必须是大文件标签”前置条件），见 §1.2c。
+- 未做/边界：未保存标签仍是普通模式；`fileLarge` 后的 readLines 幂等重载同窗；大文件 find/replace 仍 gated 在前端（需大文件标签存在）。
+
 **A.17 单一 rope（原计划 R1-F，结构性缺口 §4.9 的修复）**：
 `KernelBridge` 与 `EditorSurface` 从「各持一份 rope」改为**共用同一份**——宿主在标签
 打开/另存为时把 `surface.doc_handle()` 按路径登记进 chrome 的内核桥，前端
