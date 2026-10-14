@@ -3,14 +3,14 @@
 > 生成时间：2026-10-14 · 轮次 18/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
 >
 > **口径**：本表只写「可复现证据」。每一项的判定都能用下面三条命令之一重放，
-> 不写印象、不写推断。已实测项（`已对齐 24` / `未对齐 51`）来自桥台账工具；
+> 不写印象、不写推断。已实测项（`已对齐 25` / `未对齐 50`）来自桥台账工具；
 > 组件面与按设计不支持项来自模块清单与前端源码行号。
 
 ## 0. 复现口径（三条命令）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 24 / 75 = 32.0%，未实现 51** |
+| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 25 / 75 = 33.3%，未实现 50** |
 | 样式 class 覆盖 | `gui/tools/coverage-sheet.py` | `python gui/tools/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
 | 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **225 passed 0 failed** / 12 探针全绿 |
 
@@ -22,7 +22,7 @@
 
 老架构权威面 = `src/bridge.rs::parse_inbound` 顶层白名单臂（**75 条**，按臂缩进提取，与 `^ {8}"[A-Za-z]` 行数逐一致）。新架构实现面 = `gui/src/appshell.rs::bridge_command`。
 
-### 1.1 已对齐（24 条）
+### 1.1 已对齐（25 条）
 
 | 命令 | 证据 |
 |---|---|
@@ -36,13 +36,13 @@
 | `recentWorkspaces` | `appshell.rs:1188` |
 | `backupSave` / `readBackup` / `clearBackups` | `appshell.rs:1212/1227/1249` |
 
-### 1.2 未对齐（51 条，按域）
+### 1.2 未对齐（50 条，按域）
 
 | 域 | 缺口 | 备注（含可见后果） |
 |---|---|---|
 | **会议 24** | `meetingStartDraft/Pause/Resume/Stop/Cancel/Status/Notes/RecordOn/RecordOff/Summarize/List/Open/Search/Archive/Reveal/AudioMerge/SettingsGet/SettingsSet/ProfilesGet/ProfileSave/ProfileDelete/TranslateSeg/RetrySeg/UpdateTranscript/Rename/ModeOn/ModeOff/StorageMigrate/CreateDraft/UpdateParticipants` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂 |
 | **编辑/大文件 6** | `readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` | 大文件只读窗口/切片编辑/流式查找/截图粘贴/命中行导出不可用 |
-| **查找替换 1** | `searchCancel` | 跨文件查找/替换均已实施（A.12/A.13，同步 + 时间闸，见 §1.3）；「取消」需先有后台设施才有意义，故意不实现空壳 |
+| 查找替换 | — | **三条全实施**（A.12 查找 / A.13 替换 / A.14 取消）；A.14 起走后台线程 + outbox 投递，不再有「同步 + 时间闸」偏离 |
 | **插件 2** | `pluginSetEnabled` `pluginUninstall` | `pluginList` 已按 A.10 补齐（即时应答，见 §1.3）；原**每次启动卡满 2s**——`ui/src/plugins/host.ts:77-95` 发 `pluginList` 后等回包，超时 2000ms 才空列表放行，而该超时在 `App.vue` ready 门控链上，sessionRestore/启动文件排队其后 |
 | **编码 1** | `fileReinterpret` | 「以指定编码重读」不可用（`appio.rs` 只有检测式 `detect_and_decode`，无名编码读入口） |
 | **格式化 1** | `formatTextReq` | JSON/XML/SQL/Markdown 格式化不可用；老架构 `src/lang.rs` 100KB，新架构无对应模块 |
@@ -103,7 +103,45 @@ point 目录靠 `file_type()` 非 dir 天然不递归，与老架构同）。③
 
 验证：单测 **240 passed / 0 failed**（workspace_find 新增/改写 8 个：老遍历口径对照、预览
 截断、超限计数、替换计数+留底、UTF-8 BOM 与 **GBK 双字节原样保留**、字面量非正则、二进制
-不写、回包形状与错误分支）；十一帧截图 `fails=0`；桥台账 23/75 → **24/75 = 32.0%**。'
+不写、回包形状与错误分支）；十一帧截图 `fails=0`；桥台账 23/75 → **24/75 = 32.0%**。
+**A.14 后台线程 → UI 线程回包设施（补齐老架构 `spawn_bg` + `post_to_ui`）**：新架构此前
+没有这条通道，是 A.12/A.13「同步 + 时间闸」偏离的**根因**。本轮补上：
+
+```
+后台线程 ──push──> BG_OUTBOX ──send_event 唤醒──> user_event（UI 线程）drain
+                                                    └─> chrome.push_host(js)
+```
+
+- `BridgeOutcome` 增 `Deferred`；`spawn_bg(name, work)`（命名线程 + 结果入 outbox + 唤醒）；
+  `BgEvent` 用户事件 + `ApplicationHandler<BgEvent>::user_event` 在 UI 线程投递并
+  `request_redraw`（空闲事件循环原本会一直阻塞）；三个入口 `run_app*` 统一改
+  `EventLoop::<BgEvent>::with_user_event()` + `set_bg_proxy(event_loop.create_proxy())`。
+- **设计要点：事件只当唤醒提示，出站消息以 outbox 为准** —— proxy 未建、事件被合并、
+  或无事件循环（单测）时，`pump_bridge` 兜底 drain，**不丢包**；线程启动失败也把闭包从
+  槽里取回同步跑（`Builder::spawn` 失败会吞掉闭包）。
+- `searchInFiles`/`replaceInFiles` 改后台执行（老架构 2026-09-15 同款整改）；
+  `SEARCH_LOCK` = 老架构 `SEARCH_IN_FILES_LOCK`（回包无 reqId，靠串行保「先请求先回包」，
+  防旧结果覆写新结果）。`replaceInFiles` 的留底回调把 store 根取成 owned PathBuf
+  （后台闭包须 `'static`，不能借 self）。
+- **`searchCancel` 从「未实现」转为已对齐**：同步模型下它结构上不可能生效（扫描占着 UI
+  线程收不到取消消息），后台化后取消位在扫描循环里逐条目检查 → 真的能停（返回部分结果
+  + `truncated=true`）。
+- **同时撤掉时间闸这个已无理由的偏离**：`Caps.max_millis` 缺省 `u128::MAX`（= 关）。
+  A.12/A.13 加它是因为同步执行需要「冻 UI 上界」；后台化后该理由消失，再留着会让大仓
+  扫描被静默截断成老版不会有的部分结果。工作量改由老架构同款的 `max_files`/`max_file_bytes`
+  /`max_hits` 约束。字段保留供测试与将来限流。
+
+**证据（`CRABPAD_DIAG_BG_SEARCH=<dir>` 自检，走真实桥入口）**：`自检派发 searchInFiles
+→ 桥入口返回 Deferred（已交后台）→ 线程[search-in-files] 产出 3932 字节 → 入 outbox +
+唤醒事件循环 → user_event 唤醒 → 投递 1 条回包给 JS`。**四步顺序本身就是「UI 线程未被
+阻塞」的证据**（Deferred 先返回，线程后完成）。十一帧截图两次均 `fails=0 / PASS(App 骨架
+十一帧)`（无 diag 变量时行为零变化）；单测 **240 passed / 0 failed**；桥台账
+24/75 → **25/75 = 33.3%**（查找替换域 **3/3 全实施**）。
+
+**教训（本轮真踩到）**：我连续两次用 `Select-String "^test result"` 过滤 `cargo test`
+输出，而那次测试**根本没编译过**（`BridgeOutcome` 增 `Deferred` 后一处测试内 match 变成
+非穷尽）——过滤模式看不见编译错误，于是「单测无输出」被我一闪而过当成输出被吞。**过滤
+cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `test result` 行。'
 
 `windowMin` `windowMax` `windowClose` `windowDrag` 四条此前**全落进 `_ => Silent` 静默无效**——`ui/src/App.vue:557-558` 的 – / □ 按钮、`:106` 标题栏拖拽、`ui/src/bridge/client.ts:57` 的 ✕ 都在发它们。已实现（winit 同义 API）+ 同时把窗口改为**无边框**（老架构即无边框 + 自绘标题栏，此前系统标题栏与自绘标题栏双层并存）。
 
@@ -172,8 +210,8 @@ point 目录靠 `file_type()` 非 dir 天然不递归，与老架构同）。③
 
 ## 5. 结论
 
-- **桥命令：24/75 = 32.0% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、窗口（4/4，本轮补齐）**。
-- **三个大块 0 起步**：会议 24、编辑/大文件 6、查找替换 1（`searchInFiles`/`replaceInFiles` 已按 A.12/A.13 实施，余 `searchCancel`）；另有插件 2、格式化 1、编码 1、缓存 1。
-- **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）② 查找替换 1（`searchInFiles`/`replaceInFiles` 已按 A.12/A.13 实施，余 `searchCancel`） ③ 编辑/大文件 6 ④ 格式化 1 ⑤ 编码/缓存 ⑥ 插件系统全量 ⑦ 会议 24。
+- **桥命令：25/75 = 33.3% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、窗口（4/4，本轮补齐）**。
+- **三个大块 0 起步**：会议 24、编辑/大文件 6、查找替换 0（三条全实施：A.12/A.13/A.14）；另有插件 2、格式化 1、编码 1、缓存 1。
+- **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）② 查找替换 0（三条全实施：A.12/A.13/A.14） ③ 编辑/大文件 6 ④ 格式化 1 ⑤ 编码/缓存 ⑥ 插件系统全量 ⑦ 会议 24。
 - **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
 - 回归基线：单测 **225 passed / 0 failed**、十一帧截图 **fails=0**、12 个 JS 探针全绿；发行版 `gui/target/dist-app/crabpad-vline.zip`（约 16.4MB，`Data\portable.marker` 便携隔离）。

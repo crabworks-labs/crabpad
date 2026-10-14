@@ -9,16 +9,17 @@
 //!     truncated, scanned, skipped, error?}`（少一个键前端就整包丢弃——旧宿主
 //!     `minutes:null` 就是这么翻车的，故本模块的 json 构造函数有形状单测兜底）。
 //!
-//! **与老架构的已知偏离（如实记录，未对齐项）**：老架构在 2026-09-15「编辑器域命令
-//! 后台化」整改里把 searchInFiles 移到后台线程 + `post_to_ui` 回包，避免扫描期间
-//! 卡住 UI 消息泵。新架构目前**没有**「后台线程→UI 线程回包」设施（无 EventLoopProxy
-//! / user_event 通道），故本切片是**同步**实现，改用硬上限把 UI 阻塞封顶：
-//!   - 时间闸 `MAX_MILLIS`（到点即 truncated=true 收工）
-//!   - 文件数 / 单文件字节 / 命中数三上限
-//!   - 跳过 `.git`/`node_modules`/`target` 等重目录与二进制文件（计入 skipped）
-//! 后果：大仓扫描最坏仍冻 UI ~MAX_MILLIS；真正的后台化需要新基础设施，记为后续项。
-//! 同理 `searchCancel` 在本切片**无意义**（同步扫描期间 UI 线程收不到取消消息），
-//! 故意不实现空壳，留在未对齐清单里。
+//! **后台化（A.14 已消除此前的偏离）**：老架构在 2026-09-15「编辑器域命令后台化」
+//! 整改里把 searchInFiles/replaceInFiles 移到后台线程 + `post_to_ui` 回包。新架构
+//! 起初没有对应设施，A.12/A.13 只能同步跑在 UI 线程并用时间闸兜底（会冻 UI，且
+//! `searchCancel` 结构上不可能生效）。A.14 补上了事件循环通道（`appshell::spawn_bg`
+//! + `BgEvent` 唤醒 + outbox 投递），本模块的两条命令已改为后台执行：
+//!   - 扫描期间 UI 不冻（桥入口立即返回 `BridgeOutcome::Deferred`）
+//!   - `searchCancel` 真的生效（取消位在扫描循环里逐条目检查，命中即收工返回部分结果）
+//!   - 时间闸不再是「防冻 UI」的必需品——缺省关闭（`max_millis = u128::MAX`，与老架构
+//!     的「无时间闸」一致）；字段保留供测试与将来的限流策略使用
+//! 上限口径仍逐条对齐老架构（20000 文件 / 32MB 单文件 / 2000 命中 / 300 字预览），
+//! 不跳任何目录——结果集必须与老版相同。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,8 +35,10 @@ use crate::edit::find::{line_matches, Condition, Rule};
 /// 我按「感觉合理」写了 5000/1MB/5000 且预览不截断，导致 1~32MB 的文件被静默跳过
 /// （老版会扫）、超长行可能把桥消息撑爆（老版有 300 字上限）。已按老架构改正。
 ///
-/// `max_millis` 是**本实现特有**（老架构无时间闸）：新架构没有「后台线程→UI 回包」
-/// 设施，扫描同步跑在 UI 线程，故用时间闸封顶卡顿，到点 `truncated=true` 收工。
+/// `max_millis`：**缺省关闭**（u128::MAX）。老架构没有时间闸，A.12/A.13 之所以加上
+/// 它，是因为那两轮的实现同步跑在 UI 线程、需要一个「冻 UI 上界」；A.14 后台化之后
+/// 这个理由消失了，再留着会让大仓扫描被静默截断成老版不会有的部分结果——故缺省关，
+/// 字段保留供测试/将来限流使用。真正约束工作量的是 max_files/max_file_bytes/max_hits。
 #[derive(Clone, Copy)]
 pub struct Caps {
     pub max_files: usize,
@@ -53,7 +56,7 @@ impl Default for Caps {
             max_file_bytes: 32 * 1024 * 1024,
             max_hits: 2000,
             preview_chars: 300,
-            max_millis: 1500,
+            max_millis: u128::MAX,
         }
     }
 }
@@ -288,8 +291,24 @@ pub fn scan(
     out
 }
 
+/// 查找/替换互斥锁（老架构 `SEARCH_IN_FILES_LOCK` 的对应物）：回包没有 reqId，
+/// 靠「同一时刻只有一个工作区扫描/替换在跑」保证先请求先回包，防旧结果覆写新结果。
+pub static SEARCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 便捷入口：从桥命令载荷直接产回包（root 非法/空 pattern 走 error 分支）。
+/// 无取消位版本（单测 / 同步路径）；后台路径用 `reply_from_payload_cancellable`。
 pub fn reply_from_payload(v: &serde_json::Value, caps: &Caps) -> String {
+    reply_from_payload_cancellable(v, caps, &AtomicBool::new(false))
+}
+
+/// 可取消版：`cancel` 由桥命令 `searchCancel` 置位，扫描循环逐条目检查，
+/// 命中即 `truncated=true` 提前收工，返回**已收集的部分结果**（与老架构
+/// 「取消 → 部分结果」语义一致）。
+pub fn reply_from_payload_cancellable(
+    v: &serde_json::Value,
+    caps: &Caps,
+    cancel: &AtomicBool,
+) -> String {
     let root = v["root"].as_str().unwrap_or("");
     let pattern = v["pattern"].as_str().unwrap_or("");
     if root.is_empty() {
@@ -312,7 +331,6 @@ pub fn reply_from_payload(v: &serde_json::Value, caps: &Caps) -> String {
     if !root_path.is_dir() {
         return reply_json(&ScanOutcome::default(), Some("root 不是目录"));
     }
-    let cancel = AtomicBool::new(false);
     let out = scan(
         root_path,
         pattern,
@@ -320,7 +338,7 @@ pub fn reply_from_payload(v: &serde_json::Value, caps: &Caps) -> String {
         whole_word,
         &filters,
         caps,
-        &cancel,
+        cancel,
     );
     reply_json(&out, None)
 }

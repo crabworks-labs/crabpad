@@ -106,6 +106,151 @@ enum BridgeOutcome {
     Replies(Vec<String>),
     /// 无回包（fire-and-forget 命令，如 sessionSave）
     Silent,
+    /// 已交给后台线程，回包稍后经事件循环唤醒投递（A.14）
+    Deferred,
+}
+
+// ───────────────────────── A.14 后台线程 → UI 线程回包 ─────────────────────────
+//
+// 老架构 2026-09-15「编辑器域命令后台化」用 `spawn_bg(name, work)` + `post_to_ui`
+// 队列把 13 条同步命令移出 UI 消息循环线程（否则搜大仓/弹对话框会卡消息泵）。
+// 新架构此前没有对应物，A.12/A.13 的跨文件查找替换只能同步跑在 UI 线程并用时间闸
+// 兜底（会冻 UI ~1.5s，且 `searchCancel` 结构上不可能生效——扫描期间 UI 线程收不到
+// 取消消息）。本轮补上：
+//
+//   后台线程 ──push──> BG_OUTBOX ──send_event 唤醒──> user_event 在 UI 线程 drain
+//                                                        └─> chrome.push_host(js)
+//
+// 设计要点：**事件只当唤醒提示，出站消息以 BG_OUTBOX 为准**（即使 proxy 未建、
+// 事件被合并、或单测路径没有事件循环，下一次 pump_bridge 仍会把消息捞出来投递，
+// 不会丢包）。同理 `spawn_bg` 无 proxy 时不静默丢弃工作结果。
+
+/// 唤醒事件（载荷留在 outbox，事件本身只负责把事件循环叫醒）
+#[derive(Debug, Clone, Copy)]
+pub enum BgEvent {
+    Wake,
+}
+
+static BG_PROXY: std::sync::Mutex<Option<winit::event_loop::EventLoopProxy<BgEvent>>> =
+    std::sync::Mutex::new(None);
+/// 后台线程产出的出站消息（UI 线程 drain 后经 chrome.push_host 投给 JS）
+static BG_OUTBOX: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// 跨文件查找/替换的取消位（老架构 SEARCH_IN_FILES_LOCK 语义的替代：并发控制
+/// 交给「一次只跑一个后台搜索」+ 取消位；searchCancel 现在**真的能生效**）
+static SEARCH_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 诊断自检一次性开关（`CRABPAD_DIAG_BG_SEARCH=<目录>`）
+static DIAG_BG_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 入口点在 `run_app*` 里建好事件循环后登记（进程级单例）。
+pub fn set_bg_proxy(proxy: winit::event_loop::EventLoopProxy<BgEvent>) {
+    if let Ok(mut g) = BG_PROXY.lock() {
+        *g = Some(proxy);
+    }
+}
+
+/// 后台执行 + 回包投递。`work` 在独立命名线程里跑，产出文本入 outbox 并唤醒事件循环。
+/// 无事件循环（单测）时同步执行——结果仍入 outbox，可由 `drain_bg_outbox` 取出。
+pub fn spawn_bg<F>(name: &str, work: F) -> bool
+where
+    F: FnOnce() -> String + Send + 'static,
+{
+    let proxy = BG_PROXY.lock().ok().and_then(|g| g.clone());
+    let diag = std::env::var("CRABPAD_DIAG_BRIDGE").is_ok();
+    let Some(p) = proxy else {
+        if diag {
+            println!("diag-bg: 无事件循环 → 同步执行[{name}]（单测路径）");
+        }
+        let out = work();
+        if let Ok(mut q) = BG_OUTBOX.lock() {
+            q.push(out);
+        }
+        return false;
+    };
+    // work 先进槽：`Builder::spawn` 在启动失败时会**吞掉**闭包，放槽里才能在
+    // 失败路径把它取回来同步跑（宁可慢，也不能丢命令）。
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(work)));
+    let slot_thread = slot.clone();
+    let owned = name.to_string();
+    let spawned = std::thread::Builder::new()
+        .name(owned.clone())
+        .spawn(move || {
+            let job = slot_thread.lock().ok().and_then(|mut g| g.take());
+            let Some(job) = job else { return };
+            let out = job();
+            if let Ok(mut q) = BG_OUTBOX.lock() {
+                q.push(out.clone());
+            }
+            if diag {
+                println!(
+                    "diag-bg: 线程[{owned}] 产出 {} 字节 → 入 outbox + 唤醒事件循环",
+                    out.len()
+                );
+            }
+            let _ = p.send_event(BgEvent::Wake);
+        });
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            if diag {
+                println!("diag-bg: 线程[{name}] 启动失败 {e} → 退化同步");
+            }
+            let job = slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(job) = job {
+                let out = job();
+                if let Ok(mut q) = BG_OUTBOX.lock() {
+                    q.push(out);
+                }
+            }
+            false
+        }
+    }
+}
+
+/// 取出（并清空）后台待投递消息。
+fn drain_bg_outbox() -> Vec<String> {
+    BG_OUTBOX
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
+
+/// 把后台回包投给 JS（UI 线程调用）。
+fn flush_bg_to_js(chrome: &mut VlineApp) -> usize {
+    let msgs = drain_bg_outbox();
+    let n = msgs.len();
+    for m in &msgs {
+        chrome.push_host(m);
+    }
+    n
+}
+
+/// 诊断自检：`CRABPAD_DIAG_BG_SEARCH=<目录>` 时，往真实桥入口发一条 searchInFiles，
+/// 走「后台线程 → 唤醒 → user_event → push_host」全链路并把每一步留痕。
+fn maybe_diag_bg_search(app: &mut AppShell, root: &str) {
+    use std::sync::atomic::Ordering;
+    if DIAG_BG_DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let payload = serde_json::json!({
+        "t": "searchInFiles",
+        "root": root,
+        "pattern": "CrabPad",
+        "caseSensitive": false,
+        "wholeWord": false,
+        "filters": [],
+    })
+    .to_string();
+    println!("diag-bg: 自检派发 searchInFiles(root={root}) 到桥入口");
+    let out = app.bridge_command(&payload);
+    println!(
+        "diag-bg: 桥入口返回 {}",
+        match out {
+            BridgeOutcome::Deferred => "Deferred（已交后台）".to_string(),
+            BridgeOutcome::Silent => "Silent".to_string(),
+            BridgeOutcome::Reply(_) => "Reply（同步回包）".to_string(),
+            BridgeOutcome::Replies(v) => format!("Replies({})", v.len()),
+        }
+    );
 }
 
 impl DocTab {
@@ -953,13 +1098,20 @@ impl AppShell {
             match self.bridge_command(raw) {
                 BridgeOutcome::Reply(json) => replies.push(json),
                 BridgeOutcome::Replies(mut list) => replies.append(&mut list),
-                BridgeOutcome::Silent => {}
+                // 后台化命令：回包不在本次消息里（Deferred），由后台线程产出后
+                // 经 outbox 投递；Silent 本就不回包。
+                BridgeOutcome::Silent | BridgeOutcome::Deferred => {}
             }
         }
-        // 回包统一投递（push_host 内部派发 + sync）
+        // 回包统一投递（push_host 内部派发 + sync），顺带清掉后台线程已产出的消息
+        // （user_event 是主投递路径；这里兜底，防事件被合并/无 proxy 时丢包）
         if let Some(chrome) = self.chrome.as_mut() {
             for r in &replies {
                 chrome.push_host(r);
+            }
+            let n_bg = flush_bg_to_js(chrome);
+            if n_bg > 0 && std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                println!("diag-bg: pump_bridge 兜底投递 {n_bg} 条后台回包");
             }
         }
         msgs.len()
@@ -1342,24 +1494,56 @@ impl AppShell {
                     .to_string(),
                 )
             }
-            // R6/A.12 跨文件查找（P4 工作区级）。同步扫描 + 硬上限（时间闸/文件数/
-            // 字节/命中），匹配核心复用 edit::find（不复制第三份条件模型）。
-            // 已知偏离：老架构 2026-09-15 后台化过此命令，新架构缺「后台线程→UI 回包」
-            // 设施，故本切片同步执行，最坏冻 UI ~1.5s（见 workspace_find 模块头）。
-            "searchInFiles" => BridgeOutcome::Reply(
-                crate::workspace_find::reply_from_payload(&v, &crate::workspace_find::Caps::default()),
-            ),
-            // R6/A.13 跨文件替换（P4）。语义镜像老架构 host::replace_in_files：
-            // 部分成功（逐文件 errors 不中断）、写盘前经既有崩溃备份通道留底
-            // （appstore::write_backup = 老架构 backup::write_backup 的新架构对应物）、
-            // 原编码 + BOM 标志回写。同步执行的偏离与 searchInFiles 同（见模块头）。
+            // R6/A.12+A.14 跨文件查找（P4 工作区级）：**后台线程**执行（老架构
+            // 2026-09-15「编辑器域命令后台化」同款整改），回包经事件循环唤醒投递
+            // → 扫描期间 UI 不冻，`searchCancel` 也真的能生效（取消位在扫描循环里
+            // 逐条目检查）。`SEARCH_LOCK` = 老架构 SEARCH_IN_FILES_LOCK：查找与替换
+            // 互斥（回包无 reqId，靠串行保证「先请求先回包」，防旧结果覆写新结果）。
+            "searchInFiles" => {
+                SEARCH_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+                let payload = v.clone();
+                spawn_bg("search-in-files", move || {
+                    let _g = crate::workspace_find::SEARCH_LOCK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    crate::workspace_find::reply_from_payload_cancellable(
+                        &payload,
+                        &crate::workspace_find::Caps::default(),
+                        &SEARCH_CANCEL,
+                    )
+                });
+                BridgeOutcome::Deferred
+            }
+            // 取消在途跨文件查找（老架构 searchCancel 同名命令；同步实现下它结构上
+            // 不可能生效——扫描占着 UI 线程收不到这条消息）
+            "searchCancel" => {
+                SEARCH_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+                if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                    println!("diag-bridge: searchCancel -> 置取消位（后台扫描逐条目检查）");
+                }
+                BridgeOutcome::Silent
+            }
+            // R6/A.13+A.14 跨文件替换（P4）：同样后台执行（写盘更要离开 UI 线程）。
+            // 语义镜像老架构 host::replace_in_files：部分成功（逐文件 errors 不中断）、
+            // 写盘前经既有崩溃备份通道留底（appstore::write_backup = 老架构
+            // backup::write_backup 的新架构对应物）、原编码 + BOM 标志回写。
             "replaceInFiles" => {
-                let store_root = self.store.root();
-                BridgeOutcome::Reply(crate::workspace_find::replace_from_payload(
-                    &v,
-                    &crate::workspace_find::Caps::default(),
-                    &|p: &str, t: &str| crate::appstore::write_backup(store_root, p, t),
-                ))
+                // 根目录取成 owned（后台闭包须 'static，不能借 self）
+                let store_root = self.store.root().map(|p| p.to_path_buf());
+                let payload = v.clone();
+                spawn_bg("replace-in-files", move || {
+                    let _g = crate::workspace_find::SEARCH_LOCK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    crate::workspace_find::replace_from_payload(
+                        &payload,
+                        &crate::workspace_find::Caps::default(),
+                        &|p: &str, t: &str| {
+                            crate::appstore::write_backup(store_root.as_deref(), p, t)
+                        },
+                    )
+                });
+                BridgeOutcome::Deferred
             }
             _ => BridgeOutcome::Silent,
         }
@@ -1816,7 +2000,24 @@ fn compose_layers<'a>(
     (bg, specs, order)
 }
 
-impl ApplicationHandler for AppShell {
+impl ApplicationHandler<BgEvent> for AppShell {
+    /// A.14：后台线程唤醒 → 在 UI 线程把 outbox 里的回包投给 JS，并请求重绘，
+    /// 让 JS 侧派发与上屏不必等下一个输入事件（空闲事件循环本来会一直阻塞）。
+    fn user_event(&mut self, _el: &ActiveEventLoop, _event: BgEvent) {
+        let mut posted = 0usize;
+        if let Some(chrome) = self.chrome.as_mut() {
+            posted = flush_bg_to_js(chrome);
+        }
+        if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+            println!("diag-bg: user_event 唤醒 → 投递 {posted} 条回包给 JS");
+        }
+        if posted > 0 {
+            if let Some(w) = self.window.as_ref() {
+                w.request_redraw();
+            }
+        }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -1881,6 +2082,12 @@ impl ApplicationHandler for AppShell {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // A.14 诊断自检（仅 CRABPAD_DIAG_BG_SEARCH 设置时跑一次）：往真实桥入口
+        // 发一条 searchInFiles，验证「后台线程 → 唤醒 → user_event → push_host」
+        // 全链路。默认不设置该变量 → 行为零变化（十一帧基线不受扰）。
+        if let Ok(root) = std::env::var("CRABPAD_DIAG_BG_SEARCH") {
+            maybe_diag_bg_search(self, &root);
+        }
         if self.window.as_ref().is_none_or(|w| w.id() != id) {
             return;
         }
@@ -2773,10 +2980,12 @@ pub fn run_app(shot_dir: Option<String>, diag_frame: bool) {
     if diag_frame {
         app = app.with_frame_diag();
     }
-    let event_loop = EventLoop::builder()
+    // A.14：带用户事件的事件循环（后台线程用它唤醒 UI 线程投递回包）
+    let event_loop = EventLoop::<BgEvent>::with_user_event()
         .with_any_thread(true)
         .build()
         .expect("event loop");
+    set_bg_proxy(event_loop.create_proxy());
     event_loop.run_app(&mut app).expect("run app");
 }
 
@@ -2786,10 +2995,12 @@ pub fn run_app_real_chrome(shot_dir: Option<String>, diag_frame: bool) {
     if diag_frame {
         app = app.with_frame_diag();
     }
-    let event_loop = EventLoop::builder()
+    // A.14：带用户事件的事件循环（后台线程用它唤醒 UI 线程投递回包）
+    let event_loop = EventLoop::<BgEvent>::with_user_event()
         .with_any_thread(true)
         .build()
         .expect("event loop");
+    set_bg_proxy(event_loop.create_proxy());
     event_loop.run_app(&mut app).expect("run app");
 }
 
@@ -2817,10 +3028,12 @@ pub fn run_app_full(shot_dir: Option<String>, diag_frame: bool) {
     if diag_frame {
         app = app.with_frame_diag();
     }
-    let event_loop = EventLoop::builder()
+    // A.14：带用户事件的事件循环（后台线程用它唤醒 UI 线程投递回包）
+    let event_loop = EventLoop::<BgEvent>::with_user_event()
         .with_any_thread(true)
         .build()
         .expect("event loop");
+    set_bg_proxy(event_loop.create_proxy());
     event_loop.run_app(&mut app).expect("run app");
 }
 
@@ -3000,6 +3213,9 @@ mod tests {
             BridgeOutcome::Reply(s) => vec![s],
             BridgeOutcome::Replies(v) => v,
             BridgeOutcome::Silent => Vec::new(),
+            // A.14 后台化命令：单测进程里没有事件循环，spawn_bg 走同步兜底并把
+            // 回包放进 outbox —— 这里顺势取出来，等价于「等后台回包」。
+            BridgeOutcome::Deferred => drain_bg_outbox(),
         }
     }
 
