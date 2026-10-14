@@ -51,7 +51,7 @@
 
 | 域 | 缺口 | 备注（含可见后果） |
 |---|---|---|
-| **会议 24** | `meetingStartDraft/Pause/Resume/Stop/Cancel/Status/Notes/RecordOn/RecordOff/Summarize/List/Open/Search/Archive/Reveal/AudioMerge/SettingsGet/SettingsSet/ProfilesGet/ProfileSave/ProfileDelete/TranslateSeg/RetrySeg/UpdateTranscript/Rename/ModeOn/ModeOff/StorageMigrate/CreateDraft/UpdateParticipants` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂 |
+| **会议 24** | `meetingPause` `meetingResume` `meetingStop` `meetingCancel` `meetingStatus` `meetingNotes` `meetingRecordOn` `meetingRecordOff` `meetingSummarize` `meetingUpdateTranscript` `meetingTranslateSeg` `meetingRetrySeg` `meetingList` `meetingOpen` `meetingArchive` `meetingStorageMigrate` `meetingReveal` `meetingAudioMerge` `meetingSearch` `meetingSettingsGet` `meetingSettingsSet` `meetingProfilesGet` `meetingProfileSave` `meetingProfileDelete` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂。**逐条列名（不再缩写串联）以便机械核对「逐一」** |
 | ~~**编辑/大文件 6**~~ | — | **六条全实施（A.15，见 §1.3）**：`readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` |
 | 查找替换 | — | **三条全实施**（A.12 查找 / A.13 替换 / A.14 取消）；A.14 起走后台线程 + outbox 投递，不再有「同步 + 时间闸」偏离 |
 | **插件 2** | `pluginSetEnabled` `pluginUninstall` | `pluginList` 已按 A.10 补齐（即时应答，见 §1.3）；原**每次启动卡满 2s**——`ui/src/plugins/host.ts:77-95` 发 `pluginList` 后等回包，超时 2000ms 才空列表放行，而该超时在 `App.vue` ready 门控链上，sessionRestore/启动文件排队其后 |
@@ -102,16 +102,61 @@
 - 新架构的编辑视口是**宿主原生** `DocTab.surface`（`appshell.rs:866 make_surface` +
   原生绘制），前端 `EditorHost` 只是「留给宿主画编辑表面的洞」→ 编辑器域的
   `imagePaste` 自然没有调用点。
-- 宿主 → 前端的状态走 **`setProps`**（`appshell.rs:934 push_state` 推
-  `{tabs,activeId,status,scale}`），**不是**桥出站消息；新架构出站词表里**没有**
-  `fileOpened` 也**没有** `fileLarge` → 前端的大文件模式（`openLargeFromHost`）永不触发。
+- 宿主 → 前端的状态**曾经一条都没走通**（A.16 实测纠正）：`push_state`
+  （`appshell.rs push_state`）只发 `setProps`，而 app-full 的 `setProps` 是**空实现**
+  （`gui/app-full-entry.js:172-175`「App.vue 不需要宿主 props（状态全走真实 store +
+  桥协议）」）；宿主又**从不发** `fileOpened`/`fileLarge` → 前端真实 store 恒为空。
+  **实测**（`CRABPAD_DIAG_STORE=1` + `--shot-app-full --file <f>`）：宿主 `tabs=2`
+  且活动标签正是该文件、宿主行数 5，而**前端 store `count=0 tabs=[]`**。
+  后果不止「大文件不可达」：标签栏不出现、状态栏无路径、`sessionSave` 快照为空
+  （`appshell.rs` 的 `sessionSave` 臂直接落前端 payload）→ 重启不恢复任何文件。
 - `open_path` 只做「> 32MB 报错 / 以下全量读入」两档，**没有**大文件窗口概念
-  （老架构 `flow_open` 有超阈值 → `sniff_large` → `fileLarge` 分流）。
+  （老架构 `flow_open` 有超阈值 → `sniff_large` → `fileLarge` 分流）。A.16 补了
+  `fileOpened`，**`fileLarge` 仍未发** → 大文件档仍不可达（上表不变）。
 
 **结论**：A.15 交付的是**命令面 6/6 对齐**（§1.1，证据充分）；**功能面（大文件窗口 +
 编辑器粘贴 + 预览图片）仍是未对齐**，且不是「缺命令」而是「缺宿主原生实现 + 前端桩
 未落地」。这是本轮**最重要的边界收敛**：下一轮若只按 §1.2 的名单补命令，会继续
 产出「实现了但没人调用」的代码。
+
+### 1.2d A.16：文件打开 → 前端 store 链路（已修，含一条结构性缺口）
+
+**修了什么**：`open_path` 成功后在四条打开链路（ready 启动文件 / `fileOpen` 带 path /
+`fileOpen` 对话框 / 原生 `dispatch("file.open")`）**显式发 `fileOpened`**
+（老 `outbound_file_opened` 六键：`t/path/text/encoding/format/bom`）。文本取宿主
+`EditorSurface` 权威副本；`format` 逐字复刻老 `lang.rs::Format::name` 五值
+（Markdown/JSON/Log/SQL/其余「纯文本」——前端 `documents.ts:200-206` 只在收到
+「纯文本」时才用插件语言名升级状态栏显示，故 .rs/.xml **必须**报「纯文本」）。
+
+**证据（同一命令、同一档、改前改后对照）**：
+- 改前：`前端 store count=0 paths=[]`（宿主 tabs=2、行数 5）→ 标签栏空。
+- 改后：`前端 paths=["…\sample.md"]`（帧 10 的 `probeStore("newTab")` 另建一个
+  `path=null` 的标签，两者可按路径区分）；dev 与**打包版** `crabpad.exe` 均
+  `fails=0` + 11 帧 + `PASS(App 骨架十一帧)`。
+
+**新增回归锁（补覆盖漏洞）**：十一帧此前**从不校验「打开文件后前端 store 是否有标签」**
+（帧 10 的标签是探针手工造的），本 bug 正是从那里溜过。现新增断言
+`shot-app: startup_tab`（启动文件档启用，按**路径**对账前端 store 与宿主标签；
+另加 `probeStore("paths")` 探针分支）。**反证已做**：临时撤掉 ready 臂的投递后
+该断言 `FAIL`、`fails=1`、整体 `FAIL` —— 证明它咬得住，不是恒真断言。
+
+**新发现的结构性缺口（本轮未修，下一轮第一优先）：**文本有两份权威**
+- 前端 model 走 `monaco-shim.js` → `__kb` → `KernelBridge`（`gui/src/edit/bridge.rs:25`），
+  而 `install_kernel_bridge` **每个 VlineApp 新建一个**（`gui/src/vline/host.rs:375`）；
+- 宿主编辑视口是 `EditorSurface` 自己的 `EditorKernelDoc`（`gui/src/surface.rs`）；
+- **两者没有任何连接点**（全仓 grep 无共享注册表）→ 宿主侧输入只改前者，
+  前端 `setValue/executeEdits` 只改后者，互相看不见。
+- 因此 `fileSave`/`fileSaveAs` 曾按老架构用**前端回传文本**落盘：一旦前端 store 有标签
+  （A.16 之后必然），用户敲的字会被内核里的**陈旧副本覆盖 → 静默丢数据**。
+  A.16 已把落盘口径改为「有同路径宿主标签时以宿主文本为准」，并加防回归单测
+  `bridge_file_save_prefers_host_surface_over_stale_frontend_text`。
+- **今天无残留丢数据路径**（已核）：宿主独占键盘（`appshell.rs on_key`，无按键转发给
+  JS），菜单项表由 Rust 权威且只有 14 项（文件/编辑/帮助），前端 acts 仅
+  `menu.open/close`、`tab.switch/close` → 前端文本写入者（行操作 `lineOps.ts`、
+  插件 `host.ts:148/159`、格式化回写、`applyReopened`、MergePane）**当前全部不可达**。
+- **但只要放开任一条**（补 `formatTextReq`/`fileReinterpret`/键位转发/大文件档），
+  双权威立刻变成丢数据路径 → 正解是**单一 rope**（让 `EditorSurface` 与前端 model
+  绑定同一 kernel 句柄）或等价的双向同步协议，属结构性改造。
 
 **顺带确认的好消息**：`ui/src/App.vue:354-366 ioOpLabel` 的 op 表含
 `open/saveAs/reinterpret/readLines/search/slice/diff` —— 恰好覆盖 A.15 选用的
@@ -119,7 +164,35 @@
 `extract` 不在表内 → 回落「保存失败」，**老架构同样如此**（老 `main.rs:1227` 也用
 `"extract"`），属忠实而非缺陷。
 
-### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15，从「未对齐」移出）
+### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15 / A.16，从「未对齐」移出）
+
+**A.16 文件打开 → 前端 store 链路（修一条**用户可见的 P0 级缺口**）**：
+`open_path` 成功后不再只更新宿主自身 `tabs`/`surface`，而是**显式发 `fileOpened`**
+（六键同老 `outbound_file_opened`），四条打开链路全覆盖（ready 启动文件 /
+`fileOpen` 带 path / `fileOpen` 对话框 / 原生 `dispatch("file.open")`）。
+
+- **为什么是 P0**：app-full 的 `setProps` 是空实现（`gui/app-full-entry.js:172-175`），
+  而宿主此前**一条 `fileOpened` 都不发** → 前端真实 store 恒为空。用户可见后果：
+  ① 打开文件后**标签栏空**、状态栏无路径；② `sessionSave` 落的是前端 payload
+  （`appshell.rs` sessionSave 臂）→ **会话快照为空、重启不恢复文件**；
+  ③ 前端一切依赖 store 的能力（普通文件查找、BOM/编码菜单、未保存内容恢复）全部
+  无输入。**实测**（`CRABPAD_DIAG_STORE=1`）：改前 `前端 count=0`，改后
+  `前端 paths=["…\sample.md"]`（dev 与打包版一致，均 `fails=0` + 11 帧 PASS）。
+- **口径对齐**：`format` 逐字复刻老 `lang.rs::Format::name` **五值**（Markdown/JSON/
+  Log/SQL/其余「纯文本」），不用本文件 `lang_display` 的 monarch 英文名——前端
+  `documents.ts:200-206` 只在「纯文本」时用插件语言名升级状态栏显示。
+- **配套防丢数据**：`fileSave`/`fileSaveAs` 改为「有同路径宿主标签时以宿主
+  `EditorSurface` 文本落盘」。前端 model 走独立的 `__kb` rope（见 §1.2d），
+  若仍用前端回传文本，用户输入会被陈旧副本覆盖。
+- **补覆盖漏洞（这是本 bug 能长期潜伏的原因）**：十一帧此前**从不校验「打开文件后
+  前端 store 是否真有标签」**（帧 10 的标签是 `probeStore("newTab")` 手工造的）。
+  现新增 `shot-app: startup_tab` 断言（按**路径**对账，新增 `probeStore("paths")`
+  探针分支），并**做了反证**：临时撤掉投递 → 断言 `FAIL`/`fails=1`/整体 `FAIL`。
+- **测试基建修复**：`bridge_search_file_streams_batches_then_done` 在整套跑时偶发
+  拿到空回包、单独跑却全绿——根因是 `BG_OUTBOX` 是**进程级**全局而 cargo 并行跑测试，
+  谁先 `drain_bg_outbox()` 谁拿走全部条目（A.15 引入的潜在 flake，本轮新增测试改变
+  时序后稳定复现）。`bridge_cmds` 加进程级测试锁串行化（中毒也放行，避免级联毒死），
+  连跑 3 次全绿。
 
 **A.15 大文件/图片域六条（`readLines` `writeSlice` `searchFile` `searchFileExtract` `readImage` `imagePaste`）**：
 新模块 `gui/src/large.rs`——**逐字段照抄老 `src/host.rs`，不自造口径**（A.12 那次自造上限/自造跳过目录的教训是反面教材），
@@ -318,28 +391,55 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
    `"a" | "b" =>`），与权威 `coverage-bridge.py` 的 **75** 对不上——这正是台账 §4.4 记过的
    「分母必须独立计数校正」第 N 次复现。已改为照抄 `top_arm_names`（按 `"ready"` 臂缩进动态探测 +
    分组臂一次收全）并加 `EXPECT_OLD/EXPECT_NEW` 漂移告警。
+9. **「两份文本权威」是当前最深的结构性缺口（A.16 发现，未修）**：前端 model 走 `__kb` →
+   `KernelBridge`（`gui/src/edit/bridge.rs:25`，`vline/host.rs:375` **每个 VlineApp 新建**），
+   宿主编辑视口是 `EditorSurface` 自己的 `EditorKernelDoc`（`gui/src/surface.rs`），
+   **两者无任何连接点**。A.16 已把落盘口径钉在宿主侧（防丢数据），但这是**缓解**不是**修复**：
+   只要放开任一前端文本写入者（行操作/插件写回/格式化/重解释/键位转发/大文件档），
+   就会变成丢数据路径。正解 = 单一 rope（`EditorSurface` 与前端 model 绑同一 kernel 句柄）
+   或等价双向同步协议 → **建议列为 A.17 主线**，优先于继续补命令。
+10. **截图回归的覆盖漏洞（A.16 的教训，已补）**：十一帧此前从不校验「打开文件 → 前端出现标签」
+    这条**最基本**的链路（帧 10 的标签是探针手工造的），所以「宿主开了文件而外壳不知道」
+    能长期 `fails=0`。两条常设规则：①**新链路必须有对应断言**，否则「绿」不代表覆盖；
+    ②**断言必须做反证**（临时撤掉被测行为，确认它真的变红）——A.16 已对 `startup_tab` 做了反证
+    （撤投递 → `FAIL`/`fails=1`）。同理，`cargo test` 的偶发 flake 也是覆盖问题：
+    `BG_OUTBOX` 是进程级全局 + cargo 并行 → 已给 `bridge_cmds` 加测试锁串行化。
 
 ---
 
 ## 5. 结论
 
+- **本轮变动（A.16）**：修**文件打开 → 前端 store 链路**（用户可见 P0：改前打开文件后
+  标签栏空、状态栏无路径、会话快照为空；改后前端 store 出现该文件标签，dev 与打包版实测一致），
+  并配套把 `fileSave`/`fileSaveAs` 落盘口径钉在宿主权威文本上（防陈旧副本覆盖用户输入）、
+  补 `startup_tab` 回归断言（含反证）、串行化一处 `BG_OUTBOX` 测试 flake。
+  **纠正 A.15 的一处根因表述**：前端状态不是「走 setProps 但缺 fileOpened 出站词」，
+  而是 **app-full 的 `setProps` 是空实现 + 宿主从不发 `fileOpened`**（实测 `count=0`）。
 - **桥命令：31/75 = 41.3% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、
-  窗口（4/4）、查找替换（3/3）、编辑/大文件（6/6，本轮）、插件 1/3**。
-- **本轮变动**：编辑/大文件 6 条从未对齐移入已对齐（A.15），并在此过程中修复一处**既有静默缺陷**
+  窗口（4/4）、查找替换（3/3）、编辑/大文件（6/6）、插件 1/3**（A.16 未新增入站命令，比例不变；
+  新增的是**出站** `fileOpened` 与落盘权威口径）。
+- **A.15 变动**：编辑/大文件 6 条从未对齐移入已对齐（A.15），并在此过程中修复一处**既有静默缺陷**
   （`fileIOError` 包键名不符前端校验 → 文件打开/保存失败在 UI 上完全无提示）与一处**A.14 自造语义**
   （`searchCancel` 的作用对象搞错：真实对象是 `searchFile`，不是 `searchInFiles`）。
-- **新增 §1.2c 可达性口径（本轮最重要的边界收敛）**：A.15 的六条**命令面已对齐、功能面 0/6 可达**
+- **§1.2c 可达性口径（A.15 新增，A.16 部分修正）**：A.15 的六条**命令面已对齐、功能面 0/6 可达**
   ——前端驱动它们的组件是桩（`EditorHost`/`PreviewPane`），或被「需先有大文件标签」门控，
-  而宿主从不发 `fileLarge`、编辑视口是原生 `DocSurface`、状态走 `setProps` 而非桥出站。
+  而宿主从不发 `fileLarge`、编辑视口是原生 `DocSurface`。A.16 修好了**普通文件**的打开链路
+  （`fileOpened`），但六条的可达性**不变**（大文件档仍无入口）。
   **下一轮若只按 §1.2 名单继续补命令，会继续产出「实现了但没人调用」的代码**；正确顺序是
-  ①宿主原生大文件窗口（`sniff_large` → `fileLarge` 等价入口 + 换窗）②编辑器粘贴/预览管线
-  （或把两个桩换成真实现）。
+  ①**单一 rope**（§4.9，防止文本双权威变成丢数据路径）②宿主原生大文件窗口
+  （`sniff_large` → `fileLarge` 等价入口 + 换窗）③编辑器粘贴/预览管线（或把两个桩换成真实现）。
 - **剩余三大块**：会议 24（`meeting*` 模块整体缺失）、插件 2（`pluginSetEnabled`/`pluginUninstall`，
   且受 §3 末行阻塞决策约束）、格式化 1 / 编码 1 / 缓存 4 / 未归类 15。
 - **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）
   ② ~~查找替换~~（A.12/A.13/A.14 三条全实施）③ ~~编辑/大文件 6~~（A.15 六条全实施）
-  ④ 格式化 1 ⑤ 编码/缓存/便携 ⑥ 插件系统全量（待决策）⑦ 会议 24。
+  ④ ~~打开文件 → 前端 store 链路~~（A.16 已修，用户可见 P0）
+  ⑤ **单一 rope**（§4.9：先把「两份文本权威」收敛，否则后续每放开一个前端写入口都是丢数据路径）
+  ⑥ 宿主原生大文件窗口（`fileLarge` 等价入口，解锁 §1.2c 四条）
+  ⑦ 编辑器粘贴/预览管线（换掉两个桩）⑧ 格式化 1 / 编码 1 / 缓存 4 / 未归类 15
+  ⑨ 插件系统全量（待决策）⑩ 会议 24。
 - **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
-- 回归基线：单测 **259 passed / 0 failed / 1 ignored**、十一帧截图 **fails=0**（dev 与打包版各一次）、
-  12 个 JS 探针全绿；发行版 `gui/target/dist-app/crabpad-vline.zip`（`Data\portable.marker` 便携隔离、
-  `crabpad.exe` PE Subsystem=2 无控制台黑窗）。
+- 回归基线：单测 **262 passed / 0 failed / 1 ignored**（连跑 3 次一致）、
+  十一帧截图 **fails=0**（dev 与打包版各一次；另跑 `--shot-app`/`--shot-chrome` 各 3 帧 PASS）、
+  6 个离线 JS 检查全 PASS/0 FAIL（`check-ui`/`check-bridge`/`check-app`/`check-chrome`/
+  `check-kernel`/`check-stores`）；发行版 `gui/target/dist-app/crabpad-vline.zip`（31.2 MB，
+  `Data\portable.marker` 便携隔离、`crabpad.exe` PE Subsystem=2 无控制台黑窗）。

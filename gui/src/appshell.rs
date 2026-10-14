@@ -306,6 +306,49 @@ fn maybe_diag_bg_searchfile(app: &mut AppShell, path: &str) {
     );
 }
 
+/// A.16 自检：**「打开文件 → 前端标签」链路是否接通**——对照宿主 `self.tabs` 与
+/// 真实前端 store（`VLINE.probeStore`，app-full-entry.js 暴露的真实 store 面）。
+///
+/// 动机（读码推出的疑点，用实测裁决）：`app-full-entry.js:172-175` 的 `setProps`
+/// 是**空实现**，注释写「App.vue 不需要宿主 props（状态全走真实 store + 桥协议）」；
+/// 而宿主 `push_state()` 只发 `setProps`，`open_path()`/`fileOpen` 臂**不发**
+/// `fileOpened`。若两者都成立，前端 store 的标签数会恒为 0 —— 即宿主 `EditorSurface`
+/// 在画文件内容，但真实外壳（标签栏/状态栏/查找面板）不知道有文件被打开。
+/// 本钩子只查不改（probeStore 是只读查询），零行为改动。
+fn maybe_diag_store(app: &mut AppShell) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DIAG_STORE_DONE: AtomicBool = AtomicBool::new(false);
+    if std::env::var("CRABPAD_DIAG_STORE").is_err() || DIAG_STORE_DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let host_n = app.tabs.len();
+    let host_path = app
+        .tabs
+        .get(app.active)
+        .and_then(|t| t.path.as_ref())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "-".into());
+    let host_lines = app
+        .tabs
+        .get(app.active)
+        .map(|t| t.surface.line_count())
+        .unwrap_or(0);
+    let (count, paths, active) = match app.chrome.as_mut() {
+        Some(c) => (
+            c.call_str_ret_arg("probeStore", "count"),
+            c.call_str_ret_arg("probeStore", "paths"),
+            c.call_str_ret_arg("probeStore", "active"),
+        ),
+        None => (
+            "(无 chrome)".to_string(),
+            "(无 chrome)".to_string(),
+            "(无 chrome)".to_string(),
+        ),
+    };
+    println!("diag-store: 宿主 tabs={host_n} active_path={host_path} 宿主行数={host_lines}");
+    println!("diag-store: 前端 store count={count} paths={paths} active={active}");
+}
+
 impl DocTab {
     fn title(&self) -> String {
         self.path
@@ -390,6 +433,42 @@ fn lang_display(monarch: &str) -> &'static str {
         "shell" => "Shell",
         _ => "",
     }
+}
+
+/// 宿主「纯文本识别名」——**逐字照抄老 `lang.rs::Format::name` 的五个值**
+/// （Plain/Markdown/Json/Log/Sql，见 src/lang.rs:126-149）。
+///
+/// 为什么不用本文件的 `lang_display`（那套按 monarch 名给 Rust/XML/YAML…）：
+/// 前端 `ui/src/stores/documents.ts:200-206` 的语义是「宿主只报『纯文本』时，
+/// 用**插件语言名**升级状态栏显示」。若宿主对 .rs/.xml 直接报 "Rust"/"XML"，
+/// 前端就不再走插件专名分支（老架构里这些正是靠「纯文本」升级出来的），
+/// 显示名会与老版漂移。故此处严格复刻老口径。
+fn file_format_display(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "md" | "markdown" => "Markdown",
+        "json" | "jsonc" => "JSON",
+        "log" => "Log",
+        "sql" => "SQL",
+        _ => "纯文本",
+    }
+}
+
+/// 文件打开出站（老 `src/bridge.rs::outbound_file_opened` 同线形）。
+///
+/// A.16：真实前端 store（标签栏/状态栏/会话快照）`只`认这条消息——
+/// `open_path` 此前只更新宿主自身 `tabs`/`EditorSurface` 并调 `push_state()`，
+/// 而 app-full 的 `setProps` 是空实现（gui/app-full-entry.js:172-175），
+/// 故前端始终不知道有文件被打开（实测：宿主 tabs=2 而前端 store count=0）。
+fn outbound_file_opened(path: &str, text: &str, encoding: &str, format: &str, bom: bool) -> String {
+    serde_json::json!({
+        "t": "fileOpened",
+        "path": path,
+        "text": text,
+        "encoding": encoding,
+        "format": format,
+        "bom": bom,
+    })
+    .to_string()
 }
 
 /// monarch JSON 加载：exe 同目录 lang\ 优先（发行包布局），仓库 ui/public/plugins
@@ -796,6 +875,23 @@ impl AppShell {
         out
     }
 
+    /// 打开成功后的出站消息（老 `outbound_file_opened` 线形；`None` = 当前标签无路径）。
+    ///
+    /// 文本取**宿主 `EditorSurface`**（真实编辑缓冲：宿主键盘/编辑命令都改它，见
+    /// `t.surface.delete_backward_at_caret/replace_selection` 等调用点），不是前端
+    /// 回传的文本——与 `fileSave` 臂的落盘口径保持一致（A.16）。
+    fn file_opened_message(&self) -> Option<String> {
+        let t = self.tabs.get(self.active)?;
+        let path = t.path.as_ref()?.to_string_lossy().into_owned();
+        Some(outbound_file_opened(
+            &path,
+            &t.surface.text(),
+            &t.encoding,
+            file_format_display(&t.ext()),
+            t.bom,
+        ))
+    }
+
     /// 设置回包（老架构 settingsLoaded 线形：{t:'settingsLoaded', editor:{...}}）
     fn settings_get_reply(&self) -> String {
         serde_json::json!({
@@ -1198,6 +1294,12 @@ impl AppShell {
                     match self.open_path(&path) {
                         Ok(()) => {
                             self.push_state();
+                            // A.16：真实前端 store（标签栏/状态栏/会话快照）只认 fileOpened
+                            // —— setProps 在 app-full 是空实现，故必须显式推这条。
+                            if let Some(m) = self.file_opened_message() {
+                                out.push(m);
+                            }
+                            STARTUP_OPENED.store(true, std::sync::atomic::Ordering::SeqCst);
                             if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
                                 println!("diag-bridge: startup-file opened -> {p}");
                             }
@@ -1229,7 +1331,10 @@ impl AppShell {
                         match self.open_path(&p) {
                             Ok(()) => {
                                 self.push_state();
-                                BridgeOutcome::Silent
+                                match self.file_opened_message() {
+                                    Some(m) => BridgeOutcome::Reply(m),
+                                    None => BridgeOutcome::Silent,
+                                }
                             }
                             Err(e) => BridgeOutcome::Reply(
                                 serde_json::json!({
@@ -1247,7 +1352,10 @@ impl AppShell {
                         Some(p) => match self.open_path(&p) {
                             Ok(()) => {
                                 self.push_state();
-                                BridgeOutcome::Silent
+                                match self.file_opened_message() {
+                                    Some(m) => BridgeOutcome::Reply(m),
+                                    None => BridgeOutcome::Silent,
+                                }
                             }
                             Err(e) => BridgeOutcome::Reply(
                                 serde_json::json!({
@@ -1263,10 +1371,23 @@ impl AppShell {
                     },
                 }
             }
-            // 保存：path + text（老架构由前端给全量文本）
+            // 保存：path + text（老架构由前端给全量文本；本架构宿主另有权威副本，见下）
             "fileSave" => {
                 let path = v["path"].as_str().unwrap_or("").to_string();
-                let text = v["text"].as_str().unwrap_or("").to_string();
+                // A.16：**宿主持有权威文本**——前端 model 走独立的 `__kb` rope
+                // （gui/src/vline/host.rs:375 每个 VlineApp 新建一个 KernelBridge），
+                // 与 EditorSurface 的 EditorKernelDoc 无任何连接点；宿主侧输入只改
+                // `EditorSurface`。若照老架构拿前端回传文本落盘，用户刚敲的内容会被
+                // 内核里的陈旧副本覆盖（静默丢数据）。故有同路径宿主标签时以宿主
+                // 文本落盘，无（单测 / 纯前端未保存标签）才沿用前端文本。
+                let mut text = v["text"].as_str().unwrap_or("").to_string();
+                if let Some(t) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.path.as_ref().is_some_and(|p| p == Path::new(&path)))
+                {
+                    text = t.surface.text();
+                }
                 let encoding = v["encoding"].as_str().unwrap_or("UTF-8").to_string();
                 let bom = v["bom"].as_bool();
                 if path.is_empty() {
@@ -1318,7 +1439,16 @@ impl AppShell {
             }
             // 另存为：宿主弹保存对话框 → 写盘 → 回 fileSaved
             "fileSaveAs" => {
-                let text = v["text"].as_str().unwrap_or("").to_string();
+                // A.16：源文本同 fileSave——宿主持有权威文本时以宿主为准
+                let mut text = v["text"].as_str().unwrap_or("").to_string();
+                if let Some(t) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.pending_save_as)
+                    .or_else(|| self.tabs.get(self.active))
+                {
+                    text = t.surface.text();
+                }
                 let encoding = v["encoding"].as_str().unwrap_or("UTF-8").to_string();
                 let bom = v["bom"].as_bool();
                 match appio::save_dialog("未命名.txt") {
@@ -1870,7 +2000,18 @@ impl AppShell {
                 Ok(())
             }
             "file.open" => match appio::open_dialog() {
-                Some(path) => self.open_path(&path),
+                Some(path) => match self.open_path(&path) {
+                    Ok(()) => {
+                        self.push_state();
+                        // A.16：原生动作档（非桥臂）同样要通知真实前端 store 建标签
+                        let m = self.file_opened_message();
+                        if let (Some(c), Some(m)) = (self.chrome.as_mut(), m) {
+                            c.push_host(&m);
+                        }
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                },
                 None => Ok(()),
             },
             "file.save" => self.save_active(),
@@ -2950,6 +3091,38 @@ impl AppShell {
                 self.request_redraw();
             }
             _ => {
+                // A.16 回归锁：启动文件档（`--file` / 双击）**必须**在前端真实 store 里
+                // 建出标签。十一帧此前只断言 chrome/覆盖层外观，从不校验这条链路，
+                // 以致「宿主打开了文件但前端 store 恒为空」长期无人发现。
+                if STARTUP_OPENED.load(std::sync::atomic::Ordering::SeqCst) {
+                    let raw = self
+                        .chrome
+                        .as_mut()
+                        .map(|c| c.call_str_ret_arg("probeStore", "paths"))
+                        .unwrap_or_default();
+                    let paths: Vec<String> = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect();
+                    let host: Vec<String> = self
+                        .tabs
+                        .iter()
+                        .filter_map(|t| t.path.as_ref())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    let hit = host.iter().any(|h| paths.iter().any(|p| p == h));
+                    println!("shot-app: startup_tab 前端 paths={paths:?} 宿主文件标签={host:?}");
+                    if !hit {
+                        println!(
+                            "shot-app: startup_tab FAIL（打开的文件未出现在前端 store＝fileOpened 未达）"
+                        );
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("startup-tab".to_string());
+                        }
+                    }
+                }
+                maybe_diag_store(self);
                 let fails = self.shot.as_ref().map(|s| s.failures.len()).unwrap_or(0);
                 let diag = self.chrome.as_ref().map(|c| c.diag()).unwrap_or_default();
                 let odiag = match &self.overlay {
@@ -3241,6 +3414,10 @@ pub fn run_app_real_chrome(shot_dir: Option<String>, diag_frame: bool) {
 /// 的参数：那一格在 shot 档已被 shot_dir 占用，语义会打架。
 static STARTUP_FILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// A.16：启动文件是否打开成功。截图回归的「标签链路」断言据此启用——十一帧
+/// 此前从不校验「打开文件后前端 store 是否真有标签」，本 bug 正是从那里溜过。
+static STARTUP_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 由 main.rs 在分发到 app 档之前调用（`--file <路径>` 或裸位置参数）。
 pub fn set_startup_file(path: String) {
     if let Ok(mut g) = STARTUP_FILE.lock() {
@@ -3438,7 +3615,16 @@ mod tests {
 
     /// 宿主侧桥命令直调的**全部**回包（Replies 多包场景：ready → init + sessionRestore
     /// + workspaceRoot + recoveryCandidates）
+    ///
+    /// 串行化（A.16）：`BG_OUTBOX` 是**进程级**全局，后台化命令的回包都落在那里，
+    /// 而 cargo 默认并行跑测试——谁先 `drain_bg_outbox()` 谁拿走全部条目。A.15 的
+    /// 多包投递测试因此**整套跑偶发拿到空列表、单独跑却全绿**（本轮新增测试改变
+    /// 时序后稳定复现）。凡经桥的测试统一在此串行，锁中毒也照样放行（否则一个
+    /// 失败会级联毒死后续测试，掩盖真实结论）。
+    static BG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn bridge_cmds(app: &mut AppShell, raw: &str) -> Vec<String> {
+        let _guard = BG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match app.bridge_command(raw) {
             BridgeOutcome::Reply(s) => vec![s],
             BridgeOutcome::Replies(v) => v,
@@ -3462,9 +3648,12 @@ mod tests {
         assert_eq!(r, r#"{"t":"init","ok":true}"#);
     }
 
-    /// fileOpen（带 path）→ 开标签且状态推进；宿主不再回包（前端靠 setProps 收敛）
+    /// fileOpen（带 path）→ 开标签 + **回 fileOpened**（A.16 语义变更）。
+    /// 此前本档断言「成功打开不回包（老架构语义）」——那条前提在新架构不成立：
+    /// app-full 的 `setProps` 是空实现，前端真实 store 只认 `fileOpened`，
+    /// 不回包就等于「宿主开了文件而外壳不知道」（实测 count=0）。
     #[test]
-    fn bridge_file_open_with_path_opens_tab() {
+    fn bridge_file_open_with_path_opens_tab_and_reports_file_opened() {
         let dir = std::env::temp_dir().join(format!("crabpad-br-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("hello.txt");
@@ -3472,12 +3661,98 @@ mod tests {
 
         let mut app = AppShell::new(None);
         let raw = serde_json::json!({ "t": "fileOpen", "path": p.to_string_lossy() }).to_string();
-        let r = bridge_cmd(&mut app, &raw);
-        assert!(r.is_none(), "成功打开不回包（老架构语义）");
+        let r = bridge_cmd(&mut app, &raw).expect("A.16：成功打开必须回 fileOpened");
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.tabs[0].title(), "hello.txt");
         assert_eq!(app.tabs[0].surface.text(), "桥通道内容");
         assert!(!app.tabs[0].dirty);
+
+        // 出站线形（老 outbound_file_opened 六键）
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["t"], "fileOpened");
+        assert_eq!(v["path"], p.to_string_lossy().as_ref());
+        assert_eq!(v["text"], "桥通道内容", "文本取宿主 EditorSurface 权威副本");
+        assert_eq!(v["encoding"], "UTF-8");
+        assert_eq!(v["format"], "纯文本", "老 lang.rs 五值口径：.txt → 纯文本");
+        assert_eq!(v["bom"], false);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A.16：宿主「纯文本识别名」必须逐字复刻老 `lang.rs::Format::name` 五值——
+    /// 前端 `documents.ts:200-206` 只在 `format === '纯文本'` 时才用插件语言名升级
+    /// 状态栏显示，故 .rs/.xml 之类**不能**在这里报 "Rust"/"XML"。
+    #[test]
+    fn file_format_display_matches_legacy_five_names() {
+        assert_eq!(file_format_display("md"), "Markdown");
+        assert_eq!(file_format_display("MD"), "Markdown");
+        assert_eq!(file_format_display("markdown"), "Markdown");
+        assert_eq!(file_format_display("json"), "JSON");
+        assert_eq!(file_format_display("jsonc"), "JSON");
+        assert_eq!(file_format_display("log"), "Log");
+        assert_eq!(file_format_display("sql"), "SQL");
+        // 其余一律「纯文本」（含老架构同样归 Plain 的 txt，以及 Rust/XML/YAML 等）
+        for ext in ["txt", "rs", "xml", "yaml", "toml", "unknown", ""] {
+            assert_eq!(file_format_display(ext), "纯文本", "ext={ext}");
+        }
+    }
+
+    /// A.16：`file_opened_message` 反映宿主权威文本与老口径 format（.md → Markdown）
+    #[test]
+    fn file_opened_message_carries_host_text_and_format() {
+        let dir = std::env::temp_dir().join(format!("crabpad-fom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("doc.md");
+        std::fs::write(&p, "# 标题\n正文").unwrap();
+
+        let mut app = AppShell::new(None);
+        assert!(app.file_opened_message().is_none(), "空白标签无路径 → 不发");
+        app.open_path(&p).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&app.file_opened_message().unwrap()).unwrap();
+        assert_eq!(v["t"], "fileOpened");
+        assert_eq!(v["format"], "Markdown");
+        assert_eq!(v["text"], "# 标题\n正文");
+
+        // 宿主侧编辑后，出站文本必须跟着走（前端 store 与宿主同一份文本）
+        app.tabs[app.active].surface.select(Pos { line: 1, col: 1 }, Pos { line: 1, col: 1 });
+        app.tabs[app.active].surface.replace_selection("插入");
+        let v2: serde_json::Value =
+            serde_json::from_str(&app.file_opened_message().unwrap()).unwrap();
+        assert!(v2["text"].as_str().unwrap().contains("插入"), "v2={v2}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A.16 防丢数据：前端 model 走独立的 `__kb` rope（与 EditorSurface 无连接），
+    /// 宿主侧输入只改 EditorSurface —— 若 fileSave 照老架构用**前端回传文本**落盘，
+    /// 用户刚敲的内容会被内核里的陈旧副本覆盖。故有同路径宿主标签时以宿主文本为准。
+    #[test]
+    fn bridge_file_save_prefers_host_surface_over_stale_frontend_text() {
+        let dir = std::env::temp_dir().join(format!("crabpad-save-auth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("auth.txt");
+        std::fs::write(&p, "原始").unwrap();
+
+        let mut app = AppShell::new(None);
+        app.open_path(&p).unwrap();
+        // 宿主侧编辑（等价用户敲键盘：宿主键盘路径只改 EditorSurface）
+        app.tabs[app.active].surface.select(Pos { line: 1, col: 1 }, Pos { line: 1, col: 1 });
+        app.tabs[app.active].surface.replace_selection("新输入");
+        assert_eq!(app.tabs[app.active].surface.text(), "新输入原始");
+
+        // 前端发来的 text 是**陈旧**副本（内核 rope 未跟随宿主编辑）
+        let raw = serde_json::json!({
+            "t": "fileSave",
+            "path": p.to_string_lossy(),
+            "text": "原始",
+            "encoding": "UTF-8",
+            "bom": false,
+        })
+        .to_string();
+        let r = bridge_cmd(&mut app, &raw).expect("应回 fileSaved");
+        assert!(r.contains("fileSaved"), "r={r}");
+        let on_disk = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(on_disk, "新输入原始", "落盘必须是宿主权威文本，不能被陈旧副本覆盖");
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -4002,7 +4277,9 @@ mod tests {
         let mut app = r4_app(&root);
         for p in [&a, &b] {
             let raw = json!({ "t": "fileOpen", "path": p.to_string_lossy() }).to_string();
-            assert!(bridge_cmd(&mut app, &raw).is_none(), "fileOpen 成功不回包");
+            // A.16：成功打开回 fileOpened（此前是 Silent——前端 store 因此恒为空）
+            let r = bridge_cmd(&mut app, &raw).expect("fileOpen 成功应回 fileOpened");
+            assert!(r.contains("\"t\":\"fileOpened\""), "r={r}");
         }
         let v: serde_json::Value =
             serde_json::from_str(&bridge_cmd(&mut app, r#"{"t":"recentFiles"}"#).unwrap()).unwrap();

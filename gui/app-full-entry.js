@@ -224,6 +224,10 @@ const VLINE = {
           return JSON.stringify(docs.tabs.map((t) => ({ id: t.id, title: t.title, dirty: t.dirty })))
         case 'count':
           return String(docs.tabs.length)
+        // A.16：标签**身份**探针（title 在 store 里是 undefined，count 也无法区分
+        // 「打开的文件标签」与「newTab 造的空标签」——回归断言必须按路径对账）
+        case 'paths':
+          return JSON.stringify(docs.tabs.map((t) => t.path))
         case 'active':
           return JSON.stringify({ index: docs.activeIndex, id: docs.activeTab ? docs.activeTab.id : null })
         case 'theme':
