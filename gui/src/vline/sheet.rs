@@ -531,6 +531,135 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
         s.color = rgb(p.text2);
         s.font_size = Some(11.0);
     }
+
+    // ---------- R4：工作区侧栏 + 崩溃恢复横幅（styles.css 793-1050 逐条对齐） ----------
+    //
+    // 同 R1-F/R3-B 的同一类缺口：真实 WorkspacePane/RecoveryBanner 的 class 经
+    // renderer-ops 正确到达控件层，但 sheet.rs 无规则 → taffy 无可用的宽度/方向
+    // → 侧栏塌成 0 宽、横幅挤成一行文字。
+    // 侧栏宽度 240 是**布局关键值**：editor-cols 是 flex row，缺 width/shrink:0
+    // 时侧栏被 flex 压缩到内容宽（文件名宽度），目录树看起来「没有渲染」。
+    if has("workspace-pane") {
+        s.width = Some(Dim::Px(240.0));
+        s.flex_shrink = Some(0.0);
+        s.flex_direction = Some(FlexDir::Column);
+        s.min_height = Some(Dim::Px(0.0));
+        s.background = rgb(p.surface);
+        s.border_color = rgb(p.border);
+        s.border_edges = edges(0.0, 1.0, 0.0, 0.0);
+    }
+    // .workspace-head{min-height:35px; padding:0 8px 0 12px; border-bottom; flex row}
+    if has("workspace-head") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.gap = [0.0, 6.0];
+        s.min_height = Some(Dim::Px(35.0));
+        s.padding = edges(0.0, 8.0, 0.0, 12.0);
+        s.flex_shrink = Some(0.0);
+        s.border_color = rgb(p.border);
+        s.border_edges = edges(0.0, 0.0, 1.0, 0.0);
+    }
+    // .workspace-root{flex:1;min-width:0;font-weight:600;ellipsis}
+    if has("workspace-root") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(0.0));
+        s.bold = true;
+        s.font_size = Some(12.0);
+        s.color = rgb(p.text);
+    }
+    // .workspace-body{flex:1;min-height:0;padding:4px 0}
+    if has("workspace-body") {
+        s.flex_grow = Some(1.0);
+        s.min_height = Some(Dim::Px(0.0));
+        s.flex_direction = Some(FlexDir::Column);
+        s.padding = edges(4.0, 0.0, 4.0, 0.0);
+    }
+    // .ws-guide{flex:1;column;居中;gap:14px;padding:0 18px}
+    if has("ws-guide") {
+        s.flex_grow = Some(1.0);
+        s.flex_direction = Some(FlexDir::Column);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.gap = [14.0, 0.0];
+        s.padding = edges(0.0, 18.0, 0.0, 18.0);
+    }
+    // .ws-guide-text{color:var(--text2);font-size:12px;line-height:1.8}
+    if has("ws-guide-text") {
+        s.color = rgb(p.text2);
+        s.font_size = Some(12.0);
+        s.line_height = Some(21.6);
+        s.text_align = Some(TextAlign::Center);
+    }
+    // .ws-node{flex row; align center; gap:4px; min-height:24px; padding-right:8px;
+    //          cursor:pointer; ellipsis}——paddingLeft 由组件 inline style 注入
+    //          （8 + depth*16），故此处只给右内边距，不覆盖左侧。
+    if has("ws-node") {
+        s.flex_direction = Some(FlexDir::Row);
+        s.align_items = Some(ItemsAlign::Center);
+        s.gap = [0.0, 4.0];
+        s.min_height = Some(Dim::Px(24.0));
+        s.padding = edges(0.0, 8.0, 0.0, 8.0);
+        s.flex_shrink = Some(0.0);
+        s.color = rgb(p.text);
+        s.font_size = Some(12.0);
+    }
+    // .ws-arrow{width:14px;flex-shrink:0;color:var(--text2);font-size:10px}
+    if has("ws-arrow") {
+        s.width = Some(Dim::Px(14.0));
+        s.flex_shrink = Some(0.0);
+        s.color = rgb(p.text2);
+        s.font_size = Some(10.0);
+    }
+    // .file-icon{flex-shrink:0}（svg 的 width/height 来自组件属性，非样式）
+    if has("file-icon") {
+        s.flex_shrink = Some(0.0);
+    }
+    // .ws-name{overflow:hidden;text-overflow:ellipsis}
+    if has("ws-name") {
+        s.flex_grow = Some(1.0);
+        s.min_width = Some(Dim::Px(0.0));
+    }
+    // .ws-status{padding:8px 12px;color:var(--text2);font-size:11px} / .ws-error{color:#d94849}
+    if has("ws-status") {
+        s.padding = edges(8.0, 12.0, 8.0, 12.0);
+        s.color = rgb(p.text2);
+        s.font_size = Some(11.0);
+    }
+    if has("ws-status") && has("ws-error") {
+        s.color = rgb("#d94849");
+    }
+    // .ws-head-gear{width:22px;height:22px;居中;border-radius:5px;color:var(--text2);
+    //               background:transparent;font-size:14px}
+    if has("ws-head-gear") {
+        s.width = Some(Dim::Px(22.0));
+        s.height = Some(Dim::Px(22.0));
+        s.flex_shrink = Some(0.0);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.border_radius = 5.0;
+        s.color = rgb(p.text2);
+        s.font_size = Some(14.0);
+    }
+    // .tabbar .tab-new{width:28px;height:28px;居中;border-radius:5px;flex-shrink:0;
+    //                  color:var(--text2);font-size:15px}——+ / 工作区开关共用
+    if has("tab-new") {
+        s.width = Some(Dim::Px(28.0));
+        s.height = Some(Dim::Px(28.0));
+        s.flex_shrink = Some(0.0);
+        s.align_items = Some(ItemsAlign::Center);
+        s.justify_content = Some(ContentAlign::Center);
+        s.border_radius = 5.0;
+        s.color = rgb(p.text2);
+        s.font_size = Some(15.0);
+    }
+    // .tabbar .tab-new.ws-toggle{position:relative}——点亮态必须可见（R4：工作区入口
+    // 的可发现性由它承担；控件层用色差表达 on 态，不做 ::after 下划线伪元素）
+    if has("ws-toggle") {
+        s.color = rgb(p.text2);
+        if has("on") {
+            s.color = rgb(p.text);
+        }
+    }
     s
 }
 
@@ -593,5 +722,78 @@ mod tests {
         );
         assert_eq!(s.width, Some(Dim::Px(46.0)), "窗控按钮应 46px 宽");
         assert_eq!(s.flex_shrink, Some(0.0));
+    }
+
+    /// R4 回归：工作区侧栏必须解析出**固定 240 宽 + 不收缩 + 纵向**——三者缺一，
+    /// editor-cols（flex row）就会把侧栏压成内容宽，目录树看起来「没渲染」。
+    #[test]
+    fn workspace_pane_resolves_fixed_width_and_column() {
+        let vp = (1920.0_f32, 1080.0_f32);
+
+        let s = resolve("aside", &["workspace-pane"], &["editor-cols"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.width, Some(Dim::Px(240.0)), "侧栏应固定 240 宽");
+        assert_eq!(s.flex_shrink, Some(0.0), "侧栏不得被压缩");
+        assert_eq!(s.flex_direction, Some(FlexDir::Column));
+        assert_eq!(s.border_edges.right, 1.0, "右侧分隔线");
+
+        // 头部 35px 且不压缩（与 tabbar-row 对齐）
+        let s = resolve("div", &["workspace-head"], &["workspace-pane"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_direction, Some(FlexDir::Row));
+        assert_eq!(s.min_height, Some(Dim::Px(35.0)));
+        assert_eq!(s.flex_shrink, Some(0.0));
+
+        // 空态引导：纵向 + 撑开 + 居中
+        let s = resolve("div", &["ws-guide"], &["workspace-pane"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_grow, Some(1.0));
+        assert_eq!(s.flex_direction, Some(FlexDir::Column));
+        assert_eq!(s.justify_content, Some(ContentAlign::Center));
+
+        // 目录行：24px 行高 + 纵向居中 + 不压缩（扁平化行数组逐行铺）
+        let s = resolve("div", &["ws-node", "ws-dir"], &["workspace-body"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.min_height, Some(Dim::Px(24.0)));
+        assert_eq!(s.flex_direction, Some(FlexDir::Row));
+        assert_eq!(s.align_items, Some(ItemsAlign::Center));
+
+        // 目录箭头固定 14 宽（防名字长短改变缩进）+ 文件图标不收缩
+        let s = resolve("span", &["ws-arrow"], &["ws-node"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.width, Some(Dim::Px(14.0)));
+        assert_eq!(s.flex_shrink, Some(0.0));
+        let s = resolve("svg", &["file-icon"], &["ws-node"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_shrink, Some(0.0), "图标不得被名字挤走");
+
+        // 状态行与错误态颜色
+        let s = resolve("div", &["ws-status"], &["workspace-body"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.color, crate::vline::style::parse_color("#98989d"));
+        let s = resolve("div", &["ws-status", "ws-error"], &["workspace-body"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.color, crate::vline::style::parse_color("#d94849"), "错误态应转红");
+
+        // 头部齿轮 ⚙：22x22 命中区不收缩
+        let s = resolve("button", &["ws-head-gear"], &["workspace-head"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.width, Some(Dim::Px(22.0)));
+        assert_eq!(s.height, Some(Dim::Px(22.0)));
+        assert_eq!(s.flex_shrink, Some(0.0));
+
+        // 标签行首开关：矩形 28x28；点亮态换色（工作区入口的可发现性）
+        let off = resolve("button", &["tab-new", "icon-btn", "ws-toggle"], &["tabbar"], false, ThemeKind::Dark, vp);
+        assert_eq!(off.width, Some(Dim::Px(28.0)));
+        assert_eq!(off.height, Some(Dim::Px(28.0)));
+        let on = resolve("button", &["tab-new", "icon-btn", "ws-toggle", "on"], &["tabbar"], false, ThemeKind::Dark, vp);
+        assert_ne!(on.color, off.color, "点亮态应换色");
+    }
+
+    /// R4 回归：崩溃恢复横幅必须撑满宽 + 不收缩（否则被编辑区压扁成 0 高）
+    #[test]
+    fn recovery_banner_spans_width_and_text_grows() {
+        let vp = (1920.0_f32, 1080.0_f32);
+        let s = resolve("div", &["recovery-banner"], &["editor-main"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.width, Some(Dim::Percent(1.0)));
+        assert_eq!(s.flex_shrink, Some(0.0));
+        assert_eq!(s.align_items, Some(ItemsAlign::Center));
+        assert_eq!(s.background, crate::vline::style::parse_color("#fff3cd"));
+
+        // 文案吸收剩余宽 → 两个按钮靠右且不被压缩
+        let s = resolve("span", &["recovery-text"], &["recovery-banner"], false, ThemeKind::Dark, vp);
+        assert_eq!(s.flex_grow, Some(1.0));
+        assert_eq!(s.min_width, Some(Dim::Px(0.0)));
     }
 }

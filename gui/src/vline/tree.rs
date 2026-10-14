@@ -235,15 +235,24 @@ impl Tree {
     }
 
     pub fn resolve_native_styles(&mut self, theme: crate::vline::sheet::ThemeKind, width: f32, height: f32) {
-        let Some(root) = self.root else { return };
-        self.resolve_node(root, theme, (width, height), &[], None, 13.0, false);
+        self.resolve_native_styles_scaled(theme, width, height, 1.0);
     }
 
-    fn resolve_node(&mut self, id: u32, theme: crate::vline::sheet::ThemeKind, viewport: (f32, f32), ancestors: &[String], inherited_color: Option<[f32; 4]>, inherited_size: f32, inherited_bold: bool) {
+    /// DPI 感知版：`scale` = 物理/逻辑比（window.scale_factor()）。
+    /// 样式表派生长度量按 `scale` 放大到物理 px（见 `Style::scale_all`）；
+    /// 视口仍传**物理**尺寸（与缩放后的值同口径，百分比/min() 表达式才对得上）。
+    pub fn resolve_native_styles_scaled(&mut self, theme: crate::vline::sheet::ThemeKind, width: f32, height: f32, scale: f32) {
+        let Some(root) = self.root else { return };
+        self.resolve_node(root, theme, (width, height), &[], None, 13.0 * scale, false, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_node(&mut self, id: u32, theme: crate::vline::sheet::ThemeKind, viewport: (f32, f32), ancestors: &[String], inherited_color: Option<[f32; 4]>, inherited_size: f32, inherited_bold: bool, scale: f32) {
         let Some(node) = self.get(id) else { return };
         let classes: Vec<&str> = node.prop("class").unwrap_or("").split_whitespace().collect();
         let refs: Vec<&str> = ancestors.iter().map(String::as_str).collect();
         let mut style = crate::vline::sheet::resolve(&node.tag, &classes, &refs, node.prop("disabled") == Some("true"), theme, viewport);
+        style.scale_all(scale);
         if style.color.is_none() { style.color = inherited_color; }
         if style.font_size.is_none() { style.font_size = Some(inherited_size); }
         if inherited_bold { style.bold = true; }
@@ -260,7 +269,7 @@ impl Tree {
         let children = node.children.clone();
         self.nodes[id as usize].as_mut().expect("reachable node").style = style;
         for child in children {
-            if self.get(child).is_some() { self.resolve_node(child, theme, viewport, &next_ancestors, color, size, bold); }
+            if self.get(child).is_some() { self.resolve_node(child, theme, viewport, &next_ancestors, color, size, bold, scale); }
         }
     }
 

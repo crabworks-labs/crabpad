@@ -134,6 +134,8 @@ fn main() {
     // --shot-app <dir> 三帧脚本出图（base/menu/dialog）+ 像素断言
     let mut app_mode = false;
     let mut shot_app: Option<String> = None;
+    // 窗口档帧诊断（--diag-frame）：真实窗口第 3 帧后 dump 并退出
+    let mut diag_frame = false;
     // chrome 档位：0=占位（基线）1=真实三件套 2=真实 App.vue 整壳
     let mut chrome_mode = 0u8;
     let mut args = std::env::args().skip(1);
@@ -158,6 +160,10 @@ fn main() {
         } else if a == "--shot-app-full" {
             shot_app = args.next();
             chrome_mode = 2;
+            app_mode = true;
+        } else if a == "--diag-frame" {
+            // 真实窗口档帧诊断：第 3 帧后 dump 布局/文本/JS diag 并退出
+            diag_frame = true;
             app_mode = true;
         } else if a == "--shot-m5" {
             shot_m5 = args.next();
@@ -212,7 +218,7 @@ fn main() {
     if app_mode {
         // App 骨架：QuickJS 解析 ~178KB bundle 需 >1MB 栈（血训三，与 vline-ui 同口径）
         let shot = shot_app.take();
-        let entry: fn(Option<String>) = match chrome_mode {
+        let entry: fn(Option<String>, bool) = match chrome_mode {
             2 => gui_poc::appshell::run_app_full,
             1 => gui_poc::appshell::run_app_real_chrome,
             _ => gui_poc::appshell::run_app,
@@ -220,7 +226,7 @@ fn main() {
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .name("crabpad-app".into())
-            .spawn(move || entry(shot))
+            .spawn(move || entry(shot, diag_frame))
             .expect("spawn crabpad-app thread")
             .join()
             .expect("crabpad-app thread panic");

@@ -94,6 +94,52 @@ pub struct Style {
 }
 
 impl Style {
+    /// 把样式表派生的**长度量**从逻辑 px 缩放到物理 px（DPI）。
+    ///
+    /// 存在理由（R5 根因）：`sheet.rs` 的 Px 是**逻辑**值（老架构 CSS 口径），
+    /// 而 taffy 视口 / GPU 表面是**物理**像素。200% 缩放下不做这个换算，整个
+    /// chrome 只有一半大小（用户观感「窗口一块黑」——标题栏 44 物理 px 应 88、
+    /// 13 物理 px 文字应 26，肉眼几乎读不出）。
+    ///
+    /// **只缩放样式表派生值**：JS inline style（`style,<id>,<key>,<value>` op）
+    /// 在 `resolve_node` 里后于本函数应用，且占位 chrome 路径（app-entry.js 的
+    /// `px()` 助手）**本来就已乘过 scale**——若连 inline 一起缩会双重放大
+    /// （血训：app-entry.js:381 注释「不再乘 scale（双重缩放血训）」）。
+    /// 百分比 / Auto / 纯比例量（flex-grow/shrink）与颜色不缩放。
+    pub fn scale_all(&mut self, s: f32) {
+        if s == 1.0 {
+            return;
+        }
+        fn dim(d: &Option<Dim>, s: f32) -> Option<Dim> {
+            match d {
+                Some(Dim::Px(v)) => Some(Dim::Px(v * s)),
+                other => *other,
+            }
+        }
+        fn insets(i: &Insets, s: f32) -> Insets {
+            Insets { top: i.top * s, right: i.right * s, bottom: i.bottom * s, left: i.left * s }
+        }
+        self.width = dim(&self.width, s);
+        self.height = dim(&self.height, s);
+        self.min_width = dim(&self.min_width, s);
+        self.min_height = dim(&self.min_height, s);
+        self.max_width = dim(&self.max_width, s);
+        self.max_height = dim(&self.max_height, s);
+        self.flex_basis = dim(&self.flex_basis, s);
+        self.padding = insets(&self.padding, s);
+        self.margin = insets(&self.margin, s);
+        self.border_edges = insets(&self.border_edges, s);
+        self.gap = [self.gap[0] * s, self.gap[1] * s];
+        self.border_width *= s;
+        self.border_radius *= s;
+        if let Some(lh) = self.line_height {
+            self.line_height = Some(lh * s);
+        }
+        if let Some(fs) = self.font_size {
+            self.font_size = Some(fs * s);
+        }
+    }
+
     /// 逐条应用一条 `style,<key>,<value>` op（未知 key 静默忽略——CSS 超集容忍）。
     pub fn apply(&mut self, key: &str, value: &str) {
         match normalize_key(key).as_str() {

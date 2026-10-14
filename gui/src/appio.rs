@@ -143,6 +143,49 @@ fn file_dialog(save: bool, default_name: Option<&str>) -> Option<std::path::Path
     Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
 }
 
+/// 目录选择对话框（R4 工作区「打开文件夹为工作区」）。
+///
+/// 用 shell32 的 `SHBrowseForFolderW` 而非 comdlg32——`GetOpenFileNameW` **不支持
+/// 选目录**（只能选文件）。零新增 crate（老架构走 rfd，V 线口径是不引 UI 依赖）。
+/// 独占模态自泵消息循环，与宿主的「对话框留 UI 线程」约定一致。
+pub fn open_dir_dialog(title: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{
+        BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW,
+    };
+    // BIF_RETURNONLYFSDIRS（只要文件系统目录）| BIF_NEWDIALOGSTYLE（可调整大小）
+    const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
+
+    let title_wide = to_wide(title);
+    let mut display = [0u16; 260];
+    let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    bi.hwndOwner = std::ptr::null_mut();
+    bi.pszDisplayName = display.as_mut_ptr();
+    bi.lpszTitle = title_wide.as_ptr();
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    let pidl = unsafe { SHBrowseForFolderW(&bi) };
+    if pidl.is_null() {
+        return None; // 用户取消
+    }
+    let mut buf = [0u16; 32 * 1024];
+    let ok = unsafe { SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) };
+    unsafe { CoTaskMemFree(pidl as *mut std::ffi::c_void) };
+    if ok == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    if len == 0 {
+        return None;
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
+}
+
+/// 标准目录是否存在（工作区打开校验；文件/不存在均 false）
+pub fn dir_exists(path: &str) -> bool {
+    std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+}
+
 const CF_UNICODETEXT: u32 = 13;
 
 /// 读剪贴板（CF_UNICODETEXT；非文本/占用 = None）

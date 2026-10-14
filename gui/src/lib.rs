@@ -6,6 +6,7 @@
 
 pub mod appio;
 pub mod appshell;
+pub mod appstore;
 pub mod edit;
 pub mod ime;
 pub mod k0;

@@ -27,6 +27,7 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{Window, WindowId};
 
 use crate::appio;
+use crate::appstore::AppStore;
 use crate::edit::doc::Pos;
 use crate::edit::nav::{self, Nav};
 use crate::render::{LineSpec, QuadInstance, Renderer, Scene, SceneDraw, Theme};
@@ -101,6 +102,8 @@ pub enum ChromeMode {
 enum BridgeOutcome {
     /// 回一条宿主消息给 JS
     Reply(String),
+    /// 回多条（顺序投递）：ready → init + sessionRestore + recoveryCandidates 同族
+    Replies(Vec<String>),
     /// 无回包（fire-and-forget 命令，如 sessionSave）
     Silent,
 }
@@ -477,10 +480,19 @@ pub struct AppShell {
     /// chrome 档位（占位三件套 / 真实三件套 / 真实 App.vue 整壳）
     chrome_mode: ChromeMode,
     // —— 桥通道（R1）——
-    /// 编辑器设置（宿主权威；settingsGet/Put 往返。R2 接真实 settings.rs 持久化）
-    settings: serde_json::Value,
-    /// 最近一次 sessionSave 原文（R3 接真实 session.rs 落盘）
+    /// 最近一次 sessionSave 原文（诊断留痕；真实落盘见 store/session.json）
     pending_session: Option<String>,
+    /// R4：应用数据根持久化（settings.json / session.json / backup\ / 最近工作区）
+    store: AppStore,
+    /// R4：当前工作区根（工作区侧栏 WorkspacePane 的数据源；None = 未打开）
+    workspace_root: Option<String>,
+    /// `--diag-frame`：**真实窗口档**第 3 帧后 dump chrome 布局/文本/JS diag 并退出。
+    /// 存在理由（R4 实证）：`--shot-app-full` 走离屏、窗口档走交换链，两者**会分叉**
+    /// ——空态引导在离屏帧里有、在真实窗口里没有。没有这个探针，截图回归会把
+    /// 窗口档的真实缺口盖住（断言全绿但用户看到一块纯黑）。
+    diag_frame: bool,
+    /// 窗口档已合成帧数（diag 计数）
+    frames: u32,
 }
 
 enum PendingAction {
@@ -519,10 +531,33 @@ impl AppShell {
             modifiers: ModifiersState::empty(),
             mouse: [0.0; 2],
             blink_epoch: Instant::now(),
+            store: match &shot_dir {
+                // 截图回归隔离：数据根落在 shot 目录（否则 R4 的工作区/最近文件/
+                // 会话快照会写进开发者真实的 %APPDATA%\CrabPad）。
+                // **每轮从干净状态起**：R4 实证——上一轮写入的最近工作区会被
+                // init_sequence 自动恢复，frame0 就带侧栏，截图基线不再确定。
+                Some(dir) => {
+                    let root = PathBuf::from(dir).join("data-root");
+                    let _ = std::fs::remove_dir_all(&root);
+                    AppStore::at(Some(root))
+                }
+                // 单测态绝不触盘（真实 %APPDATA%\CrabPad 不得被测试写入）：
+                // cfg!(test) 在 lib 测试构建为 true → 无根实例；bin 构建为 false → 真实数据根。
+                // 需要真实落盘的 appshell 单测走 with_store(AppStore::at(临时目录))。
+                None => {
+                    if cfg!(test) {
+                        AppStore::in_memory()
+                    } else {
+                        AppStore::load()
+                    }
+                }
+            },
             shot: shot_dir.map(|dir| ShotState { dir, step: 0, failures: Vec::new() }),
             chrome_mode: ChromeMode::Placeholder,
-            settings: default_editor_settings(),
             pending_session: None,
+            workspace_root: None,
+            diag_frame: false,
+            frames: 0,
         })
     }
 
@@ -538,20 +573,53 @@ impl AppShell {
         self
     }
 
+    /// R4：注入指定数据根（单测 / 冒烟沙箱用；真实运行走 AppStore::load）
+    pub fn with_store(mut self: Box<Self>, store: AppStore) -> Box<Self> {
+        self.store = store;
+        self
+    }
+
+    /// `--diag-frame`：真实窗口档帧诊断（第 3 帧后 dump 并退出）
+    pub fn with_frame_diag(mut self: Box<Self>) -> Box<Self> {
+        self.diag_frame = true;
+        self
+    }
+
+    /// 当前生效编辑器设置：缺省表 ⊕ 落盘 settings.json 的 editor 子树
+    /// （前端拿到的必须是**完整形状**——缺键会让 SettingsDialog 的 v-model 打到
+    ///  undefined；老架构由前端兜底缺省，V 线口径改由宿主补齐，语义等价）
+    fn effective_settings(&self) -> serde_json::Value {
+        let mut out = default_editor_settings();
+        if let (Some(dst), Some(src)) = (out.as_object_mut(), self.store.editor().as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+
     /// 设置回包（老架构 settingsLoaded 线形：{t:'settingsLoaded', editor:{...}}）
     fn settings_get_reply(&self) -> String {
         serde_json::json!({
             "t": "settingsLoaded",
-            "editor": self.settings,
+            "editor": self.effective_settings(),
         })
         .to_string()
     }
 
-    /// 设置写入（宿主权威；白名单清洗留 R2 接真实 settings.rs）
+    /// 设置写入（宿主权威）：合并当前值 → 落盘 settings.json（editor 子树）
     fn settings_put(&mut self, editor: &serde_json::Value) {
-        if editor.is_object() {
-            self.settings = editor.clone();
+        if !editor.is_object() {
+            return;
         }
+        let mut merged = self.effective_settings();
+        if let (Some(dst), Some(src)) = (merged.as_object_mut(), editor.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        self.store.set_editor(&merged);
+        self.store.persist();
     }
 
     // ---------- 标签会话 ----------
@@ -598,6 +666,9 @@ impl AppShell {
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         let surface = self.make_surface(&text, &ext);
+        // R4：打开即记入最近文件（置顶去重截断 ≤10，settings.json recent 子树）
+        self.store.push_recent_file(&path.to_string_lossy());
+        self.store.persist();
         // 已打开同路径 = 复用标签（主产品同语义）
         if let Some(idx) = self.tabs.iter().position(|t| t.path.as_deref() == Some(path)) {
             self.tabs[idx].surface = surface;
@@ -719,7 +790,8 @@ impl AppShell {
         let Some(ref renderer) = self.renderer else { return };
         let (w, h) = renderer.size();
         let mut tree = chrome.tree().clone();
-        tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+        let dpi = self.scale.0.max(0.25);
+        tree.resolve_native_styles_scaled(ThemeKind::Dark, w as f32 / dpi, h as f32 / dpi, dpi);
         let layout = match VLayout::build(&tree, w as f32, h as f32) {
             Some(l) => l,
             None => return,
@@ -880,6 +952,7 @@ impl AppShell {
         for raw in &msgs {
             match self.bridge_command(raw) {
                 BridgeOutcome::Reply(json) => replies.push(json),
+                BridgeOutcome::Replies(mut list) => replies.append(&mut list),
                 BridgeOutcome::Silent => {}
             }
         }
@@ -904,7 +977,12 @@ impl AppShell {
         };
         match t {
             // 握手：前端 Init 后发 ready，宿主回 init（老架构 outbound_init 线形）
-            "ready" => BridgeOutcome::Reply(r#"{"t":"init","ok":true}"#.to_string()),
+            //
+            // 老架构在 WebHost Init 后一次性下发 init → sessionRestore →
+            // workspaceRoot（上次工作区）→ recoveryCandidates → 启动文件；V 线没有
+            // 「WebHost Init」这个时刻（App.vue onMounted 发 ready），故在此**同序回多包**
+            // ——前端 onHostMessage 的分支与老架构逐条对应，零改动。
+            "ready" => BridgeOutcome::Replies(self.init_sequence()),
             // 打开文件：带 path 直接开；不带 path 需弹系统对话框
             "fileOpen" => {
                 let path = v["path"].as_str().filter(|s| !s.is_empty());
@@ -977,6 +1055,9 @@ impl AppShell {
                                 t.bom = b;
                             }
                         }
+                        // R4：文件已比备份新 → 单清该路径备份（备份使命完成，
+                        // 否则下次启动会误报「崩溃恢复候选」）
+                        crate::appstore::clear_for(self.store.root(), &path);
                         self.push_state();
                         BridgeOutcome::Reply(
                             serde_json::json!({
@@ -1018,6 +1099,8 @@ impl AppShell {
                                     t.encoding = encoding.clone();
                                     t.pending_save_as = false;
                                 }
+                                // R4：新路径落盘成功 → 单清该路径备份（同 fileSave）
+                                crate::appstore::clear_for(self.store.root(), &path);
                                 self.push_state();
                                 BridgeOutcome::Reply(
                                     serde_json::json!({
@@ -1049,16 +1132,165 @@ impl AppShell {
                 self.settings_put(&v["editor"]);
                 BridgeOutcome::Reply(self.settings_get_reply())
             }
-            // 最近文件（R1 回空表；R3 接真实 recent 存储）
-            "recentFiles" => {
-                BridgeOutcome::Reply(r#"{"t":"recentFiles","files":[]}"#.to_string())
-            }
-            // 会话保存（fire-and-forget，老架构不回包）
+            // 最近文件（真实持久化：settings.json 的 recent 子树）
+            "recentFiles" => BridgeOutcome::Reply(
+                serde_json::json!({
+                    "t": "recentFiles",
+                    "files": self.store.recent_files(),
+                })
+                .to_string(),
+            ),
+            // 会话保存（落盘 session.json；老架构 fire-and-forget 不回包）
             "sessionSave" => {
+                let v: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+                crate::appstore::save_session(self.store.root(), &v);
                 self.pending_session = Some(raw.to_string());
                 BridgeOutcome::Silent
             }
+            // —— R4 工作区域（P4：文件夹工作区 + 侧栏懒加载 + 最近工作区/别名）——
+            //
+            // workspaceOpen：宿主弹目录对话框 → 设置根 → workspaceRoot 回包
+            "workspaceOpen" => {
+                let picked = appio::open_dir_dialog("选择工作区文件夹");
+                BridgeOutcome::Reply(self.set_workspace_root(picked.as_deref()))
+            }
+            // workspaceOpenPath：直接打开指定目录（最近工作区子菜单；目录不存在 → path null）
+            "workspaceOpenPath" => {
+                let path = v["path"].as_str().unwrap_or("").trim().to_string();
+                let picked = if path.is_empty() || !appio::dir_exists(&path) {
+                    None
+                } else {
+                    Some(PathBuf::from(&path))
+                };
+                BridgeOutcome::Reply(self.set_workspace_root(picked.as_deref()))
+            }
+            // workspaceList：列一层目录（侧栏懒加载展开）
+            "workspaceList" => {
+                let path = v["path"].as_str().unwrap_or("").trim().to_string();
+                if path.is_empty() {
+                    BridgeOutcome::Silent
+                } else {
+                    let reply = if appio::dir_exists(&path) {
+                        crate::appstore::workspace_entries_reply(&path)
+                    } else {
+                        serde_json::json!({
+                            "t": "workspaceEntries",
+                            "path": path,
+                            "entries": [],
+                            "error": "目录不存在或不可访问",
+                        })
+                        .to_string()
+                    };
+                    BridgeOutcome::Reply(reply)
+                }
+            }
+            // recentWorkspaces：最近工作区 + 别名
+            "recentWorkspaces" => BridgeOutcome::Reply(self.store.recent_workspaces_reply()),
+            // workspaceRemove：仅删记录（不影响当前工作区），静默也回最新列表
+            "workspaceRemove" => {
+                let path = v["path"].as_str().unwrap_or("").trim().to_string();
+                if !path.is_empty() {
+                    self.store.remove_recent_workspace(&path);
+                    self.store.persist();
+                }
+                BridgeOutcome::Reply(self.store.recent_workspaces_reply())
+            }
+            // workspaceAliasSet：设置/清除别名（未在最近列表 = 无操作），静默仍回列表
+            "workspaceAliasSet" => {
+                let path = v["path"].as_str().unwrap_or("").trim().to_string();
+                let alias = v["alias"].as_str().unwrap_or("");
+                if !path.is_empty() {
+                    if self.store.set_workspace_alias(&path, alias) {
+                        self.store.persist();
+                    }
+                }
+                BridgeOutcome::Reply(self.store.recent_workspaces_reply())
+            }
+            // —— R4 会话/备份恢复域（P3 Task 5）——
+            //
+            // backupSave：定时备份（自动保存 tick 附带；仅脏且有路径标签）
+            "backupSave" => {
+                if let Some(arr) = v["tabs"].as_array() {
+                    for t in arr {
+                        let (Some(path), Some(text)) = (t["path"].as_str(), t["text"].as_str())
+                        else {
+                            continue;
+                        };
+                        if !path.is_empty() {
+                            crate::appstore::write_backup(self.store.root(), path, text);
+                        }
+                    }
+                }
+                BridgeOutcome::Silent
+            }
+            // readBackup：读回备份文本（恢复流程）
+            "readBackup" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                if path.is_empty() {
+                    return BridgeOutcome::Silent;
+                }
+                match crate::appstore::read_backup(self.store.root(), &path) {
+                    Ok(text) => BridgeOutcome::Reply(
+                        serde_json::json!({ "t": "backupContent", "path": path, "text": text })
+                            .to_string(),
+                    ),
+                    Err(e) => BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "backupContent",
+                            "path": path,
+                            "text": "",
+                            "error": e,
+                        })
+                        .to_string(),
+                    ),
+                }
+            }
+            // clearBackups：横幅「忽略并清除」
+            "clearBackups" => {
+                crate::appstore::clear_all(self.store.root());
+                BridgeOutcome::Silent
+            }
             _ => BridgeOutcome::Silent,
+        }
+    }
+
+    /// 启动下发序列（对齐老架构 Init 后的同序多包）：
+    /// init → sessionRestore → workspaceRoot（上次工作区仍在才发）→ recoveryCandidates
+    fn init_sequence(&self) -> Vec<String> {
+        let mut out = vec![r#"{"t":"init","ok":true}"#.to_string()];
+        let session = crate::appstore::load_session(self.store.root());
+        out.push(
+            serde_json::json!({ "t": "sessionRestore", "session": session }).to_string(),
+        );
+        // 上次工作区自动恢复：目录仍存在才复用 workspaceRoot 回包展开侧栏
+        // （老架构 main.rs 同判据：不写回 settings，避免启动写盘）
+        if let Some((path, _)) = self.store.recent_workspaces().first() {
+            if appio::dir_exists(path) {
+                out.push(serde_json::json!({ "t": "workspaceRoot", "path": path }).to_string());
+            }
+        }
+        if let Some(reply) = crate::appstore::recovery_candidates_reply(self.store.root()) {
+            out.push(reply);
+        }
+        out
+    }
+
+    /// 设置工作区根并经 workspaceRoot 回包（老架构 outbound_workspace_root 线形：
+    /// path = null 表示取消/目录不存在）。成功时置顶最近工作区并落盘。
+    fn set_workspace_root(&mut self, picked: Option<&Path>) -> String {
+        match picked {
+            Some(p) => {
+                let s = p.to_string_lossy().into_owned();
+                self.workspace_root = Some(s.clone());
+                self.store.push_recent_workspace(&s);
+                self.store.persist();
+                serde_json::json!({ "t": "workspaceRoot", "path": s }).to_string()
+            }
+            None => {
+                self.workspace_root = None;
+                serde_json::json!({ "t": "workspaceRoot", "path": serde_json::Value::Null })
+                    .to_string()
+            }
         }
     }
 
@@ -1362,8 +1594,12 @@ impl AppShell {
         let mut scene = Scene::new(font);
 
         // 1) chrome：解析副本 → layout → paint
+        // DPI：样式表 Px 是逻辑值，视口是物理像素——按 scale 换算，否则整个
+        // chrome 在 200% 缩放下只有一半大小（R5 根因，见 Style::scale_all）
+        let dpi = scale.0.max(0.25);
+        let (lw, lh) = (w as f32 / dpi, h as f32 / dpi);
         let mut tree = chrome.tree().clone();
-        tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+        tree.resolve_native_styles_scaled(ThemeKind::Dark, lw, lh, dpi);
         let layout = match VLayout::build_with_font(&tree, w as f32, h as f32, Some(font)) {
             Some(l) => l,
             None => return,
@@ -1379,7 +1615,7 @@ impl AppShell {
                 Overlay::Dialog { app, .. } => app,
             };
             let mut otree = app.tree().clone();
-            otree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+            otree.resolve_native_styles_scaled(ThemeKind::Dark, lw, lh, dpi);
             if let Some(olayout) =
                 VLayout::build_with_font(&otree, w as f32, h as f32, Some(font))
             {
@@ -1669,6 +1905,12 @@ impl ApplicationHandler for AppShell {
                 self.compose();
                 if self.shot.is_some() {
                     self.shot_step(el);
+                } else if self.diag_frame {
+                    self.frames += 1;
+                    if self.frames >= 3 {
+                        self.dump_frame_diag();
+                        el.exit();
+                    }
                 }
             }
             _ => {}
@@ -1807,7 +2049,8 @@ impl AppShell {
                         .map(|r| r.size())
                         .unwrap_or((0, 0));
                     let mut tree = app.tree().clone();
-                    tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+                    let dpi = self.scale.0.max(0.25);
+                    tree.resolve_native_styles_scaled(ThemeKind::Dark, w as f32 / dpi, h as f32 / dpi, dpi);
                     if let Some(layout) = VLayout::build(&tree, w as f32, h as f32) {
                         if let Some(hit) = layout.hit_test(&tree, mx, my) {
                             app.tap(hit);
@@ -1832,7 +2075,8 @@ impl AppShell {
                         .map(|r| r.size())
                         .unwrap_or((0, 0));
                     let mut tree = chrome.tree().clone();
-                    tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+                    let dpi = self.scale.0.max(0.25);
+                    tree.resolve_native_styles_scaled(ThemeKind::Dark, w as f32 / dpi, h as f32 / dpi, dpi);
                     if let Some(layout) = VLayout::build(&tree, w as f32, h as f32) {
                         if let Some(hit) = layout.hit_test(&tree, mx, my) {
                             chrome.tap(hit);
@@ -1968,6 +2212,8 @@ impl AppShell {
             5 => "settings-hold",
             6 => "find-frame",
             7 => "find",
+            8 => "workspace-frame",
+            9 => "workspace",
             _ => "done",
         }
         .to_string();
@@ -2064,7 +2310,50 @@ impl AppShell {
                 self.request_redraw();
             }
             7 => {
-                // 第 7 帧 = "find"：查找面板画面
+                // 第 7 帧 = "find"：查找面板画面。
+                // 本步**不动状态**——arm 是「下一帧」的预告，改状态会与当前帧断言打架。
+                self.request_redraw();
+            }
+            8 => {
+                // 第 8 帧 = "workspace-frame"（过渡）：本步收查找面板 + 打开真实工作区，
+                // 映在下一帧。
+                //
+                // 走宿主真实线形而非 probeUi 直设 store：set_workspace_root 产出
+                // workspaceRoot 回包（老架构 outbound_workspace_root 同款），push_host
+                // 后 App.vue 的 onHostMessage 置 ui.workspaceRoot + 展开侧栏，
+                // WorkspacePane 的 watch 立刻发真实 workspaceList 桥命令——
+                // 下一帧 pump_bridge 落 workspaceEntries。即侧栏内容是真目录真链路。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let _ = chrome.call_str_ret_arg("probeUi", r#"["findPanelVisible",false]"#);
+                }
+                if let Some(ws) = self.shot_workspace_dir() {
+                    let reply = self.set_workspace_root(Some(&ws));
+                    if let Some(chrome) = self.chrome.as_mut() {
+                        let fired = chrome.push_host(&reply);
+                        println!("shot-app: open_workspace -> {reply} fired={fired}");
+                    }
+                }
+                self.request_redraw();
+            }
+            9 => {
+                // 第 9 帧 = "workspace"：工作区侧栏画面。
+                //
+                // **双端对账**（R3 血训）：像素断言只能证明「左列有字」，
+                // 「永远停在加载中…」也能骗过它。故此处直查 Rust 控件树真值——
+                // 必须有 ws-node 行、目录箭头、以及真夹具的文件名文本。
+                if let Some(err) = self.shot_workspace_tree_defect() {
+                    println!("shot-app: workspace_tree FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("workspace-tree".to_string());
+                    }
+                } else {
+                    let rows = self
+                        .chrome
+                        .as_ref()
+                        .map(|c| c.tree().node_ids_with_class("ws-node").len())
+                        .unwrap_or(0);
+                    println!("shot-app: workspace_tree PASS ws-node rows={rows}");
+                }
                 self.request_redraw();
             }
             _ => {
@@ -2077,7 +2366,7 @@ impl AppShell {
                 println!(
                     "shot-app: done fails={fails} chrome_diag={diag} overlay_diag={odiag} {}",
                     if fails == 0 {
-                        "PASS(App 骨架四帧)"
+                        "PASS(App 骨架十帧)"
                     } else {
                         "FAIL"
                     }
@@ -2087,9 +2376,94 @@ impl AppShell {
         }
     }
 
+    /// R4：截图回归的工作区夹具——真实的 src/ + docs/ 子目录与三类文件
+    /// （目录箭头 / 文件类型图标 / 大小写名序都要真目录才验得出）。
+    /// 建一次即可（幂等）；落在 shot 目录内，与数据根隔离同域。
+    fn shot_workspace_dir(&self) -> Option<PathBuf> {
+        let dir = self.shot.as_ref()?.dir.clone();
+        let ws = Path::new(&dir).join("ws-fixture");
+        std::fs::create_dir_all(ws.join("src")).ok()?;
+        std::fs::create_dir_all(ws.join("docs")).ok()?;
+        let _ = std::fs::write(ws.join("README.md"), "# CrabPad 工作区夹具\n");
+        let _ = std::fs::write(ws.join("main.rs"), "fn main() {}\n");
+        let _ = std::fs::write(ws.join("config.json"), "{}\n");
+        let _ = std::fs::write(ws.join("src").join("lib.rs"), "// lib\n");
+        let _ = std::fs::write(ws.join("docs").join("note.txt"), "note\n");
+        Some(ws)
+    }
+
+    /// R4 截图回归的**双端对账**：直查 Rust 控件树里工作区侧栏的真值。
+    /// 返回 Some(缺陷描述) = 侧栏没真正落地（典型：卡在 ws-status「加载中…」）。
+    fn shot_workspace_tree_defect(&self) -> Option<String> {
+        let chrome = self.chrome.as_ref()?;
+        let tree = chrome.tree();
+        if tree.find_by_class("workspace-pane").is_none() {
+            return Some("缺 .workspace-pane 节点".into());
+        }
+        let rows = tree.node_ids_with_class("ws-node").len();
+        if rows == 0 {
+            return Some("侧栏无 ws-node 行（仍在加载态或目录列举未回包）".into());
+        }
+        // 夹具文件名/目录名必须作为文本节点真实存在
+        for want in ["ws-fixture", "src", "README.md", "config.json"] {
+            if tree.find_by_text(want).is_none() {
+                return Some(format!("侧栏缺文本 `{want}`（共 {rows} 行）"));
+            }
+        }
+        if tree.find_by_class("ws-arrow").is_none() {
+            return Some("目录行缺 .ws-arrow 展开箭头".into());
+        }
+        if tree.find_by_class("ws-status").is_some() {
+            return Some("侧栏仍显示 .ws-status（加载中/错误/空态）".into());
+        }
+        None
+    }
+
+    /// 窗口档帧诊断（`--diag-frame`）：把离屏 `--shot-app` 第 0 帧那套 dump 用在
+    /// **真实窗口**上——布局 rect / 文本落点 / JS diag / 三带几何。用于回答
+    /// 「离屏断言绿 ≠ 窗口对」这类分叉（R4：空态引导只在离屏帧里）。
+    fn dump_frame_diag(&mut self) {
+        let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((0, 0));
+        println!("diag-frame: surface={w}x{h} scale={} windows={}", self.scale.0, self.frames);
+        let diag = self.chrome.as_ref().map(|c| c.diag()).unwrap_or_default();
+        println!("diag-frame: chrome_diag={diag}");
+        let (Some(chrome), Some(layout)) = (self.chrome.as_ref(), self.chrome_layout.as_ref()) else {
+            println!("diag-frame: 无 chrome/layout（compose 未成功）");
+            return;
+        };
+        println!("diag-frame: layout_dump {}", chrome.layout_dump(layout));
+        if let Some(font) = self.font.as_mut() {
+            let p = crate::vline::paint::paint(chrome.tree(), layout, font);
+            let items: Vec<String> = p
+                .texts
+                .iter()
+                .take(40)
+                .map(|t| {
+                    format!(
+                        "'{}'@{:.0},{:.0}",
+                        t.text.chars().take(16).collect::<String>(),
+                        t.origin[0],
+                        t.origin[1]
+                    )
+                })
+                .collect();
+            println!("diag-frame: text_dump {}", items.join(" | "));
+        }
+        // 关键容器是否在场（空态 main-area / 标签栏 / 编辑器 rect）
+        let tree = chrome.tree();
+        for cls in ["main-area", "tabbar-row", "editor-stack", "workspace-pane"] {
+            let ids = tree.node_ids_with_class(cls);
+            let rects: Vec<String> = ids
+                .iter()
+                .filter_map(|id| layout.rects.get(id))
+                .map(|r| format!("{:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.w, r.h))
+                .collect();
+            println!("diag-frame: class[{cls}] n={} rects={:?}", ids.len(), rects);
+        }
+    }
+
     /// 帧像素断言（结构级：分带底色 / 弹出层 / 遮罩；阈值宽容防字形差）
-    fn shot_assert(&self, name: &str, w: u32, h: u32, px: &[u8]) -> bool {
-        if w == 0 || h == 0 {
+    fn shot_assert(&self, name: &str, w: u32, h: u32, px: &[u8]) -> bool {        if w == 0 || h == 0 {
             return false;
         }
         let at = |x: u32, y: u32| -> [u8; 3] {
@@ -2120,29 +2494,46 @@ impl AppShell {
                 menubar_ok && status_ok && popup_hit
             }
             "dialog" => {
-                // 遮罩生效：弹窗卡片/按钮（亮色）出现在上半区
-                let card = has_bright_pixel(px, w, h / 8, h * 3 / 8, w / 3, w * 2 / 3);
-                menubar_ok && status_ok && card
+                // 遮罩生效：背景被 scrim 压暗（(w/2,3h/4) 处比无遮罩的 #1e1e1e
+                // 更暗），且上半区有卡片亮文本。**位置无关**判据——DPI 缩放后
+                // 卡片落点会变，写死像素带会把「面板正常但跑到别处」误判为失败
+                // （R5 血训：dialog/settings/workspace 三帧因此假红）。
+                let scrim = at(w / 2, h * 3 / 4).iter().max().copied().unwrap_or(255) <= 26;
+                let card = has_bright_pixel(px, w, h / 8, h / 2, 0, w);
+                menubar_ok && status_ok && scrim && card
             }
             "dialog-hold" => {
                 // 过渡帧（弹窗画面）——不强制断言
                 true
             }
             "settings" => {
-                // 第 4 帧：真实设置面板（modal 卡片 surface 色 + 面板内文本）；
-                // 且弹窗应已收起（下半区不再有亮色遮罩卡片）
+                // 第 4 帧：真实设置面板（modal 卡片 surface 色 + 面板内文本）。
+                // 判据改为**位置无关**：任一水平行存在 ≥200px 的连续 surface 段
+                // （卡片本体）+ 标题栏下方有亮文本。DPI 缩放后卡片宽度/落点都变
+                // （680 逻辑 → 1360 物理），写死 x=w/2 采样列会被卡片边缘错过。
                 let mut card_hit = false;
-                for y in (h / 6)..(h * 2 / 3) {
-                    let p = at(w / 2, y);
-                    if (p[0] as i32 - 37).abs() <= 12 && (p[1] as i32 - 37).abs() <= 12 {
-                        card_hit = true;
+                for y in (h / 6)..(h * 5 / 6) {
+                    let mut run = 0usize;
+                    for x in 0..w {
+                        let p = at(x, y);
+                        if (p[0] as i32 - 37).abs() <= 12 && (p[1] as i32 - 37).abs() <= 12 {
+                            run += 1;
+                            if run >= 200 {
+                                card_hit = true;
+                                break;
+                            }
+                        } else {
+                            run = 0;
+                        }
+                    }
+                    if card_hit {
                         break;
                     }
                 }
-                let text = has_bright_pixel(px, w, h / 5, h * 3 / 5, w / 3, w * 2 / 3);
+                let text = has_bright_pixel(px, w, h / 12, h, w / 8, w - w / 8);
                 menubar_ok && status_ok && card_hit && text
             }
-            "settings-hold" | "find-frame" => {
+            "settings-hold" | "find-frame" | "workspace-frame" => {
                 // 过渡帧：不强制断言（画面处于两个面板交接的中间态）
                 true
             }
@@ -2165,6 +2556,43 @@ impl AppShell {
                 let text = has_bright_pixel(px, w, 44, h / 3, w / 2, w - 40);
                 menubar_ok && status_ok && card_hit && text
             }
+            "workspace" => {
+                // 第 9 帧：真实工作区侧栏（WorkspacePane）。
+                // 结构判据（不靠模糊色块近似）：
+                //  1. 侧栏列内存在亮文本（根名 / src / README.md …）
+                //  2. 侧栏右缘存在整条分隔线（side border #3a3a3d = 58,58,61）
+                //  3. 侧栏右侧（编辑器区）无侧栏文本侵入——确为定宽未塌未扩
+                // **DPI 感知**：定宽 240 是逻辑值，物理宽 = 240*scale（R5 血训：
+                // 写死 236..246 在 200% 缩放下永远扫不到 480 处的分隔线）
+                let s = self.scale.0.max(0.25);
+                let pane = (240.0 * s).round() as u32;
+                let top = (44.0 * s).round() as u32;
+                let text = has_bright_pixel(px, w, top, h - 30, 0, pane);
+                let mut edge = false;
+                let lo = pane.saturating_sub((6.0 * s).round() as u32);
+                let hi = pane + (6.0 * s).round() as u32;
+                'outer: for x in lo..hi {
+                    let mut run = 0u32;
+                    for y in (top..(h - 40)).step_by(2) {
+                        let p = at(x, y);
+                        if (p[0] as i32 - 58).abs() <= 10
+                            && (p[1] as i32 - 58).abs() <= 10
+                            && (p[2] as i32 - 61).abs() <= 10
+                        {
+                            run += 1;
+                            if run >= 20 {
+                                edge = true;
+                                break 'outer;
+                            }
+                        } else {
+                            run = 0;
+                        }
+                    }
+                }
+                // 分隔线落在定宽处即证明侧栏未塌未扩（不再额外扫右侧文本：
+                // 空文档下编辑区本就有居中的空态引导文字，扫右侧会误判为侵入）
+                menubar_ok && status_ok && text && edge
+            }
             _ => true,
         }
     }
@@ -2184,8 +2612,11 @@ fn has_bright_pixel(px: &[u8], w: u32, y0: u32, y1: u32, x0: u32, x1: u32) -> bo
 }
 
 /// --app / --shot-app 入口（独立线程调用：QuickJS 解析 ~178KB bundle 需 >1MB 栈）
-pub fn run_app(shot_dir: Option<String>) {
+pub fn run_app(shot_dir: Option<String>, diag_frame: bool) {
     let mut app = AppShell::new(shot_dir);
+    if diag_frame {
+        app = app.with_frame_diag();
+    }
     let event_loop = EventLoop::builder()
         .with_any_thread(true)
         .build()
@@ -2194,8 +2625,11 @@ pub fn run_app(shot_dir: Option<String>) {
 }
 
 /// R1-C：真实三件套 chrome 模式的 app 入口（--chrome-real）
-pub fn run_app_real_chrome(shot_dir: Option<String>) {
+pub fn run_app_real_chrome(shot_dir: Option<String>, diag_frame: bool) {
     let mut app = AppShell::new(shot_dir).with_real_chrome();
+    if diag_frame {
+        app = app.with_frame_diag();
+    }
     let event_loop = EventLoop::builder()
         .with_any_thread(true)
         .build()
@@ -2204,8 +2638,11 @@ pub fn run_app_real_chrome(shot_dir: Option<String>) {
 }
 
 /// R1-D/E：真实 App.vue 整壳模式的 app 入口（--app-full）
-pub fn run_app_full(shot_dir: Option<String>) {
+pub fn run_app_full(shot_dir: Option<String>, diag_frame: bool) {
     let mut app = AppShell::new(shot_dir).with_app_full();
+    if diag_frame {
+        app = app.with_frame_diag();
+    }
     let event_loop = EventLoop::builder()
         .with_any_thread(true)
         .build()
@@ -2382,12 +2819,19 @@ mod tests {
 
     // ---------- 桥通道集成（R1：真实 bundle × AppShell::bridge_command） ----------
 
-    /// 宿主侧桥命令直调（不经窗口——bridge_command 是纯宿主逻辑）
-    fn bridge_cmd(app: &mut AppShell, raw: &str) -> Option<String> {
+    /// 宿主侧桥命令直调的**全部**回包（Replies 多包场景：ready → init + sessionRestore
+    /// + workspaceRoot + recoveryCandidates）
+    fn bridge_cmds(app: &mut AppShell, raw: &str) -> Vec<String> {
         match app.bridge_command(raw) {
-            BridgeOutcome::Reply(s) => Some(s),
-            BridgeOutcome::Silent => None,
+            BridgeOutcome::Reply(s) => vec![s],
+            BridgeOutcome::Replies(v) => v,
+            BridgeOutcome::Silent => Vec::new(),
         }
+    }
+
+    /// 首个回包（单包命令用）
+    fn bridge_cmd(app: &mut AppShell, raw: &str) -> Option<String> {
+        bridge_cmds(app, raw).into_iter().next()
     }
 
     /// ready → init 握手（前端 Init 后的第一条消息）
@@ -2583,5 +3027,378 @@ mod tests {
         };
         assert!(seen.contains("\"t\":\"init\""), "JS 应收到 init: {seen}");
         assert!(seen.contains("\"ok\":true"), "JS 应收到 ok:true: {seen}");
+    }
+
+    // ---------- R4：工作区域 + 会话/备份恢复域（真实数据根注入） ----------
+
+    /// R4 测试数据根（临时目录；绝不触真实 %APPDATA%\CrabPad）
+    fn r4_root(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("crabpad-r4-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn r4_app(root: &Path) -> Box<AppShell> {
+        AppShell::new(None).with_store(AppStore::at(Some(root.to_path_buf())))
+    }
+
+    /// ready 多包同序：init → sessionRestore → workspaceRoot（上次工作区仍在）
+    /// → recoveryCandidates；这是老架构 Init 后一次性下发的 V 线对应物
+    #[test]
+    fn bridge_ready_emits_init_session_workspace_and_recovery() {
+        let root = r4_root("ready");
+        let ws = root.join("wsroot");
+        std::fs::create_dir_all(&ws).unwrap();
+        let file = root.join("doc.md");
+        std::fs::write(&file, "old").unwrap();
+        // 原文件 mtime 拨到 10 秒前，bak 才「更新」
+        {
+            let f = std::fs::File::options().write(true).open(&file).unwrap();
+            f.set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10)),
+            )
+            .unwrap();
+        }
+        crate::appstore::save_session(
+            Some(&root),
+            &json!({"tabs": [{"path": "C:/a.md", "text": "内容", "dirty": true}], "active": 0}),
+        );
+        crate::appstore::write_backup(Some(&root), &file.to_string_lossy(), "recovered");
+        // 预置最近工作区（含存在的 wsroot 与不存在的 ghost）
+        {
+            let mut st = AppStore::at(Some(root.clone()));
+            st.push_recent_workspace("Z:\\ghost\\nope");
+            st.push_recent_workspace(&ws.to_string_lossy());
+            st.persist();
+        }
+
+        let mut app = r4_app(&root);
+        let replies = bridge_cmds(&mut app, r#"{"t":"ready"}"#);
+        assert_eq!(replies.len(), 4, "应同序回四包: {replies:?}");
+        assert_eq!(replies[0], r#"{"t":"init","ok":true}"#);
+        let s: serde_json::Value = serde_json::from_str(&replies[1]).unwrap();
+        assert_eq!(s["t"], "sessionRestore");
+        assert_eq!(s["session"]["tabs"][0]["text"], "内容");
+        let w: serde_json::Value = serde_json::from_str(&replies[2]).unwrap();
+        assert_eq!(w["t"], "workspaceRoot");
+        assert_eq!(w["path"], ws.to_string_lossy().as_ref(), "最新且存在的应恢复");
+        let rc: serde_json::Value = serde_json::from_str(&replies[3]).unwrap();
+        assert_eq!(rc["t"], "recoveryCandidates");
+        assert_eq!(rc["files"][0]["path"], file.to_string_lossy().as_ref());
+        assert!(rc["files"][0]["bak"].as_str().unwrap().ends_with(".bak"));
+
+        // 无候选 + 无会话 + 无工作区 → 只回 init + sessionRestore(null)
+        let bare = r4_root("ready_bare");
+        let mut app2 = r4_app(&bare);
+        let r2 = bridge_cmds(&mut app2, r#"{"t":"ready"}"#);
+        assert_eq!(r2.len(), 2, "无候选/无工作区应只两包: {r2:?}");
+        assert_eq!(r2[0], r#"{"t":"init","ok":true}"#);
+        let s2: serde_json::Value = serde_json::from_str(&r2[1]).unwrap();
+        assert_eq!(s2["session"], serde_json::Value::Null, "无会话应 null");
+
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&bare).ok();
+    }
+
+    /// workspaceList → workspaceEntries（目录优先名序）；目录不存在回 error 且 entries 空
+    #[test]
+    fn bridge_workspace_list_entries_and_missing_error() {
+        let root = r4_root("wslist");
+        let ws = root.join("ws");
+        std::fs::create_dir_all(ws.join("sub")).unwrap();
+        std::fs::write(ws.join("b.txt"), "bb").unwrap();
+        std::fs::write(ws.join("A.md"), "a").unwrap();
+
+        let mut app = r4_app(&root);
+        let raw = serde_json::json!({ "t": "workspaceList", "path": ws.to_string_lossy() })
+            .to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        assert_eq!(v["t"], "workspaceEntries");
+        assert_eq!(v["path"], ws.to_string_lossy().as_ref());
+        let names: Vec<&str> = v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["sub", "A.md", "b.txt"], "目录优先再名序");
+        assert_eq!(v["entries"][0]["dir"], true);
+        assert_eq!(v["entries"][2]["size"], 2);
+        assert!(v.get("error").is_none());
+
+        let miss = serde_json::json!({ "t": "workspaceList", "path": root.join("nope").to_string_lossy() })
+            .to_string();
+        let v2: serde_json::Value =
+            serde_json::from_str(&bridge_cmd(&mut app, &miss).unwrap()).unwrap();
+        assert_eq!(v2["entries"].as_array().unwrap().len(), 0);
+        assert!(v2["error"].as_str().unwrap().contains("不存在"));
+
+        // 空 path 静默
+        assert!(bridge_cmd(&mut app, r#"{"t":"workspaceList","path":"  "}"#).is_none());
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// workspaceOpenPath：存在的目录 → workspaceRoot + 置顶最近工作区（落盘）；
+    /// 不存在 → path null 且不改最近列表
+    #[test]
+    fn bridge_workspace_open_path_sets_root_and_records_recent() {
+        let root = r4_root("wsopen");
+        let ws = root.join("proj");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let mut app = r4_app(&root);
+        let raw = serde_json::json!({ "t": "workspaceOpenPath", "path": ws.to_string_lossy() })
+            .to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        assert_eq!(v["t"], "workspaceRoot");
+        assert_eq!(v["path"], ws.to_string_lossy().as_ref());
+        assert_eq!(app.workspace_root.as_deref(), Some(ws.to_string_lossy().as_ref()));
+
+        // 落盘可读回（真实 settings.json）
+        let st = AppStore::at(Some(root.clone()));
+        assert_eq!(
+            st.recent_workspaces().first().map(|(p, _)| p.as_str()),
+            Some(ws.to_string_lossy().as_ref()),
+            "应置顶最近工作区"
+        );
+
+        // 不存在的目录 → null，且最近列表不变
+        let ghost = serde_json::json!({ "t": "workspaceOpenPath", "path": "Z:\\ghost\\nope" })
+            .to_string();
+        let v2: serde_json::Value =
+            serde_json::from_str(&bridge_cmd(&mut app, &ghost).unwrap()).unwrap();
+        assert_eq!(v2["path"], serde_json::Value::Null);
+        assert!(app.workspace_root.is_none());
+        assert_eq!(AppStore::at(Some(root.clone())).recent_workspaces().len(), 1);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 最近工作区：列表回包线形 / 移除 / 别名设置（含未在列表无操作）
+    #[test]
+    fn bridge_recent_workspaces_remove_and_alias() {
+        let root = r4_root("wsrecent");
+        {
+            let mut st = AppStore::at(Some(root.clone()));
+            st.push_recent_workspace("D:\\a");
+            st.push_recent_workspace("D:\\b");
+            st.persist();
+        }
+        let mut app = r4_app(&root);
+
+        let v: serde_json::Value =
+            serde_json::from_str(&bridge_cmd(&mut app, r#"{"t":"recentWorkspaces"}"#).unwrap())
+                .unwrap();
+        assert_eq!(v["t"], "recentWorkspacesList");
+        let paths: Vec<&str> = v["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        assert_eq!(paths, vec!["D:\\b", "D:\\a"], "最新置顶");
+        assert!(v.get("aliases").is_none(), "无别名应省略键（前端缺省 undefined）");
+
+        // 别名设置 → 回包带 aliases 映射并落盘
+        let raw = serde_json::json!({ "t": "workspaceAliasSet", "path": "D:\\b", "alias": " 乙项目 " })
+            .to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        assert_eq!(v["aliases"]["D:\\b"], "乙项目", "别名应 trim 后回包");
+        assert_eq!(
+            AppStore::at(Some(root.clone())).recent_workspaces()[0].1.as_deref(),
+            Some("乙项目"),
+            "别名应落盘"
+        );
+
+        // 未在列表 → 静默（仅回最新列表，不新增条目也不新增别名）
+        let raw = serde_json::json!({ "t": "workspaceAliasSet", "path": "D:\\never", "alias": "x" })
+            .to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        assert_eq!(v["paths"].as_array().unwrap().len(), 2, "未在列表不应新增条目");
+        assert!(
+            v["aliases"].get("D:\\never").is_none(),
+            "未在列表不应新增别名: {v}"
+        );
+        assert_eq!(v["aliases"]["D:\\b"], "乙项目", "既有别名应保留");
+
+        // 移除（大小写不敏感）→ 回包只余一条
+        let raw = serde_json::json!({ "t": "workspaceRemove", "path": "d:\\B" }).to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        let paths: Vec<&str> = v["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        assert_eq!(paths, vec!["D:\\a"]);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 备份链路：backupSave 落盘 → readBackup 读回 → clearBackups 全清；
+    /// fileSave 成功单清该路径备份（否则下次启动误报崩溃候选）
+    #[test]
+    fn bridge_backup_save_read_clear_and_save_clears() {
+        let root = r4_root("backup");
+        let docdir = r4_root("backup_doc");
+        let f = docdir.join("a.md");
+        std::fs::write(&f, "disk-old").unwrap();
+        {
+            let fh = std::fs::File::options().write(true).open(&f).unwrap();
+            fh.set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10)),
+            )
+            .unwrap();
+        }
+        let fpath = f.to_string_lossy().into_owned();
+
+        let mut app = r4_app(&root);
+        let raw = serde_json::json!({
+            "t": "backupSave",
+            "tabs": [{ "path": fpath, "text": "内存草稿" }],
+        })
+        .to_string();
+        assert!(bridge_cmd(&mut app, &raw).is_none(), "backupSave 不回包");
+        assert_eq!(
+            crate::appstore::list_recoverable(Some(&root)).len(),
+            1,
+            "应产生崩溃恢复候选"
+        );
+
+        let raw = serde_json::json!({ "t": "readBackup", "path": fpath }).to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        assert_eq!(v["t"], "backupContent");
+        assert_eq!(v["text"], "内存草稿");
+        assert!(v.get("error").is_none());
+
+        // 缺备份 → 回包带 error（前端弹「恢复失败」）
+        let raw = serde_json::json!({ "t": "readBackup", "path": "Z:\\nope.md" }).to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        assert_eq!(v["text"], "");
+        assert!(v["error"].as_str().unwrap().contains("未找到"));
+
+        // fileSave 成功 → 单清该路径备份
+        let raw = serde_json::json!({
+            "t": "fileSave",
+            "path": fpath,
+            "text": "保存后的内容",
+            "encoding": "UTF-8",
+            "bom": false,
+        })
+        .to_string();
+        let v: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &raw).unwrap()).unwrap();
+        assert_eq!(v["t"], "fileSaved");
+        assert!(
+            crate::appstore::list_recoverable(Some(&root)).is_empty(),
+            "保存成功后不应再有该路径候选"
+        );
+
+        // clearBackups：全清
+        crate::appstore::write_backup(Some(&root), &fpath, "again");
+        assert_eq!(crate::appstore::list_recoverable(Some(&root)).len(), 1);
+        assert!(bridge_cmd(&mut app, r#"{"t":"clearBackups"}"#).is_none());
+        assert!(crate::appstore::list_recoverable(Some(&root)).is_empty());
+
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&docdir).ok();
+    }
+
+    /// sessionSave 真实落盘（不触盘形态下只暂存）+ 会话往返：
+    /// 有根应用 → session.json 生成；下次启动的 init_sequence 读回
+    #[test]
+    fn bridge_session_save_persists_and_ready_restores() {
+        let root = r4_root("session");
+        {
+            let mut app = r4_app(&root);
+            let raw = json!({
+                "t": "sessionSave",
+                "tabs": [
+                    {"path": "C:/a.md", "text": "已保存的草稿", "encoding": "GBK", "format": "Markdown", "dirty": true, "bom": true},
+                    {"path": null, "text": "未保存临时", "dirty": true},
+                ],
+                "active": 1,
+            })
+            .to_string();
+            assert!(bridge_cmd(&mut app, &raw).is_none(), "sessionSave 不回包");
+            assert!(app.pending_session.is_some(), "应暂存原文（诊断留痕）");
+        }
+        assert!(root.join("session.json").is_file(), "session.json 应落盘");
+
+        // 下次启动：ready 序列带回会话（BOM 位/编码/active 不漂移）
+        let mut app2 = r4_app(&root);
+        let replies = bridge_cmds(&mut app2, r#"{"t":"ready"}"#);
+        let s: serde_json::Value = serde_json::from_str(&replies[1]).unwrap();
+        assert_eq!(s["t"], "sessionRestore");
+        assert_eq!(s["session"]["tabs"][0]["bom"], true);
+        assert_eq!(s["session"]["tabs"][0]["encoding"], "GBK");
+        assert_eq!(s["session"]["tabs"][0]["text"], "已保存的草稿");
+        assert_eq!(s["session"]["tabs"][1]["path"], serde_json::Value::Null);
+        assert_eq!(s["session"]["active"], 1);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// settingsPut/Get 真实落盘：写入 → 读回 → 跨实例保持；
+    /// 缺省表补齐（前端拿到的 editor 必须是完整形状）
+    #[test]
+    fn bridge_settings_persist_across_instances() {
+        let root = r4_root("settings");
+
+        let mut app = r4_app(&root);
+        let r = bridge_cmd(&mut app, r#"{"t":"settingsGet"}"#).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        for k in ["fontFamily", "fontSize", "lineHeight", "theme", "wordWrap"] {
+            assert!(v["editor"].get(k).is_some(), "缺省形状应含 {k}: {r}");
+        }
+
+        bridge_cmd(&mut app, r#"{"t":"settingsPut","editor":{"theme":"green"}}"#).unwrap();
+        assert!(root.join("settings.json").is_file(), "settings.json 应落盘");
+
+        // 新实例（模拟重启）应读回
+        let mut app2 = r4_app(&root);
+        let r2 = bridge_cmd(&mut app2, r#"{"t":"settingsGet"}"#).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&r2).unwrap();
+        assert_eq!(v2["editor"]["theme"], "green", "跨实例应保持");
+        // 部分写入不应抹掉其它缺省键
+        assert!(v2["editor"].get("fontSize").is_some(), "缺省键应补齐: {r2}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// recentFiles 真实持久化：打开文件 → 置顶记录；回包按 recent 顺序
+    #[test]
+    fn bridge_recent_files_records_opened() {
+        let root = r4_root("recentfiles");
+        let docs = r4_root("recentfiles_docs");
+        let a = docs.join("a.txt");
+        let b = docs.join("b.txt");
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+
+        let mut app = r4_app(&root);
+        for p in [&a, &b] {
+            let raw = json!({ "t": "fileOpen", "path": p.to_string_lossy() }).to_string();
+            assert!(bridge_cmd(&mut app, &raw).is_none(), "fileOpen 成功不回包");
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&bridge_cmd(&mut app, r#"{"t":"recentFiles"}"#).unwrap()).unwrap();
+        let files: Vec<&str> = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            vec![b.to_string_lossy().as_ref(), a.to_string_lossy().as_ref()],
+            "最新打开的应置顶"
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&docs).ok();
     }
 }

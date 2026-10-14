@@ -46,6 +46,19 @@ function act(name, arg) {
   ACTS.push({ name, arg: arg == null ? '' : String(arg) })
 }
 
+/** 探针赋值标量归一（R4）：宿主 call_str 只能传字符串，但 ui.workspaceRoot 之类
+ *  的成员需要真正的 null/数字——'null'/'true'/'-1' 按字面量解析，其余原样。
+ *  不做 JSON.parse 兜底：路径等含引号的字符串不应被改写。 */
+function coerceScalar(v) {
+  if (typeof v !== 'string') return v
+  if (v === 'null') return null
+  if (v === 'undefined') return undefined
+  if (v === 'true') return true
+  if (v === 'false') return false
+  if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v)
+  return v
+}
+
 /** 元素 DOM 面（R1-C 血训：几何权威在 Rust 控件层——querySelector 恒 null、
  *  几何恒 0，绝不返回假元素，否则 getBoundingClientRect 给 0 几何会产生错误的
  *  scrollTo 调用；真实组件都有 `if (!el) return` 守卫，自然降级为 JS 不滚动） */
@@ -261,7 +274,7 @@ const VLINE = {
         return 'ok'
       }
       if (name in ui) {
-        ui[name] = value === 'true' ? true : value === 'false' ? false : value
+        ui[name] = coerceScalar(value)
         return 'ok'
       }
       return 'ERR: 无此成员 ' + name
@@ -278,7 +291,7 @@ const VLINE = {
         return 'ok'
       }
       if (arg !== undefined && method in st) {
-        st[method] = arg
+        st[method] = coerceScalar(arg)
         return 'ok'
       }
       return 'null'
