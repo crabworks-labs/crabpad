@@ -2214,12 +2214,34 @@ impl AppShell {
             7 => "find",
             8 => "workspace-frame",
             9 => "workspace",
+            10 => "tabs",
             _ => "done",
         }
         .to_string();
         let path = format!("{}/app-{name}.bmp", dir.trim_end_matches('/'));
         write_bmp(&path, rw, rh, &data);
-        let ok = self.shot_assert(&name, rw, rh, &data);
+        let mut ok = self.shot_assert(&name, rw, rh, &data);
+        // 第 11 帧（"tabs"）：结构级断言——标签栏真的落地了。
+        // 为何另立一帧：此前十帧全程 0 标签，`.tab`/`.tabbar-actions`/`preview-toggle`
+        // 等规则**没有作用对象**，导致 R6/A.3 的 CSS 层实测只改了 150 px，咬合面被误判。
+        if step == 10 {
+            if let Some(chrome) = self.chrome.as_ref() {
+                let t = chrome.tree();
+                let bar = !t.node_ids_with_class("tabbar-row").is_empty();
+                let tab_ids = t.node_ids_with_class("tab");
+                let named = tab_ids
+                    .iter()
+                    .any(|id| t.node_text(*id).contains("未命名"))
+                    || t.find_by_text("未命名").is_some();
+                println!(
+                    "shot-app: tabs bar={bar} n_tab={} named={named}",
+                    tab_ids.len()
+                );
+                ok = ok && bar && !tab_ids.is_empty() && named;
+            } else {
+                ok = false;
+            }
+        }
         if !ok {
             if let Some(shot) = self.shot.as_mut() {
                 shot.failures.push(name.clone());
@@ -2356,6 +2378,18 @@ impl AppShell {
                 }
                 self.request_redraw();
             }
+            10 => {
+                // 空态 → 标签栏迁移。走 **check-chrome.cjs 已验的那个真实 store 面**
+                // （VLINE.probeStore）：newTab() → docs.tabs 变更 → Vue 重渲染 →
+                // TabBar（`v-if="docs.tabs.length > 0"`）出现 → ops 回流改 Rust 树。
+                // 注：newTab 内部 appendTab 是 async（await loadMonaco），故建标签与
+                // 出图要分两拍——本臂建标签，帧 10 出图（R1-B 血训）。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome.call_str_ret_arg("probeStore", "newTab");
+                    println!("shot-app: probeStore(newTab) -> {r}");
+                }
+                self.request_redraw();
+            }
             _ => {
                 let fails = self.shot.as_ref().map(|s| s.failures.len()).unwrap_or(0);
                 let diag = self.chrome.as_ref().map(|c| c.diag()).unwrap_or_default();
@@ -2366,7 +2400,7 @@ impl AppShell {
                 println!(
                     "shot-app: done fails={fails} chrome_diag={diag} overlay_diag={odiag} {}",
                     if fails == 0 {
-                        "PASS(App 骨架十帧)"
+                        "PASS(App 骨架十一帧)"
                     } else {
                         "FAIL"
                     }
