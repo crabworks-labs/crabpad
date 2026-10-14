@@ -51,6 +51,14 @@
 
 ### 1.2b 结构性缺口（不是某条命令，但同属启动/文件面）
 
+> **状态：已修（A.11）** —— `main.rs` 增裸位置参数兜底（OS 双击形式）+ app 档前调
+> `appshell::set_startup_file`（进程级 static，避开入口表 `fn(Option<String>,bool)`
+> 的 shot_dir 语义冲突）；`appshell.rs` 的 `ready` 臂在 `init_sequence()` 之后取走启动
+> 文件并复用既有 `open_path` + `push_state`，与老架构 `STARTUP_OPEN` 同序。
+> 证据：`CRABPAD_DIAG_BRIDGE=1` 下 `--file <路径>` 与**裸位置参数**两种形式均出
+> `diag-bridge: startup-file opened -> …`；十一帧截图 `fails=0`（无 --file 基线不受扰）；
+> 单测 225 passed/0 failed；打包版同项复核。
+
 | 缺口 | 根因（读代码实测，非推断） | 后果 |
 |---|---|---|
 | **启动文件 / 文件关联完全不可用** | ① `gui/src/main.rs:150-217` 参数循环只有 `--x` 分支，**无 bare 位置参数兜底** —— OS 双击关联文件的形式是 `crabpad.exe <路径>`（不带旗标），该路径被静默丢弃；② `--file <路径>` 虽解析进 `file_arg`，但只在 `:224`/`:245` 交给 `bench_m5_run`/`shot_m5_run`，**app 档从未接收**；③ `appshell.rs:2746 pub fn run_app_full(shot_dir, diag_frame)` 签名里根本没有启动文件参数，`:230` 入口表签名 `fn(Option<String>, bool)` 也只传 shot/diag | 双击关联文件或带路径启动 → 开窗但**不打开该文件**。老架构此能力早已实施（2026-09-17「双击启动文件标签定位修复」）且修过焦点仲裁 |

@@ -982,7 +982,39 @@ impl AppShell {
             // workspaceRoot（上次工作区）→ recoveryCandidates → 启动文件；V 线没有
             // 「WebHost Init」这个时刻（App.vue onMounted 发 ready），故在此**同序回多包**
             // ——前端 onHostMessage 的分支与老架构逐条对应，零改动。
-            "ready" => BridgeOutcome::Replies(self.init_sequence()),
+            "ready" => {
+                let mut out = self.init_sequence();
+                // 启动文件：Init 回包之后开（老架构 STARTUP_OPEN 同序）。前端 App.vue
+                // 的三段 ready 门控会把先到的 fileOpened 排队，放行后冲刷；焦点仲裁
+                // 由既有 resolveRestoredActiveIndex（ui/src 未改）负责，故此处不需
+                // 与 sessionRestore 抢顺序。
+                if let Some(p) = take_startup_file() {
+                    let path = PathBuf::from(&p);
+                    match self.open_path(&path) {
+                        Ok(()) => {
+                            self.push_state();
+                            if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                                println!("diag-bridge: startup-file opened -> {p}");
+                            }
+                        }
+                        Err(e) => {
+                            out.push(
+                                serde_json::json!({
+                                    "t": "fileIOError",
+                                    "op": "open",
+                                    "path": p,
+                                    "error": e,
+                                })
+                                .to_string(),
+                            );
+                            if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                                println!("diag-bridge: startup-file FAILED -> {p}: {e}");
+                            }
+                        }
+                    }
+                }
+                BridgeOutcome::Replies(out)
+            }
             // 打开文件：带 path 直接开；不带 path 需弹系统对话框
             "fileOpen" => {
                 let path = v["path"].as_str().filter(|s| !s.is_empty());
@@ -2743,6 +2775,24 @@ pub fn run_app_real_chrome(shot_dir: Option<String>, diag_frame: bool) {
 }
 
 /// R1-D/E：真实 App.vue 整壳模式的 app 入口（--app-full）
+/// 启动文件（台账 §1.2b）：老架构用 STARTUP_OPEN 同模式——进程启动时把
+/// 「双击/命令行带进来的那个文件」暂存于此，等 JS 发来 `ready`（Init）后由
+/// 宿主侧读取并推 `fileOpened`。之所以不复用入口表签名 `fn(Option<String>, bool)`
+/// 的参数：那一格在 shot 档已被 shot_dir 占用，语义会打架。
+static STARTUP_FILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 由 main.rs 在分发到 app 档之前调用（`--file <路径>` 或裸位置参数）。
+pub fn set_startup_file(path: String) {
+    if let Ok(mut g) = STARTUP_FILE.lock() {
+        *g = Some(path);
+    }
+}
+
+/// 取走启动文件（一次性：ready 只处理一次，避免重连/重挂载重复开标签）。
+fn take_startup_file() -> Option<String> {
+    STARTUP_FILE.lock().ok().and_then(|mut g| g.take())
+}
+
 pub fn run_app_full(shot_dir: Option<String>, diag_frame: bool) {
     let mut app = AppShell::new(shot_dir).with_app_full();
     if diag_frame {

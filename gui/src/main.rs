@@ -214,6 +214,12 @@ fn main() {
                 }
             }
             vline_mode = true;
+        } else if !a.starts_with('-') {
+            // 裸位置参数 = OS 双击/文件关联的启动形式 `crabpad.exe <路径>`。
+            // 缺这条兜底时该路径被静默丢弃（台账 §1.2b：双击关联文件开窗但不开文件）。
+            if file_arg.is_none() {
+                file_arg = Some(a);
+            }
         }
     }
     if bench {
@@ -227,6 +233,11 @@ fn main() {
     if app_mode {
         // App 骨架：QuickJS 解析 ~178KB bundle 需 >1MB 栈（血训三，与 vline-ui 同口径）
         let shot = shot_app.take();
+        // 启动文件（若有）交给 app 档：见台账 §1.2b——此前该值只给 bench_m5/shot_m5，
+        // app 档三个入口的签名 `fn(Option<String>, bool)` 里没有它的位置。
+        if let Some(f) = file_arg.as_ref() {
+            gui_poc::appshell::set_startup_file(f.clone());
+        }
         let entry: fn(Option<String>, bool) = match chrome_mode {
             2 => gui_poc::appshell::run_app_full,
             1 => gui_poc::appshell::run_app_real_chrome,
