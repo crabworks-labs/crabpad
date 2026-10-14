@@ -102,6 +102,58 @@ const report = {
 fs.mkdirSync(path.dirname(outJson), { recursive: true });
 fs.writeFileSync(outJson, JSON.stringify(report, null, 1), 'utf8');
 
+// ---- 编译产物 ②：Rust 侧消费的规则表（TSV，零依赖、确定性）----
+// 行 = [specificity, chain, prop, value, prop, value, ...].join('\t')
+// chain 每段 `comb,tag,id,class1 class2`，段间 `|`；comb: ''|d(后代)|c(>)|a(+)|s(~)
+// 选 TSV 而非 JSON 的理由：gui-poc 无 serde，新增依赖需先确认；编译产物本就该是
+// 「直接可用的表」而不是配置文件。
+const TBL = path.join(here, '..', '..', 'src', 'vline', 'native-styles.tbl');
+const combCode = { '': '', ' ': 'd', '>': 'c', '+': 'a', '~': 's' };
+const clean = (s) => String(s).replace(/[\t\r\n]+/g, ' ').trim();
+function specOf(chain) {
+  let ids = 0;
+  let clss = 0;
+  let tags = 0;
+  for (const c of chain) {
+    if (c.id) ids += 1;
+    clss += c.classes.length;
+    if (c.tag) tags += 1;
+  }
+  return ids * 1_000_000 + clss * 1_000 + tags;
+}
+function chainCode(chain) {
+  // 段字段：comb,tag,id,classes,pseudos,+pseudoElements
+  // 必须带上伪类：`:root` 是**主题变量声明块**（light/dark/green 三座），
+  // 丢掉它就会与裸规则混淆（A.1 首版的编码缺陷）。
+  return chain
+    .map(
+      (c) =>
+        `${combCode[c.combinator] ?? 'd'},${c.tag || ''},${c.id || ''},${c.classes.join(' ')},` +
+        `${(c.pseudos || []).join(' ')},${(c.pseudoElements || []).join(' ')}`,
+    )
+    .join('|');
+}
+const lines = [
+  '# native-styles.tbl — 由 gui/tools/vue-nativec/compile-styles.mjs 生成，请勿手改',
+  `# 源: ${report.sources.join(', ')}`,
+  '# 行: specificity \\t chain \\t prop \\t value \\t ...',
+  '# chain 段: comb,tag,id,classes,pseudos,pseudoElements（comb: ""|d|c|a|s）；段间 |',
+  '# 值可能是 var(--x) / calc() / clamp()：消费方须先按主题解 :root 变量再求值',
+];
+let tblRules = 0;
+for (const r of rules) {
+  // 媒体条件规则跳过：原生框架无媒体查询语义（记录在 JSON 报告里）
+  if (r.media) continue;
+  const decls = [];
+  for (const d of r.decls) {
+    decls.push(clean(d.prop), clean(d.value));
+  }
+  if (!decls.length) continue;
+  lines.push([specOf(r.chain), chainCode(r.chain), ...decls].join('\t'));
+  tblRules += 1;
+}
+fs.writeFileSync(TBL, lines.join('\n') + '\n', 'utf8');
+
 console.log(`vue-nativec A.1 · 规则表`);
 console.log(`  源文件      ${sources.length}（styles.css + SFC <style>）`);
 console.log(`  规则        ${stats.rules}（其中条件规则 ${stats.mediaScoped}）`);
@@ -110,4 +162,5 @@ console.log(`  声明 class  ${declared.size}   模板用 class ${used.size}`);
 console.log(`  属性分布    ${stats.props.slice(0, 12).map(([p, n]) => `${p}×${n}`).join(' ')}`);
 console.log(`  ⚠ 未映射    ${unmapped.length}  ${unmapped.slice(0, 40).join(' ')}${unmapped.length > 40 ? ' …' : ''}`);
 console.log(`  · 仅声明未用 ${unusedDeclared.length}  ${unusedDeclared.slice(0, 20).join(' ')}${unusedDeclared.length > 20 ? ' …' : ''}`);
+console.log(`  规则表      ${tblRules} 条（跳过媒体条件规则）→ ${TBL}`);
 console.log(`  产物        ${outJson}`);
