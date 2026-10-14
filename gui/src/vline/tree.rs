@@ -296,16 +296,25 @@ impl Tree {
         applied
     }
 
-    /// A.3 开关：CSS 规则表加法层默认**关**。
+    /// A.6：CSS 规则表 —— **默认开**（与 sheet.rs 的加法层关系不变：CSS 先填，
+/// sheet.rs 只覆盖它自己认识的那些属性）。
 ///
-/// 实证理由：打开后 8 个既有单测立刻失败（paint 的 svg 颜色、layout 的弹窗/按钮
-/// 几何等）——因为 335 个此前无样式的 class 真的开始生效。这批失败就是「层确实
-/// 在起作用」的指纹，也说明它们编码的是**旧的无样式期望**。默认关可保基线全绿，
-/// 需要测量/迁移时用 `CRABPAD_CSS_LAYER=1` 打开，逐帧对账后再切默认。
+/// 切默认的数值依据（R6/A.5 双模对账，同夹具 scale=2）：
+/// - `.tabbar-row` 层开 = 1680x**68**（34 逻辑），与 `styles.css`
+///   `min-height:34px` **逐位相符**；层关 = 1680x**56**（28 逻辑）——`sheet.rs`
+///   里根本没有 `tabbar-row` 规则（只有 `tabbar`/`tab-strip`/`app-tabbar`，
+///   且 `has()` 精确匹配），其高度一直是内容撑出来的，比设计短 6 逻辑 px。
+/// - 故 CSS 表是**更忠实**的那一份；sheet.rs 退化为其上的手写覆盖层。
+///
+/// 逃生门：`CRABPAD_CSS_LAYER=0` 回退旧行为（用于对账/二分定位）。
 fn css_layer_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("CRABPAD_CSS_LAYER").map(|v| v == "1").unwrap_or(false))
+    *ON.get_or_init(|| {
+        std::env::var("CRABPAD_CSS_LAYER")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
 }
 
 /// 主题名（CSS 规则表口径：light / dark / green）
