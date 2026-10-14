@@ -1250,6 +1250,38 @@ impl AppShell {
                 crate::appstore::clear_all(self.store.root());
                 BridgeOutcome::Silent
             }
+            // R6/A.8 窗口控制四命令。老架构走 Win32（WM_NCLBUTTONDOWN+HTCAPTION 拖拽 /
+            // ShowWindow 最小化·最大化 / WM_CLOSE 关窗），新架构走 winit 同语义 API。
+            // **缺口实证**：ui/src/App.vue:557-558 的 – / □ 按钮、:106 标题栏拖拽、
+            // bridge/client.ts:57 的 ✕，此前四条全落进 `_ => Silent` —— 静默无效
+            // （点最小化/最大化没反应、拖标题栏不动、自绘 ✕ 关不掉窗口）。
+            "windowMin" => {
+                if let Some(w) = self.window.clone() {
+                    w.set_minimized(true);
+                }
+                BridgeOutcome::Silent
+            }
+            "windowMax" => {
+                if let Some(w) = self.window.clone() {
+                    let maxed = w.is_maximized();
+                    w.set_maximized(!maxed);
+                }
+                BridgeOutcome::Silent
+            }
+            "windowClose" => {
+                // 复用菜单退出的同一条路径（request_exit 内含会议进行中守卫等既有语义），
+                // 保证 ✕ 与「文件→退出」行为一致，不各写一份。
+                if self.request_exit() {
+                    self.force_exit = true;
+                }
+                BridgeOutcome::Silent
+            }
+            "windowDrag" => {
+                if let Some(w) = self.window.clone() {
+                    let _ = w.drag_window();
+                }
+                BridgeOutcome::Silent
+            }
             _ => BridgeOutcome::Silent,
         }
     }
@@ -1713,6 +1745,14 @@ impl ApplicationHandler for AppShell {
         }
         let attrs = Window::default_attributes()
             .with_title("CrabPad")
+            // R6/A.8：**无边框**。老架构即「无边框圆角窗口 + 自绘标题栏」，而
+            // App.vue 本就自绘标题栏（– / □ / ✕ / 拖拽全在 JS 侧发桥命令）。
+            // 此前用缺省 attributes（带系统边框）→ 系统标题栏与自绘标题栏
+            // **双层并存**，观感与老架构不一致。
+            // 取舍：winit 无边框窗口仍持有 WS_THICKFRAME（可缩放），边缘缩放保持
+            // 原生；拖拽由 JS 标题栏手势 → windowDrag → window.drag_window()，
+            // 与四条窗口命令**必须同一增量落地**——否则无边框窗口既不能拖也不能关。
+            .with_decorations(false)
             .with_inner_size(winit::dpi::LogicalSize::new(1080.0, 720.0));
         let window = Arc::new(el.create_window(attrs).expect("app window"));
         window.set_ime_allowed(true);
