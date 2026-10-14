@@ -1282,6 +1282,34 @@ impl AppShell {
                 }
                 BridgeOutcome::Silent
             }
+            // R6/A.10 pluginList：**能力如实的回包**，目的是拆掉启动门控上的 2s 停顿。
+            //
+            // 缺口实证：`ui/src/plugins/host.ts:77-95` 在**有宿主**时发 pluginList 并
+            // `setTimeout(..., 2000)` 等回包（无宿主才走立即空列表的短路），而
+            // `App.vue` 的 ready 门控 await 这个 init → 新架构此前从无该臂，**每次启动
+            // 白等满 2s** 才冲刷排队中的 sessionRestore/启动文件（观感即「打开文件慢/没
+            // 反应」，与 EditorHost 桩注释里记的那类静默缺失同族）。
+            //
+            // 语义取舍：新架构尚无插件系统（无 plugins.rs、无 main.js 执行面——见
+            // §4-C 待决），故 plugins 返回空表、pluginsDir 返回 null（与 host.ts 自身
+            // 退化路径同形），**不谎报一个用户放了插件也无效的目录**。插件发现/装载/
+            // 执行仍属「未对齐」，本条只对齐「有问必答」这一契约。
+            "pluginList" => {
+                // 桥臂留痕开关（CRABPAD_DIAG_BRIDGE=1）：用于证明某条入站命令在**真实
+                // App.vue 初始化序列**里被走到并当场回包（本条的判据 = ready 门控不再走满
+                // host.ts 的 2000ms 超时闸）。默认关闭，窗口档无控制台时不做无谓 IO。
+                if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                    println!("diag-bridge: pluginList -> pluginListResult(空清单, 即时应答)");
+                }
+                BridgeOutcome::Reply(
+                    serde_json::json!({
+                        "t": "pluginListResult",
+                        "plugins": [],
+                        "pluginsDir": serde_json::Value::Null,
+                    })
+                    .to_string(),
+                )
+            }
             _ => BridgeOutcome::Silent,
         }
     }
