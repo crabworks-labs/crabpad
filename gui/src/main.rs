@@ -1,3 +1,12 @@
+// 无控制台子系统（仅 release）：缺这一行时 rustc 默认按 **console 子系统**链接，
+// 于是每次启动 Windows 都为本进程分配一个控制台 —— 用户看到的就是「带一个黑窗口」
+// （老架构 src/main.rs:4 早有同一行，新架构一直漏了，属对齐缺口而非新引入）。
+// 判据可直读 PE 头：Subsystem 字段 2=WINDOWS_GUI / 3=WINDOWS_CUI。
+// 保留 debug 走控制台：开发期 `cargo run` 的 println! 诊断仍在终端可见。
+// release 下从终端/管道启动时 std 句柄仍由父进程继承，故 `--shot-app-full` 等
+// 工具链的 stdout 抓取不受影响（用管道复验过）。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! GUI 渲染自研 M2.1（路线设计 §5，分支 gui/renderer-poc）：
 //! winit 窗口 + wgpu surface + cosmic-text 中文/西文混排 + Taffy 分栏。
 //! 渲染管线 v2 = 字形图集（etagere 装箱）+ 背景/文本两层实例化 quad +
