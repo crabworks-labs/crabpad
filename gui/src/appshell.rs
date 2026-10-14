@@ -28,7 +28,7 @@ use winit::window::{Window, WindowId};
 
 use crate::appio;
 use crate::appstore::AppStore;
-use crate::edit::doc::Pos;
+use crate::edit::doc::{EditorKernelDoc, Pos};
 use crate::edit::nav::{self, Nav};
 use crate::render::{LineSpec, QuadInstance, Renderer, Scene, SceneDraw, Theme};
 use crate::surface::{EditorSurface, Viewport, LARGE_WINDOW};
@@ -347,6 +347,111 @@ fn maybe_diag_store(app: &mut AppShell) {
     };
     println!("diag-store: 宿主 tabs={host_n} active_path={host_path} 宿主行数={host_lines}");
     println!("diag-store: 前端 store count={count} paths={paths} active={active}");
+}
+
+/// A.17 自检：**前端 model 与宿主编辑视口是否共用同一份 rope**（单一文本权威）。
+///
+/// 四步实证（缺任一步都不足以证明「同一份」）：
+/// 1. 基线：前端 `model.getValue()` 与宿主 `surface.text()` 一致；
+/// 2. 宿主写：宿主侧插入文本 → 前端读到的**立刻**变化（不是靠回包/同步）；
+/// 3. 前端写：前端 `model.setValue()` → 宿主 `surface.text()` 立刻变化；
+/// 4. 反证：若两者各持一份 rope，第 2/3 步必失败（本钩子就是为抓住这一点）。
+///
+/// 只查不改：第 2/3 步的写入在自检结束后**还原**为基线文本。
+fn maybe_diag_rope(app: &mut AppShell) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DIAG_ROPE_DONE: AtomicBool = AtomicBool::new(false);
+    if std::env::var("CRABPAD_DIAG_ROPE").is_err() || DIAG_ROPE_DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Some(tab) = app.tabs.get(app.active) else {
+        println!("diag-rope: 无活动标签");
+        return;
+    };
+    let path = tab
+        .path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "-".into());
+    let host_before = tab.surface.text();
+    let uris = match app.chrome.as_mut() {
+        Some(c) => c.call_str_ret_arg("probeStore", "tabUris"),
+        None => "(无 chrome)".to_string(),
+    };
+    let front_before = {
+        let payload = serde_json::json!({ "path": path }).to_string();
+        match app.chrome.as_mut() {
+            Some(c) => c.call_str_ret_arg("probeTextOfPath", &payload),
+            None => "(无 chrome)".to_string(),
+        }
+    };
+    let registered = match app.chrome.as_ref() {
+        Some(c) => c.kernel().borrow().registered_count(),
+        None => 0,
+    };
+    println!("diag-rope: path={path} 登记数={registered}");
+    println!("diag-rope: 前端标签 {uris}");
+    println!(
+        "diag-rope: 基线一致={} (宿主 {} 字符 / 前端 {} 字符)",
+        host_before == front_before,
+        host_before.chars().count(),
+        front_before.chars().count()
+    );
+
+    // 步骤 2：宿主写 → 前端读（标记 A）
+    const MARK_HOST: &str = "ZZHOSTWRITE";
+    if let Some(t) = app.tabs.get_mut(app.active) {
+        t.surface.set_caret(crate::edit::doc::Pos { line: 1, col: 1 });
+        t.surface.insert_at_caret(MARK_HOST);
+    }
+    let payload = serde_json::json!({ "path": path }).to_string();
+    let after_host_write = match app.chrome.as_mut() {
+        Some(c) => c.call_str_ret_arg("probeTextOfPath", &payload),
+        None => String::new(),
+    };
+    println!(
+        "diag-rope: 宿主写后 前端可见={} 前端前缀={:?}",
+        after_host_write.starts_with(MARK_HOST),
+        after_host_write.chars().take(24).collect::<String>()
+    );
+
+    // 步骤 3：前端写 → 宿主读（标记 B，与 A 不同 → 不会把步骤 2 的结果误当证据）
+    const MARK_FRONT: &str = "ZZFRONTWRITE";
+    let wpayload = serde_json::json!({
+        "op": "setValue",
+        "text": format!("{MARK_FRONT}{host_before}"),
+        "path": path
+    })
+    .to_string();
+    let w = match app.chrome.as_mut() {
+        Some(c) => c.call_str_ret_arg("probeWrite", &wpayload),
+        None => "(无 chrome)".to_string(),
+    };
+    let host_after_front = app.tabs[app.active].surface.text();
+    println!(
+        "diag-rope: 前端写({w}) 宿主可见={} 宿主前缀={:?}",
+        host_after_front.starts_with(MARK_FRONT),
+        host_after_front.chars().take(24).collect::<String>()
+    );
+    println!(
+        "diag-rope: 结论 同一份 rope={}",
+        after_host_write.starts_with(MARK_HOST) && host_after_front.starts_with(MARK_FRONT)
+    );
+
+    // 还原基线（自检不改用户文档）
+    if let Some(t) = app.tabs.get_mut(app.active) {
+        let d = t.surface.doc_handle();
+        let mut d = d.borrow_mut();
+        let len = d.len_chars();
+        if len > 0 {
+            d.remove(0..len);
+        }
+        if !host_before.is_empty() {
+            d.insert(0, &host_before);
+        }
+    }
+    let restored = app.tabs[app.active].surface.text() == host_before;
+    println!("diag-rope: 已还原基线={restored}");
 }
 
 impl DocTab {
@@ -918,6 +1023,32 @@ impl AppShell {
 
     // ---------- 标签会话 ----------
 
+    /// A.17 单一 rope：把标签的 Surface rope 按路径登记进 chrome 的内核桥 →
+    /// 前端 `createModel(text, lang, uri)` 命中同 URI 时**绑定同一份 rope**，
+    /// 从此前端 model 与宿主编辑视口读写同一文本（不再各持一份副本）。
+    /// 无 path（未保存标签）不登记：前端建模型时走独立 rope。
+    fn register_tab_rope(&mut self, tab_index: usize) {
+        let Some(chrome) = self.chrome.as_ref() else {
+            return;
+        };
+        let kb = chrome.kernel();
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let Some(path) = tab.path.clone() else {
+            return;
+        };
+        kb.borrow_mut()
+            .register(&path.to_string_lossy(), tab.surface.doc_handle());
+    }
+
+    /// 撤登记（标签关闭 / 路径变更前调用）
+    fn unregister_tab_rope(&mut self, path: &Path) {
+        if let Some(chrome) = self.chrome.as_ref() {
+            chrome.kernel().borrow_mut().unregister(&path.to_string_lossy());
+        }
+    }
+
     fn make_surface(&self, text: &str, ext: &str) -> EditorSurface {
         let monarch = monarch_name(ext).and_then(load_monarch);
         EditorSurface::new(text, monarch.as_deref(), Theme::dark(), LARGE_WINDOW)
@@ -971,6 +1102,7 @@ impl AppShell {
             self.tabs[idx].dirty = false;
             self.tabs[idx].scroll_y = 0.0;
             self.active = idx;
+            self.register_tab_rope(idx);
         } else {
             self.tabs.push(DocTab {
                 id: self.next_tab_id,
@@ -984,12 +1116,16 @@ impl AppShell {
             });
             self.next_tab_id += 1;
             self.active = self.tabs.len() - 1;
+            self.register_tab_rope(self.active);
         }
         Ok(())
     }
 
     fn close_tab(&mut self, id: u64) {
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+            if let Some(p) = self.tabs[idx].path.clone() {
+                self.unregister_tab_rope(&p);
+            }
             self.tabs.remove(idx);
             if self.tabs.is_empty() {
                 self.new_tab();
@@ -1019,9 +1155,17 @@ impl AppShell {
         let Some(path) = appio::save_dialog(&default_name) else {
             return Ok(());
         };
+        let old = self.tabs.get(self.active).and_then(|t| t.path.clone());
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.path = Some(path);
         }
+        // A.17：路径变更 → 旧登记作废、新路径登记同一份 rope（前端 saveAs 后
+        // 仍与视口共用文本）
+        if let Some(old) = old {
+            self.unregister_tab_rope(&old);
+        }
+        let idx = self.active;
+        self.register_tab_rope(idx);
         self.save_active()
     }
 
@@ -3122,6 +3266,48 @@ impl AppShell {
                         }
                     }
                 }
+                // A.17 回归锁（单一 rope）：**不能**只比「前端文本 == 宿主文本」——
+                // 反证实测：不登记时前端会自建一份**内容相同**的 rope，相等断言恒真
+                // （等于不会失败的断言）。故改判**行为同一性**：宿主写入 → 前端该路径
+                // 的 model 必须立刻看见 → 宿主 undo 还原。缺登记/缺 URI 立刻红。
+                if STARTUP_OPENED.load(std::sync::atomic::Ordering::SeqCst) {
+                    let host_path = self
+                        .tabs
+                        .get(self.active)
+                        .and_then(|t| t.path.as_ref())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let before = self.tabs[self.active].surface.text();
+                    const PROBE: &str = "ZZROPEPROBE";
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.surface.set_caret(Pos { line: 1, col: 1 });
+                        t.surface.insert_at_caret(PROBE);
+                    }
+                    let payload = serde_json::json!({ "path": host_path }).to_string();
+                    let front = self
+                        .chrome
+                        .as_mut()
+                        .map(|c| c.call_str_ret_arg("probeTextOfPath", &payload))
+                        .unwrap_or_default();
+                    let seen = front.starts_with(PROBE);
+                    // 还原（走 txn undo，保持 undo 栈语义：一次插入 + 一次撤销）
+                    self.tabs[self.active].surface.undo();
+                    let restored = self.tabs[self.active].surface.text() == before;
+                    println!(
+                        "shot-app: single_rope 宿主写入前端可见={seen} 已还原={restored} (宿主{}字符 前端{}字符)",
+                        before.chars().count(),
+                        front.chars().count()
+                    );
+                    if !seen || !restored {
+                        println!(
+                            "shot-app: single_rope FAIL（宿主写入前端看不见＝两份 rope；或还原失败）"
+                        );
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("single-rope".to_string());
+                        }
+                    }
+                }
+                maybe_diag_rope(self);
                 maybe_diag_store(self);
                 let fails = self.shot.as_ref().map(|s| s.failures.len()).unwrap_or(0);
                 let diag = self.chrome.as_ref().map(|c| c.diag()).unwrap_or_default();

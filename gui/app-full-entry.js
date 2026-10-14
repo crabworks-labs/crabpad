@@ -228,6 +228,21 @@ const VLINE = {
         // 「打开的文件标签」与「newTab 造的空标签」——回归断言必须按路径对账）
         case 'paths':
           return JSON.stringify(docs.tabs.map((t) => t.path))
+        // A.17 单一 rope 探针：前端**活动标签 model 的全文**（经 monaco-shim →
+        // __kb → 宿主 rope）。与宿主 Surface 文本比对即证「是否共用一份 rope」。
+        case 'activeText':
+          return docs.activeTab && docs.activeTab.model ? String(docs.activeTab.model.getValue()) : ''
+        case 'activeUri':
+          return docs.activeTab && docs.activeTab.model ? String(docs.activeTab.model.uri || '') : ''
+        // A.17：全部标签的 {path, uri, chars}（诊断：证明 file 标签的 model 有真 URI）
+        case 'tabUris':
+          return JSON.stringify(
+            docs.tabs.map((t) => ({
+              path: t.path,
+              uri: t.model ? String(t.model.uri || '') : null,
+              chars: t.model ? String(t.model.getValue()).length : null,
+            })),
+          )
         case 'active':
           return JSON.stringify({ index: docs.activeIndex, id: docs.activeTab ? docs.activeTab.id : null })
         case 'theme':
@@ -246,6 +261,38 @@ const VLINE = {
         default:
           return 'null'
       }
+    } catch (e) {
+      return 'ERR: ' + String((e && e.message) || e)
+    }
+  },
+  /** A.17：按路径取标签 model 全文（断言不受「谁是活动标签」影响）。JSON 入参 {path} */
+  probeTextOfPath(json) {
+    try {
+      const o = JSON.parse(String(json || '{}'))
+      const docs = useDocuments()
+      const want = String(o.path || '')
+      const t = docs.tabs.find((x) => String(x.path || '') === want)
+      return t && t.model ? String(t.model.getValue()) : ''
+    } catch (e) {
+      return 'ERR: ' + String((e && e.message) || e)
+    }
+  },
+  /** A.17 反向探针：前端写 model → 宿主 Surface 应立刻可见（同一份 rope）。
+   *  参数 JSON：{op:'setValue'|'replace', text, start?, end?, path?}
+   *  path 给定则写该路径的标签，否则写活动标签（前者可精确定位到文件标签）。 */
+  probeWrite(json) {
+    try {
+      const o = JSON.parse(String(json || '{}'))
+      const docs = useDocuments()
+      const tab = o.path ? docs.tabs.find((x) => String(x.path || '') === String(o.path)) : docs.activeTab
+      if (!tab || !tab.model) return 'ERR: no model'
+      const m = tab.model
+      if (o.op === 'replace') {
+        m.applyEdits([{ range: { start: o.start, end: o.end }, text: String(o.text == null ? '' : o.text) }])
+      } else {
+        m.setValue(String(o.text == null ? '' : o.text))
+      }
+      return 'ok'
     } catch (e) {
       return 'ERR: ' + String((e && e.message) || e)
     }

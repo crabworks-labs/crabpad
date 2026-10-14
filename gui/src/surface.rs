@@ -14,7 +14,10 @@
 //! [`apply_plan`] 是唯一碰 wgpu 的点（借用转 `LineSpec` 铺场景）。
 
 use cosmic_text::FontSystem;
+use std::cell::RefCell;
+use std::rc::Rc;
 
+use crate::edit::bridge::SharedDoc;
 use crate::edit::doc::{EditorKernelDoc, Pos};
 use crate::edit::find::{self, Condition};
 use crate::edit::monarch::{compile, MonarchLexer, TokenSpan};
@@ -78,7 +81,9 @@ pub struct FramePlan {
 }
 
 pub struct EditorSurface {
-    doc: RopeTxn,
+    /// 文档 rope（**A.17 单一权威**）：`Rc<RefCell<..>>` 以便宿主把同一份登记给
+    /// 内核桥（前端 model 与编辑视口共享一份文本，见 `edit/bridge.rs` 模块头）。
+    doc: SharedDoc,
     lexer: Option<MonarchLexer>,
     theme: Theme,
     /// lexer 状态检查点：`(line, 栈)` = tokenize 完 `line`（1 起）之后的状态
@@ -106,8 +111,19 @@ impl EditorSurface {
         theme: Theme,
         window_size: usize,
     ) -> Result<Self, String> {
-        let doc = RopeTxn::new(text);
-        let total = doc.line_count();
+        let doc: SharedDoc = Rc::new(RefCell::new(RopeTxn::new(text)));
+        Self::new_with(doc, lang_json, theme, window_size)
+    }
+
+    /// 由既有共享 rope 构造（A.17：宿主先把 rope 登记给内核桥，再建 Surface ——
+    /// 会话恢复 / 重新装载时复用同一份，杜绝「两份文本权威」分叉）
+    pub fn new_with(
+        doc: SharedDoc,
+        lang_json: Option<&str>,
+        theme: Theme,
+        window_size: usize,
+    ) -> Result<Self, String> {
+        let total = doc.borrow().line_count();
         let lexer = match lang_json {
             Some(json) => Some(MonarchLexer::new(
                 compile(json).map_err(|e| format!("{e:?}"))?,
@@ -141,7 +157,12 @@ impl EditorSurface {
     }
 
     pub fn line_count(&self) -> usize {
-        self.doc.line_count()
+        self.doc.borrow().line_count()
+    }
+
+    /// 文档 rope 的共享句柄（A.17：宿主登记给内核桥 → 前端 model 与视口同一份文本）
+    pub fn doc_handle(&self) -> SharedDoc {
+        self.doc.clone()
     }
     pub fn caret(&self) -> Pos {
         self.caret
@@ -185,46 +206,51 @@ impl EditorSurface {
 
     /// 全文快照（保存/复制用）
     pub fn text(&self) -> String {
-        self.doc.text()
+        self.doc.borrow().text()
     }
 
     /// 行文本（1 起；行号栏/命中折算/状态栏同源）
     pub fn line_str(&self, line: usize) -> String {
-        self.doc.line_str(line)
+        self.doc.borrow().line_str(line)
     }
 
     /// 字符总数（caret 恢复钳位用）
     pub fn len_chars(&self) -> usize {
-        self.doc.len_chars()
+        self.doc.borrow().len_chars()
     }
 
     /// 文档 Pos → char 偏移（nav 联动）
     pub fn offset_of(&self, pos: Pos) -> usize {
-        self.doc.offset_of(pos)
+        self.doc.borrow().offset_of(pos)
     }
 
     /// char 偏移 → 文档 Pos
     pub fn pos_of(&self, offset: usize) -> Pos {
-        self.doc.pos_of(offset)
+        self.doc.borrow().pos_of(offset)
     }
 
     /// 撤销（K2 事务栈）；返回是否发生变更
     pub fn undo(&mut self) -> bool {
-        let before = self.doc.text();
-        self.doc.undo();
-        self.doc.text() != before
+        let before = self.doc.borrow().text();
+        self.doc.borrow_mut().undo();
+        self.doc.borrow().text() != before
     }
 
     /// 重做
     pub fn redo(&mut self) -> bool {
-        let before = self.doc.text();
-        self.doc.redo();
-        self.doc.text() != before
+        let before = self.doc.borrow().text();
+        self.doc.borrow_mut().redo();
+        self.doc.borrow().text() != before
     }
 
     /// 撤销/重做后按偏移恢复光标（内核 undo 不返回 caret——call 侧 snapshot）
     pub fn set_caret_offset(&mut self, offset: usize) {
-        self.set_caret(self.doc.pos_of(offset.min(self.doc.len_chars())));
+        // 先算好再改 caret（RefCell 借用不能跨 &mut self 调用）
+        let pos = {
+            let d = self.doc.borrow();
+            d.pos_of(offset.min(d.len_chars()))
+        };
+        self.set_caret(pos);
     }
 
     /// 插入文本并作废检查点（编辑路径唯一入口；insert_at_caret 已有，
@@ -238,7 +264,7 @@ impl EditorSurface {
         let Some((a, b)) = self.selection() else { return false };
         let (s, e) = nav::order_pos(a, b);
         let from = s.line;
-        self.doc.delete_range(s, e);
+        self.doc.borrow_mut().delete_range(s, e);
         self.caret = s;
         self.anchor = None;
         self.invalidate_lines(from);
@@ -250,7 +276,7 @@ impl EditorSurface {
         if self.delete_selection() {
             return true;
         }
-        let (c, hit) = self.doc.delete_backward(self.caret);
+        let (c, hit) = self.doc.borrow_mut().delete_backward(self.caret);
         if !hit {
             return false;
         }
@@ -269,7 +295,10 @@ impl EditorSurface {
     /// 键盘导航（nav 消费内核文档；extend = Shift 扩选，锚点持久语义与窗口 demo 对齐）
     pub fn move_caret_nav(&mut self, mv: Nav, extend: bool) {
         let cur = self.caret;
-        let next = nav::move_caret(&self.doc, cur, mv);
+        let next = {
+            let d = self.doc.borrow();
+            nav::move_caret(&*d, cur, mv)
+        };
         if extend {
             self.select(self.anchor.unwrap_or(cur), next);
         } else {
@@ -286,9 +315,9 @@ impl EditorSurface {
     /// 选区文本（复制/剪切用；无选区 = 空串）
     pub fn selection_text(&self) -> String {
         let Some((s, e)) = self.selection() else { return String::new() };
-        let t = self.doc.text();
-        let b0 = self.doc.offset_of(s);
-        let b1 = self.doc.offset_of(e);
+        let t = self.doc.borrow().text();
+        let b0 = self.doc.borrow().offset_of(s);
+        let b1 = self.doc.borrow().offset_of(e);
         t[b0..b1].to_string()
     }
 
@@ -309,12 +338,12 @@ impl EditorSurface {
 
     /// 光标行文本（IME 锚定）
     pub fn caret_line_text(&self) -> String {
-        self.doc.line_str(self.caret.line)
+        self.doc.borrow().line_str(self.caret.line)
     }
 
     fn clamp_pos(&self, p: Pos) -> Pos {
-        let line = p.line.clamp(1, self.doc.line_count().max(1));
-        let col_max = self.doc.line_str(line).chars().count() + 1;
+        let line = p.line.clamp(1, self.doc.borrow().line_count().max(1));
+        let col_max = self.doc.borrow().line_str(line).chars().count() + 1;
         Pos {
             line,
             col: p.col.clamp(1, col_max),
@@ -324,7 +353,7 @@ impl EditorSurface {
     /// 编辑（K2 事务插入）：光标处插入文本，tokenizer 前向失效
     pub fn insert_at_caret(&mut self, text: &str) -> Pos {
         let from = self.caret.line;
-        self.caret = self.doc.insert_text_at(self.caret, text);
+        self.caret = self.doc.borrow_mut().insert_text_at(self.caret, text);
         self.invalidate_lines(from);
         self.caret
     }
@@ -365,7 +394,7 @@ impl EditorSurface {
     /// 窗口/滚动同步：大文件按可视区驱动 K5 换窗；
     /// 返回（首可见行 0 起, 末可见行 0 起, 首行像素分数偏移）
     fn sync_window(&mut self, vp: Viewport, scroll_y: f32) -> (usize, usize, f32) {
-        let total = self.doc.line_count();
+        let total = self.doc.borrow().line_count();
         self.win.update_total_lines(total);
         let visible = vp.visible_lines();
         let first_raw = (scroll_y / vp.line_h) as usize;
@@ -447,7 +476,7 @@ impl EditorSurface {
         // 重放段（from..start）补检查点；正式段（start..end）出 token
         let mut spans: Vec<Vec<TokenSpan>> = Vec::with_capacity(count);
         for line in from..end {
-            let text = self.doc.line_str(line);
+            let text = self.doc.borrow().line_str(line);
             let toks = lexer.tokenize_line(&text);
             if line % CHECKPOINT_EVERY == 0 {
                 let stack = lexer.state_stack().to_vec();
@@ -498,7 +527,7 @@ impl EditorSurface {
 
     /// 组装一帧
     pub fn plan_frame(&mut self, font: &mut FontSystem, vp: Viewport, scroll_y: f32) -> FramePlan {
-        let total = self.doc.line_count();
+        let total = self.doc.borrow().line_count();
         let content_h = total as f32 * vp.line_h + 2.0 * vp.pad;
         let scroll_y = view::clamp_scroll(scroll_y, vp.height, content_h);
         let (first0, last0, frac) = self.sync_window(vp, scroll_y);
@@ -518,7 +547,7 @@ impl EditorSurface {
         let gutter_text_x = gutter_w - vp.pad - digits_w;
         for line0 in first0..=last0 {
             let line1 = line0 + 1;
-            let text = self.doc.line_str(line1);
+            let text = self.doc.borrow().line_str(line1);
             let y = line_y(line0);
             let spans = self.spans_of(line1, base);
             lines.push(LineOwned {
@@ -570,7 +599,7 @@ impl EditorSurface {
                 let lo = (first0 + 1).max(s.line);
                 let hi = (last0 + 1).min(e.line);
                 for line1 in lo..=hi {
-                    let text = self.doc.line_str(line1);
+                    let text = self.doc.borrow().line_str(line1);
                     let col_start = if line1 == s.line {
                         s.col
                     } else {
@@ -602,7 +631,7 @@ impl EditorSurface {
         if !self.find_conds.is_empty() {
             for line0 in first0..=last0 {
                 let line1 = line0 + 1;
-                let text = self.doc.line_str(line1);
+                let text = self.doc.borrow().line_str(line1);
                 if !find::line_matches(&self.find_conds, &text) {
                     continue;
                 }
@@ -630,7 +659,7 @@ impl EditorSurface {
             && self.caret.line >= first0 + 1
             && self.caret.line <= last0 + 1
         {
-            let text = self.doc.line_str(self.caret.line);
+            let text = self.doc.borrow().line_str(self.caret.line);
             let b = nav::byte_of_col(&text, self.caret.col);
             let x = view::caret_x(font, &text, b, text_x, vp.font_size, vp.line_h);
             bg.push(QuadInstance::solid(

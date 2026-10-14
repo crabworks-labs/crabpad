@@ -164,7 +164,44 @@
 `extract` 不在表内 → 回落「保存失败」，**老架构同样如此**（老 `main.rs:1227` 也用
 `"extract"`），属忠实而非缺陷。
 
-### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15 / A.16，从「未对齐」移出）
+### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15 / A.16 / A.17，从「未对齐」移出）
+
+**A.17 单一 rope（原计划 R1-F，结构性缺口 §4.9 的修复）**：
+`KernelBridge` 与 `EditorSurface` 从「各持一份 rope」改为**共用同一份**——宿主在标签
+打开/另存为时把 `surface.doc_handle()` 按路径登记进 chrome 的内核桥，前端
+`createModel(text, lang, uri)` 经 shim 改调 `__kb.kernelCreateAt` 命中同 URI 即**绑定**
+那份 rope（未命中 = 未保存标签/Node 预检，仍新建独立 rope）。
+
+- **改动面**：`edit/bridge.rs`（`SharedDoc = Rc<RefCell<RopeTxn>>` + `register/unregister/
+  create_for/attach` + `norm_uri` 纯函数）、`surface.rs`（`doc: SharedDoc` +
+  `doc_handle()` + `new_with()`；29 处调用点转 `borrow()/borrow_mut()`）、
+  `vline/host.rs`（`install_kernel_bridge` 返回句柄、新增 `kernelCreateAt`、
+  `VlineHost::kernel()`）、`vline/mod.rs`（`VlineApp::kernel()`）、`monaco-shim.js`
+  （`createModel` 先定 URI 再建 rope，带 URI 走 `kernelCreateAt`）、`appshell.rs`
+  （`register_tab_rope`/`unregister_tab_rope` 接 open_path / close_tab / saveAs）。
+- **实测双向证明**（`CRABPAD_DIAG_ROPE=1`，同一份 rope 的充分条件）：
+  ```
+  diag-rope: path=…\sample.md 登记数=1
+  diag-rope: 前端标签 [{path:…\sample.md, uri:file:///D:/…/sample.md, chars:18}, {path:null, uri:inmemory://unsaved-2}]
+  diag-rope: 基线一致=true (宿主 18 字符 / 前端 18 字符)
+  diag-rope: 宿主写后 前端可见=true   前端前缀="ZZHOSTWRITE# 标题…"   ← 宿主键盘输入 → 前端 model 立刻可见
+  diag-rope: 前端写(ok) 宿主可见=true  宿主前缀="ZZFRONTWRITE# 标题…" ← 前端 setValue → 宿主 Surface 立刻可见
+  diag-rope: 结论 同一份 rope=true     已还原基线=true
+  ```
+- **回归锁（`shot-app: single_rope`，含反证）**：断言必须判**行为同一性**，不能只比
+  「前端文本 == 宿主文本」——**反证实测抓到**：不登记时前端会自建一份**内容相同**的
+  rope，相等断言恒真（`一致=true`、`fails=0`，等于不会失败的断言）。改为「宿主写入
+  → 前端该路径 model 必须看见 → 宿主 undo 还原」后，撤掉登记即
+  `宿主写入前端可见=false` → `FAIL`/`fails=1`；恢复登记即 `可见=true 已还原=true`/
+  `fails=0`。
+- **新增单测 6 条**（`edit/bridge.rs`）：URI 规范化五写法归一、命中登记则绑定而非复制
+  （前端旧副本被忽略）、未命中回落独立 rope、撤登记后已建句柄仍可用、dispose 不动宿主
+  登记、宿主 txn 的 undo 对前端可见。累计 **268 passed / 0 failed / 1 ignored**（连跑 3 次）。
+- **未做的部分（如实记录）**：① 前端**未保存标签**仍是独立 rope（无路径可登记）——宿主
+  对应的是无路径标签，两者不共享；② 大文件切片标签（`fileLarge`，宿主仍不发）与
+  `fileReinterpret` 重载路径未接登记；③ 会话恢复重建标签时只登记「文件标签」，未保存
+  标签内容仍以 `sessionSave` 的前端 payload 为准（A.16 起该 payload 因 store 接通而
+  变得有效，属改善而非本项范围）。
 
 **A.16 文件打开 → 前端 store 链路（修一条**用户可见的 P0 级缺口**）**：
 `open_path` 成功后不再只更新宿主自身 `tabs`/`surface`，而是**显式发 `fileOpened`**
@@ -391,13 +428,10 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
    `"a" | "b" =>`），与权威 `coverage-bridge.py` 的 **75** 对不上——这正是台账 §4.4 记过的
    「分母必须独立计数校正」第 N 次复现。已改为照抄 `top_arm_names`（按 `"ready"` 臂缩进动态探测 +
    分组臂一次收全）并加 `EXPECT_OLD/EXPECT_NEW` 漂移告警。
-9. **「两份文本权威」是当前最深的结构性缺口（A.16 发现，未修）**：前端 model 走 `__kb` →
-   `KernelBridge`（`gui/src/edit/bridge.rs:25`，`vline/host.rs:375` **每个 VlineApp 新建**），
-   宿主编辑视口是 `EditorSurface` 自己的 `EditorKernelDoc`（`gui/src/surface.rs`），
-   **两者无任何连接点**。A.16 已把落盘口径钉在宿主侧（防丢数据），但这是**缓解**不是**修复**：
-   只要放开任一前端文本写入者（行操作/插件写回/格式化/重解释/键位转发/大文件档），
-   就会变成丢数据路径。正解 = 单一 rope（`EditorSurface` 与前端 model 绑同一 kernel 句柄）
-   或等价双向同步协议 → **建议列为 A.17 主线**，优先于继续补命令。
+9. ~~**「两份文本权威」是当前最深的结构性缺口（A.16 发现）**~~ **已修（A.17 单一 rope）**：
+   前端 model 与宿主 `EditorSurface` 现共用同一份 rope（宿主按路径登记 → 前端
+   `createModel` 命中同 URI 即绑定），双向实测可见（见 §1.3 A.17）。
+   **残留**：未保存标签仍是两份（无路径可登记）、大文件/重读路径未接登记。
 10. **截图回归的覆盖漏洞（A.16 的教训，已补）**：十一帧此前从不校验「打开文件 → 前端出现标签」
     这条**最基本**的链路（帧 10 的标签是探针手工造的），所以「宿主开了文件而外壳不知道」
     能长期 `fails=0`。两条常设规则：①**新链路必须有对应断言**，否则「绿」不代表覆盖；
@@ -409,10 +443,15 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 
 ## 5. 结论
 
+- **本轮变动（A.17）**：**单一 rope 落地**（原 R1-F，§4.9 的结构性缺口）——宿主
+  `EditorSurface` 与前端 model 共用一份文本，双向实测可见（宿主写入前端可见 / 前端写入
+  宿主可见），并补 `shot-app: single_rope` 回归锁（**含反证**：不登记即 FAIL）。
+  这条把「前端文本写入者一旦可达就丢数据」的隐患从根上移除：此后补命令/补入口不再需要
+  逐个做文本同步。
 - **本轮变动（A.16）**：修**文件打开 → 前端 store 链路**（用户可见 P0：改前打开文件后
   标签栏空、状态栏无路径、会话快照为空；改后前端 store 出现该文件标签，dev 与打包版实测一致），
-  并配套把 `fileSave`/`fileSaveAs` 落盘口径钉在宿主权威文本上（防陈旧副本覆盖用户输入）、
-  补 `startup_tab` 回归断言（含反证）、串行化一处 `BG_OUTBOX` 测试 flake。
+  并配套把 `fileSave`/`fileSaveAs` 落盘口径钉在宿主权威文本上、补 `startup_tab` 回归断言
+  （含反证）、串行化一处 `BG_OUTBOX` 测试 flake。
   **纠正 A.15 的一处根因表述**：前端状态不是「走 setProps 但缺 fileOpened 出站词」，
   而是 **app-full 的 `setProps` 是空实现 + 宿主从不发 `fileOpened`**（实测 `count=0`）。
 - **桥命令：31/75 = 41.3% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、
@@ -433,12 +472,12 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 - **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）
   ② ~~查找替换~~（A.12/A.13/A.14 三条全实施）③ ~~编辑/大文件 6~~（A.15 六条全实施）
   ④ ~~打开文件 → 前端 store 链路~~（A.16 已修，用户可见 P0）
-  ⑤ **单一 rope**（§4.9：先把「两份文本权威」收敛，否则后续每放开一个前端写入口都是丢数据路径）
+  ⑤ ~~**单一 rope**~~（A.17 已修：宿主 Surface 与前端 model 共用一份文本，含反证回归锁）
   ⑥ 宿主原生大文件窗口（`fileLarge` 等价入口，解锁 §1.2c 四条）
   ⑦ 编辑器粘贴/预览管线（换掉两个桩）⑧ 格式化 1 / 编码 1 / 缓存 4 / 未归类 15
   ⑨ 插件系统全量（待决策）⑩ 会议 24。
 - **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
-- 回归基线：单测 **262 passed / 0 failed / 1 ignored**（连跑 3 次一致）、
+- 回归基线：单测 **268 passed / 0 failed / 1 ignored**（连跑 3 次一致）、
   十一帧截图 **fails=0**（dev 与打包版各一次；另跑 `--shot-app`/`--shot-chrome` 各 3 帧 PASS）、
   6 个离线 JS 检查全 PASS/0 FAIL（`check-ui`/`check-bridge`/`check-app`/`check-chrome`/
   `check-kernel`/`check-stores`）；发行版 `gui/target/dist-app/crabpad-vline.zip`（31.2 MB，

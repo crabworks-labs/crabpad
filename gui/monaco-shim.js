@@ -32,8 +32,14 @@
   /** id → { text, langId, uriStr, listeners: [], disposed }（无 __kb 时的退化表） */
   var models = new Map()
 
-  function kbCreate(text, langId) {
+  function kbCreate(text, langId, uriStr) {
     if (kb && typeof kb.kernelCreate === 'function') {
+      // A.17 单一 rope：带 URI 时走 kernelCreateAt —— 命中宿主登记（同路径）则
+      // **绑定宿主 Surface 的那份 rope**（前端 model 与编辑视口共用一份文本），
+      // 未命中（未保存标签 / 无宿主登记）由宿主新建独立 rope。
+      if (uriStr && typeof kb.kernelCreateAt === 'function') {
+        return kb.kernelCreateAt(text, langId, String(uriStr))
+      }
       return kb.kernelCreate(text, langId)
     }
     var id = nextModelId++
@@ -308,8 +314,10 @@
 
   var editorApi = {
     createModel: function (text, langId, uri) {
-      var handle = kbCreate(String(text == null ? '' : text), langId || 'plaintext')
-      var uriStr = uri && uri.toString ? uri.toString() : 'inmemory://model-' + handle
+      var uriStr = uri && uri.toString ? uri.toString() : ''
+      // 先定 URI 再建 rope：宿主按 URI 绑定（A.17 单一 rope），无 URI 用 inmemory 占位
+      var handle = kbCreate(String(text == null ? '' : text), langId || 'plaintext', uriStr)
+      if (!uriStr) uriStr = 'inmemory://model-' + handle
       return createTextModel(handle, langId || 'plaintext', uriStr)
     },
     setModelLanguage: function (model, langId) {

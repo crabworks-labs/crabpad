@@ -12,6 +12,8 @@ use rquickjs::{Context, Function, Object, Runtime};
 pub struct VlineHost {
     pub rt: Runtime,
     pub ctx: Context,
+    /// A.17：内核桥句柄（宿主经它把 `EditorSurface` 的 rope 登记进来 → 单一文本权威）
+    kb: std::rc::Rc<std::cell::RefCell<crate::edit::KernelBridge>>,
 }
 
 impl VlineHost {
@@ -28,11 +30,11 @@ impl VlineHost {
         rt.set_max_stack_size(32 * 1024 * 1024);
         rt.set_memory_limit(256 * 1024 * 1024);
         let ctx = Context::full(&rt).expect("QuickJS context");
-        ctx.with(|ctx| {
+        let kb = ctx.with(|ctx| {
             ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
                 .expect("cjs shim");
             // R1-E：装载前注入内核桥（monaco-shim 的 __kb 优先取它；缺失则退化内存桩）
-            install_kernel_bridge(&ctx);
+            let kb = install_kernel_bridge(&ctx);
             if let Err(e) = ctx.eval::<(), _>(bundle.as_bytes().to_vec()) {
                 let msg = if let rquickjs::Error::Exception = &e {
                     let v = ctx.catch();
@@ -55,8 +57,9 @@ impl VlineHost {
                 };
                 panic!("eval vline bundle: {msg}");
             }
+            kb
         });
-        Self { rt, ctx }
+        Self { rt, ctx, kb }
     }
 
     /// 指定组件名装载（VLINE.mount(name, propsJson)；None = 缺省组件）。
@@ -73,12 +76,12 @@ impl VlineHost {
         rt.set_memory_limit(256 * 1024 * 1024);
         let ctx = Context::full(&rt).expect("QuickJS context");
 
-        ctx.with(|ctx| {
+        let kb = ctx.with(|ctx| {
             ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
                 .expect("cjs shim");
             // R1-E：与 new_no_mount 同口径——装载前注入内核桥，否则 monaco-shim
             // 读不到 __kb（退化为 JS 内存表，文本就不在 Rust rope 了）
-            install_kernel_bridge(&ctx);
+            let kb = install_kernel_bridge(&ctx);
             // eval 异常显式处理（rquickjs::Error::Exception 的 Display 恒为
             // "Exception"——须 catch 捉逃逸值 toString 才能定位根因）
             let eval_result = ctx.eval::<(), _>(bundle.as_bytes().to_vec());
@@ -117,11 +120,12 @@ impl VlineHost {
                 None => f.call::<(String, String), String>(("".to_string(), props)),
             };
             let _: String = ret.expect("mount 调用");
+            kb
         });
         // mount 可能排了微任务（首帧一般同步），泵空
         let _ = drain_jobs(&rt);
 
-        Self { rt, ctx }
+        Self { rt, ctx, kb }
     }
 
     /// overlay 装载（App 骨架批次）：eval bundle 后调 VLINE[js_fn](component, props)。
@@ -178,6 +182,12 @@ impl VlineHost {
     /// 泵空 QuickJS 微任务队列（Vue 调度器 flushJobs 载体），返回执行的任务数
     pub fn drain_jobs(&self) -> usize {
         drain_jobs(&self.rt)
+    }
+
+    /// A.17：内核桥句柄（宿主把 `EditorSurface` 的 rope 按路径登记进来 → 前端 model
+    /// 与编辑视口共用**同一份** rope，杜绝「两份文本权威」）
+    pub fn kernel(&self) -> std::rc::Rc<std::cell::RefCell<crate::edit::KernelBridge>> {
+        self.kb.clone()
     }
 
     /// 取 ops 增量（VLINE.take() → 结构化 ops 串）
@@ -366,7 +376,7 @@ fn drain_jobs(rt: &Runtime) -> usize {
 ///
 /// 共享方式：`Rc<RefCell<KernelBridge>>` 克隆进每个 JS 闭包（QuickJS 单线程，
 /// 无跨线程共享；闭包内的 borrow 都不跨调用边界，故不冲突）。
-fn install_kernel_bridge(ctx: &rquickjs::Ctx<'_>) {
+fn install_kernel_bridge(ctx: &rquickjs::Ctx<'_>) -> std::rc::Rc<std::cell::RefCell<crate::edit::KernelBridge>> {
     use crate::edit::KernelBridge;
     use rquickjs::{Function, Object};
     use std::cell::RefCell;
@@ -388,6 +398,23 @@ fn install_kernel_bridge(ctx: &rquickjs::Ctx<'_>) {
         let kb = kb.clone();
         install!("kernelCreate", move |text: String, lang: String| -> u32 {
             kb.borrow_mut().create(&text, &lang)
+        });
+    }
+    // A.17 单一 rope：带 URI 的建模型——命中宿主登记（同 URI）则**绑定**宿主
+    // Surface 的那份 rope（不再复制文本），否则新建。与 kernelCreate 分开注册是
+    // 为了保持 rquickjs 闭包**实参个数精确**（JS 传 3 参就调这个）。
+    {
+        let kb = kb.clone();
+        install!("kernelCreateAt", move |text: String, lang: String, uri: String| -> u32 {
+            kb.borrow_mut().create_for(&text, &lang, &uri)
+        });
+    }
+    // A.17 登记面：宿主把 Surface 的 rope 按路径登记/撤登记（前端不直接调，
+    // 留作 diag/自检通道）
+    {
+        let kb = kb.clone();
+        install!("kernelRegisteredCount", move || -> u32 {
+            kb.borrow().registered_count() as u32
         });
     }
     {
@@ -463,6 +490,7 @@ fn install_kernel_bridge(ctx: &rquickjs::Ctx<'_>) {
     }
 
     g.set("__kb", obj).expect("挂 __kb 全局");
+    kb
 }
 
 #[cfg(test)]

@@ -91,6 +91,11 @@ impl VlineApp {
         self.sync()
     }
 
+    /// A.17：内核桥句柄（宿主登记 `EditorSurface` 的 rope → 单一文本权威）
+    pub fn kernel(&self) -> std::rc::Rc<std::cell::RefCell<crate::edit::KernelBridge>> {
+        self.host.kernel()
+    }
+
     /// 泛化带参动作（setProps(json) 等）+ sync；返回本次 ops 变更数
     pub fn call_str(&mut self, name: &str, arg: &str) -> usize {
         self.host.call_str(name, arg);
