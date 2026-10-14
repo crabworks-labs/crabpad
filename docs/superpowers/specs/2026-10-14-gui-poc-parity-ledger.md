@@ -57,7 +57,7 @@
 > 文件并复用既有 `open_path` + `push_state`，与老架构 `STARTUP_OPEN` 同序。
 > 证据：`CRABPAD_DIAG_BRIDGE=1` 下 `--file <路径>` 与**裸位置参数**两种形式均出
 > `diag-bridge: startup-file opened -> …`；十一帧截图 `fails=0`（无 --file 基线不受扰）；
-> 单测 225 passed/0 failed；打包版同项复核。
+> 单测 225 passed/0 failed；打包版同项复核：**打包 exe 启动后窗口标题为 `startup-marker.md — CrabPad`** —— 文件真的开了、标签建了、标题贯通（这条同时**排除**了上一轮「标题不镜像启动文件」的猜想：标题机制一直是好的，只是文件从没开过）；帧级 `bmpdiff`（有/无启动文件两次 shot）差异集中在 `app-tabs.bmp` **7534 px / 0.24%**（多出的标签条），其余帧 25~325 px。
 
 | 缺口 | 根因（读代码实测，非推断） | 后果 |
 |---|---|---|
