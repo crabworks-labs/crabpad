@@ -1342,6 +1342,13 @@ impl AppShell {
                     .to_string(),
                 )
             }
+            // R6/A.12 跨文件查找（P4 工作区级）。同步扫描 + 硬上限（时间闸/文件数/
+            // 字节/命中），匹配核心复用 edit::find（不复制第三份条件模型）。
+            // 已知偏离：老架构 2026-09-15 后台化过此命令，新架构缺「后台线程→UI 回包」
+            // 设施，故本切片同步执行，最坏冻 UI ~1.5s（见 workspace_find 模块头）。
+            "searchInFiles" => BridgeOutcome::Reply(
+                crate::workspace_find::reply_from_payload(&v, &crate::workspace_find::Caps::default()),
+            ),
             _ => BridgeOutcome::Silent,
         }
     }

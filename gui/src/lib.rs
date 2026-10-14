@@ -15,3 +15,4 @@ pub mod render;
 pub mod surface;
 pub mod view;
 pub mod vline;
+pub mod workspace_find;
