@@ -130,6 +130,9 @@ DOMAINS = {
              "meetingProfilesGet", "meetingProfileSave", "meetingProfileDelete",
              "meetingTranslateSeg", "meetingRetrySeg", "meetingUpdateTranscript",
              "meetingStorageMigrate", "meetingExportDocx"],
+    # 会议草稿族（A.20 口径）：与会议域同源缺口，单独列示以免混入「未归类」
+    "会议草稿族": ["meetingCreateDraft", "meetingStartDraft", "meetingUpdateParticipants",
+                   "meetingRename", "meetingModeOn", "meetingModeOff"],
 }
 print("\n按域：")
 claimed = set()

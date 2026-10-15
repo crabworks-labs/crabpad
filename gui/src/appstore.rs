@@ -273,6 +273,256 @@ impl AppStore {
         }
         out.to_string()
     }
+
+    // ----- 缓存与便携（A.20：对齐老架构 settings.rs::cache + cache.rs） -----
+
+    /// settings.json 中的 `cache.udfPath`（自定义缓存路径；未设置时返回 None）
+    pub fn cache_udf_path(&self) -> Option<String> {
+        self.doc
+            .get("cache")
+            .and_then(|c| c.get("udfPath"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    fn ensure_cache_obj(&mut self) -> &mut serde_json::Map<String, Value> {
+        if !self.doc.get("cache").is_some_and(Value::is_object) {
+            self.doc["cache"] = json!({
+                "udfPath": Value::Null,
+                "portable": false,
+                "cleanOnExit": false,
+            });
+        }
+        self.doc["cache"].as_object_mut().unwrap()
+    }
+
+    /// 写入 `cache.udfPath`（重启生效）
+    pub fn set_cache_udf_path(&mut self, path: Option<&str>) {
+        let obj = self.ensure_cache_obj();
+        obj.insert(
+            "udfPath".to_string(),
+            match path {
+                Some(p) => Value::String(p.to_string()),
+                None => Value::Null,
+            },
+        );
+    }
+
+    /// 读取 `cache.cleanOnExit`
+    pub fn cache_clean_on_exit(&self) -> bool {
+        self.doc
+            .get("cache")
+            .and_then(|c| c.get("cleanOnExit"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// 写入 `cache.cleanOnExit`
+    pub fn set_cache_clean_on_exit(&mut self, flag: bool) {
+        let obj = self.ensure_cache_obj();
+        obj.insert("cleanOnExit".to_string(), Value::Bool(flag));
+    }
+
+    /// 当前期望的缓存目录（优先级：便携 `Data\Cache` > 自定义 `udfPath` > `<root>\Cache` > `%LOCALAPPDATA%\CrabPad\Cache`）
+    pub fn active_udf(&self) -> Option<PathBuf> {
+        if is_portable() {
+            return exe_dir().map(|e| e.join("Data").join("Cache"));
+        }
+        if let Some(p) = self.cache_udf_path() {
+            return Some(PathBuf::from(p));
+        }
+        if let Some(r) = self.root.as_deref() {
+            return Some(r.join("Cache"));
+        }
+        std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("CrabPad").join("Cache"))
+    }
+
+    // ----- 插件启用状态（A.20：对齐老架构 settings.rs::plugin_enabled / set_plugin_enabled） -----
+
+    /// 插件启用状态读取：`plugins.enabled[id]` 缺项或形状损坏一律返回 true（装了即启用）
+    pub fn plugin_enabled(&self, id: &str) -> bool {
+        self.doc
+            .get("plugins")
+            .and_then(|p| p.get("enabled"))
+            .and_then(|e| e.get(id))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    /// 插件启用状态写入：维护 `plugins.enabled[id] = enabled`
+    pub fn set_plugin_enabled(&mut self, id: &str, enabled: bool) {
+        let mut obj = self
+            .doc
+            .get("plugins")
+            .and_then(|p| p.get("enabled"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        obj.insert(id.to_string(), Value::Bool(enabled));
+        self.doc["plugins"] = json!({ "enabled": obj });
+    }
+}
+
+/// 递归统计目录体积（字节；对齐老架构 `src/cache.rs::dir_size_capped`）。
+/// 文件数超 `max_files` 返回 `None`（调用方回 `-1` 表示未知）；目录不存在返回 `Some(0)`。
+pub fn dir_size_capped(dir: &Path, max_files: usize) -> Option<u64> {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut files = 0usize;
+    let mut total = 0u64;
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                files += 1;
+                if files > max_files {
+                    return None;
+                }
+                total += meta.len();
+            }
+        }
+    }
+    Some(total)
+}
+
+/// 目录可写探测：建目录 + 写探测文件 + 删除（对齐老架构 `src/cache.rs::probe_writable`）
+pub fn probe_writable(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录: {e}"))?;
+    let probe = dir.join(".crabpad-probe");
+    std::fs::write(&probe, b"probe").map_err(|e| format!("目录不可写: {e}"))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_data_between(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("创建迁移目标失败: {e}"))?;
+    for name in ["settings.json", "session.json"] {
+        let src = from.join(name);
+        if src.is_file() {
+            std::fs::copy(&src, to.join(name)).map_err(|e| format!("迁移 {name} 失败: {e}"))?;
+        }
+    }
+    let src_backup = from.join("backup");
+    if src_backup.is_dir() {
+        copy_dir_recursive(&src_backup, &to.join("backup"))
+            .map_err(|e| format!("迁移备份目录失败: {e}"))?;
+    }
+    let src_plugins = from.join("plugins");
+    if src_plugins.is_dir() {
+        copy_dir_recursive(&src_plugins, &to.join("plugins"))
+            .map_err(|e| format!("迁移插件目录失败: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 便携模式切换核心（显式注入 `exe_dir` 与 `appdata_root`，对齐老架构 `settings::set_portable_at`）：
+/// 迁移 `settings.json` / `session.json` / `backup\` / `plugins\`，维护 `Data\portable.marker`。
+pub fn set_portable_at(
+    exe_dir: &Path,
+    appdata_root: Option<&Path>,
+    enabled: bool,
+) -> Result<(), String> {
+    let data = exe_dir.join("Data");
+    let marker = data.join(PORTABLE_MARKER);
+    if enabled {
+        if marker.is_file() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&data)
+            .map_err(|e| format!("创建 Data 目录失败（程序目录可能无写入权限）: {e}"))?;
+        if let Some(src) = appdata_root.filter(|p| p.is_dir()) {
+            migrate_data_between(src, &data)?;
+        }
+        std::fs::write(&marker, b"CrabPad portable")
+            .map_err(|e| format!("写入便携标记失败: {e}"))?;
+        Ok(())
+    } else {
+        if !marker.is_file() {
+            return Ok(());
+        }
+        let dst = appdata_root.ok_or_else(|| "无 APPDATA 环境，无法迁回".to_string())?;
+        std::fs::create_dir_all(dst).map_err(|e| format!("创建设置目录失败: {e}"))?;
+        migrate_data_between(&data, dst)?;
+        let _ = std::fs::remove_file(&marker);
+        Ok(())
+    }
+}
+
+/// 便携模式切换（真实路径；若设置了 `CRABPAD_DATA_ROOT` 沙箱覆盖，则在该沙箱下模拟 exe/appdata 双目录以免污染宿主环境）
+pub fn set_portable(enabled: bool) -> Result<(), String> {
+    if let Some(override_root) = std::env::var_os("CRABPAD_DATA_ROOT") {
+        let base = PathBuf::from(override_root);
+        if !base.as_os_str().is_empty() {
+            return set_portable_at(&base, Some(&base), enabled);
+        }
+    }
+    let exe = exe_dir().ok_or_else(|| "无法定位程序目录".to_string())?;
+    let appdata = std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("CrabPad"));
+    set_portable_at(&exe, appdata.as_deref(), enabled)
+}
+
+/// 插件 id 合法形：`^[a-z0-9][a-z0-9-]*$`，长度 ≤ 64（对齐老架构 `plugins::is_valid_plugin_id`）
+pub fn is_valid_plugin_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// 9 个系统内置插件 id（P6：可禁用不可卸载）
+pub const SYSTEM_PLUGIN_IDS: &[&str] = &[
+    "crabpad-lang-code",
+    "crabpad-lang-config",
+    "crabpad-lang-json",
+    "crabpad-lang-markdown",
+    "crabpad-lang-shell",
+    "crabpad-lang-sql",
+    "crabpad-lang-svg",
+    "crabpad-lang-web",
+    "crabpad-lang-xml",
+];
+
+pub fn is_system_plugin_id(id: &str) -> bool {
+    SYSTEM_PLUGIN_IDS.contains(&id)
+}
+
+/// 卸载磁盘插件（对齐老架构 `plugins::remove`）：校验 id、拒系统内置插件、删除 `<plugins_root>\<id>` 目录
+pub fn remove_plugin_dir(plugins_root: &Path, id: &str) -> Result<(), String> {
+    if !is_valid_plugin_id(id) {
+        return Err(format!("非法插件 id: {id}"));
+    }
+    if is_system_plugin_id(id) {
+        return Err("系统内置插件不可卸载".into());
+    }
+    let dir = plugins_root.join(id);
+    if !dir.is_dir() {
+        return Err("插件目录不存在".into());
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("删除失败（目录可能被占用）: {e}"))
 }
 
 // ---------- 会话快照 ----------
@@ -780,5 +1030,64 @@ mod tests {
             1
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_portable_and_plugin_store_helpers() {
+        let root = temp_root("cache_plugin");
+        let mut st = AppStore::at(Some(root.clone()));
+
+        // cache udfPath & cleanOnExit
+        assert_eq!(st.cache_udf_path(), None);
+        assert!(!st.cache_clean_on_exit());
+        let udf_dir = root.join("custom_udf");
+        assert!(probe_writable(&udf_dir).is_ok());
+        st.set_cache_udf_path(Some(&udf_dir.to_string_lossy()));
+        st.set_cache_clean_on_exit(true);
+        st.persist();
+
+        let re = AppStore::at(Some(root.clone()));
+        assert_eq!(
+            re.cache_udf_path().as_deref(),
+            Some(udf_dir.to_string_lossy().as_ref())
+        );
+        assert!(re.cache_clean_on_exit());
+
+        // dir_size_capped
+        std::fs::write(udf_dir.join("a.bin"), vec![0u8; 64]).unwrap();
+        assert_eq!(dir_size_capped(&udf_dir, 10), Some(64));
+        assert_eq!(dir_size_capped(&udf_dir, 0), None);
+
+        // plugin_enabled & remove_plugin_dir
+        assert!(st.plugin_enabled("crabpad-lang-json"));
+        st.set_plugin_enabled("crabpad-lang-json", false);
+        assert!(!st.plugin_enabled("crabpad-lang-json"));
+        assert!(is_valid_plugin_id("crabpad-lang-toml"));
+        assert!(!is_valid_plugin_id("../bad"));
+        assert!(remove_plugin_dir(&root.join("plugins"), "crabpad-lang-json").is_err());
+
+        let user_plg = root.join("plugins").join("my-plugin");
+        std::fs::create_dir_all(&user_plg).unwrap();
+        std::fs::write(user_plg.join("plugin.json"), "{}").unwrap();
+        assert!(remove_plugin_dir(&root.join("plugins"), "my-plugin").is_ok());
+        assert!(!user_plg.exists());
+
+        // set_portable_at roundtrip
+        let exe = temp_root("portable_exe");
+        let appdata = temp_root("portable_appdata");
+        std::fs::write(appdata.join("settings.json"), r#"{"editor":{"fontSize":16}}"#).unwrap();
+        set_portable_at(&exe, Some(&appdata), true).unwrap();
+        assert!(exe.join("Data").join(PORTABLE_MARKER).is_file());
+        assert!(exe.join("Data").join("settings.json").is_file());
+
+        let dst_appdata = temp_root("portable_appdata_dst");
+        set_portable_at(&exe, Some(&dst_appdata), false).unwrap();
+        assert!(!exe.join("Data").join(PORTABLE_MARKER).exists());
+        assert!(dst_appdata.join("settings.json").is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&exe);
+        let _ = std::fs::remove_dir_all(&appdata);
+        let _ = std::fs::remove_dir_all(&dst_appdata);
     }
 }

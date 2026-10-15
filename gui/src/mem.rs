@@ -11,7 +11,9 @@
 //! 节律（方案 §3 M2.0 gate）：进程启动稳定 5s 后采样 3 次（间隔 1s）取中位；
 //! 验收 = 同场景复跑中位数差异 <±5%。
 
-use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+use windows_sys::Win32::System::ProcessStatus::{
+    EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// 单次采样：工作集 + 私有字节（与 meminfo.rs ProcMem 同义）
@@ -35,6 +37,17 @@ pub fn sample_self() -> Option<ProcMem> {
             ws: pmc.WorkingSetSize as u64,
             priv_bytes: pmc.PrivateUsage as u64,
         })
+    }
+}
+
+/// 释放本进程工作集（A.20 `memRelease` 桥命令对应物；新架构零 WebView2 子进程，
+/// 仅对本进程伪句柄调 `EmptyWorkingSet`）。返回 `(releasedProc, failedProc)`。
+pub fn release_working_sets() -> (u32, u32) {
+    let ok = unsafe { EmptyWorkingSet(GetCurrentProcess()) != 0 };
+    if ok {
+        (1, 0)
+    } else {
+        (0, 1)
     }
 }
 
@@ -80,5 +93,11 @@ mod tests {
         assert!(line.starts_with("mem-report:"));
         assert!(line.contains("ws_median=95B") && line.contains("priv_median=52B"));
         assert!(line.contains("ws_samples=[100, 90, 95]"));
+    }
+
+    #[test]
+    fn release_working_sets_trims_self() {
+        let (ok, fail) = release_working_sets();
+        assert_eq!((ok, fail), (1, 0));
     }
 }

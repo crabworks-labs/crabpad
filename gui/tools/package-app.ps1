@@ -101,7 +101,7 @@ start "" "%~dp0crabpad.exe" --app-full %*
 
 想用老版的工作区/会话做对比，删掉 `Data\portable.marker` 即可（两边同源）。
 
-## 已对齐（R1–R4，均有单测/截图断言实证）
+## 已对齐（R1–R4 + A.15–A.20，均有单测/截图断言实证）
 
 - **真实 chrome**：MenuBar 六菜单 + TabBar + StatusBar + 空态（App.vue 零改动）
 - **桥通道**：真实 `bridge/client.ts` 零改动经 shim 收发；ready/fileOpen/fileSave/
@@ -109,7 +109,20 @@ start "" "%~dp0crabpad.exe" --app-full %*
 - **文档模型**：真实 `documents` store（1003 行零改动），ITextModel 由 **Rust rope
   内核**承载（monaco shim ↔ KernelBridge 同步通道）
 - **编辑内核**：rope + 撤销/重做事务 + Monarch 16 语言高亮 + 大文件窗口调度
+- **单一 rope（A.17）**：宿主编辑面与前端 model 共用一份文本（双向可见）
+- **大文件窗口（A.18）**：> 32MB 走宿主流式窗口（fileLarge + readLines/writeSlice）
+- **按指定编码重读（A.19）**：fileReinterpret（乱码修复）
 - **文件 IO**：编码探测（UTF-8/BOM/UTF-16LE/GBK）、BOM 显式位、宿主文件对话框
+- **格式化（A.20）**：JSON/JSONC 格式化·压缩·转义·去转义、SQL/Markdown/XML 格式化
+  （`gui/src/format.rs` 纯 Rust 移植，reqId 多路复用回包）
+- **文件对比（A.20）**：diffPick 选目标文件（diffLoaded / diffCancelled / fileIOError）
+- **运行外部命令（A.20）**：runCommand（CreateProcessW + DETACHED_PROCESS）
+- **缓存与便携（A.20）**：cacheInfo（体积统计）/cacheSetUdf/cacheBrowse/cacheClean、
+  portableSet（迁移 settings/session/backup/plugins + portable.marker）
+- **插件管理（A.10/A.20）**：pluginList 即时应答、pluginSetEnabled、pluginUninstall
+  （系统内置插件可禁用不可卸载）
+- **内存监控（A.20）**：memInfo（宿主 WS/私有，新架构零 WebView2 → web* 恒 0）、
+  memRelease（修剪本进程工作集）
 - **Vue RendererOptions 全量对齐**（11 必需 + 3 可选 nodeOp）：含 `insertStaticContent`
   的 HTML 片段真解析（`dom-ops.js`）——查找面板首挂即炸的根因
 - **设置面板（R2）**：真实 SettingsDialog 渲染 + 主题切换 + 键位表；settings.json 真实落盘
@@ -117,13 +130,15 @@ start "" "%~dp0crabpad.exe" --app-full %*
 - **工作区侧栏（R4）**：打开文件夹 / 懒加载目录树 / 最近工作区 + 别名 / 重启自动恢复
 - **会话与崩溃恢复（R4）**：session.json 快照往返（含 BOM 位）、backup\.bak 全周期
   （写入/读回/候选检出/保存后单清/忽略全清）、启动横幅
+- **跨文件查找替换（A.12–A.14）**：searchInFiles / replaceInFiles / searchCancel
 - 中文 IME 内联组合；高 DPI 随系统缩放
 
-## 尚未对齐（后续轮次，按产品面分轮）
+## 尚未对齐（后续轮次）
 
-格式化（JSON/SQL/XML/Markdown）、Markdown/SVG 预览、文件对比与三栏合并、行操作/列选择
-键位、跨文件查找替换、运行外部命令、插件体系（9 个系统格式插件）、会议纪要系统
-（录音/ASR/LLM/历史）、i18n 全量。
+**会议纪要系统**（30 条 meeting 命令：录音/ASR/LLM/历史/档案，宿主管线整体未落地）、
+Markdown/SVG 预览（`PreviewPane` 当前为桩）、大文件标签的 UI 交互（换窗/查找面板入口
+待 EditorHost 桩替换）、插件 main.js **执行**面（装载编排待决策）、i18n 全量。
+桥命令面：**45/75 = 60.0% 已对齐，未实现的 30 条全部属会议域**。
 
 ## 已知观感差异（不是渲染故障）
 

@@ -229,6 +229,68 @@ pub fn dir_exists(path: &str) -> bool {
     std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
 }
 
+/// 分离启动外部命令（A.20 对齐老架构 `ffi::run_command_detached`）：
+/// 整条命令行交 `CreateProcessW` 解析（`DETACHED_PROCESS` 不接管控制台、不等待、不重定向）。
+///
+/// CreateProcessW 手写声明（老架构 ffi.rs 同做法）：windows-sys 0.60 的该函数
+/// 签名含 SECURITY_ATTRIBUTES（需额外 Win32_Security feature），此处以
+/// `*const c_void` 占位等价 ABI，零新增 feature。
+pub fn run_command_detached(command_line: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateProcessW(
+            lpapplicationname: *const u16,
+            lpcommandline: *mut u16,
+            lpprocessattributes: *const core::ffi::c_void,
+            lpthreadattributes: *const core::ffi::c_void,
+            binherithandles: i32,
+            dwcreationflags: u32,
+            lpenvironment: *const core::ffi::c_void,
+            lpcurrentdirectory: *const u16,
+            lpstartupinfo: *const STARTUPINFOW,
+            lpprocessinformation: *mut PROCESS_INFORMATION,
+        ) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    let trimmed = command_line.trim();
+    if trimmed.is_empty() {
+        return Err("runCommand command 不能为空".into());
+    }
+    let mut cmd: Vec<u16> = command_line.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            cmd.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            DETACHED_PROCESS,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        return Err(format!("无法启动命令（错误码 {code}）"));
+    }
+    unsafe {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    Ok(())
+}
+
 const CF_UNICODETEXT: u32 = 13;
 
 /// 读剪贴板（CF_UNICODETEXT；非文本/占用 = None）
@@ -378,5 +440,12 @@ mod tests {
         assert!(err.contains("过大"), "err={err}");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn run_command_detached_rejects_missing_executable_and_empty() {
+        assert!(run_command_detached("   ").is_err());
+        let err = run_command_detached("Z:\\definitely_nonexistent_crabpad_cmd_99999.exe").unwrap_err();
+        assert!(err.contains("无法启动命令"), "err={err}");
     }
 }

@@ -2245,6 +2245,323 @@ impl AppShell {
                     ),
                 }
             }
+            // ---- A.20 格式化 / 运行命令 / 内存监控 / 缓存与便携 / 插件管理 / 目录选择 / 对比选文件（13 条命令） ----
+            // formatTextReq：按 (format, action) 分派纯函数格式化（JSON/JSONC、SQL、Markdown、XML），
+            // 后台线程执行、reqId 多路复用回包 formatTextResp（老架构 main.rs::FormatTextReq 同口径）
+            "formatTextReq" => {
+                let req_id = match v.get("reqId").and_then(serde_json::Value::as_i64) {
+                    Some(id) if id > 0 => id,
+                    _ => return BridgeOutcome::Silent,
+                };
+                let format = match v.get("format").and_then(serde_json::Value::as_str) {
+                    Some(f @ ("json" | "sql" | "markdown" | "xml")) => f.to_string(),
+                    _ => return BridgeOutcome::Silent,
+                };
+                let action = match v.get("action").and_then(serde_json::Value::as_str) {
+                    Some(a @ ("format" | "minify" | "escape" | "unescape")) => a.to_string(),
+                    _ => return BridgeOutcome::Silent,
+                };
+                if matches!(action.as_str(), "minify" | "escape" | "unescape") && format != "json" {
+                    return BridgeOutcome::Silent;
+                }
+                let Some(text) = v.get("text").and_then(serde_json::Value::as_str).map(str::to_string) else {
+                    return BridgeOutcome::Silent;
+                };
+                spawn_bg("format-text", move || {
+                    match crate::format::dispatch_format(&format, &action, &text) {
+                        Ok(formatted) => serde_json::json!({
+                            "t": "formatTextResp",
+                            "reqId": req_id,
+                            "text": formatted,
+                        })
+                        .to_string(),
+                        Err(e) => serde_json::json!({
+                            "t": "formatTextResp",
+                            "reqId": req_id,
+                            "text": "",
+                            "error": e,
+                        })
+                        .to_string(),
+                    }
+                });
+                BridgeOutcome::Deferred
+            }
+            // pickFolder：通用目录选择（FindInFiles / MeetingSettings 等调用；取消回 path=null）
+            "pickFolder" => {
+                let picked = appio::open_dir_dialog("选择文件夹")
+                    .map(|p| p.to_string_lossy().into_owned());
+                BridgeOutcome::Reply(
+                    serde_json::json!({ "t": "folderPicked", "path": picked }).to_string(),
+                )
+            }
+            // diffPick：选择对比目标文件（UI 线程弹窗，读盘解码回 diffLoaded / diffCancelled / fileIOError(op="diff")）
+            "diffPick" => {
+                let picked = match v
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(p) => Some(std::path::PathBuf::from(p)),
+                    None => appio::open_dialog(),
+                };
+                match picked {
+                    None => BridgeOutcome::Reply(r#"{"t":"diffCancelled"}"#.to_string()),
+                    Some(p) => {
+                        let path_str = p.to_string_lossy().into_owned();
+                        spawn_bg("diff-pick", move || {
+                            let meta = match std::fs::metadata(&path_str) {
+                                Ok(m) => m,
+                                Err(e) => {
+                                    return serde_json::json!({
+                                        "t": "fileIOError",
+                                        "op": "diff",
+                                        "error": format!("无法读取文件元数据：{e}"),
+                                    })
+                                    .to_string();
+                                }
+                            };
+                            if meta.len() > appio::MAX_OPEN_BYTES {
+                                return serde_json::json!({
+                                    "t": "fileIOError",
+                                    "op": "diff",
+                                    "error": format!("文件过大（>{} MB），不支持对比", appio::MAX_OPEN_BYTES / 1024 / 1024),
+                                })
+                                .to_string();
+                            }
+                            match std::fs::read(&path_str) {
+                                Ok(bytes) => {
+                                    let (text, enc) = appio::detect_and_decode(&bytes);
+                                    let encoding = if enc == "UTF-8 BOM" { "UTF-8" } else { enc };
+                                    let ext = Path::new(&path_str)
+                                        .extension()
+                                        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                                        .unwrap_or_default();
+                                    let format = file_format_display(&ext);
+                                    serde_json::json!({
+                                        "t": "diffLoaded",
+                                        "path": path_str,
+                                        "text": text,
+                                        "encoding": encoding,
+                                        "format": format,
+                                    })
+                                    .to_string()
+                                }
+                                Err(e) => serde_json::json!({
+                                    "t": "fileIOError",
+                                    "op": "diff",
+                                    "error": format!("读取失败：{e}"),
+                                })
+                                .to_string(),
+                            }
+                        });
+                        BridgeOutcome::Deferred
+                    }
+                }
+            }
+            // runCommand：分离启动外部命令（CreateProcessW + DETACHED_PROCESS）
+            "runCommand" => {
+                let Some(cmd) = v
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    return BridgeOutcome::Silent;
+                };
+                match appio::run_command_detached(cmd) {
+                    Ok(()) => BridgeOutcome::Reply(
+                        serde_json::json!({ "t": "runCommandResult", "ok": true }).to_string(),
+                    ),
+                    Err(e) => BridgeOutcome::Reply(
+                        serde_json::json!({ "t": "runCommandResult", "ok": false, "error": e })
+                            .to_string(),
+                    ),
+                }
+            }
+            // memInfo：关于对话框内存监控（新架构零 WebView2 子进程，web*=0）
+            "memInfo" => match crate::mem::sample_self() {
+                Some(m) => BridgeOutcome::Reply(
+                    serde_json::json!({
+                        "t": "memInfoResult",
+                        "hostWS": m.ws,
+                        "hostPriv": m.priv_bytes,
+                        "webWS": 0,
+                        "webPriv": 0,
+                        "webProcCount": 0,
+                    })
+                    .to_string(),
+                ),
+                None => BridgeOutcome::Reply(
+                    serde_json::json!({
+                        "t": "memInfoResult",
+                        "error": "无法读取当前进程内存快照",
+                    })
+                    .to_string(),
+                ),
+            },
+            // memRelease：修剪本进程工作集（EmptyWorkingSet）
+            "memRelease" => {
+                let (released, failed) = crate::mem::release_working_sets();
+                BridgeOutcome::Reply(
+                    serde_json::json!({
+                        "t": "memReleaseResult",
+                        "ok": true,
+                        "releasedProc": released,
+                        "failedProc": failed,
+                    })
+                    .to_string(),
+                )
+            }
+            // cacheInfo：缓存目录路径、体积（后台统计，上限 5 万文件）、便携状态、重启提示
+            "cacheInfo" => {
+                let udf_path = self.store.cache_udf_path();
+                let active_dir = self.store.active_udf();
+                let portable = crate::appstore::is_portable();
+                let restart_needed = udf_path.is_some();
+                spawn_bg("cache-info", move || {
+                    let size_bytes = active_dir
+                        .as_deref()
+                        .and_then(|d| crate::appstore::dir_size_capped(d, 50_000))
+                        .map(|n| n as i64)
+                        .unwrap_or(-1);
+                    serde_json::json!({
+                        "t": "cacheInfoResult",
+                        "udfPath": udf_path,
+                        "sizeBytes": size_bytes,
+                        "portable": portable,
+                        "restartNeeded": restart_needed,
+                    })
+                    .to_string()
+                });
+                BridgeOutcome::Deferred
+            }
+            // cacheSetUdf：校验非便携 + 绝对路径 + 可写探测 → 写入 settings.cache.udfPath
+            "cacheSetUdf" => {
+                let Some(path) = v
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    return BridgeOutcome::Silent;
+                };
+                if crate::appstore::is_portable() {
+                    return BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "cacheSetDone",
+                            "restartNeeded": false,
+                            "error": "便携模式下缓存位置固定为程序目录 Data\\Cache",
+                        })
+                        .to_string(),
+                    );
+                }
+                let p = Path::new(path);
+                if !p.is_absolute() {
+                    return BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "cacheSetDone",
+                            "restartNeeded": false,
+                            "error": "缓存位置须为绝对路径",
+                        })
+                        .to_string(),
+                    );
+                }
+                if let Err(e) = crate::appstore::probe_writable(p) {
+                    return BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "cacheSetDone",
+                            "restartNeeded": false,
+                            "error": e,
+                        })
+                        .to_string(),
+                    );
+                }
+                self.store.set_cache_udf_path(Some(path));
+                self.store.persist();
+                BridgeOutcome::Reply(
+                    serde_json::json!({ "t": "cacheSetDone", "restartNeeded": true }).to_string(),
+                )
+            }
+            // cacheBrowse：浏览选择缓存目录
+            "cacheBrowse" => {
+                let picked = appio::open_dir_dialog("选择缓存目录")
+                    .map(|p| p.to_string_lossy().into_owned());
+                BridgeOutcome::Reply(
+                    serde_json::json!({ "t": "cachePicked", "path": picked }).to_string(),
+                )
+            }
+            // cacheClean：标记下次启动清理缓存
+            "cacheClean" => {
+                self.store.set_cache_clean_on_exit(true);
+                self.store.persist();
+                BridgeOutcome::Reply(r#"{"t":"cacheCleanScheduled"}"#.to_string())
+            }
+            // portableSet：切换便携模式（迁移 settings/session/backup/plugins + 维护 portable.marker）
+            "portableSet" => {
+                let Some(enabled) = v.get("enabled").and_then(serde_json::Value::as_bool) else {
+                    return BridgeOutcome::Silent;
+                };
+                let res = if let Some(root) = self.store.root() {
+                    crate::appstore::set_portable_at(root, Some(root), enabled)
+                } else {
+                    crate::appstore::set_portable(enabled)
+                };
+                match res {
+                    Ok(()) => BridgeOutcome::Reply(
+                        serde_json::json!({ "t": "portableSetDone", "restartNeeded": true })
+                            .to_string(),
+                    ),
+                    Err(e) => BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "portableSetDone",
+                            "restartNeeded": false,
+                            "error": e,
+                        })
+                        .to_string(),
+                    ),
+                }
+            }
+            // pluginSetEnabled：启用/禁用插件（校验 id 合法性，写入 settings.plugins.enabled）
+            "pluginSetEnabled" => {
+                let Some(id) = v.get("id").and_then(serde_json::Value::as_str) else {
+                    return BridgeOutcome::Silent;
+                };
+                if !crate::appstore::is_valid_plugin_id(id) {
+                    return BridgeOutcome::Silent;
+                }
+                let Some(enabled) = v.get("enabled").and_then(serde_json::Value::as_bool) else {
+                    return BridgeOutcome::Silent;
+                };
+                self.store.set_plugin_enabled(id, enabled);
+                self.store.persist();
+                BridgeOutcome::Reply(
+                    serde_json::json!({ "t": "pluginSetEnabledResult", "ok": true }).to_string(),
+                )
+            }
+            // pluginUninstall：卸载用户插件（校验 id、拒系统内置插件、删 plugins/<id> 目录）
+            "pluginUninstall" => {
+                let Some(id) = v.get("id").and_then(serde_json::Value::as_str) else {
+                    return BridgeOutcome::Silent;
+                };
+                if !crate::appstore::is_valid_plugin_id(id) {
+                    return BridgeOutcome::Silent;
+                }
+                let res = match self.store.root() {
+                    Some(root) => crate::appstore::remove_plugin_dir(&root.join("plugins"), id),
+                    None => Err("无法定位数据目录".to_string()),
+                };
+                match res {
+                    Ok(()) => BridgeOutcome::Reply(
+                        serde_json::json!({ "t": "pluginUninstallResult", "ok": true }).to_string(),
+                    ),
+                    Err(e) => BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "pluginUninstallResult",
+                            "ok": false,
+                            "error": e,
+                        })
+                        .to_string(),
+                    ),
+                }
+            }
             _ => BridgeOutcome::Silent,
         }
     }
@@ -5106,6 +5423,178 @@ mod tests {
         let rel = ov["path"].as_str().unwrap();
         assert!(rel.starts_with("assets/") && rel.ends_with(".png"), "{rel}");
         assert!(dir.join(rel.replace('/', "\\")).exists(), "落盘文件应存在");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A.20：formatTextReq（JSON/JSONC/SQL/Markdown/XML + 错误回包 + 非法请求静默丢弃）
+    #[test]
+    fn bridge_format_text_req_all_formats_and_guards() {
+        let mut app = AppShell::new(None);
+
+        // JSON format
+        let msgs = bridge_cmds(
+            &mut app,
+            &json!({"t": "formatTextReq", "reqId": 11, "format": "json", "action": "format", "text": "{\"a\":1}"}).to_string(),
+        );
+        assert_eq!(msgs.len(), 1);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "formatTextResp");
+        assert_eq!(v["reqId"], 11);
+        assert_eq!(v["text"], "{\n  \"a\": 1\n}");
+        assert!(v.get("error").is_none());
+
+        // JSON minify / escape / unescape
+        let msgs = bridge_cmds(
+            &mut app,
+            &json!({"t": "formatTextReq", "reqId": 12, "format": "json", "action": "escape", "text": "{\n  \"a\": 1\n}"}).to_string(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["text"], r#""{\"a\":1}""#);
+
+        // SQL format
+        let msgs = bridge_cmds(
+            &mut app,
+            &json!({"t": "formatTextReq", "reqId": 13, "format": "sql", "action": "format", "text": "select a from t where x=1"}).to_string(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["text"], "SELECT a\nFROM t\nWHERE x = 1");
+
+        //语法错误 → formatTextResp 带 error 且 text=""
+        let msgs = bridge_cmds(
+            &mut app,
+            &json!({"t": "formatTextReq", "reqId": 14, "format": "xml", "action": "format", "text": "<a/><b>"}).to_string(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["reqId"], 14);
+        assert_eq!(v["text"], "");
+        assert!(v["error"].as_str().unwrap().contains("XML"));
+
+        // 非法请求（reqId<=0 或 sql+minify）→ 静默丢弃
+        assert!(bridge_cmds(
+            &mut app,
+            &json!({"t": "formatTextReq", "reqId": 0, "format": "json", "action": "format", "text": "{}"}).to_string()
+        )
+        .is_empty());
+        assert!(bridge_cmds(
+            &mut app,
+            &json!({"t": "formatTextReq", "reqId": 15, "format": "sql", "action": "minify", "text": "select 1"}).to_string()
+        )
+        .is_empty());
+    }
+
+    /// A.20：memInfo / memRelease / runCommand / diffPick / cache* / portableSet / plugin* 端到端桥契约
+    #[test]
+    fn bridge_mem_run_diff_cache_portable_plugin_contracts() {
+        let dir = std::env::temp_dir().join(format!("crabpad-br-a20-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = AppShell::new(None).with_store(crate::appstore::AppStore::at(Some(dir.clone())));
+
+        // memInfo & memRelease
+        let msgs = bridge_cmds(&mut app, r#"{"t":"memInfo"}"#);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "memInfoResult");
+        assert!(v["hostWS"].as_u64().unwrap() > 0);
+        assert_eq!(v["webWS"], 0);
+        assert_eq!(v["webProcCount"], 0);
+
+        let msgs = bridge_cmds(&mut app, r#"{"t":"memRelease"}"#);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "memReleaseResult");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["releasedProc"], 1);
+
+        // runCommand：空命令静默；不存在命令回 ok=false + error
+        assert!(bridge_cmds(&mut app, r#"{"t":"runCommand","command":"   "}"#).is_empty());
+        let msgs = bridge_cmds(
+            &mut app,
+            r#"{"t":"runCommand","command":"Z:\\nonexistent_crabpad_bin_999.exe"}"#,
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "runCommandResult");
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("无法启动命令"));
+
+        // diffPick（注入路径免模态弹窗）
+        let diff_file = dir.join("cmp.json");
+        std::fs::write(&diff_file, r#"{"k":1}"#).unwrap();
+        let msgs = bridge_cmds(
+            &mut app,
+            &json!({"t": "diffPick", "path": diff_file.to_string_lossy()}).to_string(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "diffLoaded");
+        assert_eq!(v["text"], r#"{"k":1}"#);
+        assert_eq!(v["format"], "JSON");
+
+        // cacheSetUdf / cacheInfo / cacheClean / portableSet
+        let msgs = bridge_cmds(&mut app, r#"{"t":"cacheSetUdf","path":"relative/path"}"#);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "cacheSetDone");
+        assert_eq!(v["restartNeeded"], false);
+        assert!(v["error"].as_str().unwrap().contains("绝对路径"));
+
+        let custom_udf = dir.join("my_cache");
+        let msgs = bridge_cmds(
+            &mut app,
+            &json!({"t": "cacheSetUdf", "path": custom_udf.to_string_lossy()}).to_string(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "cacheSetDone");
+        assert_eq!(v["restartNeeded"], true);
+
+        let msgs = bridge_cmds(&mut app, r#"{"t":"cacheInfo"}"#);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "cacheInfoResult");
+        assert_eq!(
+            v["udfPath"].as_str(),
+            Some(custom_udf.to_string_lossy().as_ref())
+        );
+        assert_eq!(v["sizeBytes"], 0);
+
+        let msgs = bridge_cmds(&mut app, r#"{"t":"cacheClean"}"#);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "cacheCleanScheduled");
+        assert!(app.store.cache_clean_on_exit());
+
+        let msgs = bridge_cmds(&mut app, r#"{"t":"portableSet","enabled":true}"#);
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "portableSetDone");
+        assert_eq!(v["restartNeeded"], true);
+
+        // pluginSetEnabled / pluginUninstall
+        assert!(bridge_cmds(&mut app, r#"{"t":"pluginSetEnabled","id":"../bad","enabled":false}"#).is_empty());
+        let msgs = bridge_cmds(
+            &mut app,
+            r#"{"t":"pluginSetEnabled","id":"crabpad-lang-json","enabled":false}"#,
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "pluginSetEnabledResult");
+        assert_eq!(v["ok"], true);
+        assert!(!app.store.plugin_enabled("crabpad-lang-json"));
+
+        // 系统内置插件不可卸载
+        let msgs = bridge_cmds(
+            &mut app,
+            r#"{"t":"pluginUninstall","id":"crabpad-lang-json"}"#,
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "pluginUninstallResult");
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("系统内置插件"));
+
+        // 用户插件目录卸载成功
+        let user_plg = dir.join("plugins").join("crabpad-user-demo");
+        std::fs::create_dir_all(&user_plg).unwrap();
+        let msgs = bridge_cmds(
+            &mut app,
+            r#"{"t":"pluginUninstall","id":"crabpad-user-demo"}"#,
+        );
+        let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+        assert_eq!(v["t"], "pluginUninstallResult");
+        assert_eq!(v["ok"], true);
+        assert!(!user_plg.exists());
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

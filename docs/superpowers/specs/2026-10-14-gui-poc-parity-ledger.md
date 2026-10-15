@@ -3,17 +3,17 @@
 > 生成时间：2026-10-14 · 轮次 18/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
 >
 > **口径**：本表只写「可复现证据」。每一项的判定都能用下面三条命令之一重放，
-> 不写印象、不写推断。已实测项（`已对齐 32` / `未对齐 43`）来自桥台账工具；
+> 不写印象、不写推断。已实测项（`已对齐 45` / `未对齐 30`）来自桥台账工具；
 > 组件面与按设计不支持项来自模块清单与前端源码行号。
 
 ## 0. 复现口径（三条命令）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 32 / 75 = 42.7%，未实现 43** |
+| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 45 / 75 = 60.0%，未实现 30** |
 | 已实现命令的 UI 可达性 | `gui/tools/coverage-reach.py` | `python gui/tools/coverage-reach.py` | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点在桩文件 / 被大文件标签门控） |
 | 样式 class 覆盖 | `gui/tools/coverage-sheet.py` | `python gui/tools/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
-| 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **225 passed 0 failed** / 12 探针全绿 |
+| 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **291 passed 0 failed** / 6 离线 JS 检查全绿 |
 
 判定用词：**已对齐** = 老架构行为在新架构有等效实现且有实测证据；**未对齐** = 老架构有、新架构没有（缺口）；**按设计不支持** = 新架构按四项决策**有意不做**（Monaco / WebView2 / Vue 运行期 / JS 引擎），不算缺陷。
 
@@ -23,7 +23,7 @@
 
 老架构权威面 = `src/bridge.rs::parse_inbound` 顶层白名单臂（**75 条**，按臂缩进提取，与 `^ {8}"[A-Za-z]` 行数逐一致）。新架构实现面 = `gui/src/appshell.rs::bridge_command`。
 
-### 1.1 已对齐（31 条）
+### 1.1 已对齐（45 条）
 
 > **可达性别混淆**：本表判定的是**桥命令面**（老架构有此命令 + 新架构有等效实现 + 实测证据），
 > **不等于**「用户点得到」。A.15 的六条大文件/图片命令即为「命令已对齐、UI 暂不可达」，
@@ -47,19 +47,32 @@
 | `readLines` / `writeSlice` | A.15：`gui/src/large.rs` 行窗口（BOM/CRLF 剥除、`count` clamp 2000、每次全文件数总行数）+ 切片写回（两遍流式、主导行尾重排、头尾原样字节、tmp+rename、`totalLinesBefore` 校验、返回新总行数） |
 | `searchFile` / `searchFileExtract` | A.15：首命中急送 + 每 500 一批 + 进度双闸（8192 行 / 350ms，带 `scannedBytes/totalBytes`）+ 命中上限 10000 截断 + `seq` 失效取消；提取命中行**全文**（10000 行 / 800 万字符双闸） |
 | `readImage` / `imagePaste` | A.15：扩展名白名单 + 8MB 上限 + data URL；截图落 `assets/截图-<stamp>.<ext>`（同秒 `-N` 去重，返回 `/` 分隔相对路径） |
+| `formatTextReq` | A.20：`gui/src/format.rs`（JSON/JSONC 双路 + minify/escape/unescape、SQL 关键字大写与子句换行、Markdown 围栏/行内码保护、XML 两空格缩进）→ 后台线程 + `reqId` 多路复用回 `formatTextResp`（成功 `text`、失败 `text:""` + `error`，无 `ok` 键，逐字复刻老线形） |
+| `pickFolder` | A.20：`appio::open_dir_dialog`（SHBrowseForFolderW）→ `folderPicked{path: string|null}`（取消 null） |
+| `diffPick` | A.20：UI 线程 `appio::open_dialog` 取路径 → 后台读盘（编码检测 + 格式识别，> 32MB 拒绝）→ `diffLoaded{path,text,encoding,format}` / `diffCancelled` / `fileIOError{op:"diff"}` |
+| `runCommand` | A.20：`appio::run_command_detached`（手写 `CreateProcessW` + `DETACHED_PROCESS`，零新增 feature）→ `runCommandResult{ok}` 或 `{ok:false,error}`；空命令静默（老 parse 层拒绝） |
+| `memInfo` | A.20：`mem::sample_self()`（PSAPI `GetProcessMemoryInfo`）→ `memInfoResult{hostWS,hostPriv,webWS:0,webPriv:0,webProcCount:0}`（新架构零 WebView2 子进程，web* 恒 0） |
+| `memRelease` | A.20：`mem::release_working_sets()`（`EmptyWorkingSet(GetCurrentProcess())`）→ `memReleaseResult{ok,releasedProc,failedProc}` |
+| `cacheInfo` | A.20：读 `cache.udfPath` + `active_udf()` + `is_portable()`；目录体积后台统计（`dir_size_capped` 5 万文件上限，超限 `-1`）→ `cacheInfoResult{udfPath,sizeBytes,portable,restartNeeded}` |
+| `cacheSetUdf` | A.20：拒便携模式 + 绝对路径校验 + `probe_writable` 探测 → 写 `cache.udfPath` → `cacheSetDone{restartNeeded:true}` / `{restartNeeded:false,error}` |
+| `cacheBrowse` | A.20：`appio::open_dir_dialog("选择缓存目录")` → `cachePicked{path: string|null}` |
+| `cacheClean` | A.20：置 `cache.cleanOnExit=true` 落盘 → `cacheCleanScheduled` |
+| `portableSet` | A.20：`appstore::set_portable_at`（迁移 `settings.json`/`session.json`/`backup\`/`plugins\` + 维护 `Data\portable.marker`）→ `portableSetDone{restartNeeded:true}` / `{restartNeeded:false,error}` |
+| `pluginSetEnabled` | A.20：校验 id 合法形（`^[a-z0-9][a-z0-9-]*$` + ≤64）→ `plugins.enabled[id]` 落盘 → `pluginSetEnabledResult{ok:true}`；非法 id 静默 |
+| `pluginUninstall` | A.20：`appstore::remove_plugin_dir`（校验 id + 拒 9 个系统内置插件 + `remove_dir_all`）→ `pluginUninstallResult{ok}` / `{ok:false,error}` |
 
-### 1.2 未对齐（43 条，按域）
+### 1.2 未对齐（30 条，按域）
 
 | 域 | 缺口 | 备注（含可见后果） |
 |---|---|---|
 | **会议 24** | `meetingPause` `meetingResume` `meetingStop` `meetingCancel` `meetingStatus` `meetingNotes` `meetingRecordOn` `meetingRecordOff` `meetingSummarize` `meetingUpdateTranscript` `meetingTranslateSeg` `meetingRetrySeg` `meetingList` `meetingOpen` `meetingArchive` `meetingStorageMigrate` `meetingReveal` `meetingAudioMerge` `meetingSearch` `meetingSettingsGet` `meetingSettingsSet` `meetingProfilesGet` `meetingProfileSave` `meetingProfileDelete` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂。**逐条列名（不再缩写串联）以便机械核对「逐一」** |
 | ~~**编辑/大文件 6**~~ | — | **六条全实施（A.15，见 §1.3）**：`readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` |
 | 查找替换 | — | **三条全实施**（A.12 查找 / A.13 替换 / A.14 取消）；A.14 起走后台线程 + outbox 投递，不再有「同步 + 时间闸」偏离 |
-| **插件 2** | `pluginSetEnabled` `pluginUninstall` | `pluginList` 已按 A.10 补齐（即时应答，见 §1.3）；原**每次启动卡满 2s**——`ui/src/plugins/host.ts:77-95` 发 `pluginList` 后等回包，超时 2000ms 才空列表放行，而该超时在 `App.vue` ready 门控链上，sessionRestore/启动文件排队其后 |
+| ~~**插件 2**~~ | — | **已实施（A.20，见 §1.4）**：`pluginSetEnabled` 写 `plugins.enabled[id]`；`pluginUninstall` 拒 9 个系统内置插件后删目录 |
 | ~~**编码 1**~~ | — | **已实施（A.19，见 §1.3）**：`fileReinterpret` 按指定编码重读（`appio::read_file_as`），回 `fileReopened` |
-| **格式化 1** | `formatTextReq` | JSON/XML/SQL/Markdown 格式化不可用；老架构 `src/lang.rs` 100KB，新架构无对应模块 |
-| **缓存 1** | `cacheInfo` | 设置里缓存占用/清理入口不可用 |
-| **未归类 15** | `cacheSetUdf` `cacheBrowse` `cacheClean` `portableSet` `pickFolder` `runCommand` `diffPick` `memInfo` `memRelease` `meetingCreateDraft` `meetingStartDraft` `meetingUpdateParticipants` `meetingRename` `meetingModeOn` `meetingModeOff` | 便携模式/缓存位置/选择目录/运行命令/文件对比/内存信息/会议草稿族 |
+| ~~**格式化 1**~~ | — | **已实施（A.20，见 §1.4）**：`gui/src/format.rs` 纯 Rust JSON/JSONC/SQL/Markdown/XML 格式化器 + `reqId` 多路复用回包 |
+| ~~**缓存 1**~~ | — | **已实施（A.20，见 §1.4）**：`cacheInfo`（后台统计体积）/ `cacheSetUdf` / `cacheBrowse` / `cacheClean` |
+| **会议草稿族 6** | `meetingCreateDraft` `meetingStartDraft` `meetingUpdateParticipants` `meetingRename` `meetingModeOn` `meetingModeOff` | 会议域同源缺口（随会议 24 一并留待会议模块落地）；`meetingRename` 老架构 `rename_meeting` 亦属该域 |
 
 ### 1.2b 结构性缺口（不是某条命令，但同属启动/文件面）
 
@@ -395,21 +408,78 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 被走到并当场回包即判据（JS 等的就是这条消息；没它必走满 2000ms）。
 **边界如实**：这只对齐「有问必答」的契约；插件**发现/装载/main.js 执行**仍属未对齐（§3 末行决策）。'
 
+### 1.4 A.20：格式化 / 运行命令 / 内存监控 / 缓存与便携 / 插件管理 / 目录选择 / 对比选文件（13 条，全部移出「未对齐」）
+
+**动机**：本轮把「非会议域」的剩余 13 条一次性补齐，使**除会议域外的入站命令面 100% 对齐**
+（桥命令 45/75 = 60.0%，未实现的 30 条**全部**是会议域命令）。这是「以老版真实功能面为准
+逐一给结论」中最可机械验证的一步。
+
+| 命令 | 宿主实现落点 | 出站线形（逐字对齐老架构） |
+|---|---|---|
+| `formatTextReq` | `gui/src/format.rs`（新模块，约 1000 行纯函数 + 3 组单测）→ `appshell.rs` 臂后台线程 | `formatTextResp{reqId,text}` / `{reqId,text:"",error}` |
+| `pickFolder` | `appio::open_dir_dialog` | `folderPicked{path:string\|null}` |
+| `diffPick` | `appio::open_dialog`（UI 线程）→ 后台读盘 | `diffLoaded{path,text,encoding,format}` / `{"t":"diffCancelled"}` / `fileIOError{op:"diff"}` |
+| `runCommand` | `appio::run_command_detached`（手写 `CreateProcessW` + `DETACHED_PROCESS`） | `runCommandResult{ok}` / `{ok:false,error}` |
+| `memInfo` | `mem::sample_self()`（PSAPI） | `memInfoResult{hostWS,hostPriv,webWS:0,webPriv:0,webProcCount:0}` |
+| `memRelease` | `mem::release_working_sets()`（`EmptyWorkingSet`） | `memReleaseResult{ok,releasedProc,failedProc}` |
+| `cacheInfo` | `appstore::{cache_udf_path,active_udf,dir_size_capped}` + `is_portable` | `cacheInfoResult{udfPath,sizeBytes,portable,restartNeeded}` |
+| `cacheSetUdf` | `appstore::{probe_writable,set_cache_udf_path}` | `cacheSetDone{restartNeeded:true}` / `{restartNeeded:false,error}` |
+| `cacheBrowse` | `appio::open_dir_dialog("选择缓存目录")` | `cachePicked{path:string\|null}` |
+| `cacheClean` | `appstore::set_cache_clean_on_exit` | `{"t":"cacheCleanScheduled"}` |
+| `portableSet` | `appstore::set_portable_at`（迁移 4 类数据 + `portable.marker`） | `portableSetDone{restartNeeded:true}` / `{restartNeeded:false,error}` |
+| `pluginSetEnabled` | `appstore::{is_valid_plugin_id,set_plugin_enabled}` | `pluginSetEnabledResult{ok:true}`（非法 id 静默丢包） |
+| `pluginUninstall` | `appstore::{remove_plugin_dir,is_system_plugin_id}` | `pluginUninstallResult{ok}` / `{ok:false,error}` |
+
+**关键对齐决策与证据**：
+
+1. **格式化器零外部依赖移植**：`format.rs` 只依赖 `serde_json`（已在依赖树），把老 `src/lang.rs`
+   的 JSONC 保留注释格式化器（`jsonc_tokens`/`jsonc_strict_text`/`JsoncFmt`）、SQL 关键字大写与
+   子句换行、Markdown 围栏/行内码保护、XML 事件扫描/属性归一全部逐函数移植。**验证**：单测断言
+   「无注释 JSONC 输出与 `serde_json::to_string_pretty` 逐字节一致」+ SQL/XML 已知向量 +
+   `dispatch_format` 全 7 组受支持 `(format,action)` 对 + 非法对拒绝。
+2. **`CreateProcessW` 手写声明**：gui crate 用 `windows-sys 0.60.2`，其 `CreateProcessW` 签名含
+   `SECURITY_ATTRIBUTES`（需 `Win32_Security` feature），而该 feature 未启用 → 直接 `use` 编译失败。
+   按老架构 `ffi.rs` 同做法在 `appio.rs` 内 `#[link(name="kernel32")] unsafe extern "system"` 手写声明，
+   `SECURITY_ATTRIBUTES` 参数以 `*const core::ffi::c_void` 占位（ABI 等价），**零新增 feature**。
+3. **`memInfo` 的 web\* 恒 0 是有意如实**：新架构零 WebView2 子进程（无 `msedgewebview2.exe`），
+   故 `webWS/webPriv/webProcCount` 恒 0 而非「未实现」——前端 `AboutDialog` 会显示 0，语义正确。
+4. **`portableSet` 的沙箱友好**：`appstore::set_portable` 在 `CRABPAD_DATA_ROOT` 覆盖存在时
+   走 `set_portable_at(override, override, enabled)`，使单测/冒烟**绝不触碰真实 %APPDATA% 与 exe 目录**
+   （A.16 起确立的「纯函数化 + 注入根」纪律），而真实运行仍走 `exe_dir()` + `%APPDATA%\CrabPad`。
+5. **`pluginUninstall` 的系统插件白名单**：老架构 `plugins.rs::scan_system()` 从内嵌 assets 表
+   动态枚举，新架构（无 assets 内嵌插件表）改写为**常量白名单** `SYSTEM_PLUGIN_IDS`（9 个
+   `crabpad-lang-{code,config,json,markdown,shell,sql,svg,web,xml}` 字典序），语义等价：可禁用不可卸载。
+
+**验证证据（本轮实测）**：
+- `cargo build --release` 干净；`cargo test --release --lib` → **291 passed / 0 failed / 1 ignored**。
+- `coverage-bridge.py` → **已实现 45 / 75 (60.0%)，未实现 30**（按域：窗口 5/5、文件 4/4、编辑/大文件 6/6、
+  查找替换 3/3、设置/会话 4/4、工作区 3/3、插件 **3/3**、格式化 **1/1**、会议 0/24 + 草稿族 6 未归类）。
+- `gui-poc --shot-app-full` 十一帧 → **fails=0，exit=0**（`chrome_diag` error/warn 均空）。
+- 6 个离线 JS 检查（`check-bridge`/`check-chrome`/`check-app`/`check-kernel`/`check-stores`/`check-ui`）全 PASS。
+
+**新增回归锁（含负向用例）**：
+- `bridge_format_text_req_all_formats_and_guards`：5 种 format/action 正例 + XML 语法错误回包 + `reqId<=0` /
+  `sql+minify` 两类非法请求**静默丢包**（负向）。
+- `bridge_mem_run_diff_cache_portable_plugin_contracts`：13 条命令端到端桥契约 + 非法 id 静默 +
+  系统插件拒卸 + 用户插件目录真删（负向 + 正向）。
+- `mem::release_working_sets_trims_self` / `appio::run_command_detached_rejects_missing_executable_and_empty` /
+  `appstore::cache_portable_and_plugin_store_helpers`（含 `set_portable_at` 往返）。
+
 ---
 
 ## 2. 组件面：23 个
 
 ### 2.1 未对齐（前端齐备、宿主缺失 —— 结构性缺口）
 
-新架构 `gui/src` 模块清单（实测）**没有** `meeting*`、`plugins.rs`、`lang.rs`、`cache.rs`、`find.rs`（工作区级）、`db.rs`、`http.rs`、`session.rs`、`backup.rs`、`single_instance.rs`、`meminfo.rs`。老架构对应模块体量：`meeting_host.rs` 184KB、`meeting.rs` 123KB、`lang.rs` 100KB、`db.rs` 78KB、`host.rs` 69KB、`plugins.rs` 26KB。
+新架构 `gui/src` 模块清单（实测）：**仍缺** `meeting*`、`db.rs`、`http.rs`、`session.rs`（前端驱动，宿主无独立模块）、`backup.rs`（并入 `appstore.rs`）、`single_instance.rs`、`meminfo.rs`（A.20 以 `mem.rs` 覆盖单进程采样 + 工作集修剪）。**A.20 起已补**：`format.rs`（对齐老 `lang.rs` 的 JSON/JSONC/SQL/Markdown/XML 格式化面）、`appstore.rs` 内的缓存/便携/插件启用与卸载 helper（对齐老 `cache.rs` + `settings.rs` + `plugins.rs` 的非清单部分）。老架构对应模块体量：`meeting_host.rs` 184KB、`meeting.rs` 123KB、`lang.rs` 100KB、`db.rs` 78KB、`host.rs` 69KB、`plugins.rs` 26KB。
 
 | 组件 | 状态 | 证据 |
 |---|---|---|
 | `MeetingMode.vue` / `MeetingHome.vue` / `MeetingSettingsDialog.vue` / `TranscriptStream.vue` / `ParticipantAddDialog.vue` / `ParticipantManagerDialog.vue` | **未对齐** | §1.2 会议 24 条桥令全缺 + 无 `meeting*` 模块 → 进入工作台无任何回包 |
 | `PreviewPane.vue` | **未对齐** | 新架构以 `gui/stubs/PreviewPane.vue`（905B）替换，仅满足接口契约；Markdown/SVG/图片预览无宿主管线 |
-| `SearchInFilesPanel.vue` / `sif-form` | **未对齐** | 依赖 `searchInFiles`/`replaceInFiles`（缺） |
-| 设置面板插件管理区 | **未对齐** | 依赖 `pluginList`（缺），且启动因此卡 2s |
-| 查找面板 `FindPanel.vue` | **部分**：前端链路已验（`probe-find.cjs` PASS），宿主跨文件命令缺 | 同 §1.2 查找 3 |
+| `SearchInFilesPanel.vue` / `sif-form` | **命令面已对齐（A.12/A.13）**，UI 可达性待核 | `searchInFiles`/`replaceInFiles` 宿主臂齐备（§1.1）；面板渲染在 App.vue 整壳内 |
+| 设置面板插件管理区 | **命令面已对齐（A.10/A.20）**；插件**装载/执行**仍缺 | `pluginList` 即时应答（A.10）已消除启动 2s 停顿；`pluginSetEnabled`/`pluginUninstall` 落 A.20 → 列表/启用/卸载三条宿主臂齐备；`main.js` 执行面留 §3 末行决策 |
+| 查找面板 `FindPanel.vue` | **部分**：前端链路已验（`probe-find.cjs` PASS），宿主跨文件命令**已齐**（A.12/A.13/A.14） | 同 §1.1 查找替换 3 |
 
 ### 2.2 已对齐（本轮及既往验证）
 
@@ -476,6 +546,13 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 
 ## 5. 结论
 
+- **本轮变动（A.20）**：**非会议域入站命令面 100% 对齐** —— 一次性补齐 13 条
+  （`formatTextReq`、`pickFolder`、`diffPick`、`runCommand`、`memInfo`、`memRelease`、
+  `cacheInfo`/`cacheSetUdf`/`cacheBrowse`/`cacheClean`、`portableSet`、
+  `pluginSetEnabled`/`pluginUninstall`），持桥命令 **45/75 = 60.0%**；未实现的 30 条
+  **全部**是会议域（会议 24 + 草稿族 6）。新增 `gui/src/format.rs`（纯 Rust 格式化器，
+  零新增依赖）与 `appstore.rs` 的缓存/便携/插件 helper，`mem.rs`/`appio.rs` 各扩一个函数。
+  回归锁 5 组（含非法请求静默丢包、系统插件拒卸、空命令拒启等负向用例）。
 - **本轮变动（A.17）**：**单一 rope 落地**（原 R1-F，§4.9 的结构性缺口）——宿主
   `EditorSurface` 与前端 model 共用一份文本，双向实测可见（宿主写入前端可见 / 前端写入
   宿主可见），并补 `shot-app: single_rope` 回归锁（**含反证**：不登记即 FAIL）。
@@ -487,9 +564,9 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
   （含反证）、串行化一处 `BG_OUTBOX` 测试 flake。
   **纠正 A.15 的一处根因表述**：前端状态不是「走 setProps 但缺 fileOpened 出站词」，
   而是 **app-full 的 `setProps` 是空实现 + 宿主从不发 `fileOpened`**（实测 `count=0`）。
-- **桥命令：31/75 = 41.3% 已对齐。** 已对齐集中在**设置/会话（4/4）、文件（3/4）、工作区（2/3）、
-  窗口（4/4）、查找替换（3/3）、编辑/大文件（6/6）、插件 1/3**（A.16 未新增入站命令，比例不变；
-  新增的是**出站** `fileOpened` 与落盘权威口径）。
+- **桥命令：45/75 = 60.0% 已对齐。** 已对齐覆盖**窗口 5/5、文件 4/4、编辑/大文件 6/6、
+  查找替换 3/3、设置/会话 4/4、工作区 3/3、插件 3/3、格式化 1/1**，以及会议域之外的
+  未归类命令全数落地。剩余 30 条 = 会议 24 + 会议草稿族 6。
 - **A.15 变动**：编辑/大文件 6 条从未对齐移入已对齐（A.15），并在此过程中修复一处**既有静默缺陷**
   （`fileIOError` 包键名不符前端校验 → 文件打开/保存失败在 UI 上完全无提示）与一处**A.14 自造语义**
   （`searchCancel` 的作用对象搞错：真实对象是 `searchFile`，不是 `searchInFiles`）。
@@ -497,21 +574,19 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
   ——前端驱动它们的组件是桩（`EditorHost`/`PreviewPane`），或被「需先有大文件标签」门控，
   而宿主从不发 `fileLarge`、编辑视口是原生 `DocSurface`。A.16 修好了**普通文件**的打开链路
   （`fileOpened`），但六条的可达性**不变**（大文件档仍无入口）。
-  **下一轮若只按 §1.2 名单继续补命令，会继续产出「实现了但没人调用」的代码**；正确顺序是
-  ①**单一 rope**（§4.9，防止文本双权威变成丢数据路径）②宿主原生大文件窗口
-  （`sniff_large` → `fileLarge` 等价入口 + 换窗）③编辑器粘贴/预览管线（或把两个桩换成真实现）。
-- **剩余三大块**：会议 24（`meeting*` 模块整体缺失）、插件 2（`pluginSetEnabled`/`pluginUninstall`，
-  且受 §3 末行阻塞决策约束）、格式化 1 / 编码 1 / 缓存 4 / 未归类 15。
+- **剩余唯一大块**：**会议 30 条**（会议 24 + 草稿族 6，`meeting*` 模块整体缺失，见 §2.1）。
+  非会议域的**桥命令面已全部对齐**，因此之后的缺口集中在「会议域宿主模块」与「组件面 UI 可达性
+  （两个桩 + 大文件档）」两处，不再是「缺命令」。
 - **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）
   ② ~~查找替换~~（A.12/A.13/A.14 三条全实施）③ ~~编辑/大文件 6~~（A.15 六条全实施）
   ④ ~~打开文件 → 前端 store 链路~~（A.16 已修，用户可见 P0）
   ⑤ ~~**单一 rope**~~（A.17 已修：宿主 Surface 与前端 model 共用一份文本，含反证回归锁）
-  ⑥ 宿主原生大文件窗口（`fileLarge` 等价入口，解锁 §1.2c 四条）
-  ⑦ 编辑器粘贴/预览管线（换掉两个桩）⑧ 格式化 1 / 编码 1 / 缓存 4 / 未归类 15
-  ⑨ 插件系统全量（待决策）⑩ 会议 24。
+  ⑥ ~~格式化 / 编码 / 缓存 / 未归类 15~~（A.19/A.20 全部落地）
+  ⑦ 宿主原生大文件窗口（`fileLarge` 等价入口，解锁 §1.2c 四条）
+  ⑧ 编辑器粘贴/预览管线（换掉两个桩）⑨ 插件系统**执行面**（待决策）⑩ 会议 30。
 - **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
-- 回归基线：单测 **268 passed / 0 failed / 1 ignored**（连跑 3 次一致）、
-  十一帧截图 **fails=0**（dev 与打包版各一次；另跑 `--shot-app`/`--shot-chrome` 各 3 帧 PASS）、
-  6 个离线 JS 检查全 PASS/0 FAIL（`check-ui`/`check-bridge`/`check-app`/`check-chrome`/
-  `check-kernel`/`check-stores`）；发行版 `gui/target/dist-app/crabpad-vline.zip`（31.2 MB，
-  `Data\portable.marker` 便携隔离、`crabpad.exe` PE Subsystem=2 无控制台黑窗）。
+- 回归基线：单测 **291 passed / 0 failed / 1 ignored**、十一帧截图 **fails=0**（dev 与打包版各一次；
+  另跑 `--shot-app`/`--shot-chrome` 各 3 帧 PASS）、6 个离线 JS 检查全 PASS/0 FAIL
+  （`check-ui`/`check-bridge`/`check-app`/`check-chrome`/`check-kernel`/`check-stores`）；
+  发行版 `gui/target/dist-app/crabpad-vline.zip`（`Data\portable.marker` 便携隔离、
+  `crabpad.exe` PE Subsystem=2 无控制台黑窗）。
