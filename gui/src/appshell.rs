@@ -1234,6 +1234,27 @@ impl AppShell {
         Ok(())
     }
 
+    /// 按指定编码重读磁盘文件并把宿主标签落地（fileReinterpret 宿主侧）。
+    /// 返回 (新文本, bom)。小文档语义：同一份 rope 原地改写（A.17 前端 model
+    /// 仍绑同一句柄）；大文件标签拒绝（只读窗口不可整体重读，纵深防御）。
+    fn reinterpret_path(&mut self, path: &Path, encoding: &str) -> Result<(String, bool), String> {
+        if let Some(t) = self.tabs.iter().find(|t| t.path.as_deref() == Some(path)) {
+            if t.large_total_lines.is_some() {
+                return Err("大文件只读窗口模式不支持按编码重读".to_string());
+            }
+        }
+        let (text, bom) =
+            appio::read_file_as(&path.to_string_lossy(), encoding, appio::MAX_OPEN_BYTES)?;
+        if let Some(idx) = self.tabs.iter().position(|t| t.path.as_deref() == Some(path)) {
+            self.tabs[idx].surface.replace_all(&text);
+            self.tabs[idx].encoding = encoding.to_string();
+            self.tabs[idx].bom = bom;
+            self.tabs[idx].dirty = true; // 重读 = 内容按新编码解释，随下次保存以新编码落盘
+            self.tabs[idx].scroll_y = 0.0;
+        }
+        Ok((text, bom))
+    }
+
     fn close_tab(&mut self, id: u64) {
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
             if let Some(p) = self.tabs[idx].path.clone() {
@@ -1766,6 +1787,53 @@ impl AppShell {
                         }
                     }
                     None => BridgeOutcome::Reply(r#"{"t":"fileOpenCancelled"}"#.to_string()),
+                }
+            }
+            // 按指定编码重读（「以…重读」乱码修复入口；不做自动检测，老架构
+            // flow_reinterpret 同语义）。前端 encRules.canReinterpret 已拒大文件/切片
+            // 标签，宿主侧 reinterpret_path 再拒大文件作纵深防御。
+            "fileReinterpret" => {
+                let path = v["path"].as_str().filter(|s| !s.is_empty()).unwrap_or("");
+                let encoding = v["encoding"].as_str().filter(|s| !s.is_empty()).unwrap_or("");
+                if path.is_empty() {
+                    return BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "fileIOError",
+                            "op": "reinterpret",
+                            "path": "",
+                            "error": "缺少路径",
+                        })
+                        .to_string(),
+                    );
+                }
+                match self.reinterpret_path(Path::new(path), encoding) {
+                    Ok((text, bom)) => {
+                        let ext = Path::new(path)
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                            .unwrap_or_default();
+                        self.push_state();
+                        BridgeOutcome::Reply(
+                            serde_json::json!({
+                                "t": "fileReopened",
+                                "path": path,
+                                "text": text,
+                                "encoding": encoding,
+                                "format": file_format_display(&ext),
+                                "bom": bom,
+                            })
+                            .to_string(),
+                        )
+                    }
+                    Err(e) => BridgeOutcome::Reply(
+                        serde_json::json!({
+                            "t": "fileIOError",
+                            "op": "reinterpret",
+                            "path": path,
+                            "error": e,
+                        })
+                        .to_string(),
+                    ),
                 }
             }
             // 设置读取（R1 用 appio 侧简化存储；R2 接真实 settings.rs）
@@ -4292,6 +4360,95 @@ mod tests {
         assert!(apply_lines_read(&mut tabs, m2));
         assert_eq!(tabs[0].surface.text(), "x\ny\nz");
         assert_eq!(tabs[0].large_total_lines, Some(50000));
+    }
+
+    // ---------- fileReinterpret（按指定编码重读） ----------
+
+    /// fileReinterpret：以目标编码重读字节重新解释（乱码修复往返），回包形状对齐老
+    /// `fileReopened`（六键），且宿主标签编码/BOM/文本同步落地（单绳原地改写）。
+    #[test]
+    fn bridge_file_reinterpret_rereads_and_updates_tab() {
+        let dir = std::env::temp_dir().join(format!("crabpad-reint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("enc.txt");
+        std::fs::write(&p, "中文").unwrap(); // UTF-8
+
+        let mut app = AppShell::new(None);
+        app.open_path(&p).unwrap();
+        assert_eq!(app.tabs[0].encoding, "UTF-8");
+        assert_eq!(app.tabs[0].surface.text(), "中文");
+
+        // 按 GBK 重读：UTF-8 字节被 GBK 解释 → 文本变化，编码标签落 GBK
+        let raw = serde_json::json!({
+            "t": "fileReinterpret", "path": p.to_string_lossy(), "encoding": "GBK",
+        })
+        .to_string();
+        let r = bridge_cmd(&mut app, &raw).expect("fileReinterpret 应回 fileReopened");
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["t"], "fileReopened");
+        assert_eq!(v["path"], p.to_string_lossy().as_ref());
+        assert_eq!(v["encoding"], "GBK");
+        assert_eq!(v["format"], "纯文本");
+        assert_eq!(v["bom"], false);
+        let gbktxt = v["text"].as_str().unwrap().to_string();
+        assert_ne!(gbktxt, "中文", "GBK 解释下必乱码，v={v}");
+        assert_eq!(app.tabs[0].encoding, "GBK");
+        assert_eq!(app.tabs[0].surface.text(), gbktxt, "宿主 surface 与回包同文");
+
+        // 再按 UTF-8 重读：回到原文
+        let raw2 = serde_json::json!({
+            "t": "fileReinterpret", "path": p.to_string_lossy(), "encoding": "UTF-8",
+        })
+        .to_string();
+        let r2 = bridge_cmd(&mut app, &raw2).expect("回 UTF-8");
+        let v2: serde_json::Value = serde_json::from_str(&r2).unwrap();
+        assert_eq!(v2["text"], "中文");
+        assert_eq!(app.tabs[0].encoding, "UTF-8");
+        assert_eq!(app.tabs[0].surface.text(), "中文");
+
+        // 不支持编码 → fileIOError op=reinterpret
+        let raw3 = serde_json::json!({
+            "t": "fileReinterpret", "path": p.to_string_lossy(), "encoding": "BOGUS",
+        })
+        .to_string();
+        let r3 = bridge_cmd(&mut app, &raw3).expect("应回错误包");
+        let v3: serde_json::Value = serde_json::from_str(&r3).unwrap();
+        assert_eq!(v3["t"], "fileIOError");
+        assert_eq!(v3["op"], "reinterpret");
+        assert!(v3["error"].as_str().unwrap_or("").contains("不支持的编码"), "v3={v3}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// fileReinterpret 大文件标签拒绝（只读窗口不可整体重读；前端 canReinterpret
+    /// 已拒，宿主 reinterpret_path 纵深防御再拒一层）。
+    #[test]
+    fn bridge_file_reinterpret_refuses_large_tab() {
+        let mut app = AppShell::new(None);
+        let p = std::path::PathBuf::from("C:\\fake\\big.log");
+        let surf = EditorSurface::new("window", None, Theme::dark(), LARGE_WINDOW).unwrap();
+        app.tabs.push(DocTab {
+            id: 1,
+            surface: surf,
+            path: Some(p.clone()),
+            encoding: "UTF-8".into(),
+            bom: false,
+            dirty: false,
+            scroll_y: 0.0,
+            pending_save_as: false,
+            large_total_lines: Some(12345),
+        });
+        app.active = 0;
+
+        let raw = serde_json::json!({
+            "t": "fileReinterpret", "path": p.to_string_lossy(), "encoding": "GBK",
+        })
+        .to_string();
+        let r = bridge_cmd(&mut app, &raw).expect("应回 fileIOError");
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["t"], "fileIOError");
+        assert_eq!(v["op"], "reinterpret");
+        assert!(v["error"].as_str().unwrap().contains("只读窗口"), "v={v}");
     }
 
     /// fileSave 缺 path → fileSaveMissing（前端确认后带 force 重发）

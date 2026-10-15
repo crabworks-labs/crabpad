@@ -3,14 +3,14 @@
 > 生成时间：2026-10-14 · 轮次 18/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
 >
 > **口径**：本表只写「可复现证据」。每一项的判定都能用下面三条命令之一重放，
-> 不写印象、不写推断。已实测项（`已对齐 31` / `未对齐 44`）来自桥台账工具；
+> 不写印象、不写推断。已实测项（`已对齐 32` / `未对齐 43`）来自桥台账工具；
 > 组件面与按设计不支持项来自模块清单与前端源码行号。
 
 ## 0. 复现口径（三条命令）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 31 / 75 = 41.3%，未实现 44** |
+| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 32 / 75 = 42.7%，未实现 43** |
 | 已实现命令的 UI 可达性 | `gui/tools/coverage-reach.py` | `python gui/tools/coverage-reach.py` | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点在桩文件 / 被大文件标签门控） |
 | 样式 class 覆盖 | `gui/tools/coverage-sheet.py` | `python gui/tools/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
 | 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **225 passed 0 failed** / 12 探针全绿 |
@@ -34,6 +34,7 @@
 | `ready` | `appshell.rs:985` → `init_sequence()`（init → sessionRestore → workspaceRoot → recoveryCandidates），对齐老架构 Init 后同序多包 |
 | `fileOpen` | `appshell.rs:987`；十一帧截图 base 帧渲染出文件文本 |
 | `fileSave` / `fileSaveAs` | `appshell.rs:1030/1083`；宿主单测含 BOM 写头往返 |
+| `fileReinterpret` | A.19：`appio::read_file_as`/`decode_as`（按 UTF-8/GBK/UTF-16LE/UTF-16BE 名解码、剥 BOM + lossy、超 32MB 拒绝）+ `surface::replace_all`（同一份 rope 原地改写，A.17 前端 model 仍绑同句柄）+ `bridge_command` 臂回 `fileReopened` 六键（path/text/encoding/format/bom）；宿主标签编码/BOM/文本同步落地，大文件标签明示拒绝 |
 | `settingsGet` / `settingsPut` | `appshell.rs:1129/1131`；`probe-settings.cjs` PASS |
 | `recentFiles` | `appshell.rs:1136` |
 | `sessionSave` | `appshell.rs:1144`；截图非确定性修复依赖它 |
@@ -47,7 +48,7 @@
 | `searchFile` / `searchFileExtract` | A.15：首命中急送 + 每 500 一批 + 进度双闸（8192 行 / 350ms，带 `scannedBytes/totalBytes`）+ 命中上限 10000 截断 + `seq` 失效取消；提取命中行**全文**（10000 行 / 800 万字符双闸） |
 | `readImage` / `imagePaste` | A.15：扩展名白名单 + 8MB 上限 + data URL；截图落 `assets/截图-<stamp>.<ext>`（同秒 `-N` 去重，返回 `/` 分隔相对路径） |
 
-### 1.2 未对齐（44 条，按域）
+### 1.2 未对齐（43 条，按域）
 
 | 域 | 缺口 | 备注（含可见后果） |
 |---|---|---|
@@ -55,7 +56,7 @@
 | ~~**编辑/大文件 6**~~ | — | **六条全实施（A.15，见 §1.3）**：`readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` |
 | 查找替换 | — | **三条全实施**（A.12 查找 / A.13 替换 / A.14 取消）；A.14 起走后台线程 + outbox 投递，不再有「同步 + 时间闸」偏离 |
 | **插件 2** | `pluginSetEnabled` `pluginUninstall` | `pluginList` 已按 A.10 补齐（即时应答，见 §1.3）；原**每次启动卡满 2s**——`ui/src/plugins/host.ts:77-95` 发 `pluginList` 后等回包，超时 2000ms 才空列表放行，而该超时在 `App.vue` ready 门控链上，sessionRestore/启动文件排队其后 |
-| **编码 1** | `fileReinterpret` | 「以指定编码重读」不可用（`appio.rs` 只有检测式 `detect_and_decode`，无名编码读入口） |
+| ~~**编码 1**~~ | — | **已实施（A.19，见 §1.3）**：`fileReinterpret` 按指定编码重读（`appio::read_file_as`），回 `fileReopened` |
 | **格式化 1** | `formatTextReq` | JSON/XML/SQL/Markdown 格式化不可用；老架构 `src/lang.rs` 100KB，新架构无对应模块 |
 | **缓存 1** | `cacheInfo` | 设置里缓存占用/清理入口不可用 |
 | **未归类 15** | `cacheSetUdf` `cacheBrowse` `cacheClean` `portableSet` `pickFolder` `runCommand` `diffPick` `memInfo` `memRelease` `meetingCreateDraft` `meetingStartDraft` `meetingUpdateParticipants` `meetingRename` `meetingModeOn` `meetingModeOff` | 便携模式/缓存位置/选择目录/运行命令/文件对比/内存信息/会议草稿族 |
@@ -170,7 +171,15 @@
 `extract` 不在表内 → 回落「保存失败」，**老架构同样如此**（老 `main.rs:1227` 也用
 `"extract"`），属忠实而非缺陷。
 
-### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15 / A.16 / A.17，从「未对齐」移出）
+### 1.3 近期已修（A.8 / A.10 / A.12 / A.13 / A.14 / A.15 / A.16 / A.17 / A.19，从「未对齐」移出）
+
+**A.19 按指定编码重读（fileReinterpret，乱码修复入口）**：
+- 宿主 `appio::decode_as` / `read_file_as`：按目标编码名（`UTF-8`/`GBK`/`UTF-16LE`/`UTF-16BE`，与前端 `encRules.ENCODINGS` 镜像）解码，不做自动检测；剥 BOM + lossy（与 `detect_and_decode` 同源）；超 32MB 拒绝（大文件纵深防御，老架构 `large_file_threshold_mb` 同口径）。
+- `surface::replace_all`：**原地改写同一份 shared rope**（A.17 前端 model 绑定的句柄不变），重建窗口/令牌/undo 缓存、落 `is_large=false`、光标归位。
+- `bridge_command` 增 `fileReinterpret` 臂：宿主标签编码/BOM/文本同步落地（dirty=true，保存以新编码落盘），回 `fileReopened{path,text,encoding,format,bom}` 六键（老架构同线形，前端 `applyReopened` 挂既有标签全量替换）。
+- 大文件标签明示拒绝（`fileIOError op=reinterpret`「大文件只读窗口模式不支持按编码重读」）——前端 `canReinterpret` 已拒，宿主 `reinterpret_path` 再拒一层。
+- 证据：单测新增 6 条（`appio::tests` 解码矩阵与超限拒绝、`surface::tests` 同 rope 原地改写 + 大转小、`appshell::tests` 桥级重读往返 + 大标签拒绝）；全量 **283 passed / 0 failed / 1 ignored**（基线 277 → 283）；十一帧 `fails=0`；桥台账 **32/75 = 42.7%**（未实现 43）。
+- 边界：宿主臂为同步实现（文件 ≤32MB，与 `fileOpen` 同模式）；老架构走 `spawn_bg` 后台，同步读盘最长 32MB 解码毫秒级，不构成可感知 UI 阻塞。
 
 **A.18 大文件窗口模式（宿主原生 fileLarge + 窗口装载，解锁 4 条已实现命令的先决条件）**：
 - 宿主 `open_path` 超 32MB（`appio::MAX_OPEN_BYTES`）时走窗口路径：

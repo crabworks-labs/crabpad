@@ -210,6 +210,36 @@ impl EditorSurface {
         true
     }
 
+    /// 整体替换小文档 rope 文本（「以指定编码重读」fileReinterpret 落地）：**原地改写
+    /// 同一份 shared rope**（A.17 前端 model 绑定的句柄不变，故前端 applyReopened 的
+    /// `model.setValue` 写进的就是这份 rope），并重建窗口/令牌/undo 缓存。
+    /// 仅小文档语义（is_large = false）；大文件窗口模式不走此路径（前端
+    /// `encRules.canReinterpret` 已拒大文件/切片标签）。
+    pub fn replace_all(&mut self, text: &str) {
+        {
+            let mut d = self.doc.borrow_mut();
+            let len = d.len_chars();
+            if len > 0 {
+                d.remove(0..len);
+            }
+            if !text.is_empty() {
+                d.insert(0, text);
+            }
+        }
+        let total = self.doc.borrow().line_count().max(1);
+        self.is_large = false;
+        self.win = WindowScheduler::new(total, self.win.window_size.max(1));
+        self.checkpoints.clear();
+        self.dirty_from = usize::MAX;
+        self.win_tokens.clear();
+        self.window_dirty = true;
+        self.caret = Pos { line: 1, col: 1 };
+        self.anchor = None;
+        if self.lexer.is_some() {
+            self.ensure_tokenized(total);
+        }
+    }
+
     /// 文件真行数（大文件 = 窗口调度器口径；小文档 = rope 行数）
     pub fn total_lines(&self) -> usize {
         if self.is_large {
@@ -1015,5 +1045,29 @@ mod tests {
         assert!(s.is_large());
         s.set_window(1, 100, "c");
         assert!(s.is_large());
+    }
+
+    #[test]
+    fn replace_all_rewrites_same_rope_and_drops_large_flag() {
+        // 小文档 = 初始就非大文件；doc 句柄不变（单绳绑定保真）
+        let mut s = EditorSurface::new("旧内容", None, Theme::dark(), LARGE_WINDOW).unwrap();
+        let handle = s.doc_handle();
+        s.replace_all("新内容\n两行");
+        assert_eq!(s.text(), "新内容\n两行");
+        assert!(!s.is_large());
+        assert_eq!(s.line_count(), 2);
+        assert!(Rc::ptr_eq(&handle, &s.doc_handle()), "句柄必须同一份（前端 model 仍绑它）");
+    }
+
+    #[test]
+    fn replace_all_drops_large_to_small() {
+        // 大文件窗口态 → replace_all 显式落地为小文档全量
+        let mut s = EditorSurface::new_windowed("w", 9999, 1, None, Theme::dark(), LARGE_WINDOW).unwrap();
+        assert!(s.is_large());
+        s.replace_all("全文\n两行");
+        assert!(!s.is_large());
+        assert_eq!(s.total_lines(), 2, "小文档 total = rope 行数");
+        assert_eq!(s.window_start(), 1);
+        assert_eq!(s.text(), "全文\n两行");
     }
 }

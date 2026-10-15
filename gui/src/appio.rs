@@ -36,6 +36,49 @@ pub fn detect_and_decode(bytes: &[u8]) -> (String, &'static str) {
     (s.into_owned(), "GBK")
 }
 
+/// 按指定编码名解码（「以指定编码重读」fileReinterpret；不做自动检测）。
+/// 返回 (文本, bom)。编码白名单与前端 `encRules.ENCODINGS` 镜像：
+/// `UTF-8` / `GBK` / `UTF-16LE` / `UTF-16BE`（非法名即回错，老架构
+/// `Encoding::from_name` 同语义）。剥 BOM + lossy（与 `detect_and_decode` 同源）。
+pub fn decode_as(bytes: &[u8], encoding: &str) -> Result<(String, bool), String> {
+    match encoding {
+        "UTF-8" => {
+            let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+            let body = if bom { &bytes[3..] } else { bytes };
+            let (s, _, _) = encoding_rs::UTF_8.decode(body);
+            Ok((s.into_owned(), bom))
+        }
+        "GBK" => {
+            let (s, _, _) = encoding_rs::GBK.decode(bytes);
+            Ok((s.into_owned(), false))
+        }
+        "UTF-16LE" => {
+            let bom = bytes.starts_with(&[0xFF, 0xFE]);
+            let body = if bom { &bytes[2..] } else { bytes };
+            let (s, _, _) = encoding_rs::UTF_16LE.decode(body);
+            Ok((s.into_owned(), bom))
+        }
+        "UTF-16BE" => {
+            let bom = bytes.starts_with(&[0xFE, 0xFF]);
+            let body = if bom { &bytes[2..] } else { bytes };
+            let (s, _, _) = encoding_rs::UTF_16BE.decode(body);
+            Ok((s.into_owned(), bom))
+        }
+        other => Err(format!("不支持的编码：{other}")),
+    }
+}
+
+/// 按指定编码名读取文件（fileReinterpret 宿主侧）。超 `max_bytes` 拒绝
+/// （大文件纵深防御，老架构 `large_file_threshold_mb` 同口径）。
+pub fn read_file_as(path: &str, encoding: &str, max_bytes: u64) -> Result<(String, bool), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("无法读取文件元数据：{e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!("文件过大（>{max_bytes} 字节），不支持按编码重读"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("读取失败：{e}"))?;
+    decode_as(&bytes, encoding)
+}
+
 /// 按编码名编码（保存写回）。未知编码名按 UTF-8。
 pub fn save_encode(text: &str, encoding: &str) -> Vec<u8> {
     match encoding {
@@ -286,5 +329,54 @@ mod tests {
         let (text, enc) = detect_and_decode(&bytes);
         assert_eq!(enc, "GBK");
         assert!(text.contains('\u{FFFD}') || text == "ハロ");
+    }
+
+    #[test]
+    fn decode_as_named_encodings_and_bom() {
+        // UTF-8 无 BOM / 有 BOM
+        assert_eq!(decode_as("你好".as_bytes(), "UTF-8").unwrap(), ("你好".into(), false));
+        let mut u8bom = vec![0xEF, 0xBB, 0xBF];
+        u8bom.extend_from_slice("hi".as_bytes());
+        assert_eq!(decode_as(&u8bom, "UTF-8").unwrap(), ("hi".into(), true));
+
+        // GBK「中文」= D6 D0 CE C4，恒无 BOM
+        assert_eq!(
+            decode_as(&[0xD6, 0xD0, 0xCE, 0xC4], "GBK").unwrap(),
+            ("中文".into(), false)
+        );
+
+        // UTF-16LE（带 BOM 剥除）
+        let mut u16le = vec![0xFF, 0xFE];
+        u16le.extend("A".encode_utf16().flat_map(|u| u.to_le_bytes()));
+        assert_eq!(decode_as(&u16le, "UTF-16LE").unwrap(), ("A".into(), true));
+        // UTF-16BE
+        let mut u16be = vec![0xFE, 0xFF];
+        u16be.extend("A".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        assert_eq!(decode_as(&u16be, "UTF-16BE").unwrap(), ("A".into(), true));
+
+        // UTF-8 乱码按 GBK 重读 → 修复（字节仍是原 GBK 字节）
+        let gbk = save_encode("中文", "GBK");
+        assert_eq!(decode_as(&gbk, "GBK").unwrap(), ("中文".into(), false));
+
+        // 非法编码拒绝
+        assert!(decode_as(b"x", "BOGUS").is_err());
+    }
+
+    #[test]
+    fn read_file_as_rejects_oversize_and_reads_named_encoding() {
+        let dir = std::env::temp_dir().join(format!("crabpad-rfa-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("gbk.txt");
+        std::fs::write(&p, save_encode("中文", "GBK")).unwrap();
+
+        let (text, bom) = read_file_as(&p.to_string_lossy(), "GBK", 1024).unwrap();
+        assert_eq!(text, "中文");
+        assert!(!bom);
+
+        // 超上限拒绝（不改文件）
+        let err = read_file_as(&p.to_string_lossy(), "GBK", 1).unwrap_err();
+        assert!(err.contains("过大"), "err={err}");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
