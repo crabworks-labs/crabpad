@@ -453,7 +453,7 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 **验证证据（本轮实测）**：
 - `cargo build --release` 干净；`cargo test --release --lib` → **291 passed / 0 failed / 1 ignored**。
 - `coverage-bridge.py` → **已实现 45 / 75 (60.0%)，未实现 30**（按域：窗口 5/5、文件 4/4、编辑/大文件 6/6、
-  查找替换 3/3、设置/会话 4/4、工作区 3/3、插件 **3/3**、格式化 **1/1**、会议 0/24 + 草稿族 6 未归类）。
+  查找替换 3/3、设置/会话 4/4、工作区 3/3、插件 **3/3**、格式化 **1/1**，未实现 = 会议 0/24 + 会议草稿族 0/6）。
 - `gui-poc --shot-app-full` 十一帧 → **fails=0，exit=0**（`chrome_diag` error/warn 均空）。
 - 6 个离线 JS 检查（`check-bridge`/`check-chrome`/`check-app`/`check-kernel`/`check-stores`/`check-ui`）全 PASS。
 
