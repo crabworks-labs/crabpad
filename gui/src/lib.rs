@@ -12,6 +12,7 @@ pub mod format;
 pub mod ime;
 pub mod k0;
 pub mod large;
+pub mod meeting;
 pub mod mem;
 pub mod render;
 pub mod surface;

@@ -101,7 +101,7 @@ start "" "%~dp0crabpad.exe" --app-full %*
 
 想用老版的工作区/会话做对比，删掉 `Data\portable.marker` 即可（两边同源）。
 
-## 已对齐（R1–R4 + A.15–A.20，均有单测/截图断言实证）
+## 已对齐（R1–R4 + A.15–A.21，均有单测/截图断言实证）
 
 - **真实 chrome**：MenuBar 六菜单 + TabBar + StatusBar + 空态（App.vue 零改动）
 - **桥通道**：真实 `bridge/client.ts` 零改动经 shim 收发；ready/fileOpen/fileSave/
@@ -123,6 +123,12 @@ start "" "%~dp0crabpad.exe" --app-full %*
   （系统内置插件可禁用不可卸载）
 - **内存监控（A.20）**：memInfo（宿主 WS/私有，新架构零 WebView2 → web* 恒 0）、
   memRelease（修剪本进程工作集）
+- **会议工作台骨架（A.21）**：会议模式开关、建草稿会（三级存储树
+  `<存储根>\<项目>\<yyyymmdd>\<yyyymmdd-HHMMSS>\` + `meeting.json` 原子落盘）、
+  状态机（暂停/继续/结束/取消，Stop 无采集即 done）、会议状态对账（meetingStatus 十一键）、
+  笔记落盘、历史列表（十四键）、打开历史会话快照、主题改名（目录 + 落盘随迁）。
+  **本包不含音频/ASR/LLM 组件**：录音/转写/总结/翻译类命令按老架构失败路径如实回报
+  （不静默丢包）；`localEngine{bundled:false,running:false}`、`llmConfigured:false` 为如实上报
 - **Vue RendererOptions 全量对齐**（11 必需 + 3 可选 nodeOp）：含 `insertStaticContent`
   的 HTML 片段真解析（`dom-ops.js`）——查找面板首挂即炸的根因
 - **设置面板（R2）**：真实 SettingsDialog 渲染 + 主题切换 + 键位表；settings.json 真实落盘
@@ -135,10 +141,14 @@ start "" "%~dp0crabpad.exe" --app-full %*
 
 ## 尚未对齐（后续轮次）
 
-**会议纪要系统**（30 条 meeting 命令：录音/ASR/LLM/历史/档案，宿主管线整体未落地）、
-Markdown/SVG 预览（`PreviewPane` 当前为桩）、大文件标签的 UI 交互（换窗/查找面板入口
+**会议域剩余 14 条**：`meetingSummarize`（LLM 总结）、`meetingTranslateSeg`（段级翻译）、
+`meetingRetrySeg`（单段重转）、`meetingUpdateTranscript`（按 seq 改段）、`meetingSearch`
+（FTS 检索）、`meetingArchive`（归档）、`meetingReveal`（explorer 定位）、`meetingAudioMerge`
+（切片合并）、`meetingSettingsGet/Set`、`meetingProfilesGet/ProfileSave/ProfileDelete`
+（配置库/档案，老架构走 SQLite）——**根因三组：ASR/LLM 依赖 4 + SQLite 配置库 5 + 存储/检索/文件面 5**。
+另：Markdown/SVG 预览（`PreviewPane` 当前为桩）、大文件标签的 UI 交互（换窗/查找面板入口
 待 EditorHost 桩替换）、插件 main.js **执行**面（装载编排待决策）、i18n 全量。
-桥命令面：**45/75 = 60.0% 已对齐，未实现的 30 条全部属会议域**。
+桥命令面：**61/75 = 81.3% 已对齐，未实现的 14 条全部属会议域**。
 
 ## 已知观感差异（不是渲染故障）
 

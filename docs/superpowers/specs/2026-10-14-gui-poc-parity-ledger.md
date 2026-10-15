@@ -1,19 +1,19 @@
 # gui-poc（E5 新架构）对 WebView2 老架构的功能对齐台账
 
-> 生成时间：2026-10-14 · 轮次 18/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
+> 生成时间：2026-10-14 · 轮次 31/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
 >
 > **口径**：本表只写「可复现证据」。每一项的判定都能用下面三条命令之一重放，
-> 不写印象、不写推断。已实测项（`已对齐 45` / `未对齐 30`）来自桥台账工具；
+> 不写印象、不写推断。已实测项（`已对齐 61` / `未对齐 14`）来自桥台账工具；
 > 组件面与按设计不支持项来自模块清单与前端源码行号。
 
 ## 0. 复现口径（三条命令）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 45 / 75 = 60.0%，未实现 30** |
+| 桥命令 75 条 | `gui/tools/coverage-bridge.py` | `python gui/tools/coverage-bridge.py` | **已实现 61 / 75 = 81.3%，未实现 14**（全部会议域） |
 | 已实现命令的 UI 可达性 | `gui/tools/coverage-reach.py` | `python gui/tools/coverage-reach.py` | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点在桩文件 / 被大文件标签门控） |
 | 样式 class 覆盖 | `gui/tools/coverage-sheet.py` | `python gui/tools/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
-| 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **291 passed 0 failed** / 6 离线 JS 检查全绿 |
+| 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node gui/tools/check-*.cjs` | **十一帧 fails=0** / **303 passed 0 failed** / 6 离线 JS 检查全绿 |
 
 判定用词：**已对齐** = 老架构行为在新架构有等效实现且有实测证据；**未对齐** = 老架构有、新架构没有（缺口）；**按设计不支持** = 新架构按四项决策**有意不做**（Monaco / WebView2 / Vue 运行期 / JS 引擎），不算缺陷。
 
@@ -23,7 +23,7 @@
 
 老架构权威面 = `src/bridge.rs::parse_inbound` 顶层白名单臂（**75 条**，按臂缩进提取，与 `^ {8}"[A-Za-z]` 行数逐一致）。新架构实现面 = `gui/src/appshell.rs::bridge_command`。
 
-### 1.1 已对齐（45 条）
+### 1.1 已对齐（61 条）
 
 > **可达性别混淆**：本表判定的是**桥命令面**（老架构有此命令 + 新架构有等效实现 + 实测证据），
 > **不等于**「用户点得到」。A.15 的六条大文件/图片命令即为「命令已对齐、UI 暂不可达」，
@@ -60,19 +60,26 @@
 | `portableSet` | A.20：`appstore::set_portable_at`（迁移 `settings.json`/`session.json`/`backup\`/`plugins\` + 维护 `Data\portable.marker`）→ `portableSetDone{restartNeeded:true}` / `{restartNeeded:false,error}` |
 | `pluginSetEnabled` | A.20：校验 id 合法形（`^[a-z0-9][a-z0-9-]*$` + ≤64）→ `plugins.enabled[id]` 落盘 → `pluginSetEnabledResult{ok:true}`；非法 id 静默 |
 | `pluginUninstall` | A.20：`appstore::remove_plugin_dir`（校验 id + 拒 9 个系统内置插件 + `remove_dir_all`）→ `pluginUninstallResult{ok}` / `{ok:false,error}` |
+| `meetingModeOn` / `meetingModeOff` | A.21：`appshell.rs` 臂 → `meeting_mode` 置位 → `meetingActionResult{action:"modeOn"/"modeOff",state,seconds}`（无会话 = `idle`/0）。老架构 modeOn 另拉起本地引擎、modeOff 杀引擎；**本构建无 ASR 栈，无引擎可拉**（§1.5 决策 4） |
+| `meetingCreateDraft` | A.21：入站白名单同口径（`project`≤128、`title` 非空≤256、`participants` 必须**对象数组**且 `name` 非空——字符串条目整条丢包）+ `meeting::allocate_session_dir` 三级目录独占分配 + `meeting.json` 原子落盘 → `meetingCreateResult{ok,meetingId,dir,phase:"draft"}` |
+| `meetingStartDraft` | A.21：`meeting::prepare_start_draft`（仅草稿可启动 / id 不匹配拒）→ 落盘 → `stateChanged{state:"recording",meetingId}` + `actionResult{action:"start"}`。**录音启动必失败**（无采集栈）⇒ 走老架构 `flow_meeting_start_draft` 的失败路径（error 事件 + `ok:false`+error，阶段**不回退**），与老架构录音失败现场逐字同形 |
+| `meetingUpdateParticipants` | A.21：id 校验 + 落盘 + 重取会话复核「打开的会议已变化」 → `actionResult{action:"updateParticipants"}` |
+| `meetingPause` / `meetingResume` / `meetingStop` / `meetingCancel` | A.21：`meeting::advance` 纯函数状态机（老 `MeetingEv`/`MeetingOut` 逐字移植）+ 落盘 + `stateChanged` 事件 + `actionResult`。**多包回包**（事件在前、动作回包在后）。无采集、无待转写 ⇒ Stop 后立即 Finish=done（等价老架构 `finish_meeting_now`「纯手工记录」分支）；非法转移（如 draft 阶段 pause）→ `ok:false` + `状态机拒绝 pause 于 draft 阶段` |
+| `meetingStatus` | A.21：`meetingStatusResult` 十一键全齐（state/seconds/chunksDone/chunksTotal/lastTranscript/transcripts/participants/createdAt/recordings/localEngine/llmConfigured）；无会话 = `idle` 全零**仍回包**。`localEngine{bundled:false,running:false}`、`llmConfigured:false` 为**如实上报**（本构建无 ASR/LLM 栈） |
+| `meetingNotes` | A.21：`meeting::save_notes`（`notes.md` 临时文件 + rename 原子写）→ `actionResult{action:"notes"}`；结束后仍受理（仅要求会话目录存在），无会话 → `无进行中的会议` |
+| `meetingList` | A.21：`meeting::find_sessions` 三层扫描（拒 reparse/symlink、日期与场次倒序、按 id 最新优先）→ `meetingListResult{sessions[]}`，行含 `id/phase/title/project/startedUnix/endedUnix/chunksDone/chunksTotal/participants/recordings/hasMinutes/dir/draft/createdAt` 十四键（与老 `flow_meeting_list` 同形） |
+| `meetingOpen` | A.21：活跃会话拒绝 → 按 id 权威定位 → 转写/笔记/纪要快照一次下发 → `stateChanged` 事件 + `meetingOpenResult{ok,meetingId,dir,phase,seconds,notes,minutes,transcripts,participants,createdAt,recordings}`。`minutes` 无纪要时为 `null`（老宿主同形，前端协议已归一缺省键）；`会话不存在` / `存储根不可用` 如实 `ok:false` |
+| `meetingRename` | A.21：`meeting::rename_target`（标题消毒 + 同层冲突追加 `-2`/`-3`）→ 目录改名 + `meeting.json` 随目录迁移 → `actionResult{action:"rename"}`；空标题/同名 = 幂等 `ok:true`（不误建目录） |
+| `meetingRecordOn` | A.21：阶段前置 `仅进行中的会议可开录音`、目录前置 `会话目录缺失` 与老架构同文案；采集启动缺席 ⇒ 如实回 `ok:false` + `本构建未包含录音组件（新架构无音频采集栈）`（等价老架构 `start_capture` Err 分支） |
+| `meetingRecordOff` | A.21：未在录 ⇒ 幂等 `ok:true`（与老架构 `handle=None` 分支同语义） |
 
-### 1.2 未对齐（30 条，按域）
+### 1.2 未对齐（14 条，全在会议域）
 
-| 域 | 缺口 | 备注（含可见后果） |
+| 域 | 缺口 | 备注（含可见后果与根因） |
 |---|---|---|
-| **会议 24** | `meetingPause` `meetingResume` `meetingStop` `meetingCancel` `meetingStatus` `meetingNotes` `meetingRecordOn` `meetingRecordOff` `meetingSummarize` `meetingUpdateTranscript` `meetingTranslateSeg` `meetingRetrySeg` `meetingList` `meetingOpen` `meetingArchive` `meetingStorageMigrate` `meetingReveal` `meetingAudioMerge` `meetingSearch` `meetingSettingsGet` `meetingSettingsSet` `meetingProfilesGet` `meetingProfileSave` `meetingProfileDelete` | 会中工作台整体不可用：新架构无 `meeting*` 模块（见 §2.1）；前端 `ui/src/meeting/` 与 workbench 组件齐备，全在等宿主臂。**逐条列名（不再缩写串联）以便机械核对「逐一」** |
-| ~~**编辑/大文件 6**~~ | — | **六条全实施（A.15，见 §1.3）**：`readLines` `writeSlice` `readImage` `imagePaste` `searchFile` `searchFileExtract` |
-| 查找替换 | — | **三条全实施**（A.12 查找 / A.13 替换 / A.14 取消）；A.14 起走后台线程 + outbox 投递，不再有「同步 + 时间闸」偏离 |
-| ~~**插件 2**~~ | — | **已实施（A.20，见 §1.4）**：`pluginSetEnabled` 写 `plugins.enabled[id]`；`pluginUninstall` 拒 9 个系统内置插件后删目录 |
-| ~~**编码 1**~~ | — | **已实施（A.19，见 §1.3）**：`fileReinterpret` 按指定编码重读（`appio::read_file_as`），回 `fileReopened` |
-| ~~**格式化 1**~~ | — | **已实施（A.20，见 §1.4）**：`gui/src/format.rs` 纯 Rust JSON/JSONC/SQL/Markdown/XML 格式化器 + `reqId` 多路复用回包 |
-| ~~**缓存 1**~~ | — | **已实施（A.20，见 §1.4）**：`cacheInfo`（后台统计体积）/ `cacheSetUdf` / `cacheBrowse` / `cacheClean` |
-| **会议草稿族 6** | `meetingCreateDraft` `meetingStartDraft` `meetingUpdateParticipants` `meetingRename` `meetingModeOn` `meetingModeOff` | 会议域同源缺口（随会议 24 一并留待会议模块落地）；`meetingRename` 老架构 `rename_meeting` 亦属该域 |
+| **会议 14** | `meetingSummarize` `meetingUpdateTranscript` `meetingTranslateSeg` `meetingRetrySeg` `meetingSearch` `meetingArchive` `meetingReveal` `meetingAudioMerge` `meetingSettingsGet` `meetingSettingsSet` `meetingProfilesGet` `meetingProfileSave` `meetingProfileDelete` `meetingStorageMigrate` | A.21 之后会议域剩 14 条，可按根因分三组：**① ASR/LLM 依赖 4 条**（`meetingSummarize` LLM 总结、`meetingTranslateSeg` 段级翻译、`meetingRetrySeg` 单段重转、`meetingUpdateTranscript` 按 seq 改段——后者纯文件改写、可比 ASR 组先落）；**② SQLite 配置库 5 条**（`meetingSettings*`/`meetingProfiles*`——老架构权威是 `<数据根>\meeting.sqlite3`，新架构零 SQLite 依赖，需以 `appstore` JSON 子树等效落地）；**③ 存储/检索/文件面 5 条**（`meetingSearch` FTS 检索、`meetingStorageMigrate` 跨根迁移、`meetingArchive` 落 cancelled、`meetingReveal` explorer 定位、`meetingAudioMerge` 切片合并）。**逐条列名（不再缩写串联）以便机械核对「逐一」** |
+
+> 已移出「未对齐」的历史缺口（逐条对应关系，供机械核对「逐一」）：编辑/大文件 6（A.15）·查找替换 3（A.12/A.13/A.14）·插件 2（A.20）·编码 1（A.19）·格式化 1（A.20）·缓存 1（A.20）·**会议草稿族 6（A.21）**全部已实施；A.8/A.10/A.11/A.12/A.13/A.14/A.15/A.16/A.17/A.18/A.19 见 §1.3，A.20 十三条见 §1.4，**A.21 十六条见 §1.5**。
 
 ### 1.2b 结构性缺口（不是某条命令，但同属启动/文件面）
 
@@ -465,17 +472,79 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 - `mem::release_working_sets_trims_self` / `appio::run_command_detached_rejects_missing_executable_and_empty` /
   `appstore::cache_portable_and_plugin_store_helpers`（含 `set_portable_at` 往返）。
 
+### 1.5 A.21：会议域会话骨架（16 条，全部移出「未对齐」）
+
+**动机**：会议域是老架构最后、也是最大的一块（`meeting_host.rs` 184KB + `meeting.rs` 123KB + `db.rs` 79KB +
+`http.rs` + `meeting_audio.rs` + `meeting_asr_local.rs` ≈ 426KB Rust，含 WASAPI 手写 COM、切片器、ASR 三引擎
+（whisper-server 常驻 / sherpa CLI / 云端 HTTP）、LLM 总结与翻译、SQLite FTS）。**新架构零 WebView2、零音频栈、
+零 SQLite**，故本轮不追求一次到位，而是按「能不能脱开音频/ASR/LLM/DB」切开：
+
+| 层 | 内容 | 本轮 |
+|---|---|---|
+| 纯 Rust 会话骨架（无外部依赖） | 状态机 + 三级存储树 + 落盘/恢复 + 历史扫描 + 目录改名 + 出站线形 | **A.21 已落地（`gui/src/meeting.rs`）** |
+| 文件面（无外部依赖） | 纪要/转写段改写、归档、reveal 定位、跨根迁移 | 留待下一批（`appstore` 已有 `copy_dir_recursive`/`migrate_data_between` 可复用） |
+| 配置面（老走 SQLite） | 会议设置 + 参会人档案 | 留待下一批（以 `appstore` JSON 子树等效，去掉 SQLite 依赖） |
+| 音频/ASR/LLM 面 | 采集、切片、转写、翻译、总结、单段重转、切片合并 | **按设计不支持**（新架构无音频/ASR/LLM 栈）；相关命令已按老架构**失败路径**如实回包，不静默丢包 |
+
+**移植清单（老 → 新，逐字对齐）**：`Phase`/`MeetingEv`/`MeetingOut`/`advance`、`Participant`/`parse_participants`
+（字符串条目**拒收**，老架构有回归单测钉死）、`TranscriptPara`、`MeetingSession`（`create_draft`/`start_draft`/
+`elapsed_secs`/`to_json`/`from_json` 含 `createdAt` 缺省回落 `startedUnix` 与未知 phase → `Idle`）、
+`sanitize_component`（非法字符替下划线 + 64 字符截断 + 拒 `.`/`..`）、`session_dir`（**空 id 显式分支**，
+老 P0「三级树被吞」回归锁随迁）、`allocate_session_dir`（`create_dir` 独占分配 + `-2`/`-3` 冲突推进）、
+`rename_target`、`save_session_atomic`/`load_session`/`save_notes`（tmp+rename 原子写）、`find_session_by_id`/
+`find_sessions`（拒 reparse/symlink）、`prepare_start_draft`、`recordings`/`parse_chunk_seq`/`chunk_name`。
+
+**五条关键对齐决策（含与老架构的**有意**差异）**：
+
+1. **`ok` 由 `error` 在场推导，而非调用方传入**——老 `outbound_meeting_action_result` 匹配的是
+   `error: Option<&str>`：`meeting_reply_action("start", true, Some(err))`（录音启动失败）真实上线是
+   **`ok:false` + error**。A.21 保持逐字一致（否则两端口径分叉）；此语义已写成断言并附注释锁死。
+2. **多包回包**：状态机命令回 `[stateChanged 事件, …, actionResult]`（老架构事件走 `post_to_ui` 队列、回包走
+   `post_json`，顺序不保证；新架构以 `Replies` 显式定序：事件在前）。**单测须取末包断言动作回包**——测试助手
+   曾误取首包（事件无 `ok` 键）而假失败，已写入注释。
+3. **Stop → 立即 done**：新架构无采集、无待转写 ⇒ 等价老架构 `finish_meeting_now()`「纯手工记录」分支，
+   一次 Stop 推 `stopping` + `done` 两个 `stateChanged`，动作回包 `state:"done"`。
+4. **`localEngine{bundled:false,running:false}` / `llmConfigured:false` 为如实上报**，不是占位假值：本构建确实
+   无本地引擎可探测、无 LLM 客户端。老架构该键缺省即「未就绪」，前端据此置灰引擎状态行与段级翻译按钮。
+5. **存储根单根**：老架构 = SQLite 配置库 `meeting.storageDir` > `settings.json` 旧路径 > `<数据根>\meetings`，
+   外加迁移历史多根；新架构无配置库/无迁移史 ⇒ `editor.meetingStorageDir` > `<数据根>\meetings` 单根。
+   多根相关命令（`meetingStorageMigrate`）随之留在未对齐。
+
+**与老架构的差异（如实登记，不掩盖）**：
+- `meetingModeOn` 不拉起本地 ASR 引擎、`meetingModeOff` 无引擎可杀（老架构该两处动作在新架构是 no-op）；
+- `meetingStartDraft` 必然走录音失败路径（阶段仍进 `recording`——与老架构失败后不回退阶段一致）；
+- 打开会话时不做「未完成切片按 WAV 时长排队重转」（无切片、无 ASR worker）。
+
+**验证证据（本轮实测）**：
+- `cargo build --release` 干净；`cargo test --release --lib` → **303 passed / 0 failed / 1 ignored**（基线 291 → 303，+12）。
+- `coverage-bridge.py` → **已实现 61 / 75 (81.3%)，未实现 14**（按域：窗口 5/5、文件 4/4、编辑/大文件 6/6、
+  查找替换 3/3、设置/会话 4/4、工作区 3/3、插件 3/3、格式化 1/1、**会议 10/24**、**会议草稿族 6/6**）。
+- `gui-poc --shot-app-full` 十一帧 → **fails=0，exit=0**（`chrome_diag` error/warn 均空，`overlay_diag` PASS）。
+- 6 个离线 JS 检查（`check-bridge`/`check-chrome`/`check-app`/`check-kernel`/`check-stores`/`check-ui`）全 PASS。
+
+**新增回归锁（含负向用例）**：
+- `appshell::tests::bridge_meeting_session_lifecycle_end_to_end`：16 条命令端到端——模式开关 → 建草稿（三级树
+  磁盘断言 + `meeting.json` 内容）→ status/notes/参会人 → 草稿期 pause 被拒 → 启动（`stateChanged` + `error`
+  事件 + 失败包三包断言）→ recordOn/Off → pause/resume/stop（`stopping`→`done` 两事件 + 末包 `state:"done"`）→
+  改名（目录真改 + `meeting.json` 随迁 + 幂等）→ 列表十四键 → 打开（快照 + `notes` 内容 + `minutes:null`）。
+- `appshell::tests::bridge_meeting_rejects_malformed_inbound_silently`：**负向**——缺 title / 空白 title /
+  超长 title / **字符串参会人** / 空与含 `..`·`\` 的 `meetingId` / 缺 `text` / 空 `id` 全部**静默丢包**；
+  不存在的 id 回 `会话不存在`；无会话动作回 `idle`/0 + `无进行中的会议`。
+- `meeting::tests::*`（10 个）：消毒/截断/回退、三级树空 id 无尾随分隔符、冲突分配、状态机合法+非法转移、
+  Cancel 收尾结算暂停段、JSON 往返 + 旧文件回落、notes/扫描/切片枚举往返、`prepare_start_draft` 三态守卫 +
+  `rename_target` 冲突推进、出站线形逐键（含 `error` 在场 ⇒ `ok:false` 语义锁）、参会人数组负向矩阵。
+
 ---
 
 ## 2. 组件面：23 个
 
 ### 2.1 未对齐（前端齐备、宿主缺失 —— 结构性缺口）
 
-新架构 `gui/src` 模块清单（实测）：**仍缺** `meeting*`、`db.rs`、`http.rs`、`session.rs`（前端驱动，宿主无独立模块）、`backup.rs`（并入 `appstore.rs`）、`single_instance.rs`、`meminfo.rs`（A.20 以 `mem.rs` 覆盖单进程采样 + 工作集修剪）。**A.20 起已补**：`format.rs`（对齐老 `lang.rs` 的 JSON/JSONC/SQL/Markdown/XML 格式化面）、`appstore.rs` 内的缓存/便携/插件启用与卸载 helper（对齐老 `cache.rs` + `settings.rs` + `plugins.rs` 的非清单部分）。老架构对应模块体量：`meeting_host.rs` 184KB、`meeting.rs` 123KB、`lang.rs` 100KB、`db.rs` 78KB、`host.rs` 69KB、`plugins.rs` 26KB。
+新架构 `gui/src` 模块清单（实测）：**仍缺** `db.rs`、`http.rs`、`meeting_audio.rs`、`meeting_asr_local.rs`、`session.rs`（前端驱动，宿主无独立模块）、`backup.rs`（并入 `appstore.rs`）、`single_instance.rs`、`meminfo.rs`（A.20 以 `mem.rs` 覆盖单进程采样 + 工作集修剪）。**A.20 起已补**：`format.rs`（对齐老 `lang.rs` 的 JSON/JSONC/SQL/Markdown/XML 格式化面）、`appstore.rs` 内的缓存/便携/插件启用与卸载 helper（对齐老 `cache.rs` + `settings.rs` + `plugins.rs` 的非清单部分）。**A.21 起已补**：`meeting.rs`（对齐老 `meeting.rs` + `meeting_host.rs` 的**非音频/非 ASR/非 LLM/非 SQLite** 切面——会话模型、状态机、三级存储树、落盘恢复、历史扫描、改名、出站线形）。老架构对应模块体量：`meeting_host.rs` 184KB、`meeting.rs` 123KB、`lang.rs` 100KB、`db.rs` 78KB、`host.rs` 69KB、`plugins.rs` 26KB（**注意：老会议域合计约 426KB，A.21 覆盖的是其中可脱开音频栈的部分；剩余体量集中在 WASAPI 采集、切片器、ASR 三引擎、LLM 总结/翻译、SQLite FTS**）。
 
 | 组件 | 状态 | 证据 |
 |---|---|---|
-| `MeetingMode.vue` / `MeetingHome.vue` / `MeetingSettingsDialog.vue` / `TranscriptStream.vue` / `ParticipantAddDialog.vue` / `ParticipantManagerDialog.vue` | **未对齐** | §1.2 会议 24 条桥令全缺 + 无 `meeting*` 模块 → 进入工作台无任何回包 |
+| `MeetingMode.vue` / `MeetingHome.vue` / `MeetingSettingsDialog.vue` / `TranscriptStream.vue` / `ParticipantAddDialog.vue` / `ParticipantManagerDialog.vue` | **命令面部分对齐（A.21 十六条）**；设置/档案弹窗与转写流仍缺宿主 | A.21 起「进入工作台 → 建草稿会 → 计时/暂停/继续/结束/取消 → 笔记 → 列表 → 打开 → 改名」全链路有真实回包（§1.5 端到端契约测试）；**仍缺**：`meetingSettings*`/`meetingProfiles*`（设置弹窗与参会人管理无回包）、`meetingSummarize`/`meetingTranslateSeg`/`meetingRetrySeg`/`meetingUpdateTranscript`（纪要页签与段编辑无回包）、`meetingAudioMerge`（完整录音回放） |
 | `PreviewPane.vue` | **未对齐** | 新架构以 `gui/stubs/PreviewPane.vue`（905B）替换，仅满足接口契约；Markdown/SVG/图片预览无宿主管线 |
 | `SearchInFilesPanel.vue` / `sif-form` | **命令面已对齐（A.12/A.13）**，UI 可达性待核 | `searchInFiles`/`replaceInFiles` 宿主臂齐备（§1.1）；面板渲染在 App.vue 整壳内 |
 | 设置面板插件管理区 | **命令面已对齐（A.10/A.20）**；插件**装载/执行**仍缺 | `pluginList` 即时应答（A.10）已消除启动 2s 停顿；`pluginSetEnabled`/`pluginUninstall` 落 A.20 → 列表/启用/卸载三条宿主臂齐备；`main.js` 执行面留 §3 末行决策 |
@@ -546,11 +615,18 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 
 ## 5. 结论
 
+- **本轮变动（A.21）**：**会议域会话骨架 16 条落地** —— 新增 `gui/src/meeting.rs`（A.21 port：
+  会话模型 / 状态机 / 三级存储树 / 原子落盘与恢复 / 历史扫描 / 目录改名 / 出站线形）+
+  `appshell.rs` 十六条入站臂与会议状态字段。持桥命令 **61/75 = 81.3%**；未实现 14 条**全部**
+  在会议域，且已按根因分组（ASR/LLM 依赖 4 + SQLite 配置库 5 + 存储/检索/文件面 5）。
+  **可见变化**：进入会议工作台不再「无任何回包」——建草稿会会真实分配
+  `<存储根>\<项目>\<yyyymmdd>\<yyyymmdd-HHMMSS>\` 三级目录并落 `meeting.json`，
+  计时/暂停/继续/结束/取消/笔记/列表/打开/改名全链路可用；录音相关命令按老架构失败路径
+  如实回包（不静默丢包）。回归锁 3 组（端到端生命周期 + 非法入站静默负向 + 会议模块 10 单测）。
 - **本轮变动（A.20）**：**非会议域入站命令面 100% 对齐** —— 一次性补齐 13 条
   （`formatTextReq`、`pickFolder`、`diffPick`、`runCommand`、`memInfo`、`memRelease`、
   `cacheInfo`/`cacheSetUdf`/`cacheBrowse`/`cacheClean`、`portableSet`、
-  `pluginSetEnabled`/`pluginUninstall`），持桥命令 **45/75 = 60.0%**；未实现的 30 条
-  **全部**是会议域（会议 24 + 草稿族 6）。新增 `gui/src/format.rs`（纯 Rust 格式化器，
+  `pluginSetEnabled`/`pluginUninstall`）。新增 `gui/src/format.rs`（纯 Rust 格式化器，
   零新增依赖）与 `appstore.rs` 的缓存/便携/插件 helper，`mem.rs`/`appio.rs` 各扩一个函数。
   回归锁 5 组（含非法请求静默丢包、系统插件拒卸、空命令拒启等负向用例）。
 - **本轮变动（A.17）**：**单一 rope 落地**（原 R1-F，§4.9 的结构性缺口）——宿主
@@ -564,9 +640,9 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
   （含反证）、串行化一处 `BG_OUTBOX` 测试 flake。
   **纠正 A.15 的一处根因表述**：前端状态不是「走 setProps 但缺 fileOpened 出站词」，
   而是 **app-full 的 `setProps` 是空实现 + 宿主从不发 `fileOpened`**（实测 `count=0`）。
-- **桥命令：45/75 = 60.0% 已对齐。** 已对齐覆盖**窗口 5/5、文件 4/4、编辑/大文件 6/6、
-  查找替换 3/3、设置/会话 4/4、工作区 3/3、插件 3/3、格式化 1/1**，以及会议域之外的
-  未归类命令全数落地。剩余 30 条 = 会议 24 + 会议草稿族 6。
+- **桥命令：61/75 = 81.3% 已对齐。** 已对齐覆盖**窗口 5/5、文件 4/4、编辑/大文件 6/6、
+  查找替换 3/3、设置/会话 4/4、工作区 3/3、插件 3/3、格式化 1/1、会议草稿族 6/6、
+  会议 10/24**。剩余 14 条**全部在会议域**，见 §1.2 的三组根因分类。
 - **A.15 变动**：编辑/大文件 6 条从未对齐移入已对齐（A.15），并在此过程中修复一处**既有静默缺陷**
   （`fileIOError` 包键名不符前端校验 → 文件打开/保存失败在 UI 上完全无提示）与一处**A.14 自造语义**
   （`searchCancel` 的作用对象搞错：真实对象是 `searchFile`，不是 `searchInFiles`）。
@@ -574,18 +650,20 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
   ——前端驱动它们的组件是桩（`EditorHost`/`PreviewPane`），或被「需先有大文件标签」门控，
   而宿主从不发 `fileLarge`、编辑视口是原生 `DocSurface`。A.16 修好了**普通文件**的打开链路
   （`fileOpened`），但六条的可达性**不变**（大文件档仍无入口）。
-- **剩余唯一大块**：**会议 30 条**（会议 24 + 草稿族 6，`meeting*` 模块整体缺失，见 §2.1）。
-  非会议域的**桥命令面已全部对齐**，因此之后的缺口集中在「会议域宿主模块」与「组件面 UI 可达性
-  （两个桩 + 大文件档）」两处，不再是「缺命令」。
+- **剩余唯一大块**：**会议 14 条**（`meeting.rs` 的**非音频切面**已落地，见 §1.5；剩余为
+  ASR/LLM 依赖 4 + SQLite 配置库 5 + 存储/检索/文件面 5）。非会议域的**桥命令面已全部对齐**，
+  因此缺口集中在「会议域剩余 14 条」「会议域音频/ASR/LLM 面（按设计不支持）」与「组件面
+  UI 可达性（两个桩 + 大文件档）」三处，不再是「缺命令」。
 - **可见优先级建议**（按「用户打开就会碰到」排序）：① ~~`pluginList`~~（A.10 已修）
   ② ~~查找替换~~（A.12/A.13/A.14 三条全实施）③ ~~编辑/大文件 6~~（A.15 六条全实施）
   ④ ~~打开文件 → 前端 store 链路~~（A.16 已修，用户可见 P0）
   ⑤ ~~**单一 rope**~~（A.17 已修：宿主 Surface 与前端 model 共用一份文本，含反证回归锁）
   ⑥ ~~格式化 / 编码 / 缓存 / 未归类 15~~（A.19/A.20 全部落地）
   ⑦ 宿主原生大文件窗口（`fileLarge` 等价入口，解锁 §1.2c 四条）
-  ⑧ 编辑器粘贴/预览管线（换掉两个桩）⑨ 插件系统**执行面**（待决策）⑩ 会议 30。
+  ⑧ 编辑器粘贴/预览管线（换掉两个桩）⑨ 插件系统**执行面**（待决策）
+  ⑩ ~~会议 30~~ **→ 会议 14**（A.21 已落地骨架 16 条；剩余见 §1.2 三组根因）。
 - **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
-- 回归基线：单测 **291 passed / 0 failed / 1 ignored**、十一帧截图 **fails=0**（dev 与打包版各一次；
+- 回归基线：单测 **303 passed / 0 failed / 1 ignored**、十一帧截图 **fails=0**（dev 与打包版各一次；
   另跑 `--shot-app`/`--shot-chrome` 各 3 帧 PASS）、6 个离线 JS 检查全 PASS/0 FAIL
   （`check-ui`/`check-bridge`/`check-app`/`check-chrome`/`check-kernel`/`check-stores`）；
   发行版 `gui/target/dist-app/crabpad-vline.zip`（`Data\portable.marker` 便携隔离、
