@@ -101,7 +101,7 @@ start "" "%~dp0crabpad.exe" --app-full %*
 
 想用老版的工作区/会话做对比，删掉 `Data\portable.marker` 即可（两边同源）。
 
-## 已对齐（R1–R4 + A.15–A.21，均有单测/截图断言实证）
+## 已对齐（R1–R4 + A.15–A.22，均有单测/截图断言实证）
 
 - **真实 chrome**：MenuBar 六菜单 + TabBar + StatusBar + 空态（App.vue 零改动）
 - **桥通道**：真实 `bridge/client.ts` 零改动经 shim 收发；ready/fileOpen/fileSave/
@@ -129,6 +129,20 @@ start "" "%~dp0crabpad.exe" --app-full %*
   笔记落盘、历史列表（十四键）、打开历史会话快照、主题改名（目录 + 落盘随迁）。
   **本包不含音频/ASR/LLM 组件**：录音/转写/总结/翻译类命令按老架构失败路径如实回报
   （不静默丢包）；`localEngine{bundled:false,running:false}`、`llmConfigured:false` 为如实上报
+- **会议域第二批（A.22）**：
+  - **转写段确认整理**（`meetingUpdateTranscript`）：改说话人/正文真实落盘 + `transcript` 事件
+    收口，失败占位段经人工修正即转正，正文改写后旧译文自动清空
+  - **归档**（`meetingArchive`）：未完结/草稿会话落 `cancelled` + 结束时刻 + 状态事件
+  - **资源管理器定位**（`meetingReveal`）：`explorer /select` 精确选中会话产物（纯文件名 +
+    目录内 canonicalize 双重校验，拒路径逃逸）
+  - **完整录音合并回放**（`meetingAudioMerge`）：切片按序拼接为 `recording-full.wav`
+    （规范 44 字节头逐片校验、载荷总量缓存复用、补片自动重建、256MB 上限、并发门控）
+  - **会议全文检索**（`meetingSearch`）：纯 Rust 词法扫描（新架构零 SQLite）命中
+    标题/笔记/纪要/转写段四类来源；`semantic` 如实降级（无向量索引，不伪造结果），
+    `hybrid` 按 lexical 执行并标降级
+  - **LLM/ASR 三条命令已接线并如实回包**（`meetingSummarize`/`meetingTranslateSeg`/
+    `meetingRetrySeg`）：守卫链与前置半段逐字移植（总结的笔记/标题/参会人**已真实落盘**），
+    末段回老架构自身「LLM 未配置」/「ASR 未配置」文案 —— 与老版**未配置状态**行为一致
 - **Vue RendererOptions 全量对齐**（11 必需 + 3 可选 nodeOp）：含 `insertStaticContent`
   的 HTML 片段真解析（`dom-ops.js`）——查找面板首挂即炸的根因
 - **设置面板（R2）**：真实 SettingsDialog 渲染 + 主题切换 + 键位表；settings.json 真实落盘
@@ -141,14 +155,16 @@ start "" "%~dp0crabpad.exe" --app-full %*
 
 ## 尚未对齐（后续轮次）
 
-**会议域剩余 14 条**：`meetingSummarize`（LLM 总结）、`meetingTranslateSeg`（段级翻译）、
-`meetingRetrySeg`（单段重转）、`meetingUpdateTranscript`（按 seq 改段）、`meetingSearch`
-（FTS 检索）、`meetingArchive`（归档）、`meetingReveal`（explorer 定位）、`meetingAudioMerge`
-（切片合并）、`meetingSettingsGet/Set`、`meetingProfilesGet/ProfileSave/ProfileDelete`
-（配置库/档案，老架构走 SQLite）——**根因三组：ASR/LLM 依赖 4 + SQLite 配置库 5 + 存储/检索/文件面 5**。
+**会议域剩余 6 条**：`meetingSettingsGet`/`meetingSettingsSet`（会议设置：语音识别/纪要生成/
+会议存储三页签）、`meetingProfilesGet`/`meetingProfileSave`/`meetingProfileDelete`（参会人档案库）
+—— 老架构走 `<数据根>\meeting.sqlite3`，新架构零 SQLite 依赖，须以 `appstore` 的
+`editor.meeting` JSON 子树等效落地；`meetingStorageMigrate`（跨根迁移）—— 新架构**单存储根**，
+迁移源集恒空，落地形态待定。**受影响的界面**：会议设置弹窗、参会人管理弹窗点开无回包。
 另：Markdown/SVG 预览（`PreviewPane` 当前为桩）、大文件标签的 UI 交互（换窗/查找面板入口
 待 EditorHost 桩替换）、插件 main.js **执行**面（装载编排待决策）、i18n 全量。
-桥命令面：**61/75 = 81.3% 已对齐，未实现的 14 条全部属会议域**。
+桥命令面：**已分派 69/75 = 92.0%，功能对齐 66/75 = 88.0%**；未实现的 6 条全部属会议域，
+另有 3 条（`meetingSummarize`/`meetingTranslateSeg`/`meetingRetrySeg`）**命令面已接线、
+功能面依赖本包不含的 LLM/ASR**。
 
 ## 已知观感差异（不是渲染故障）
 

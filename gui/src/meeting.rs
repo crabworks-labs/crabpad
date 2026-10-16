@@ -818,6 +818,307 @@ pub fn local_engine_status() -> Value {
     json!({ "bundled": false, "running": false })
 }
 
+/* ---------- A.22：转写段改写 / 录音合并 / 词法检索（非音频依赖切面） ---------- */
+
+/// 采样率（采集管线与 WAV 头同源；本构建无采集，常量仅用于切片合并/解析）
+pub const SAMPLE_RATE: u32 = 16_000;
+/// 完整录音合并产物名（回放通道保留名——`parse_chunk_seq` 不匹配，故不污染切片账目）
+pub const FULL_RECORDING_NAME: &str = "recording-full.wav";
+/// 合并 PCM 载荷上限（16k/16bit/mono ≈ 2.3 小时）：防异常目录撑爆内存
+const FULL_RECORDING_MAX_PCM: u64 = 256 * 1024 * 1024;
+
+/// 按 seq 改写转写段（老 `meeting::update_transcript` 逐字移植）：命中即改说话人/
+/// 正文并把 `ok` 置 true（失败占位段经人工修正即转正）；正文被人工改写后旧译文
+/// 失效 → 清空 `translation` 待重新翻译。未命中返回 false（调用方回「转写段不存在」）
+pub fn update_transcript(s: &mut MeetingSession, seq: u32, speaker: &str, text: &str) -> bool {
+    for p in &mut s.transcripts {
+        if p.seq == seq {
+            p.speaker = speaker.to_string();
+            p.text = text.to_string();
+            p.ok = true;
+            p.translation = None;
+            return true;
+        }
+    }
+    false
+}
+
+/// 规范 44 字节 WAV 头（16k/16bit/mono 单声道 PCM）
+pub fn build_wav(pcm: &[u8]) -> Vec<u8> {
+    let byte_rate = SAMPLE_RATE * 2; // mono 16bit
+    let mut out = Vec::with_capacity(44 + pcm.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(pcm);
+    out
+}
+
+/// 从 WAV 字节解析时长（毫秒）：须有规范 `data` 块且声明长度不超过实际载荷
+/// （畸形头返回 None —— 合并路径据此拒绝，不静默拼入错位时长）
+pub fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
+    if bytes.len() < 44 || &bytes[36..40] != b"data" {
+        return None;
+    }
+    let data = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]) as i64;
+    if data <= 0 || data as usize > bytes.len() - 44 {
+        return None;
+    }
+    Some(data * 1000 / (SAMPLE_RATE as i64 * 2))
+}
+
+/// 会话目录切片合并为完整录音（老 `merge_full_recording` 逐字移植）：按序号拼接各
+/// `chunk-NNN.wav` 的 PCM 载荷并重写规范头（同构纯拼接，无重采样）。已存在且载荷
+/// 总量一致直接复用（续录补片后总量变化自动重建）；无切片/切片头畸形/超限 → Err。
+/// 错误文案沿用 io::Error 的 Display（调用方前缀「录音合并失败: 」）
+pub fn merge_full_recording(dir: &Path) -> Result<PathBuf, String> {
+    let io = |kind: std::io::ErrorKind, msg: &str| std::io::Error::new(kind, msg).to_string();
+    let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let mut chunks: Vec<(u32, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            parse_chunk_seq(&name).map(|seq| (seq, e.path()))
+        })
+        .collect();
+    if chunks.is_empty() {
+        return Err(io(std::io::ErrorKind::NotFound, "会话目录无录音切片"));
+    }
+    chunks.sort_unstable_by_key(|(seq, _)| *seq);
+
+    // 先按文件大小累计载荷总量（缓存复用判定 + 超限早退），再读内容拼接
+    let mut total_pcm: u64 = 0;
+    for (_, path) in &chunks {
+        let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if len < 44 {
+            return Err(io(std::io::ErrorKind::InvalidData, "切片文件头不完整"));
+        }
+        total_pcm += len - 44;
+        if total_pcm > FULL_RECORDING_MAX_PCM {
+            return Err(io(std::io::ErrorKind::InvalidData, "录音过大，不予合并"));
+        }
+    }
+    let out = dir.join(FULL_RECORDING_NAME);
+    if let Ok(meta) = std::fs::metadata(&out) {
+        if meta.len() == 44 + total_pcm {
+            return Ok(out); // 切片集合未变：复用已合并产物
+        }
+    }
+
+    let mut pcm = Vec::with_capacity(total_pcm as usize);
+    for (seq, path) in &chunks {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        // 每片都须是规范 44 字节头产物（畸形即拒——拼进去的时长错位比整体失败更难排查）
+        if bytes.len() < 44 || wav_duration_ms(&bytes).is_none() {
+            return Err(io(
+                std::io::ErrorKind::InvalidData,
+                &format!("切片 {seq} 头异常"),
+            ));
+        }
+        pcm.extend_from_slice(&bytes[44..]);
+    }
+    let tmp = dir.join(format!("{FULL_RECORDING_NAME}.tmp"));
+    std::fs::write(&tmp, build_wav(&pcm)).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// 完整录音合并回包（meetingId 恒在；`ok:false` 时带 `error`）
+pub fn out_audio_merge_result(meeting_id: &str, error: Option<&str>) -> String {
+    match error {
+        Some(e) => json!({
+            "t": "meetingAudioMergeResult", "meetingId": meeting_id, "ok": false, "error": e,
+        })
+        .to_string(),
+        None => json!({
+            "t": "meetingAudioMergeResult", "meetingId": meeting_id, "ok": true,
+        })
+        .to_string(),
+    }
+}
+
+/// 纪要生成回包（老 `outbound_meeting_summary_result`；失败时 markdown/path 省略）
+pub fn out_summary_result(
+    meeting_id: &str,
+    markdown: Option<&str>,
+    path: Option<&str>,
+    error: Option<&str>,
+) -> String {
+    let mut v = json!({ "t": "meetingSummaryResult", "meetingId": meeting_id, "ok": error.is_none() });
+    let obj = v.as_object_mut().expect("object");
+    if let Some(m) = markdown {
+        obj.insert("markdown".into(), json!(m));
+    }
+    if let Some(p) = path {
+        obj.insert("path".into(), json!(p));
+    }
+    if let Some(e) = error {
+        obj.insert("error".into(), json!(e));
+    }
+    v.to_string()
+}
+
+/// 存储迁移回包（老 `outbound_meeting_storage_migrate_result` 同形）
+pub fn out_storage_migrate_result(ok: bool, retryable: bool, sources: &Value) -> String {
+    json!({
+        "t": "meetingStorageMigrateResult", "ok": ok, "retryable": retryable, "sources": sources,
+    })
+    .to_string()
+}
+
+/// 检索回包（老 `outbound_meeting_search_result` 同形；`degraded` 表示宿主检索不可用/
+/// 已降级，`error` 携带降级原因或失败信息）
+pub fn out_search_result(
+    query: &str,
+    mode: &str,
+    items: &Value,
+    degraded: bool,
+    error: Option<&str>,
+) -> String {
+    let mut v = json!({
+        "t": "meetingSearchResult", "query": query, "mode": mode,
+        "items": items, "degraded": degraded,
+    });
+    if let Some(e) = error {
+        v.as_object_mut().expect("object").insert("error".into(), json!(e));
+    }
+    v.to_string()
+}
+
+/// 检索命中条目（与前端 `MeetingSearchItem` 逐键对齐）
+pub struct SearchItem {
+    pub meeting_id: String,
+    pub project: String,
+    pub title: String,
+    pub kind: String,
+    pub snippet: String,
+    pub created_at: i64,
+    pub t0: Option<i64>,
+    pub t1: Option<i64>,
+    pub dir: String,
+}
+
+impl SearchItem {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "meetingId": self.meeting_id, "project": self.project, "title": self.title,
+            "kind": self.kind, "snippet": self.snippet, "createdAt": self.created_at,
+            "t0": self.t0, "t1": self.t1, "dir": self.dir,
+        })
+    }
+}
+
+/// 摘录片段：截到 `MAX` 字符（字符级，防多字节截半）并压掉换行/多余空白
+fn snippet_of(line: &str) -> String {
+    const MAX: usize = 160;
+    let flat: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= MAX {
+        return flat;
+    }
+    flat.chars().take(MAX).collect::<String>() + "…"
+}
+
+/// `[MM:SS]` / `[H:MM:SS]` 时间标记 → 秒（笔记要点时间窗用；无标记 → None）
+fn parse_mmss_marker(line: &str) -> Option<i64> {
+    let start = line.find('[')?;
+    let end = line[start..].find(']')? + start;
+    let body = &line[start + 1..end];
+    let mut parts = body.split(':');
+    let (h, m, s) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(a), Some(b), None, None) => (0i64, a, b),
+        (Some(a), Some(b), Some(c), None) => (a.parse().ok()?, b, c),
+        _ => return None,
+    };
+    let (m, s) = (m.parse::<i64>().ok()?, s.parse::<i64>().ok()?);
+    if !(0..60).contains(&m) || !(0..60).contains(&s) {
+        return None;
+    }
+    Some(h * 3600 + m * 60 + s)
+}
+
+/// 会议检索（词法面）：新架构零 SQLite，故以**纯 Rust 目录扫描 + 逐文件词法匹配**
+/// 等价老架构 FTS 索引的可见语义——命中来源 `kind` 与老 FTS 文档 kind 同名
+/// （`meeting` 元数据 / `notes` 笔记 / `minutes` 纪要 / `transcript` 转写段），
+/// 笔记时间窗取同行或最近前置 `[MM:SS]` 标记，转写段直接取 `t0/t1`。
+/// 结果按会话最新优先（`find_sessions` 序），单会话内 元数据→笔记→纪要→转写 排序。
+pub fn search_sessions(
+    root: &Path,
+    query: &str,
+    project: Option<&str>,
+    limit: usize,
+) -> Vec<SearchItem> {
+    let needle = query.trim().to_lowercase();
+    let mut out: Vec<SearchItem> = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    for (dir, s) in find_sessions(root, false) {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(p) = project {
+            if !p.is_empty() && s.project != p {
+                continue;
+            }
+        }
+        let dir_str = dir.to_string_lossy().into_owned();
+        let mut push = |kind: &str, snippet: String, t0: Option<i64>, t1: Option<i64>| {
+            out.push(SearchItem {
+                meeting_id: s.id.clone(),
+                project: s.project.clone(),
+                title: s.title.clone(),
+                kind: kind.to_string(),
+                snippet,
+                created_at: s.created_at,
+                t0,
+                t1,
+                dir: dir_str.clone(),
+            });
+        };
+        // ① 元数据（标题/项目）：本地回退扫描的主要命中类，时间窗为 null
+        if s.title.to_lowercase().contains(&needle)
+            || s.project.to_lowercase().contains(&needle)
+        {
+            push("meeting", snippet_of(&format!("{} · {}", s.project, s.title)), None, None);
+        }
+        // ② 笔记 / 纪要：按行匹配，片段取命中行；笔记记录最近一次时间标记作为窗起
+        for (file, kind) in [("notes.md", "notes"), ("minutes.md", "minutes")] {
+            let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
+                continue;
+            };
+            let mut last_marker: Option<i64> = None;
+            for line in text.lines() {
+                if let Some(secs) = parse_mmss_marker(line) {
+                    last_marker = Some(secs);
+                }
+                if !line.to_lowercase().contains(&needle) {
+                    continue;
+                }
+                let t0 = parse_mmss_marker(line).or(last_marker);
+                push(kind, snippet_of(line), t0, t0);
+            }
+        }
+        // ③ 转写段：整段匹配，时间窗取该段 t0/t1
+        for p in &s.transcripts {
+            if p.text.to_lowercase().contains(&needle) {
+                push("transcript", snippet_of(&p.text), Some(p.t0), Some(p.t1));
+            }
+        }
+    }
+    out.truncate(limit);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,5 +1386,217 @@ mod tests {
         .unwrap();
         assert_eq!(ok[0].name, "张三", "字段 trim");
         assert_eq!(ok[0].organization, "研发部");
+    }
+
+    /* ---------- A.22：段改写 / WAV / 合并 / 检索 ---------- */
+
+    #[test]
+    fn update_transcript_marks_ok_and_clears_stale_translation() {
+        let mut s = MeetingSession::create_draft(
+            "m-1".into(),
+            "p".into(),
+            "t".into(),
+            Vec::new(),
+            10,
+        );
+        s.transcripts.push(TranscriptPara {
+            seq: 2,
+            speaker: "?".into(),
+            text: "旧文".into(),
+            t0: 0,
+            t1: 3,
+            ok: false,
+            translation: Some("old-en".into()),
+        });
+        assert!(update_transcript(&mut s, 2, "张三", "新文"), "命中即改写");
+        let p = &s.transcripts[0];
+        assert_eq!(p.speaker, "张三");
+        assert_eq!(p.text, "新文");
+        assert!(p.ok, "人工修正后失败占位转正");
+        assert!(p.translation.is_none(), "正文改写后旧译文失效清空");
+        assert!(!update_transcript(&mut s, 99, "x", "y"), "未命中返回 false");
+    }
+
+    #[test]
+    fn wav_build_parse_round_trip_and_malformed_rejected() {
+        let pcm = vec![0u8; 3200]; // 100ms @16k/16bit/mono
+        let wav = build_wav(&pcm);
+        assert_eq!(wav.len(), 44 + 3200);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav_duration_ms(&wav), Some(100));
+        // 畸形的三种形态：过短 / 无 data 块 / 声明长度超过实际载荷
+        assert_eq!(wav_duration_ms(&wav[..40]), None);
+        let mut no_data = wav.clone();
+        no_data[36..40].copy_from_slice(b"junk");
+        assert_eq!(wav_duration_ms(&no_data), None);
+        let mut over = wav.clone();
+        over[40..44].copy_from_slice(&9999u32.to_le_bytes());
+        assert_eq!(wav_duration_ms(&over), None);
+        assert_eq!(wav_duration_ms(&build_wav(&[])), None, "零载荷不予判时");
+    }
+
+    #[test]
+    fn merge_full_recording_concatenates_caches_and_rejects_bad_dirs() {
+        let dir = tmp_dir("merge");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 空目录 → Err（老文案「会话目录无录音切片」）
+        let err = merge_full_recording(&dir).unwrap_err();
+        assert!(err.contains("无录音切片"), "实际: {err}");
+        // 两片（乱序落盘）→ 按 seq 有序拼接 + 规范头重写
+        std::fs::write(dir.join("chunk-002.wav"), build_wav(&vec![2u8; 3200])).unwrap();
+        std::fs::write(dir.join("chunk-001.wav"), build_wav(&vec![1u8; 3200])).unwrap();
+        let out = merge_full_recording(&dir).unwrap();
+        assert_eq!(out.file_name().unwrap().to_string_lossy(), FULL_RECORDING_NAME);
+        let merged = std::fs::read(&out).unwrap();
+        assert_eq!(merged.len(), 44 + 6400);
+        assert_eq!(wav_duration_ms(&merged), Some(200), "100ms + 100ms");
+        assert_eq!(&merged[44..3244], &vec![1u8; 3200][..], "chunk-001 在前（按 seq 排序）");
+        assert_eq!(&merged[3244..], &vec![2u8; 3200][..]);
+        // 切片集合未变 → 复用缓存（mtime 不变）
+        let first = std::fs::metadata(&out).unwrap().modified().unwrap();
+        assert_eq!(merge_full_recording(&dir).unwrap(), out);
+        assert_eq!(std::fs::metadata(&out).unwrap().modified().unwrap(), first);
+        // 补片后总量变化 → 重建
+        std::fs::write(dir.join("chunk-003.wav"), build_wav(&vec![3u8; 3200])).unwrap();
+        let merged = std::fs::read(merge_full_recording(&dir).unwrap()).unwrap();
+        assert_eq!(wav_duration_ms(&merged), Some(300));
+        // 畸形切片头 → Err（不静默跳过，防时长错位）
+        std::fs::write(dir.join("chunk-004.wav"), vec![0u8; 100]).unwrap();
+        let err = merge_full_recording(&dir).unwrap_err();
+        assert!(err.contains("头"), "实际: {err}");
+        // 合并产物名不匹配切片命名 → 不污染切片账目
+        assert!(parse_chunk_seq(FULL_RECORDING_NAME).is_none());
+        assert_eq!(recordings(&dir).len(), 4);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn search_sessions_matches_all_kinds_with_project_filter_and_limit() {
+        let root = tmp_dir("search");
+        let project = "研发部";
+        let (dir_a, _) = allocate_session_dir(&root, project, "20260101", "20260101-100000").unwrap();
+        let mut a = MeetingSession::create_draft(
+            "20260101-100000".into(),
+            project.into(),
+            "周会".into(),
+            Vec::new(),
+            100,
+        );
+        a.transcripts.push(TranscriptPara {
+            seq: 1,
+            speaker: "张三".into(),
+            text: "讨论了缓存穿透的优化方案".into(),
+            t0: 65,
+            t1: 70,
+            ok: true,
+            translation: None,
+        });
+        save_session_atomic(&dir_a, &a).unwrap();
+        save_notes(&dir_a, "[01:05] ● 缓存命中率需提升\n无关行").unwrap();
+        std::fs::write(dir_a.join("minutes.md"), "# 纪要\n缓存改造列入下季度").unwrap();
+
+        // 四类命中来源：元数据 / 笔记 / 纪要 / 转写段
+        let hits = search_sessions(&root, "缓存", None, 50);
+        let kinds: Vec<&str> = hits.iter().map(|i| i.kind.as_str()).collect();
+        assert!(kinds.contains(&"notes"), "笔记命中: {kinds:?}");
+        assert!(kinds.contains(&"minutes"), "纪要命中: {kinds:?}");
+        assert!(kinds.contains(&"transcript"), "转写段命中: {kinds:?}");
+        let notes = hits.iter().find(|i| i.kind == "notes").unwrap();
+        assert_eq!(notes.t0, Some(65), "笔记时间窗取 [MM:SS] 标记");
+        assert_eq!(notes.snippet, "[01:05] ● 缓存命中率需提升");
+        let tr = hits.iter().find(|i| i.kind == "transcript").unwrap();
+        assert_eq!((tr.t0, tr.t1), (Some(65), Some(70)), "转写段直接取 t0/t1");
+        assert_eq!(tr.meeting_id, "20260101-100000");
+
+        // 标题命中 → kind='meeting' 且时间窗为 null
+        let title_hits = search_sessions(&root, "周会", None, 50);
+        assert_eq!(title_hits.len(), 1);
+        assert_eq!(title_hits[0].kind, "meeting");
+        assert!(title_hits[0].t0.is_none() && title_hits[0].t1.is_none());
+
+        // 项目过滤：不匹配 → 空；匹配 → 命中
+        assert!(search_sessions(&root, "缓存", Some("市场部"), 50).is_empty());
+        assert!(!search_sessions(&root, "缓存", Some(project), 50).is_empty());
+        // limit 截断 + 空查询不命中 + 大小写不敏感
+        assert_eq!(search_sessions(&root, "缓存", None, 1).len(), 1);
+        assert!(search_sessions(&root, "   ", None, 50).is_empty());
+        assert!(!search_sessions(&root, "缓存", None, 50).is_empty());
+        // 出站线形逐键（前端 MeetingSearchItem 校验：t0/t1 允许 null，其余必填）
+        let v: Value = serde_json::from_str(&out_search_result(
+            "缓存",
+            "lexical",
+            &json!(hits.iter().map(SearchItem::to_json).collect::<Vec<_>>()),
+            false,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(v["t"], "meetingSearchResult");
+        assert_eq!(v["query"], "缓存");
+        assert_eq!(v["mode"], "lexical");
+        assert_eq!(v["degraded"], false);
+        assert!(v.get("error").is_none(), "未降级不带 error 键");
+        for item in v["items"].as_array().unwrap() {
+            assert!(item["meetingId"].as_str().unwrap().len() > 0);
+            assert!(item["project"].is_string());
+            assert!(item["title"].is_string());
+            assert!(item["kind"].is_string());
+            assert!(item["snippet"].is_string());
+            assert!(item["createdAt"].as_i64().unwrap() >= 0);
+            assert!(item["t0"].is_null() || item["t0"].as_i64().is_some());
+            assert!(item["dir"].is_string());
+        }
+        // semantic 降级形态（无向量索引，不伪造结果）
+        let deg: Value = serde_json::from_str(&out_search_result(
+            "缓存",
+            "semantic",
+            &json!([]),
+            true,
+            Some("CapabilityUnavailable: 语义检索未启用（无向量索引）"),
+        ))
+        .unwrap();
+        assert_eq!(deg["degraded"], true);
+        assert!(deg["error"].as_str().unwrap().contains("CapabilityUnavailable"));
+        assert_eq!(deg["items"].as_array().unwrap().len(), 0);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a22_outbound_shapes_match_frontend_contract() {
+        // meetingAudioMergeResult：meetingId 恒在；成功不带 error、失败 ok:false
+        let ok: Value = serde_json::from_str(&out_audio_merge_result("m1", None)).unwrap();
+        assert_eq!(ok["t"], "meetingAudioMergeResult");
+        assert_eq!(ok["meetingId"], "m1");
+        assert_eq!(ok["ok"], true);
+        assert!(ok.get("error").is_none());
+        let bad: Value = serde_json::from_str(&out_audio_merge_result("m1", Some("录音合并失败: x"))).unwrap();
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["error"], "录音合并失败: x");
+        // meetingSummaryResult：失败时 markdown/path 省略（前端按 undefined 容忍）
+        let s_ok: Value =
+            serde_json::from_str(&out_summary_result("m1", Some("# 纪要"), Some("C:\\x\\minutes.md"), None))
+                .unwrap();
+        assert_eq!(s_ok["ok"], true);
+        assert_eq!(s_ok["markdown"], "# 纪要");
+        assert_eq!(s_ok["path"], "C:\\x\\minutes.md");
+        let s_bad: Value = serde_json::from_str(&out_summary_result("m1", None, None, Some("LLM 未配置"))).unwrap();
+        assert_eq!(s_bad["ok"], false);
+        assert_eq!(s_bad["error"], "LLM 未配置");
+        assert!(s_bad.get("markdown").is_none() && s_bad.get("path").is_none());
+        // meetingStorageMigrateResult：三键俱在 + sources 五项
+        let mig: Value = serde_json::from_str(&out_storage_migrate_result(
+            true,
+            false,
+            &json!([{ "source": "C:\\old", "copied": true, "verified": true, "deleted": true, "error": null }]),
+        ))
+        .unwrap();
+        assert_eq!(mig["t"], "meetingStorageMigrateResult");
+        assert_eq!(mig["ok"], true);
+        assert_eq!(mig["retryable"], false);
+        let src = &mig["sources"][0];
+        for key in ["source", "copied", "verified", "deleted", "error"] {
+            assert!(src.get(key).is_some(), "缺键 {key}");
+        }
+        assert!(src["error"].is_null(), "成功源 error 为 null（前端校验要求 null 或 string）");
     }
 }

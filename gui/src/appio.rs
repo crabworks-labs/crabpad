@@ -291,6 +291,41 @@ pub fn run_command_detached(command_line: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 资源管理器定位文件（A.22 对齐老 `ffi::reveal_in_explorer`）：`ShellExecuteW`
+/// 以 `explorer.exe` + `/select,<path>` 打开（SW_SHOWNORMAL=1）。
+///
+/// ShellExecuteW 手写声明（老架构 ffi.rs 同做法）：windows-sys 0.60 的该函数要求
+/// `Win32_UI_Shell` feature，此处 `#[link(name = "shell32")]` 直接声明等价 ABI，
+/// 零新增 feature（与 `run_command_detached` 的 CreateProcessW 同一模式）。
+pub fn reveal_in_explorer(path: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lpoperation: *const u16,
+            lpfile: *const u16,
+            lpparameters: *const u16,
+            lpdirectory: *const u16,
+            nshowcmd: i32,
+        ) -> *mut core::ffi::c_void;
+    }
+    let exe: Vec<u16> = "explorer.exe".encode_utf16().chain(std::iter::once(0)).collect();
+    let params: Vec<u16> = format!("/select,{path}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            exe.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL（老架构同值）
+        );
+    }
+}
+
 const CF_UNICODETEXT: u32 = 13;
 
 /// 读剪贴板（CF_UNICODETEXT；非文本/占用 = None）
