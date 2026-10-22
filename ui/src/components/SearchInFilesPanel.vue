@@ -6,7 +6,7 @@
  * 大文件自动走只读窗口）；替换前置确认，宿主逐文件留底备份（崩溃恢复目录）。
  * 目录来源：工作区根 / 当前文件目录 / 浏览按钮（pickFolder）。 */
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   onHostMessage,
   sendPickFolder,
@@ -41,11 +41,16 @@ const filters = ref('')
 const searching = ref(false)
 const replacing = ref(false)
 const results = ref<FileResult[]>([])
+const searched = ref(false)
 const truncated = ref(false)
 const scanned = ref(0)
 const skipped = ref(0)
 
+const replaceOpen = ref(false)
+const scopeOpen = ref(false)
 const rootEl = ref<HTMLElement | null>(null)
+const patternEl = ref<HTMLInputElement | null>(null)
+const replaceEl = ref<HTMLInputElement | null>(null)
 let offHost: (() => void) | null = null
 
 /** 面板打开时默认目录：工作区根 → 当前文件目录 → 空 */
@@ -75,6 +80,12 @@ watch(
 )
 
 function focusPattern(): void {
+  // 原生 renderer 的假 DOM 没有 querySelector 语义，优先走模板 ref；
+  // 浏览器（Vite HMR/回归）下两者等价。
+  if (patternEl.value) {
+    patternEl.value.focus()
+    return
+  }
   rootEl.value?.querySelector<HTMLInputElement>('input.sif-pattern')?.focus()
 }
 
@@ -85,17 +96,40 @@ function parseFilters(): string[] {
     .filter((s) => s.length > 0)
 }
 
-const canSearch = computed(() => root.value.trim() !== '' && pattern.value !== '')
+const canSearch = computed(() => pattern.value.trim() !== '')
+
+/** 查找根为空时回落到工作区根/当前文件目录；都没有则让用户选目录 */
+function ensureRoot(): boolean {
+  if (root.value.trim() !== '') return true
+  const dir = defaultRoot()
+  if (dir === '') return false
+  root.value = dir
+  return true
+}
+
+/** 选完目录后要接着执行的动作（runSearch 入口不因缺目录而丢失意图） */
+let pendingAction: 'search' | 'replace' | null = null
 
 function runSearch(): void {
   if (!canSearch.value || searching.value) return
+  if (!ensureRoot()) {
+    pendingAction = 'search'
+    browse()
+    return
+  }
   searching.value = true
+  searched.value = false
   results.value = []
   sendSearchInFiles(root.value.trim(), pattern.value, caseSensitive.value, wholeWord.value, parseFilters())
 }
 
 async function runReplace(): Promise<void> {
   if (!canSearch.value || replacing.value) return
+  if (!ensureRoot()) {
+    pendingAction = 'replace'
+    browse()
+    return
+  }
   const n = totalHits.value
   const f = results.value.length
   const msg = n > 0
@@ -115,6 +149,20 @@ async function runReplace(): Promise<void> {
 
 const totalHits = computed(() => results.value.reduce((acc, f) => acc + f.hits.length, 0))
 
+/** 主行右侧的命中计数（参考设计的 0/0 位）：未搜索留白，搜索中省略号 */
+const counterText = computed(() => {
+  if (searching.value) return '…'
+  return searched.value ? String(totalHits.value) : ''
+})
+
+/** 目录 chip 的短标签：优先目录名，根目录（如 C:\）回退完整路径 */
+const scopeLabel = computed(() => {
+  const r = root.value.trim().replace(/[\\/]+$/, '')
+  if (r === '') return t('sif.chooseDir')
+  return basename(r) || r
+})
+const scopeTitle = computed(() => root.value.trim() || t('sif.chooseDir'))
+
 const statusText = computed(() => {
   if (searching.value) return t('sif.searchingStatus')
   if (results.value.length === 0) return ''
@@ -125,6 +173,20 @@ const statusText = computed(() => {
   if (truncated.value) parts.push(t('sif.truncated'))
   return parts.join(' · ')
 })
+
+/** 文件头副标题：相对查找根的目录（同名的多目录文件才分辨得开） */
+function relDir(path: string): string {
+  const cut = (s: string): string => {
+    const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'))
+    return i > 0 ? s.slice(0, i) : ''
+  }
+  const dir = cut(path)
+  const rootTrim = root.value.trim().replace(/[\\/]+$/, '')
+  if (rootTrim !== '' && dir.toLowerCase().startsWith(rootTrim.toLowerCase())) {
+    return dir.slice(rootTrim.length).replace(/^[\\/]+/, '')
+  }
+  return dir
+}
 
 /** 命中行预览：pattern 段 <mark> 高亮（大小写语义与查找一致） */
 function highlight(text: string): { seg: string; hit: boolean }[] {
@@ -156,6 +218,13 @@ function browse(): void {
   sendPickFolder()
 }
 
+function toggleReplace(): void {
+  replaceOpen.value = !replaceOpen.value
+  if (replaceOpen.value) {
+    void nextTick(() => replaceEl.value?.focus())
+  }
+}
+
 function close(): void {
   ui.searchFilesVisible = false
 }
@@ -172,6 +241,7 @@ function handleMsg(msg: HostMessage): void {
       truncated.value = msg.truncated
       scanned.value = msg.scanned
       skipped.value = msg.skipped
+      searched.value = true
       break
     case 'replaceInFilesResult':
       replacing.value = false
@@ -190,7 +260,15 @@ function handleMsg(msg: HostMessage): void {
       // null = 用户取消；仅接受自己发起的对话框回包
       if (picking) {
         picking = false
-        if (msg.path !== null && !searching.value) root.value = msg.path
+        if (msg.path !== null && !searching.value) {
+          root.value = msg.path
+          const action = pendingAction
+          pendingAction = null
+          if (action === 'search') runSearch()
+          else if (action === 'replace') void runReplace()
+        } else {
+          pendingAction = null
+        }
       }
       break
   }
@@ -198,7 +276,9 @@ function handleMsg(msg: HostMessage): void {
 
 function onPanelKeydown(ev: KeyboardEvent): void {
   const t = ev.target
-  if (ev.key === 'Enter' && t instanceof HTMLElement && t.tagName === 'INPUT') {
+  // 原生 renderer 的假 DOM 无 HTMLElement 基类（instanceof 恒 false），
+  // 用 tagName 判定即可。
+  if (ev.key === 'Enter' && t !== null && (t as HTMLElement).tagName === 'INPUT') {
     ev.preventDefault()
     runSearch()
   }
@@ -214,6 +294,12 @@ function onWindowKeydown(ev: KeyboardEvent): void {
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
   offHost = onHostMessage(handleMsg)
+  // v-if 挂载时 visible 已是 true、焦点 tick 早已递增——两个 watcher 都不会再
+  // 触发，必须挂载后主动补齐默认目录并聚焦一次（原生 renderer 靠这一步拿到 caret）。
+  if (ui.searchFilesVisible) {
+    if (root.value === '') root.value = defaultRoot()
+    focusPattern()
+  }
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeydown)
@@ -223,68 +309,147 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="rootEl" class="sif-panel" @keydown="onPanelKeydown">
-    <div class="sif-form">
-      <span class="sif-lead">{{ t('sif.dir') }}</span>
+  <!-- role=dialog：原生命中测试把卡片空白区判为 Blocked，点击不会穿透到编辑器 -->
+  <div ref="rootEl" class="sif-panel" role="dialog" :aria-label="t('sif.title')" @keydown="onPanelKeydown">
+    <!-- 查找主行：单条内嵌图标的搜索栏（紧凑浮层，图标与输入同一视觉面） -->
+    <div class="sif-bar">
+      <span class="sif-glass" aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <circle cx="6.8" cy="6.8" r="4.3" />
+          <path d="m10.2 10.2 3 3" />
+        </svg>
+      </span>
       <input
-        v-model="root"
-        type="text"
-        class="sif-root"
-        :placeholder="t('sif.dirPlaceholder')"
-        spellcheck="false"
-      />
-      <button type="button" class="btn" :disabled="searching" @click="browse">{{ t('common.browse') }}</button>
-      <span class="sif-lead">{{ t('sif.filter') }}</span>
-      <input
-        v-model="filters"
-        type="text"
-        class="sif-filters"
-        :placeholder="t('sif.filterPlaceholder')"
-        spellcheck="false"
-        :title="t('sif.filterTitle')"
-      />
-    </div>
-    <div class="sif-form">
-      <span class="sif-lead">{{ t('sif.find') }}</span>
-      <input
+        ref="patternEl"
         v-model="pattern"
         type="text"
         class="sif-pattern"
         :placeholder="t('sif.patternPlaceholder')"
+        :aria-label="t('sif.find')"
         spellcheck="false"
       />
-      <button type="button" class="btn" :class="{ on: caseSensitive }" :title="t('find.caseTitle')" @click="caseSensitive = !caseSensitive">
+      <span v-if="counterText !== ''" class="sif-count" :title="statusText">{{ counterText }}</span>
+      <button type="button" class="sif-tog" :class="{ on: caseSensitive }" :title="t('find.caseTitle')" @click="caseSensitive = !caseSensitive">
         Aa
       </button>
-      <button type="button" class="btn" :class="{ on: wholeWord }" :title="t('rule.wholeWord')" @click="wholeWord = !wholeWord">
+      <button type="button" class="sif-tog sif-tog-word" :class="{ on: wholeWord }" :title="t('rule.wholeWord')" @click="wholeWord = !wholeWord">
         {{ t('sif.wholeWord') }}
       </button>
-      <span class="sif-lead">{{ t('sif.replace') }}</span>
+      <span class="sif-divider" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="sif-ibtn sif-replace-toggle"
+        :class="{ on: replaceOpen }"
+        :title="t('sif.toggleReplace')"
+        :aria-label="t('sif.toggleReplace')"
+        :aria-expanded="replaceOpen ? 'true' : 'false'"
+        @click="toggleReplace"
+      >
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M3.5 5.5h7.5" />
+          <path d="M9 3.5 11 5.5 9 7.5" />
+          <path d="M12.5 10.5H5" />
+          <path d="M7 8.5 5 10.5 7 12.5" />
+        </svg>
+      </button>
+      <button type="button" class="sif-go" :disabled="!canSearch || searching" :title="t('sif.searchAll')" @click="runSearch">
+        {{ searching ? t('sif.searchingShort') : t('sif.searchShort') }}
+      </button>
+      <button
+        type="button"
+        class="sif-close"
+        :title="t('find.close')"
+        :aria-label="t('find.close')"
+        @click="close"
+      >
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="m4 4 8 8" />
+          <path d="m12 4-8 8" />
+        </svg>
+      </button>
+    </div>
+    <!-- 渐进披露：替换行由交换图标唤出，默认完全不可见 -->
+    <div v-if="replaceOpen" class="sif-bar sif-replace-row">
+      <span class="sif-glass" aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M3.5 5.5h7.5" />
+          <path d="M9 3.5 11 5.5 9 7.5" />
+          <path d="M12.5 10.5H5" />
+          <path d="M7 8.5 5 10.5 7 12.5" />
+        </svg>
+      </span>
       <input
+        ref="replaceEl"
         v-model="replacement"
         type="text"
         class="sif-replace"
         :placeholder="t('sif.replacePlaceholder')"
+        :aria-label="t('sif.replace')"
         spellcheck="false"
       />
-      <button type="button" class="btn" :disabled="!canSearch || searching" @click="runSearch">
-        {{ searching ? t('sif.searching') : t('sif.searchAll') }}
-      </button>
       <button
         type="button"
-        class="btn primary"
+        class="sif-go"
         :disabled="!canSearch || replacing"
+        :title="t('sif.replaceHint')"
         @click="runReplace"
       >
-        {{ replacing ? t('sif.replacing') : t('sif.replaceAll') }}
+        {{ replacing ? t('sif.replacingShort') : t('sif.replaceShort') }}
       </button>
-      <button type="button" class="btn" @click="close">{{ t('find.close') }}</button>
     </div>
-    <div v-if="statusText !== ''" class="sif-status">{{ statusText }}</div>
+    <!-- 范围行：默认只露目录 chip；展开后才出现目录/过滤编辑 -->
+    <div class="sif-scope">
+      <button
+        type="button"
+        class="sif-scope-chip"
+        :class="{ on: scopeOpen }"
+        :title="scopeTitle"
+        :aria-expanded="scopeOpen ? 'true' : 'false'"
+        @click="scopeOpen = !scopeOpen"
+      >
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h2.6l1.4 1.6h5.6A1.2 1.2 0 0 1 14 5.8v6A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8Z" />
+        </svg>
+        <span class="sif-scope-name">{{ scopeLabel }}</span>
+        <svg class="sif-scope-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
+        </svg>
+      </button>
+      <span v-if="!scopeOpen && filters.trim() !== ''" class="sif-filter-chip" :title="t('sif.filterTitle')">{{ filters.trim() }}</span>
+      <span class="sif-status" :title="statusText">{{ statusText }}</span>
+    </div>
+    <div v-if="scopeOpen" class="sif-scope-edit">
+      <div class="sif-subfield sif-subfield-dir">
+        <span class="sif-sublead">{{ t('sif.dir') }}</span>
+        <input
+          v-model="root"
+          type="text"
+          class="sif-root"
+          :placeholder="t('sif.dirPlaceholder')"
+          :aria-label="t('sif.dir')"
+          spellcheck="false"
+        />
+        <button type="button" class="sif-browse" :disabled="searching" @click="browse">{{ t('common.browse') }}</button>
+      </div>
+      <div class="sif-subfield">
+        <span class="sif-sublead">{{ t('sif.filter') }}</span>
+        <input
+          v-model="filters"
+          type="text"
+          class="sif-filters"
+          :placeholder="t('sif.filterPlaceholder')"
+          :title="t('sif.filterTitle')"
+          :aria-label="t('sif.filter')"
+          spellcheck="false"
+        />
+      </div>
+    </div>
+    <div v-if="searched && !searching && results.length === 0" class="sif-empty">{{ t('sif.noResults') }}</div>
     <div v-if="results.length > 0" class="sif-results">
       <div v-for="f in results" :key="f.path" class="sif-file">
         <div class="sif-file-head" :title="f.path">
           <span class="sif-file-name">{{ basename(f.path) }}</span>
+          <span v-if="relDir(f.path) !== ''" class="sif-file-dir">{{ relDir(f.path) }}</span>
           <span class="sif-file-count">{{ tf('sif.fileCount', f.hits.length) }}</span>
         </div>
         <div

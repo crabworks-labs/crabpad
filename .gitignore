@@ -18,3 +18,9 @@ docs
 
 # ui 冒烟沙箱（smoke-*.mjs 便携沙箱落盘点）
 /ui/target/
+.mimosa
+.tmp
+.dsh
+# diagnose-windows-sandbox-acl 技能的 -Out 恢复目录（DACL 备份/回滚脚本/审计 jsonl）
+# 注意：上面那行 `.dsh` 只匹配名为 .dsh 的目录，不覆盖本目录
+.dsh-acl-recovery/
