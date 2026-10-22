@@ -1,0 +1,51 @@
+{
+  "name": "undo-redo",
+  "lang": "plaintext",
+  "initial": "",
+  "ops": [
+    {
+      "op": "type",
+      "text": "abc"
+    },
+    {
+      "op": "type",
+      "text": "def"
+    },
+    {
+      "op": "undo"
+    },
+    {
+      "op": "undo"
+    },
+    {
+      "op": "redo"
+    },
+    {
+      "op": "type",
+      "text": "ghi"
+    }
+  ],
+  "tolerance": [],
+  "note": "Monaco 将 type abc+def 合并为一个撤销单元：undo×1 全撤、undo×2 不动、redo 恢复后 type ghi → abcdefghi；朴素内核逐步快照 → abcghi。该 text 分歧即 K2 撤销分组语义的规格输入",
+  "expect": {
+    "text": "abcdefghi",
+    "selections": [
+      [
+        1,
+        10,
+        1,
+        10
+      ]
+    ],
+    "undo_depth": 2,
+    "tokens": [
+      [
+        {
+          "s": 0,
+          "e": 9,
+          "t": ""
+        }
+      ]
+    ]
+  }
+}

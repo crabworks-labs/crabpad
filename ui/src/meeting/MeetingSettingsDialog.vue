@@ -89,11 +89,22 @@ const savedNotice = ref<string | null>(null)
 /** 目录变更迁移等待：保存已受理、等宿主迁移回包后自动关闭（沿用 SettingsDialog 语义） */
 const migrationPending = ref(false)
 let migrationGen: unknown = null
+/** 安全闸：宿主在「会议进行中」时会跳过自动迁移、不发任何回包，不能让弹窗死等 */
+let migrationTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearMigrationWait(): void {
+  if (migrationTimer !== null) {
+    clearTimeout(migrationTimer)
+    migrationTimer = null
+  }
+  migrationPending.value = false
+}
+
 watch(
   () => meeting.storageMigrationSources,
   (sources) => {
     if (migrationPending.value && sources !== migrationGen) {
-      migrationPending.value = false
+      clearMigrationWait()
       closeDialog()
     }
   },
@@ -104,11 +115,19 @@ const dirty = computed(() => JSON.stringify(draft) !== JSON.stringify(snap))
 function finishSave(): void {
   snapSealed = true
   Object.assign(snap, snapshotFrom(draft))
-  // 仅当确有迁移在途（busy）才等待回包自动关闭——settingsSet 只落库不触发迁移，
-  // 此前仅凭「历史有迁移源 + 目录变更」就进等待态，宿主不迁移时弹窗死等（P1 修复）
-  if (meeting.storageMigrationBusy && dirChangedOnSave) {
+  // A.25 起宿主在**设置落库时自动发起**存储根迁移（老架构 apply_editor_settings
+  // 的 changed 语义），所以这里不再以 busy 为前提：目录一变就进等待态，
+  // 由迁移回包（成功或失败都会带回 sources）触发关闭。
+  // 安全闸 15s：会议进行中宿主会跳过自动迁移且不回包，避免弹窗死等。
+  if (dirChangedOnSave) {
     migrationGen = meeting.storageMigrationSources
     migrationPending.value = true
+    if (migrationTimer !== null) clearTimeout(migrationTimer)
+    migrationTimer = setTimeout(() => {
+      migrationTimer = null
+      migrationPending.value = false
+      closeDialog()
+    }, 15000)
     return
   }
   closeDialog()

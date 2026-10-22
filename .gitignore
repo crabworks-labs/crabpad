@@ -1,4 +1,6 @@
 /target
+# 子 crate（gui/ gpui-poc/ 等）各自的 target 构建产物
+**/target/
 /.cache
 .idea
 .cargo
@@ -18,9 +20,37 @@ docs
 
 # ui 冒烟沙箱（smoke-*.mjs 便携沙箱落盘点）
 /ui/target/
+
+# 工具/诊断产物：mimosa 安全扫描（会话 hook-state）、临时目录、
+# diagnose-windows-sandbox-acl 技能的 -Out 恢复目录（DACL 备份/回滚脚本/审计 jsonl）
+# 注意：`.dsh` 只匹配名为 .dsh 的目录，不覆盖下面这个
 .mimosa
 .tmp
 .dsh
-# diagnose-windows-sandbox-acl 技能的 -Out 恢复目录（DACL 备份/回滚脚本/审计 jsonl）
-# 注意：上面那行 `.dsh` 只匹配名为 .dsh 的目录，不覆盖本目录
 .dsh-acl-recovery/
+
+# 随包兜底字体（prepare-fonts.ps1 下载缓存，不入库；OFL.txt 许可文本入库）
+# 融合后字体目录上提为根 assets/fonts/——2026-10-19 前这里写的是 gui/assets/fonts/，
+# 融合后失效会让 17.7MB 下载字体变成可提交（与 bundle 忽略同类的路径失效缺陷）。
+/assets/fonts/*.ttf
+/assets/fonts/*.otf
+/assets/fonts/*.ttc
+
+# E5 V 线离屏截图产物（--shot-ui 落盘 BMP；PNG 汇总在 dist-run/screenshots，均不入库）
+# 融合后 gui/*.bmp → /*.bmp（同一路径失效修正）
+/*.bmp
+
+# E5 运行包（gui-poc.exe + ui-bundle.cjs + 截图，本地自看产物）
+/dist-run/
+
+# ── 融合后（gui 原生工程上提为仓库根）──
+node_modules/
+# Python 工具（tools/*.py）被 import 后落地的字节码缓存，属本地产物
+__pycache__/
+*.pyc
+# 仅这两个 bundle 在旧 gui/.gitignore 里就是「本地自看产物」（不入库）；
+# app-bundle.cjs / app-full-bundle.cjs / chrome-bundle.cjs 在 HEAD 中是被跟踪的，
+# 且是运行期必需资源（README「JS bundle 已随仓库提交」）——**不得忽略**，
+# 否则融合后这三个已提交产物会从仓库消失。
+/vue-bundle.cjs
+/ui-bundle.cjs

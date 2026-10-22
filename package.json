@@ -1,0 +1,9 @@
+{
+  "name": "gui-poc",
+  "private": true,
+  "version": "0.1.0",
+  "description": "V 线控件工具包 bundle 构建（vue-bundle.cjs 产物，仅供 QuickJS 宿主加载）",
+  "scripts": {
+    "bundle": "esbuild vline-entry.js --bundle --format=cjs --outfile=vue-bundle.cjs"
+  }
+}
