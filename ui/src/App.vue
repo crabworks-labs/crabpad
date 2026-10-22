@@ -554,9 +554,15 @@ onBeforeUnmount(() => {
       <MenuBar @open-settings="ui.openSettings()" @open-about="ui.openAbout()" @open-meeting="ui.openMeetingMode()" @print="printCurrent()" />
       <div class="drag-region" @mousedown="onDragStart"></div>
       <div class="window-controls">
-        <button :title="t('win.min')" @click="sendWindowMin()">&#x2013;</button>
-        <button :title="t('win.max')" @click="sendWindowMax()">&#x25A1;</button>
-        <button :title="t('win.close')" class="close" @click="requestClose()">&#x2715;</button>
+        <button :title="t('win.min')" @click="sendWindowMin()">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M3.5 8h9" /></svg>
+        </button>
+        <button :title="t('win.max')" @click="sendWindowMax()">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="3.5" y="3.5" width="9" height="9" rx="1" /></svg>
+        </button>
+        <button :title="t('win.close')" class="close" @click="requestClose()">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="m3.5 3.5 9 9" /><path d="m12.5 3.5-9 9" /></svg>
+        </button>
       </div>
     </header>
 
@@ -567,10 +573,13 @@ onBeforeUnmount(() => {
           <div class="editor-main">
             <TabBar v-if="docs.tabs.length > 0" />
             <RecoveryBanner v-if="docs.recoveryCandidates.length > 0" />
-            <Transition name="find">
-              <SearchInFilesPanel v-if="ui.searchFilesVisible" />
-            </Transition>
             <div class="editor-stack">
+              <!-- 跨文件查找：编辑区顶部居中的浮层卡片（不占流内高度、不推挤编辑器） -->
+              <Transition name="find">
+                <div v-if="ui.searchFilesVisible" class="sif-layer">
+                  <SearchInFilesPanel />
+                </div>
+              </Transition>
               <!-- P4 IDEA 风格浮层查找面板（editor-stack 已 relative，绝对定位于编辑区右上） -->
               <Transition name="find">
                 <FindPanel v-if="ui.findPanelVisible" />

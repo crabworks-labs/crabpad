@@ -2,19 +2,293 @@
 
 本文件是给 AI 编码代理的工作说明。在 CrabPad 仓库改代码的任务，请先读本文件并遵守约定。
 
-## 项目是什么
+## 项目是什么（2026-10-19 融合后）
 
-CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻量文本编辑器（Windows 优先）。
-**不是**纯原生自绘（2026-08-28 起全面 Web 化，见 docs/superpowers/specs/2026-08-28-crabpad-web-rewrite-design.md）。
+CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运行时** 的轻量文本编辑器
+（Windows 优先，单 exe，无外部运行时依赖）。
 
-- 窗口外壳：Rust + Win32（无边框圆角窗口、边缘缩放、DPI 感知、单消息循环）
-- UI 渲染：WebHost Evergreen（系统 Runtime，不随包分发 Chromium），整个 UI 是一个 HTML 应用
-- 前端工程：`ui/`（Vue 3 + Vite + TypeScript + Pinia；dist 为本地构建产物，不入库）
-- 编辑内核：Monaco（vendored 静态资源，`ui/public/vendor/monaco/`）
-- Markdown 预览：marked.js + DOMPurify（vendored）
-- Rust 宿主服务：文件 IO/编码检测（chardetng/encoding_rs）、格式化（lang.rs）、备份、设置持久化
+> **重大变更**：`gui/` 原生方案已定为最终形态并融合为仓库根工程（原 `gui/src`→`src/`、
+> `gui/tools`→`tools/`、`gui/assets`→`assets/`）。**本文件下方「分期状态」P0–P7 记录的是
+> 已冻结的旧 WebView2 宿主**（`WebHost COM + Monaco 全量前端`），其源码已退出主干，
+> 仅存于 Git 历史（冻结前 HEAD `e19fb49`，仓库外快照已于 2026-10-20 删除，
+> 内容可从 Git 逐字节恢复）。阅读旧分期记录时请按「历史背景」理解，
+> 不要据其判断当前代码位置。
+>
+> 需要老架构权威面时（如 `tools/coverage-reach.py` 的老分母校验）按需从 Git 取，
+> **不要拷回工作树**（会变成可被误提交的未跟踪文件）：
+> ```
+> mkdir %TEMP%\oldsnap\src && git show e19fb49:src/bridge.rs > %TEMP%\oldsnap\src\bridge.rs
+> python tools\coverage-reach.py %TEMP%\oldsnap
+> ```
+> 实测该路径输出与已删快照完全一致（老架构入站命令 75 / 新架构已分派 75，exit=0）。
 
-## 分期状态
+- 窗口外壳：Rust + winit（无边框圆角窗口、边缘缩放、DPI 感知、单消息循环）
+- UI 渲染：wgpu（Vulkan 后端）+ cosmic-text + Taffy，V 线把 CSS 规则表编译成盒模型自绘
+- JS 运行时：rquickjs 承载 Vue 3 组件树（`vline-entry.js` → `vue-bundle.cjs` 等已提交 bundle）
+- 编辑内核：Monarch 语法移植（`src/edit/monarch/`，16 语言）+ 自研 doc/find/diff/大文件切片
+- Rust 宿主服务：桥命令分发（`src/appshell.rs`）、文件 IO/编码检测、格式化（`src/format.rs`）、
+  设置持久化（`src/appstore.rs`，`settings.json`）、会议纪要全管线（`src/meeting.rs`）
+
+### 当前工程约定（融合后）
+
+- 根 `Cargo.toml` = 原生工程（package `gui-poc`），产物 `target\release\gui-poc.exe`
+- `ui/` 仅保留**协议镜像**（`ui/src/bridge/protocol/`）、插件资源与 Monaco vendored 资源；
+  Vite 前端不再是运行主体
+- JS bundle 已提交；改动 `*-entry.js` 后在根跑 `node tools/build-ui.cjs` 重打
+- 检查器：`node tools/check-{bridge,app,chrome,kernel,stores,ui}.cjs`、
+  `python tools/{coverage-bridge,coverage-reach,check-ledger-complete,check-coverage-tools}.py`、
+  `python tools/vue-nativec/coverage-sheet.py`；自测 `node --test "tools/tests/*.test.cjs"`
+- 台账：`docs/superpowers/specs/2026-10-14-gui-poc-parity-ledger.md`（`docs/` 被忽略，改动用 `git add -f`）
+- **A.26 工具降级态必须自曝**：融合后老架构 `src/bridge.rs` 归档到仓库外 ⇒ `coverage-reach.py`
+  拿不到老分母。它现在会打印「老架构入站命令: 不可用（bridge.rs 已归档，未校验）」并跳过老侧
+  比对——**降级态的「宿主臂」一列全为「有」属定义使然、不含信息**，不得当老侧校验结论引用。
+  要恢复老侧校验（**不要把归档文件拷回工作树**，会变成可误提交的未跟踪文件）：
+  `python tools/coverage-reach.py <归档目录>` 或 `python tools/coverage-reach.py <归档>/src/bridge.rs`
+  或设 `CRABPAD_OLD_BRIDGE=<归档目录|文件>`（`_resolve_old_bridge()` 三级解析；已回测 75/75 无漂移）。
+  `check-coverage-tools.py` **断言 C** 锁住这几处（降级记账 / 比对门控 / 读者提示 /
+  外部指向入口 **C5** / 入口真的生效 **C5b** / 同族 `check-ledger-complete.py` 降级态明示
+  「本次未做任何校验」），防「工具用自己的数自证自己」复发
+- **A.26b 静态锁必须配行为探针（C6）**：C1–C5c 全是源码字面匹配，实测在
+  `_resolve_old_bridge()` 首行插 `return <死路径>` 短路，三处字面标记仍在、**断言全绿而
+  入口已死**。C6 起真子进程：临时归档目录 + argv/env 双入口 import 模块、读回 `OLD_BRIDGE`
+  比对其真实解析结果（RED 注入短路 → 2 条问题，GREEN → 0，耗时 0.32s）。**凡新增静态锁，
+  都要问一句「这个判据能不能被一行改动绕过而不改变字面」**
+- **A.27 C6 只锁「解析到哪个文件」，不锁「打印的分母取自哪个文件」**：实测 `old_commands()`
+  解析为空时 `return implemented_commands()`，则表头仍打「老架构入站命令: 75」（实为新架构数）、
+  降级文案消失、**C1–C6 全绿 exit=0**。故补 **C7–C12 数据来源行为探针**（真跑工具核对打印数字
+  与退出码）：C7 假归档 2 条臂 ⇒ 分母必须打印 2；C8 文件存在但提取不到命令 ⇒ 必须非零退出并
+  说「存在，但从中提取不到任何入站命令」（`broken` 态，不能混成 `degraded`）；C9 归档内
+  `src/bridge.rs` 是假的、顶层 `bridge.rs` 是真的 ⇒ 必须选能解析的那份；C10 真缺失（且未显式
+  指定路径）⇒ 仍降级 exit=0 且标「不可用（未校验）」；C11 归档是非 UTF-8 二进制 ⇒ 须走同一
+  `broken` 非零退出，不得抛 `UnicodeDecodeError` traceback（`region()` 严格解码曾如此）；
+  C12 **显式**指定路径（argv/env）却不可用 ⇒ 必须非零退出且不得套用「已归档到仓库外」
+  （实测旧实现 exit=0 静默降级，把误配置说成仓库事实）。七个变异体分别被 2/3/1/2/1/3/1 条断言抓住
+- **A.27 C13 同族必须一起收**：`check-ledger-complete.py` 同样是「显式给路径」的工具，
+  实测对显式传入的不存在目录 ⇒ exit=0 + 「已归档到仓库外」，对存在但解析不出
+  `enum Inbound` 的文件也降级放行——与 C12 是同一缺陷的两个实例。C13 真跑三态（无参数无文件
+  ⇒ exit=0 并明示未校验 / 显式路径不可用 ⇒ 非零 / 文件在但提取不到 ⇒ 非零）。
+  教训：修了一处同族缺陷，必须把同族其余成员一起收，否则锁只锁住自己写的那份
+- **A.27 三态记账**：`degraded`（未指定路径 + 工作树无文件 = 仓库事实）、`broken`（文件存在但
+  解析不出 = 口径失效）、`typo`（显式指定却不可用 = 路径打错）三者互斥，任何「把不同原因说成
+  同一个」都会让一次真实故障看起来像一次正常降级
+- **A.27 候选按「含 `fn parse_inbound`」挑，不按存在性**：归档根目录里 `src/bridge.rs` 与
+  顶层 `bridge.rs` 可能同时存在（真/假各一），只按 `os.path.exists` 取首个会拿到假的那份，
+  然后误报「找不到老架构权威面」并降级放行
+- **A.28 `exists()` 不等于「读得出来」（C14/C15）**：归档里 `src/bridge.rs` 是**目录**时
+  `os.path.exists()` 仍为 True，`open()` 抛 `PermissionError`（Windows）——
+  `check-ledger-complete.py` 直接崩栈，`coverage-reach.py` 则被 `region()` 的 `except` 吞掉、
+  转而怪「提取口径失效」。**退出码都是非零，所以既有「非零退出」断言抓不住**，错的是归因方向。
+  现在两工具都记账读失败原因（`READ_ERROR` / `READ_ERRORS[path]`），broken 分支先打印
+  「读取失败：<原因>」。C14/C15 锁这条，并且**要求「读得到但没有命令臂」时不得出现「读取失败」**
+  ——两种原因折叠会把「你给的是个目录」误导成「解析器坏了」。
+  教训：`exists()` 只回答「这个名字有没有东西」，不回答「它是不是可读的文件句柄」
+- 已验证基线（2026-10-21 M3.2 收口后）：`cargo test --offline --release --lib` **392 passed / 0 failed / 1 ignored**；
+  `--shot-app-full` **十八帧 fails=0**（含 `theme-light/green/dark` + `fontsize-20` +
+  `settings_geometry`/`find_geometry` + `pick`/`pick-applied`）；6 个 JS 检查 + 2 个工具自测 + 5 个 Python 工具 exit=0；
+  `smoke-app-window.ps1` / `smoke-vline-window.ps1`（4 例）PASS；`package-app.ps1` 产出 31.9 MB 目录 + zip
+- **原生基础盘 M2（A.29–A.31）**：`settings.editor.theme` → chrome 样式层 + 编辑器 token
+  同源换肤（已开标签即时）；`Scale` 由 `fontSize/lineHeight/uiFontSize` 派生（8–40 / 1.0–3.0 /
+  9–24 钳位）；`Style.font_family`（回退列表）贯通绘制与测量（view 四函数 + IME/命中）。
+  根因修复：根节点 CSS key 的 tag 原为 `"ROOT"`，`body` 规则永不命中 ⇒ 字号/字体继承断链，
+  现映射为 `"body"` 并保留 `:root`/`data-theme`。
+- **原生基础盘 M1（A3.1–A3.3 + A.4）已完成 2026-10-21**：display/position/inset/overflow +
+  缺省 Block + `display:none` 过滤 + scissor 裁剪/box-shadow；CSS 规则表切**权威层**
+  （`apply_path` 覆盖 `sheet.rs`，逃生门 `CRABPAD_CSS_LAYER=0` / `CRABPAD_CSS_AUTHORITY=0`）；
+  `calc/clamp/min/max` + `vw/vh/%` 按逻辑视口定值；规则生效率 655/656 = 99.8%；
+  设置/查找几何断言入十五帧回归。执行记录见 `native-plan-v2.md` §6.2/§6.3。
+- **原生基础盘 M3.1（2026-10-21 已完成）**：CSS 状态伪类注入——`:hover`（悬停链）/`:focus`/
+  `:focus-within`/`:disabled` 作为 Key.attrs 标记参与匹配，`:not(...)` 参数在编译器保留；
+  `hit_test_deep` 供非 clickable 控件命中与 hover 判定；AppShell 维护 mouse_inside/hover/
+  focus/overlay_layout。执行记录见 `native-plan-v2.md` §6.4。
+- **原生基础盘 M3.2（2026-10-21 已完成）**：`<select>` 单行控件 + `Overlay::Picker` 下拉接层 +
+  真实点击回写。分工：**选项真相在 JS 假 DOM**（`selectInfo{id}` 取表 / `selectPick{id,index}`
+  落位并合成 `input`/`change`，越界与禁用项拒绝），宿主只管渲染与几何；JS 每次 take 前推
+  `__selectedLabel`/`__selectedIndex`/`__selectMaxLabel`，布局按**最宽选项**量宽（宽度不随选中抖动）
+  并预留 `font_size×0.9` 给 paint 画的 ▾，option 子树不进布局。选中走
+  `act('picker.pick') → drain_acts → selectPick → keep=None`（收层同时清 hover/overlay 布局缓存）。
+  三条**血训**：① Vue 单选 `setSelected` 只改 `selectedIndex`、不回写 `option.selected`
+  （浏览器由原生 DOM 联动），假 DOM 必须自己三级兜底，否则永远选中第一项；② overlay 挂载根
+  （tag `OVL`）被映射成 `body` 以继承 CSS，于是 `body{background:var(--chrome)}` 把整片 chrome
+  盖成不透明——只对 `OVL` 摘 `background`；`scale` 必须在 props **顶层**（`px()` 读
+  `overlayProps.scale`），塞进子对象静默退化成 1（症状 = 行高/字号减半）；③ **布局测量与绘制
+  必须同一套 `Attrs`**——measure 闭包曾不带 `font-family`，与 paint 量宽不一致（实测 171 vs 185），
+  rect 按窄给而 paint 按宽折行，单行高容器把第二行裁掉 = 选项/hint/标题栏尾部消失；
+  修复 = `paint::attrs_of` 提 `pub(crate)`，回归锁 `layout_measure_and_paint_use_same_font_family`。
+  **取证手法**：`--shot-app-full` 写的是 **BMP**（PNG 另转，`target/bmp2png.ps1`）——判像素前务必
+  转本轮产物，陈旧 PNG 会让人误判「修复没生效」；诊断须在 compose 同链路取
+  （clone → resolve → layout → paint），直接 paint 未 resolve 的树会退回缺省 13px 得出假结论。
+  执行记录见 `native-plan-v2.md` §6.5、台账 A.33。M3.3 input/textarea 键盘与 IME /
+  M3.4 容器滚动已分别在后续批次完成（M3.4 见下方第十批条）
+- **原生保真热修四批（2026-10-21，设计规格
+  `docs/superpowers/specs/2026-10-21-native-fidelity-hotfix-and-packaging-design.md` §2–§13）**：
+  缺省主题 / 菜单接层 / 帧调度 / 打包管线（§2–§7）→ 首屏底部黑条（§11）→ 编辑器层几何兜底
+  （§12）→ 窗口描边 + 事件模型（§13）→ 应用图标 + 首屏落位（§12.5–§12.6）。**当前基线**：
+  `cargo test --offline --release --lib` **419 passed / 0 failed / 1 ignored**；
+  `--shot-app-full` **26 帧 fails=0**（新增
+  `frame edge`（描边像素对账）与 `press miss_editor=true title_mousedown=true`（事件语义
+  结构判据）两条闸）；`tools/package-app.ps1` 产出 32.6 MB 目录 + zip。四条**血训**：
+  ① `clickable` 绝不能按「带任意 `on*` 属性」判——只挂 `@contextmenu` 的大容器会吞掉每一次
+  左键，只有按压族（click/mousedown/mouseup/dblclick）参与命中，且 `tap` 必须**单事件 +
+  带坐标**（无参全量派发 = 「点哪儿都开第一个菜单」，Vue 修饰符还因 `ev.target` 缺失静默失效）；
+  ② 无边框窗的边界色不能复用 `--border`（那是按「贴在自己底色上」设计的分隔线色，light 下
+  与 `--surface` 只差 23 档），要向 `--text` 混 45% 取中灰、画在**所有层之上**、最大化时不画；
+  像素断言一律以 BitBlt 桌面真值为准，PrintWindow 会给无边框 winit 窗合成出假标题栏；
+  ③ V 线工作树**必须有能跑的 build.rs**（本 worktree 是裁剪工作树：148 个 HEAD 跟踪文件
+  不在盘上，`build.rs` 曾是其中之一）：winit 窗口类 `hIcon = 0`，exe 无资源表 ⇒ 任务栏与
+  资源管理器双双退回通用图标，而「窗口内图形齐了」并不等于「图标实现了」。图标 ID 由
+  `main_icon_id_is_first_rc_icon` 钉在 `crabpad.rc` 文本上——`LoadImageW` 失败是静默的。
+  **回主干注意**：V 线这份 `build.rs` 不含主产品的「ui/dist → assets_table.rs」内嵌段
+  （V 线 src 对它零引用，走外置 bundle），合并时勿整体覆盖；
+  ④ 建窗**只给尺寸不给位置**会被 Windows 按层叠放置，200% DPI 高屏上实测把 1440 高的窗
+  底边推到工作区外（状态栏整条被任务栏吃掉，且 26 帧回归全绿——它拍的是客户区不是屏幕）。
+  落位要走 `appio::primary_work_area` + `place_in_work_area`（工作区内钳位居中），
+  且尺寸按**请求值**算而非当场 `inner_size()`：建窗瞬间系统报 2160x1331、随后才纠正到 1440。
+  M3.3 键盘/IME 与 M3.4 容器滚动已在后续批次完成（M3.4 见下方第十批条）
+- **原生保真热修第五/六/七批（2026-10-22，设计规格 §14–§18）**：⑪ 浮层阴影由「4 层实心近似」
+  改解析式模糊（一条阴影一个 quad，`uv.x=-3`）；⑫ 查找弹窗补三条 CSS 契约（`[type='text']`
+  属性键、`uv.x=-4` 解析式边框环替代「填色+覆盖」、`align-self` 三态）；⑬ 菜单补
+  `mouseenter/mouseleave` 链差集派发 + `<nav>` 移出立即收起；⑭ 标题栏三钮从 Unicode 字形改
+  内联 SVG（字形按内容原点落墨，flex 只会居中盒子）；⑮ 二级菜单不可达——hover 命中改读
+  compose 缓存的**解析副本**（live 树无 CSS `z-index`/`display`，下拉越出 nav 即 miss，
+  nav 收 `mouseleave` 关菜单），标题悬停即开（Element UI 语义），`.submenu` 由无效的
+  `calc(100% - 4px)` 改 `left:100%; margin-left:-4px`。
+  **当前基线**：`cargo test --offline --release --lib` **428 passed / 0 failed / 1 ignored**；
+  `--shot-app-full` **25 帧 fails=0**，新增 `window_icons PASS（三钮墨迹居中 ±2px）`、
+  `menu_hover PASS（悬停切换 + 移出关闭）` 与 `menu_sub PASS=true` 三条闸。四条**血训**：
+  ① **UI 真源在主工作树 `D:/cache/code_agent/workspace/te/ui/src`**——`app-full-entry.js`
+  用 8 条绝对路径 import 它，本工作树 `ui/src` 只是镜像；只改镜像应用零变化，改完必须
+  `node tools/build-ui.cjs` 重打 bundle（gitignore），`native-styles.tbl` 也从主工作树 CSS
+  重新编译；② 原生壳 `host-shims.js` 的 `setTimeout` 是**计数桩**（回调永不执行），
+  任何「宽限定时器」在真机上都会静默失效，菜单关闭必须即时；③ 窗口按钮像素闸门必须按
+  每个 **button 自己的 rect** 量（不是容器宽 ÷3），且两端内缩 4px——最右按钮紧贴 2px
+  窗口描边，不内缩会把描边当墨迹、中心假偏 17px；④ **绘制与命中必须消费同一份解析结果**：
+  命中/层叠依赖的 `z-index`/`display`/`pointer-events` 只在解析副本里，用 live 树做
+  `hit_test_deep` 会让越出导航矩形的下拉永远 miss；CSS 百分比 inset 写进 `calc()` 会整条
+  静默失效（退化为 `auto`），偏移一律 `left:100%` + `margin-left`。
+- **原生保真热修第八批（2026-10-22，设计规格 §19）**：⑯ 跨文件查找面板「全透明 + 无光标」。
+  ① 几何根因：`editor_rect_from` 上缘原取标签条底缘，`.sif-panel` 在 `.editor-stack`
+  之前占流高 → 编辑器层从面板内部起画，行号/文本/当前行色带整层盖住面板（视觉透明 +
+  点击被编辑器层吃掉）。改取 `.editor-stack` 顶缘，stack 缺席回退旧口径（回归断言在
+  `editor_rect_never_falls_back_to_titlebar`）；② 焦点：`focusPattern()` 的
+  `querySelector` 在假 DOM 无选择器语义 → 改模板 ref；Enter 的 `instanceof HTMLElement`
+  恒 false → 改 tagName；③ `patchProp` 同步 `__className` 供 `VLINE.inputs` 探针；
+  ④ 视觉重做三行分组（查找 / 替换 / 目录+过滤，对齐 JetBrains Find in Path 与 VS Code
+  search），焦点环 border+box-shadow，状态行 `flex:1` 推 × 到右缘（native 无
+  `margin:auto`），主按钮禁用 dim（`opacity:.45`）。**当前基线**：432 lib 单测 /
+  83 前端单测 / 28 帧 `fails=0` / 686 条样式规则 / `app-full-bundle.cjs` 434.8 KB。
+  血训：面板「透明」先查编辑器层视口几何，别先怪背景色；UI 改完必须重打 bundle +
+  重编 `native-styles.tbl`（两者都是构建产物，只改源码等于没改）。
+- **原生保真热修第九批（2026-10-22，设计规格 §20）**：⑯ 续——SIF 按参考图一改为
+  **单行浮动搜索卡 + 渐进披露**（560 逻辑 px 上限；主行 = 放大镜/输入/0-0 计数/Aa/
+  整词/交换图标/查找/×；替换行与目录编辑行均由图标/chip 唤出、默认不存在；禁用主按钮
+  改描边幽灵钮，输入即变实心白）。**P0 布局根因**：`v-if` 关闭分支的注释锚点被假 DOM
+  建成零尺寸元素，flex `gap` 对每个注释照收一份（面板多出 56 物理 px 空白）——修复
+  `create_nodes` 跳过 `Kind::Comment`，新增单测 `comment_nodes_do_not_consume_flex_gap`
+  （影响所有含 `v-if` 的 flex 容器）。**基线**：433 lib 单测 / 29 帧 `fails=0`
+  （新增 `sif-replace` 帧，`sif-closed` 顺延 28）/ 707 条样式规则 /
+  `app-full-bundle.cjs` 439.8 KB（build-id `e19fb49+2026-10-22T03-11-00-239Z`）。
+  血训：原生 flex 出现莫名空白，先查不可见节点是否仍占盒，别先调 gap/padding；
+  静态 SVG 走 insertStaticContent 旁路，图标缺属性只能从 dom-ops 解析器查。
+- **原生保真热修第十批（2026-10-22，设计规格 §21）**：M3.4 容器滚动 + DWM 圆角 +
+  失焦描边 + SVG `fill` + 图形账目复核。**M3.4 契约三层**：① `VLayout::scrolls_y` /
+  `scroll_ranges` 登记 `overflow-y:auto|scroll` 且内容超出的容器（`ScrollRange`
+  client 取 content-box 高）；② `apply_scroll` 布局后把偏移加到容器全部后代 rect；
+  ③ `child_clip_rect` + clip-aware `hit_test(_deep)` 让滚出视口的后代不参与命中
+  （裁剪上缘 = `rect.y + padding.top`）。事件侧 `nearest_scroll_container` 向上归属 +
+  `wheel_scroll` 行高换算/钳位；chrome/overlay 两套偏移表，换层清零。设置弹窗实测
+  `content 3939 > client 974`，滚到底 `off=max=2965`；`--shot-app-full` 新增第 29/30 帧
+  `settings-open` / `settings-scrolled`（末组尾缘对齐视口底、首组滚出、footer 不动），
+  帧总数 **32**、`fails=0`。**其它**：`set_corner_preference(CornerPreference::Round)`
+  走 winit 封装交 DWM 圆角（零新依赖/feature）；`frame_rgb_state` 失焦时把描边向
+  `--surface` 退 45%，渲染与像素闸共用同一函数；`svg.rs` 重写为「描边 + 奇偶扫描线
+  填充」共享 flatten（颜色/继承/`fill=none` 入单测 +6）；`.preview-body blockquote`
+  去左侧色条改填充引用卡，重编 `native-styles.tbl`（**707 条**，`include_str!` 随
+  release 烘进 exe）。**基线**：
+  **441 lib 单测 / 0 failed / 1 ignored**；收口对**最终 release 二进制**重跑
+  `--shot-app-full` 32 帧 `fails=0`，打包产物内 `crabpad.exe` 与该二进制 `cmp`
+  逐字节相同、屏幕探针改打打包 exe 复测（§21.6 记 MD5）。**血训**：① 断言取 padding
+  必须读**解析后**的树（源码树未套 CSS/DPI，padding 恒 0，视口底少算 4 物理 px 会假报越界）；
+  ② 大分组（1892 px）的「末组完整可见」不可能成立，正确口径 = 到达内容底 + 尾缘
+  对齐 + 首组滚出；③ §11.6 最大化「界面在屏外」是**假阳性**——客户区 = 工作区，
+  多出的是不可见缩放框（当前环境 7px/边），不要按工作区 SetWindowPos 特判；
+  ④ §12.4 的 `draw_segment` 斜线（shader `shape.x=-2` 线段 SDF）与 select `▾`
+  早已实现，勿重复修；`<img>` 纹理当时仍阻塞待解码 crate 裁决（第十一批已打通，见下条）；
+  ⑤ 失焦变浅**写了却不生效**的根因不在配色函数：`WindowEvent::Focused` 原本只置
+  `window_focused` + `sync_blink_gate()`，从不 `request_redraw()`——而失焦后光标停闪
+  恰好把唯一的周期性帧源掐断，`frame_rgb_state` 的新色永远等不到下一次 compose。
+  已改调 `request_redraw()`（内含 blink 闸）。**教训**：凡是「状态变了但只有事件驱动
+  才重绘」的视觉项，要在那条事件分支里主动拍一拍，别指望顺带的闪烁帧。
+- **原生保真热修第十一批（2026-10-22，设计规格 §22）**：`<img>` 纹理通道打通（§12.4/§21
+  的最后一条挂账；用户放行「新增依赖可以添加，选最优的包」）。**依赖**：四个专用解码器
+  `png 0.18.1` / `zune-jpeg 0.5.15` / `image-webp 0.2.4` / `gif 0.14.2`（**不引 `image`**：
+  它连 tiff/avif/exr/dds 一起拖 40+ crate，而我们只要「魔数→四格式」；release 体积实测
+  仅 **+734,720 B（15,512,576→16,247,296）**，传递依赖全部由这四个 crate 独占拉入，许可
+  同族宽松 MIT/Apache-2.0/Zlib/0BSD）。**新模块 `src/render/image.rs`（1730 行）**：
+  `resolve_src`（`data:` base64+百分号 / 绝对路径 / `file:///` / **宿主虚拟主机
+  `https://app.local/…` 磁盘映射重建** / 相对裸路径；scheme **白名单**、`..` 拒绝、外网
+  host 一律拒——本渲染器不联网，把 CDN 当本地文件读是错误行为）+ 七道闸
+  （32MiB 读盘 / 4096 单边 / 1200 万像素 / 64MiB store / 1024 图集页 / 64MiB data URL /
+  1MiB SVG）+ `sniff` **只信魔数不信 MIME** + `Asset::Raster|Svg` + `ImageStore`
+  （Pending/Ready/**Failed 也占位**：否则坏 src 随每次重渲染无限重读盘重解码）+
+  `ImageAtlas`（etagere 1024² Rgba8Unorm，第二张图集 + linear 采样器共用同一 BGL）。
+  **线程契约（规则 10）三层分立**：登记只在**解析期** `tree.rs:565-579`（见到 `img[src]`
+  即 `note_src` + 取内禀）——**paint 里登记 = 自锁死**（未解码 → 零盒 → paint 早退 →
+  永不登记）；装载走后台 `ImageLoader`，回填后 `img_due` + `request_redraw` 下一帧补齐
+  （缺席本帧不画黑块）；上屏 `Scene::set_images` **必须在 `set_lines` 之后**（后者整份
+  重置 stats）。离屏 `--shot*` 三套 harness 按步出图、插不得异步帧 → `load_sync_all`
+  同帧解完（docstring 禁用于活窗口 UI 线程）。**uv 稳定性判据两条**：`generation`
+  （整页重置才 bump）**+** `retains(keys)`——LRU 回收**不** bump generation，单查一条
+  会把「刚装箱又被回收、区域已转手」的实例送 GPU；`fits()` 预跳过装不进页的图，否则一张
+  8192px 图让整层反复全页重铺。**内禀补全矩阵** `apply_img_intrinsic`：缺哪边补哪边
+  （只写 width → height 按内禀比例），`Percent`/`auto` 不改写，未解码不动（塌 0，到货即修）；
+  Taffy 在本引擎是 **border-box** → 绘制盒 = 内缩 padding+2×border 的**内容盒**；
+  `split_raised` 里 `PaintOp::Image` 与 quads/texts 同批重映射。**验收**：单测
+  **441→463 passed / 0 failed / 1 ignored**（+22，含 e2e `decoded_png_flows_from_data_url_
+  to_gpu_pixels`：data URL→图集→`read_offscreen` 逐像素 8×8 全红零蓝底残留）；
+  `--shot-vline` 用 1×1 真 PNG data URL + **只声明 `width:48px`** 的 DOM 元素，断言
+  `img_box=(456,291,48,48) img_px=[255,0,0,255] PASS`（48×48 = 声明宽 × 内禀比例，一次覆盖
+  七环；选 1×1 是因为 uv 内缩半纹素让它**恒等采样**，色值断言才确定）；**活窗口异步链路
+  另案真机目检**（离屏档同帧解完、证明不了后台装载）：`--vline` 真实窗口 `PrintWindow`
+  取像，`+1` 下方 48×48 红块在场 = 「解析期登记 → `ImageLoader` 解码 → `img_due` +
+  `request_redraw` → 下一帧补齐」在真窗口成立；最终 release 二进制
+  `--shot-app-full` **32 帧 fails=0** + `--shot-ui` `ALL PASS`；打包 `cmp` 逐字节相同
+  （exe MD5 `69afa5990841512fca41a654891afb37`，见 §22.8 表）。**边界（勿当已完成）**：
+  外部 SVG 经 `<img>` 只到解码 + 内禀尺寸、**不上屏**（`ImageAtlas::entry` 只接 Raster，
+  无 markup→树 通道）；无 GIF/WebP 动画、无 EXIF 方向、`object-fit` 仅缺省 fill、无
+  `@error`、图像 `border-radius` 未接；V 线 `PreviewPane` 仍 stub，故打包态目检走 `--vline` 档。
+  **血训**：全局 image store 是**进程态**——新测试经 `resolve_native_styles` 会往同一队列
+  `note_src`，踩坏别处 `assert_eq!(take_requests(), vec![key])` 与 `clear_store()`；按
+  `BG_TEST_LOCK` 先例加 `IMG_GLOBAL_LOCK` 串行化所有断言/排空全局队列的测试。
+- **桥命令面 75/75 = 100%**（A.24 落地最后一条 `meetingStorageMigrate`；实现见 `src/meeting.rs`
+  的 `migrate_meeting_sources`/`migrate_one_source`/`summarize_migration`，桥臂见 `src/appshell.rs`）
+- **A.25 自动迁移接线**：改会议存储根 ⇒ 宿主自动发起整根迁移（不再依赖用户点重试）。
+  两个设置写入口（`settings_put` / `persist_meeting_settings`）用 `meeting_root_key()` 判定改根，
+  命中 `queue_auto_migrate`，`pump_bridge` 在**回包投递完毕后** `flush_auto_migrate` 复用 A.24
+  迁移面（后台线程 + `Deferred`）；进行中会议在 queue/flush 两处各拒一次。改这块务必保住
+  「设置回包先于迁移回包」的顺序契约（锁 `bridge_meeting_settings_set_auto_migrates_default_root_into_new_path`）
+  - `pump_bridge` 三条位置硬约束：① chrome 早退在派发前；② flush 在 `push_host(replies)` 之后；
+    ③ `deliver_bg` 在 flush 之后。任一条移动都会让迁移结果抢在设置确认之前。
+  - **并发门控** `MEETING_MIGRATE_BUSY` + `MigrateBusyGuard`（RAII 复位，panic 不卡死）：
+    自动迁移不经前端，前端 `storageMigrationBusy` 挡不住并发；忙时回 `ok=false/retryable=true`。
+  - **`apply_storage_migrate` 是并集语义**：只有「本次 `error` 为 null 且 `deleted=true`」的源才从
+    `editor.meetingStorageHistory` 摘除；未出现在本次结果里的旧源必须保留——切勿改回整体覆盖
+    （乱序回包会把失败源整片抹掉 ⇒ 迁移源静默丢失）。
+  - 被活跃会议挡下的 pending **放回** `pending_auto_migrate`（等会议结束后下一次桥活动再发起），
+    不静默丢弃。
+  - **`meeting_storage_migrate` 返回 `(BridgeOutcome, bool)`**：第二项 = 是否真的发起。自动路径
+    （`flush_auto_migrate`）被忙位拒绝时那条 `Reply` **无人投递**（`pump_bridge` 派发循环已跑完），
+    必须据 `started` 把 target 放回 pending，否则「第二次改根时首次迁移还在跑」会静默丢掉这次
+    自动迁移（复核第二轮 N1）。桥命令路径取 `.0` 照常投递拒绝包。
+- 构建缓存注意：**2026-10-20 起 `target/` 已回到仓库内**（`.worktrees/gui-renderer/target`），
+  默认直接 `cargo` 即可，无需设 `CARGO_TARGET_DIR`；原先仓库外的
+  `D:\cache\code_agent\gui-build-cache\gui-target` 已整体搬入并删除该外部目录。
+  `tools/*.ps1` 与 `package-app.ps1` 仍按 `$env:CARGO_TARGET_DIR` 优先解析产物路径
+  （未设则回退仓库内 `target`），两套用法均可
+- **本轮不做的三项（用户明示）**：宿主原生大文件窗口入口、两个桩（`EditorHost`/`PreviewPane`）、
+  插件系统执行形态——均需用户决策或属组件面大工程
+
+## 分期状态（旧 WebView2 宿主，已冻结 — 历史记录）
+
 
 - **P0（已实施）**：宿主壳——WebHost COM 手写 FFI、资源内嵌、桥协议、窗口控制
 - **P1（已实施，Task 1-7）**：Monaco 编辑器 + 标签 + 文件 IO + 设置持久化；build.rs 内嵌 dist（升序表+二分查找，缺 dist 回退 assets/ui），单文件 release 链路端到端打通（dist 曾入库，2026-08-30 起移出版本库）
@@ -368,7 +642,7 @@ CrabPad 是一个 **Rust 薄宿主 + WebHost 渲染 + Monaco 编辑器** 的轻�
        必须 read_to_end + lossy（stderr 回显 GBK 路径，read_to_string 会静默失败
        丢光诊断）。
   - **M-A+ 精度档位（用户反馈「精度不够」）**：`local.modelType` 三档分派——
-    sense-voice（缺省轻量 RTF≈0.2）/ fire-red-ctc（`asr\sherpaire-red\`，
+    sense-voice（缺省轻量 RTF≈0.2）/ fire-red-ctc（`asr\sherpa\fire-red\`，
     776MB CTC，无标点）/ qwen3-asr（`asr\sherpa\qwen3-asr\`，983MB，
     SOTA 级 + 22 方言 + `local.hotwords` 热词，CPU RTF≈0.9 慢但精度最高）；
     resolve/旗标/状态回包（localEngine.modelType）/设置白名单全链路分派；

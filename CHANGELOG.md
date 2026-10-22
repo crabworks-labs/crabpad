@@ -2,9 +2,274 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布] - 2026-10-19
+
+**原生渲染架构融合**：`gui/` 原生方案（Rust + wgpu + QuickJS 承载 Vue 3）定为最终形态，融合为
+仓库根工程；旧 WebView2 宿主退出主干（冻结前 HEAD `e19fb49`，仅存于 Git 历史，仓库外副本已于
+2026-10-20 删除）。Cargo package 版本仍为 `gui-poc 0.1.0`
+（未发布正式版本号），本条记录的是工程结构与功能面对齐的里程碑。
+
+### 架构（融合后）
+
+- 窗口外壳：Rust + winit（无边框圆角窗口、边缘缩放、DPI 感知、单消息循环）
+- UI 渲染：wgpu（Vulkan）+ cosmic-text + Taffy，CSS 规则表编译成盒模型自绘（`src/vline/`）
+- JS 运行时：rquickjs 承载 Vue 3 组件树（`*-entry.js` → 已提交的 `*-bundle.cjs`）
+- 编辑内核：Monarch 语法移植（`src/edit/monarch/`，16 语言）+ 自研 doc/find/diff/大文件切片
+- 桥协议：`src/appshell.rs` 白名单分发 ↔ `ui/src/bridge/protocol/` 镜像（前端仅保留协议镜像、
+  插件资源与 Monaco vendored 资源，不再是运行主体）
+- 工程布局：`gui/src`→`src/`、`gui/tools`→`tools/`、`gui/assets`→`assets/`；构建缓存建议外置
+  （`CARGO_TARGET_DIR`），`tools/*.ps1` 已按该变量解析产物路径
+
+### 会议纪要（原生面补齐）
+
+- **A.23 设置与参会人档案**：`meetingSettingsGet/Set`、`meetingProfilesGet/ProfileSave/ProfileDelete`
+  五条落地——沿用 `settings.json` 的 `editor.meeting` / `editor.meetingProfiles` /
+  `editor.meetingStorageHistory` 子树，白名单清洗（长度上限、`asrFormat` 白名单、端口 1..=65535），
+  写盘走 `persist_checked`（失败如实回「设置已生效但落盘失败」）
+- **A.24 会议存储根迁移**：`meetingStorageMigrate` 落地——源集合 = `<数据根>\meetings` + 历史根
+  （按路径键去重、剔除目标自身）；逐源先全校验后动文件（同 id 同内容跳过、同 id 不同内容拒绝覆盖、
+  同/嵌套根拒绝）；提交期失败整轮回滚；源侧内容校验通过才删除；非会话文件原样保留；
+  进行中会议拒绝迁移。回包 `{ok,retryable,sources[{source,copied,verified,deleted,error}]}`
+- **A.25 设置改存储根 ⇒ 自动迁移**（用户语义收口）：A.24 只做到「命令能迁」，但前端唯一的迁移
+  发送点（设置弹窗重试按钮）在**首次改路径时渲染条件不成立** ⇒ 迁移实际永不发生。A.25 在宿主补
+  触发接线：两个设置写入口（`settingsPut` 全量镜像 + `meetingSettingsSet` 独立配置）都用
+  `meeting_root_key()`（`storage_path_key` 归一）做改根判定，命中即 `queue_auto_migrate`，
+  `pump_bridge` 在**回包投递完毕后** `flush_auto_migrate` 复用 A.24 的 `meeting_storage_migrate`
+  （后台线程 + `Deferred`）——顺序语义与老架构「先 `post_to_ui_local(reply)` 再 spawn」一致，
+  否则前端会先收迁移账目再收设置确认。进行中会议 `queue`/`flush` 两处各拒一次（旧根留在
+  `meetingStorageHistory`，结束会议后可显式重试）。前端 `MeetingSettingsDialog.finishSave()`
+  相应改为「目录一变就进等待态」+ 15s 安全闸；A.23 两条断言「设置变更不创建或迁移会议目录」
+  与用户最终语义相反，已改写
+- **A.25 复核收缴（独立只读复核后发现并修复的三处并发/数据安全问题，均带 RED→GREEN 实证）**：
+  - **无并发门控**（P1）：自动迁移**不经前端**，前端 `storageMigrationBusy` 挡不住「自动 × 自动」
+    「自动 × 重试按钮」；两线程同扫一批源根会看到对方搬了一半的目录（间歇「会议目录缺少
+    meeting.json」）。新增 `MEETING_MIGRATE_BUSY` + `MigrateBusyGuard` RAII 释放，忙时回
+    `ok=false/retryable=true`（源根留历史可重试）
+  - **历史改写是整体覆盖**（P1）：`apply_storage_migrate` 原把 `meetingStorageHistory` 直接
+    覆盖成本次失败源——两次结果乱序到达时后到的（failed 为空）会把先到的失败源**整片抹掉**，
+    而该源下会议可能根本没迁过去。改**并集**语义：只有「本次 `error` 为 null **且**
+    `deleted=true`」的源才摘除，未出现在本次结果里的旧源原样保留
+  - **被挡下的 pending 静默丢弃**（P2）：`flush_auto_migrate` 先 `take()` 再因活跃会议 `return`，
+    pending 直接丢弃且无日志/回包——用户侧「改了路径但什么都没发生」，且前端只在收到迁移结果
+    后才渲染重试按钮 ⇒ 无重试入口。改为把 target **放回 pending**，会议结束后的下一次桥活动
+    再发起
+  - 另修三处**断言目标漂移**：`..._share_authority_and_history`、`..._ui_two_packet_sequence_preserves_authority`、
+    `..._history_retains_all_unmigrated_roots` 原用 `replies.last()` 取设置受理回包，A.25 之后
+    `bridge_cmds` 尾部会追加迁移回包 ⇒ 实际验的是迁移 `ok`。统一改走 `assert_action_ok(&replies, "settingsSet")`
+  - 复核第二轮再补两处口径 + 一处注释：① 顺序契约从「首个设置广播 < 迁移」扩到**全部设置类
+    回包**（广播 + `meetingActionResult{action:"settingsSet"}`）都必须先于迁移结果；②
+    `..._history_retains_all_unmigrated_roots` 原先只验「结果应用前」的历史中间态，现补
+    「结果应用后历史为空」的生产终态断言（19 个空源根迁移干净后被摘除）；③ `fn pump_bridge`
+    增三条位置硬约束注释（chrome 早退在派发前 / flush 在 `push_host` 之后 / `deliver_bg` 在 flush 之后）
+  - 复核第二轮再收两处（N1 真实缺口 + N3 测试缺口）：**N1** 自动路径被忙位拒绝时那条
+    `BridgeOutcome::Reply` 无人投递（派发循环已跑完），若同时 `take` 掉 pending 则这次自动
+    迁移彻底静默丢失——`meeting_storage_migrate` 改返回 `(BridgeOutcome, bool)`，`flush_auto_migrate`
+    按「是否真的发起」决定放回 pending；**N3** 补 `apply_storage_migrate` 边界断言
+    （`deleted` 缺失/字符串/`null` 均不得误判为「已搬干净」、无数据根时干净源仍摘除但不误伤）
+- **桥命令面 75/75 = 100%**（`coverage-bridge.py` 实测）；`meetingSummarize`/`meetingTranslateSeg`/
+  `meetingRetrySeg` 已接线并如实回「LLM/ASR 未配置」，真实调用面仍是缺口
+
+### 修复
+
+- 迁移回包 `copied` 由数字改为 boolean——前端 `meetingStorageMigrateResult` 校验器要求布尔，
+  否则整包被丢弃、UI 永停在「迁移中」（新增桥层线形类型断言锁住）
+- **跨卷复制中途失败会在目标侧留半截会议目录**（P1 数据安全）：`MigrateTxn::commit` 的复制分支
+  逐文件 `copy`，任一步 `?` 提前返回时已复制的文件不在 `moved` 里，回滚不覆盖 ⇒ 残目录被下一轮
+  校验判成「meetingId 内容冲突」，该会议**永久迁不过去**。修复 = 目标目录在动第一个文件前整体
+  记账 + 复制失败即 `remove_dir_all` 清残片（`copy_tree` 提炼，注入接缝走 thread_local，生产
+  构建无分支）；新增两条用例（中途失败 → 目标无残留且重试成功 / 跨卷正常路径逐字节到达）
+- `check-stores.cjs` 的 UI 路径由硬编码绝对路径改为基于 `__dirname` 解析（工作树/融合后布局均可用）
+- 五个 Python 工具补 UTF-8 stdout 守卫（GBK 控制台下打印 `✓`/`⚠` 会 `UnicodeEncodeError` 崩溃）
+- `coverage-bridge.py` / `coverage-reach.py` 命令提取只取 `=>` 左侧——右侧字面量（如
+  `"meetingPause" => self.meeting_ev(..., "pause")` 的 `"pause"`）曾被误计为命令
+- `package-app.ps1` 插件源与产物路径适配融合后层级（`..\ui\public\plugins`、`CARGO_TARGET_DIR`）
+- 三个窗口脚本（`smoke-app-window.ps1` / `smoke-vline-window.ps1` / `capture-window-content.ps1`）
+  的 exe 定位改为 `CARGO_TARGET_DIR` 感知
+- `.gitignore` 融合后路径失效两处：`gui/assets/fonts/*.ttf`（应 `assets/fonts/*.ttf`，否则
+  17.7MB 下载字体变可提交）、`gui/*.bmp`（应 `/*.bmp`）；另新增块曾把 HEAD 已跟踪的
+  运行期必需 bundle（`app-bundle.cjs` / `app-full-bundle.cjs` / `chrome-bundle.cjs`）误列忽略，
+  连带 `ui-bundle.cjs` / `vue-bundle.cjs` 保持忽略（与旧 `gui/.gitignore` 同口径）
+- 工具与源码文档串里残留的 `gui/src`、`gui/tools`、`gui/stubs` 提及统一改根相对
+  （仅保留解释「融合前路径」的历史叙述）
+- `coverage-reach.py` 老分母**降级态自证**：融合后 `src/bridge.rs` 归档到仓库外，
+  首版用 `cmds = sorted(impl)` 兜底 ⇒ 表头「老架构入站命令: 75」实为新架构的数，
+  漂移告警因两侧同源恒不触发（工具用自己的数自证自己）。改为显式 `degraded` 记账、
+  表头打「不可用（bridge.rs 已归档，未校验）」、老侧比对加 `not degraded` 门控、
+  输出末尾标注降级态结论不可当老侧校验；`check-coverage-tools.py` 增**断言 C** 锁住
+  这三处（RED 3 条 → GREEN 0 条）。非降级路径已用 `git show HEAD:src/bridge.rs`
+  取回后实测 75/75 且无漂移告警
+- 同族补齐：`check-ledger-complete.py` 降级态原仅打印「跳过」而 `exit=0`，绿灯易被读成
+  「75 条已逐条核对」——现明示「⚠ 本次未做任何台账完整性校验」并给出恢复方法
+  （`git show HEAD:src/bridge.rs` 到归档目录后作为第 1 参数传入）；`check-coverage-tools.py`
+  断言 C 同步扩到该文件（RED 注入旧文案 → 1 条问题）。已按该方法完成真实核对：75/75
+  命令在台账中逐一出现
+- `coverage-reach.py` **宣称的恢复路径实际不可执行**（同一失效模式第三处）：降级文案叫
+  读者「从 Git HEAD 取回 `src/bridge.rs` 再跑」，但工具只认工作树死路径、无 argv/无 env
+  入口——照做只能把归档文件拷回工作树，制造可被误提交的未跟踪文件。改为三级解析
+  `_resolve_old_bridge()`（`argv[1]` > `CRABPAD_OLD_BRIDGE` > 工作树缺省，argv 收目录或
+  文件）；实测四种入口均 exit=0 且目录/文件/env 三条路径都正确显示老分母 75。断言 C 增
+  **C5**（必须有外部指向入口），RED 注入 → 1 条问题
+- 断言 C 再增 **C5b**（防形式化绕过）：光有 argv/env 字样不够，源码必须含
+  `OLD_BRIDGE = _resolve_old_bridge()`，否则「解析函数写了不接线」也能骗过 C5。
+  RED（赋值改名 `OLD_BRIDGE = OLD_BRIDGE_UNUSED`）→ 1 条问题；GREEN → 0 条。
+  静态锁上限如实注明：仍可被「赋值后又覆盖」绕过，拦的是最可能的退化形态
+- 断言 C 再增 **C6（行为探针，字面锁的逃生口）**：C1–C5c 全是源码字面/结构匹配，
+  实测在 `_resolve_old_bridge()` 首行插一句 `return <工作树死路径>` 短路即可让三处
+  字面标记全在、**全部断言全绿而入口彻底失效**（已实测复现 2 条问题并修复断言）。
+  C6 改为真起子进程：造只含 `src/bridge.rs` 的临时归档目录，分别以 `argv[1]` 与
+  `CRABPAD_OLD_BRIDGE` 两种入口 import 该模块，读回 `OLD_BRIDGE` 并断言 `normcase`
+  后等于归档内真实文件。RED（首行短路注入）→ **2 条问题**；GREEN → 0 条；耗时
+  0.32s（`subprocess.run` 带 60s 超时，环境异常如实上报不静默放行）。
+  **教训（同一失效模式第四次，换了个方向）**：这次失效的是「锁」本身——静态断言
+  锁的是文本形态，不是行为；只要锁的判据不覆盖「真的能跑」，绕过就只需一行。
+  凡静态锁都必须配一个最小行为探针，否则锁只证明「字面还在」。
+- 路径解析歧义已实测：归档目录内同时放顶层假 `bridge.rs` 与真 `src/bridge.rs` 时取后者
+  （表头 75，未被同名文件劫持）；`region()` 对 `OSError` 返回 `[]`，不存在的路径只降级不崩
+- **C6 只锁「解析到哪个文件」，不锁「打印的分母取自哪个文件」（A.27）**：实测在
+  `old_commands()` 里写「解析为空就 `return implemented_commands()`」，表头仍打
+  「老架构入站命令: 75」（其实是新架构的数）、降级文案消失、**C1–C6 全绿且 exit=0**——
+  自证缺陷换了条路径复发。修法 = 断言 C 增 **C7–C12 数据来源行为探针**（真跑工具、
+  核对打印数字与退出码）：
+  - **C7** 造只含 2 条臂的假归档 ⇒ 打印的老分母必须是 2（否则分母另有来源）；
+  - **C8** 归档**存在**但提取不到命令 ⇒ 必须非零退出并说明「存在，但从中提取不到任何
+    入站命令」。原实现只要 `cmds` 为空就打印「跳过：文件已归档」并 `exit=0`——把最该
+    报错的「解析口径失效」说成了仓库事实；
+  - **C9** 归档内 `src/bridge.rs` 是假文件、顶层 `bridge.rs` 是真的 ⇒ 必须选中能解析的
+    那份（原候选只按 `os.path.exists` 取首个 → 拿到假文件 → 误报「找不到」并降级放行）；
+  - **C10** 文件确实缺失 ⇒ 仍须降级 `exit=0` 且标注「不可用（未校验）」；
+  - **C11** 归档是**非 UTF-8 二进制** ⇒ 必须走 broken 分支的非零退出并给出归因，不能抛
+    `UnicodeDecodeError` traceback（`region()` 曾严格解码：退出码对但归因信息全丢，现场看起来
+    像工具自己坏了）。修法 = 该处改 `errors="replace"` 并容 `(OSError, ValueError)`。
+  六个变异体分别被 2/3/1/2/1/3 条断言抓住，还原后 0 条。`coverage-reach.py` 同步把
+  「老分母为空」拆成 `degraded`（文件不存在）与 `broken`（存在但解析失败，`return 1`）
+  两态，`_resolve_old_bridge()` 候选改为「优先取含 `fn parse_inbound` 的那份」；
+  - **C12**（自查追加的第三处）：**显式**指定路径（argv/env）但该路径不可用 ⇒ 必须非零
+    退出且不得套用「已归档到仓库外」那句仓库事实。旧实现实测 `python tools/coverage-reach.py
+    D:\no\such\archive` ⇒ **exit=0** + 「跳过：找不到老架构权威面 …（融合后已归档到仓库外…）」
+    ——一次误配置看起来像一次正常降级。修法 = `_explicit_old_bridge_requested()` + 第三态
+    `typo = not cmds and not exists and explicit`，`degraded` 加 `and not explicit`。
+    断言 C 增 **C1b**（三态字面）与 **C12**（argv/env 双入口真跑，核退出码 + 禁降级文案），
+    并把 C10 改为「不带 argv」跑真降级。RED（`typo = False` 退回两态）→ **3 条问题**
+- **C13 同族工具同一失效模式（A.27 自查第四处）**：`check-ledger-complete.py` 也是「显式给
+  路径」的工具且**没有**三态区分——实测 `python tools/check-ledger-complete.py D:\no\such\dir`
+  ⇒ **exit=0** + 「跳过：找不到旧宿主 src/bridge.rs（D:\no\such\dir\src\bridge.rs）；融合后
+  该文件已归档到仓库外…」；显式给的归档存在但解析不出 `enum Inbound` 时同样降级
+  exit=0——与 C12 是同一缺陷的两个实例。修法 = `EXPLICIT_ROOT` 记账 + 三态分支（degraded exit=0
+  并明示「本次未做任何台账完整性校验」 / broken 非零 / typo 非零），`enum_variants()`
+  与台账读取同 coverage-reach 改 `errors="replace"`（归档指向二进制不得抛解释器栈）。
+  断言 C 增 **C13** 真跑三态（degraded / typo / broken），RED（`if EXPLICIT_ROOT:` 改 `if False:`）
+  → **1 条问题**；七个变异体累计被 2/3/1/2/1/3/1 条断言抓住，还原后 0 条。
+  A.28 追加第九/第十个变异体（`region()` 不记录读失败原因 / ledger-complete 回退成
+  `open` 直接抛），分别被 C15 / C14 抓住 1 条。
+  **教训**：修了一处同族缺陷，必须把同族其余成员一起收。
+- **C14/C15「文件在」不等于「读得出来」（A.28，同一失效模式第六次）**：归档里
+  `src/bridge.rs` 是**目录**时 `os.path.exists()` 仍返回 True，`open()` 抛
+  `PermissionError: [Errno 13] Permission denied`（Windows）——`check-ledger-complete.py`
+  整工具崩栈退出 1、`coverage-reach.py` 则经 `region()` 的 `except` 静默吞掉、只在归因段说
+  「提取口径失效」。退出码恰好都是非零，所以既有「非零退出」断言抓不住；问题在于**归因指错方向**
+  （把「你给的是个目录」说成「top_arm_names 提取口径坏了」）。
+  修法 = `check-ledger-complete.py` 增 `READ_ERROR` 全局 + `except OSError` 记账；
+  `coverage-reach.py` 增 `READ_ERRORS` dict（键=路径）+ `region()` 记账，broken 分支按
+  `READ_ERRORS.get(OLD_BRIDGE)` 先打印「读取失败：<原因>」。断言 C 增
+  **C14**（ledger-complete 目录输入：禁 traceback / 须非零 / 须含「读取失败」）与
+  **C15**（coverage-reach 同上，且「读得到但没有命令臂」时**不得**出现「读取失败」——
+  两因不可折叠）。RED（`region()` 不记录原因）→ **1 条（C15）**；RED（ledger-complete
+  回退 `except ValueError`）→ **1 条（C14）**；还原后 SHA256 与备份一致、exit=0。
+  **教训**：`exists()` 只回答「这个名字有没有东西」，不回答「它是不是可读的文件句柄」；
+  「退出码对」与「归因对」是两件事。
+- `.gitignore` 补 `__pycache__/` + `*.pyc`（Python 工具被 import 后落地的字节码缓存属本地产物）
+
+### 原生渲染基础盘 M2（主题 / 字体 / 字号接线，2026-10-21）
+
+- **主题**：`settings.editor.theme`（`light`/`green`/`dark`）→ chrome 样式层与编辑器 token
+  同源解析；`Theme::light()/green()/from_setting()` 落地；已开标签即时换肤。
+  新增 `theme-light`/`theme-green`/`theme-dark` 三帧，同时断言 titlebar、statusbar 与
+  编辑器行号栏底色（防止 chrome 与编辑区割裂）。
+- **字号/行距/界面字号**：`Scale` 由设置派生（字号 8–40、行距 1.0–3.0、界面字号 9–24，
+  非法回退 14/1.5/13）；`settings_put` → `apply_render_settings` 单点应用并重绘。
+  新增 `fontsize-20` 帧：`fs=40 lh=60 dpi=2`，行号字形顶距 60 像素实证。
+- **字体族**：`Style.font_family`（回退列表）+ 继承 + 绘制/测量双端同族；
+  `fontFamily → cjkFontFamily → monospace`。修复根因：原生根节点 CSS key 的 tag 为 `"ROOT"`
+  导致 `body` 规则永不命中（字号/字体继承断链），现映射为 `"body"` 并保留 `:root`/主题属性。
+- `--shot-app-full` 由十一帧扩至 **十五帧**；单测 349 → **369**。
+
+### 原生渲染基础盘 M1 → M3.2（布局 / 状态注入 / select，2026-10-21）
+
+- **M1 布局引擎（A3.1–A3.3 + A.4）**：`Style` 补 display/position/inset/z-index/overflow/
+  flex-wrap/border 简写/box-shadow/white-space/text-overflow；缺省 display 由 `Flex` 改 **`Block`**
+  （CSS 语义，塌陷根因）+ `display:none` 子树过滤；渲染层 scissor 裁剪 + CSS box-shadow 绘制；
+  CSS 规则表切**权威层**（`apply_path` 覆盖 `sheet.rs`，逃生门 `CRABPAD_CSS_LAYER=0`/
+  `CRABPAD_CSS_AUTHORITY=0`）；`calc/clamp/min/max` + `vw/vh/%` 按逻辑视口定值。
+  规则生效率 **655/656 = 99.8%**；设置/查找**几何断言**入帧。执行记录 §6.2/§6.3。
+- **M3.1 hover/focus 状态注入**：`:hover`（悬停链）/`:focus`/`:focus-within`/`:disabled` 以注入
+  标记进 `Key.attrs` 参与匹配，`:not(...)` 参数在编译器保留（tbl 673 条、13 处 `:not`）；
+  新增 `hit_test_deep`（非 clickable 控件与 hover 命中）；AppShell 维护
+  mouse_inside/hover/focus/overlay_layout。执行记录 §6.4。
+- **M3.2 select 展开与选中**：`<select>` 改单行控件（`__selectedLabel` 绘制 / `__selectMaxLabel`
+  量宽，option 子树不进布局）+ 新建 `Overlay::Picker` 下拉接层（几何按 dpi、底部空间不足向上翻）+
+  真实点击回写（`act('picker.pick')` → JS `selectPick` → 合成 `change` → `v-model`）；
+  新增 `pick-frame`/`pick`/`pick-applied` 三帧，帧序列 **十五 → 十八**。执行记录 §6.5、台账 A.33。
+- **收缴的跨模块缺陷**：overlay 挂载根 `OVL` 被 `body{background}` 盖成不透明全屏板（只摘底色）；
+  `scale` 必须置于 props 顶层否则静默退化成 1（行高/字号减半）；**布局测量与绘制不同源**
+  （measure 闭包漏 `font-family`，rect 按窄给、paint 按宽折行、第二行被单行高裁掉 = 选项/hint/
+  标题栏尾部消失），修复 = `paint::attrs_of` 提 `pub(crate)` 并加回归锁。
+
+### 验证基线
+
+（以下为 M3.2 收口后 2026-10-21 复测；M2 收口时为 369 单测 / 十五帧）
+
+- `cargo test --offline --release --lib`：**392 passed / 0 failed / 1 ignored**
+- `--shot-app-full`：十八帧 `fails=0`（2160×1440；含三主题 + 字号 + settings/find 几何断言 +
+  `pick`/`pick-applied` 下拉选中），终态行 `PASS(App 骨架十八帧含主题/字号/下拉)`
+- `node tools/check-{bridge,chrome,app,kernel,stores,ui}.cjs` 全 PASS（各自打出终态行）；
+  `node --test "tools/tests/*.test.cjs"` 9/9 pass
+- `python tools/{coverage-bridge,coverage-reach,check-ledger-complete,check-coverage-tools}.py` 与
+  `python tools/vue-nativec/coverage-sheet.py` 全部 exit 0（`check-coverage-tools.py` 三断言全过）
+- `tools/package-app.ps1`：31.9 MB 目录 + zip（M3.1 期实测；M3.2 未涉打包资产，本轮未重跑）
+
+### 真机保修真改与打包（2026-10-21，热修批次 P0 + §6）
+
+设计规格 `docs/superpowers/specs/2026-10-21-native-fidelity-hotfix-and-packaging-design.md`
+（用户四点真机反馈驱动：exe 入口 / 黑底 / 弹窗接层与卡顿 / 版面错位）。
+
+- **默认亮色**：呈现层缺省主题由 dark 改 light，与在产版本一致；`app-base` 取证帧亮色像素断言在场。
+- **接层改造**：菜单/弹窗按「dialog scale + 锚点坐标契约」合成在**最前端**，六菜单接真实模型
+  （`chrome_frame_tree` / `subtree_first_with_class`）；`CRABPAD_FORCE_DPI=1.25/1.5/2` 三档
+  各 24 帧全 PASS（锚点 ±2px、面板宽与 dialog 尺寸随 dpi 线性）。
+- **帧调度（卡顿底座）**：`FrameScheduler` 脏标记 + `RedrawRequested` 空转闸 + blink 线程门控
+  （需「窗口前台 + 编辑区焦点」）+ 移动合并。实测零输入 30s `composed=1`（旧实现 ≈300 帧），
+  光标在场 2.0 帧/秒（旧实现恒 10 帧/秒）。仪表为两个环境变量门控探针
+  （`CRABPAD_DIAG_FRAMES` / `CRABPAD_DIAG_BLINK`），未设置时行为与主干完全一致。
+- **打包与运行入口**：`crabpad.exe` 零参启动 == `--app-full`（真实整壳，`run.bat` 从包里删除）；
+  bundle 解析序新增第 0 候选 `CRABPAD_BUNDLE_DIR`；资产对账在**建窗之前**完成
+  （错位资产不再先给用户一个空白窗）。
+- **资产对账（§6.3）**：`assets.manifest.json`（每文件 sha256 + size + 整包 buildId）由
+  `tools/package-app.ps1` 生成；exe 侧纯 Rust `src/sha256.rs`（FIPS 180-4，**零新增依赖**）+
+  `src/asset_manifest.rs` 校验，不符走一次性 MessageBoxW 可读错误并 exit 2，**不静默加载**；
+  清单缺席 = 源码树/开发布局，跳过校验。
+- **一键编译管线**：`tools/build-all.ps1 [-Installer] [-Test] [-SkipUi|-SkipStyles|-SkipPackage]`
+  固化「bundle → CSS 规则表 → cargo release → 组包 → ISCC」五步，任一步非零即中止；
+  `tools/build-ui.cjs` 产 buildId（git 短 sha + UTC 时间戳）并写进 bundle 首部与 `build-id.txt`。
+- **安装器**：`tools/crabpad-vline.iss` + `tools/build-installer-vline.ps1` →
+  `CrabPad-VLine-Setup-0.1.0.exe`（13.7 MB，独立 AppId/AppName/DefaultDirName，与老版并排共存）。
+- **数据根改判（用户拍板）**：安装版（无 marker）落 **`%APPDATA%\CrabPadVline`**，不再与老架构
+  共用 `%APPDATA%\CrabPad`——两边用同一组文件名 `settings.json` / `session.json`，同源会让
+  预览版覆盖用户在用老版的设置与会话快照。
+- 验收：单测 **412 passed / 0 failed**（+sha256 3、+资产对账 6）；`cargo check` 0 warning；
+  `target/pkg-smoke.ps1` 七档真机进程 **11 断言全绿**（含篡改被拦 + exit=2 + 数据根 sha256 前后不变）。
+
+### 已知缺口（本轮不做，用户明示）
+
+- 宿主原生大文件窗口入口（`fileLarge` 已发出，前端窗口 UI 仍为桩）
+- 两个桩组件：`EditorHost` / `PreviewPane`
+- 插件系统执行形态（第三方 `main.js` 的 `CrabPadPlugin.activate(ctx)` 不在原生侧执行）
+
 ## [1.0.0] - 2026-09-02
 
 首个正式发布版本。CrabPad 为 **Rust 薄宿主 + WebHost Evergreen + Monaco** 的轻量文本编辑器（Windows 优先、单文件 exe）。
+
+> **档案说明**：本节及其下各节记录的是**已冻结的旧 WebView2 宿主**（`WebHost COM + Monaco 全量前端`）
+> 1.0.0 的形态，源码已退出主干，仅存 Git 历史与仓库外快照。阅读时按历史背景理解。
 
 ### 架构
 

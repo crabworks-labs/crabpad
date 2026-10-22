@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** 菜单栏（P2 Task 1）：文件/编辑/视图/运行/工具/帮助六组下拉。
- * 交互：点击展开、点击外部关闭、已展开时 hover 切换、Esc 关闭；
+ * 交互（Element UI 水平菜单语义）：悬停标题即展开、悬停其他标题直接切换、
+ * 指针离开菜单区收起；点击仍可开/收，Esc/点击外部关闭。
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/打开文件夹为工作区/打印/退出），
  * 编辑菜单实装（查找/文件间查找/注释/大小写/行操作子菜单——P4，行操作四键与列模式
  * 走 IDEA 键位：Ctrl+D/Ctrl+Y/Alt+Shift+↑↓/Alt+Shift+Insert，捕获期分发见 App.vue），
@@ -66,6 +67,13 @@ const pluginsStore = usePlugins()
 const root = ref<HTMLElement | null>(null)
 /** 当前展开的菜单 id（null=全部收起） */
 const openId = ref<string | null>(null)
+
+/** 指针离开菜单区即收起（原生桌面菜单语义）。宿主派发 mouseenter/mouseleave；
+ * 下拉是 nav 的后代，指针移入下拉不会触发 leave，无需定时器。
+ * 注意：原生渲染壳里 setTimeout 是计数桩（回调不执行），不要用宽限定时器。 */
+function closeMenu(): void {
+  openId.value = null
+}
 
 /** 快捷键提示统一取键位表（自定义后菜单提示同步；空串 = 无快捷键则隐藏） */
 function hint(action: KeyAction): string | undefined {
@@ -399,9 +407,11 @@ function toggle(id: string): void {
   }
 }
 
-/** 已有菜单展开时，hover 其他标题即切换 */
-function hoverSwitch(id: string): void {
-  if (openId.value !== null && openId.value !== id) open(id)
+/** 悬停标题即展开（Element UI 水平菜单语义）；已展开其他菜单则直接切换。
+ * 收起由 nav 的 mouseleave 负责——下拉/子菜单是 nav 后代，指针移入不触发 leave；
+ * 宿主侧 hover 命中用解析副本（含 CSS z-index），越出 nav 矩形的下拉也能命中。 */
+function hoverOpen(id: string): void {
+  if (openId.value !== id) open(id)
 }
 
 function choose(entry: MenuEntry): void {
@@ -445,14 +455,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <nav ref="root" class="menubar">
+  <nav ref="root" class="menubar" @mouseleave="closeMenu">
     <div v-for="m in menus" :key="m.id" class="menu-root">
       <button
         class="menu-title"
         :class="{ open: openId === m.id }"
         type="button"
         @mousedown.prevent="toggle(m.id)"
-        @mouseenter="hoverSwitch(m.id)"
+        @mouseenter="hoverOpen(m.id)"
       >
         {{ m.label }}
       </button>
