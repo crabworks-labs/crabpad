@@ -27,7 +27,8 @@
           "PowerShell"
         ],
         "extensions": [
-          ".ps1"
+          ".ps1",
+          ".psm1"
         ],
         "monarch": "lang/powershell.monarch.json"
       },
@@ -37,7 +38,9 @@
           "Shell"
         ],
         "extensions": [
-          ".sh"
+          ".sh",
+          ".bash",
+          ".zsh"
         ],
         "monarch": "lang/shell.monarch.json"
       }

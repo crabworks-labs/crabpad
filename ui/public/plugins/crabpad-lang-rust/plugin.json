@@ -1,0 +1,33 @@
+{
+  "id": "crabpad-lang-rust",
+  "name": "Rust 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "Rust 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "rust",
+        "aliases": [
+          "Rust"
+        ],
+        "extensions": [
+          ".rs"
+        ],
+        "monarch": "lang/rust.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "rs",
+        "glyph": "settings",
+        "color": "#dea584"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.rust"
+}

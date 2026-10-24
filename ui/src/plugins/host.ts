@@ -11,16 +11,15 @@
 import { onHostMessage, send, sendFileOpen, sendPluginList } from '../bridge/client'
 import { hostFormat } from '../bridge/formatRpc'
 import type { ClientMessage, HostMessage, PluginListResultMessage, FormatAction, FormatKind } from '../bridge/protocol'
-import { loadMonaco, registerMonarchObject } from '../monaco'
+import { registerMonarchObject } from '../editor'
 import { injectUmdScript } from '../scriptInject'
 import { useDocuments } from '../stores/documents'
-import { useSettings } from '../stores/settings'
 import { usePlugins } from '../stores/plugins'
 import { registerCommandHandler, mergeStaticContributions, executePluginCommand, addPreviewRenderer, addStatusItem, loadPluginTheme, registerSniffer } from './registry'
 import { parsePluginManifest, type CrabPadPluginGlobal, type PluginContext } from './types'
 
-/** 插件静态资源根（相对 document.baseURI：release = https://app.local/plugins/，
- *  dev = Vite 5173 public/plugins——系统插件 dev 可用；外部插件 dev 404 已知限制） */
+/** 插件静态资源根（相对 document.baseURI；原生线 baseURI = https://app.local/，
+ *  由 ui/native/components/editor-shim.js 设定，宿主把该虚拟主机映射到 ui/public/） */
 const pluginsBase = new URL('plugins/', document.baseURI).href
 
 /** 全局导出名（main.js 挂 window.CrabPadPlugin） */
@@ -75,7 +74,7 @@ async function doInit(): Promise<void> {
 
 /** pluginList 请求 + 回包等待；2s 超时 = 空列表；消息层已白名单校验 */
 function requestPluginList(): Promise<PluginListResultMessage> {
-  // 无宿主（纯浏览器 dev）：不发送也收不到回包，立即以空列表落定，否则 initPlugins
+  // 无宿主（非原生环境）：不发送也收不到回包，立即以空列表落定，否则 initPlugins
   // 会卡满 2s 超时才放行（ready 门控被拖延）
   if (window.chrome?.webview === undefined) {
     return Promise.resolve({ t: 'pluginListResult', plugins: [], pluginsDir: null })
@@ -173,22 +172,6 @@ function makeContext(pluginId: string, rootUrl: string): PluginContext {
         addStatusItem(pluginId, item)
       },
     },
-    theme: {
-      applyTokenColors: (
-        themeName: string,
-        rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>,
-      ): void => {
-        // Monaco token 级配色：公开 API defineTheme + setTheme（base 跟随当前深浅底座；
-        // 用户深浅切换后需插件自行重新应用——ctx 契约注释已注明）
-        void loadMonaco()
-          .then((m) => {
-            const base = useSettings().editor.theme === 'dark' ? 'vs-dark' : 'vs'
-            m.editor.defineTheme(themeName, { base, inherit: true, rules, colors: {} })
-            m.editor.setTheme(themeName)
-          })
-          .catch(() => undefined)
-      },
-    },
     host: {
       send: (msg: unknown): void => {
         send(msg as ClientMessage)
@@ -197,7 +180,7 @@ function makeContext(pluginId: string, rootUrl: string): PluginContext {
       format: (format: string, action: string, text: string): Promise<{ text: string; error?: string }> => {
         return hostFormat(format as FormatKind, action as FormatAction, text)
       },
-      /** UMD 脚本装载（Monaco AMD define 摘除防御；相对 url 以插件根解析） */
+      /** 脚本装载（相对 url 以插件根解析） */
       loadScript: (url: string): Promise<void> => {
         return injectUmdScript(new URL(url, rootUrl).href)
       },

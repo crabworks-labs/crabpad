@@ -16,7 +16,12 @@ const { parse, compileScript, compileTemplate } = require(
   path.join(UI_ROOT, 'node_modules', '@vue', 'compiler-sfc'),
 )
 
-const OUT = path.join(__dirname, '..', 'ui-bundle.cjs')
+// 产物一律落 target/bundles（仓库根只留一个入口 crabpad.js）：
+// 目录每次编译前由 build-all.ps1 ⓪ 步清空，故构建顺序固定为 bundle → cargo。
+const ROOT = path.join(__dirname, '..')
+const BUNDLE_DIR = path.join(ROOT, 'target', 'bundles')
+fs.mkdirSync(BUNDLE_DIR, { recursive: true })
+const OUT = path.join(BUNDLE_DIR, 'ui-bundle.cjs')
 
 /**
  * 构建标识（热修 §6.4）：git 短 sha + UTC 时间戳。写进每个 bundle 的首部注释，
@@ -103,7 +108,7 @@ const vueSfcPlugin = {
           // （_Transition），绕过 app.component('Transition', NoopTransition)
           // 注册表 → DOM Transition 在自定义渲染器元素上跑 classList 动画 crash。
           // isBuiltInComponent 恒 false = Transition 走 resolveComponent →
-          // ui-entry.js 注册的 NoopTransition（v-if 语义保留、动画类名忽略，
+          // entries/ui.js 注册的 NoopTransition（v-if 语义保留、动画类名忽略，
           // 控件层第一批不实现动画）。
           isBuiltInComponent: () => false,
         },
@@ -172,58 +177,6 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
     })
 
 /**
- * R1-D：EditorHost / PreviewPane 替换为桩（Monaco 深耦合，且新架构下编辑视口与
- * 预览由 Rust 绘制）。桩源码在 stubs/——**不改 ui/src/****（前端零改动红线）。
- *
- * 必须替换的原因：两者都直接依赖 Monaco/DOM（EditorHost 建 IStandaloneCodeEditor、
- * PreviewPane 用 v-html + IntersectionObserver），QuickJS 无 DOM。
- * 桩保留接口契约（EditorHost 仍 emit('ready')，否则 App.vue 三段门控永久卡死）。
- */
-const stubPlugin = {
-  name: 'crabpad-stubs',
-  setup(build) {
-    const stubs = {
-      'EditorHost.vue': path.join(__dirname, '..', 'stubs', 'EditorHost.vue'),
-      'PreviewPane.vue': path.join(__dirname, '..', 'stubs', 'PreviewPane.vue'),
-    }
-    build.onResolve({ filter: /\.\/(EditorHost|PreviewPane)\.vue$/ }, (args) => {
-      const name = args.path.slice(2)
-      if (!stubs[name]) return null
-      return { path: stubs[name], namespace: 'crabpad-stub' }
-    })
-    build.onLoad({ filter: /.*/, namespace: 'crabpad-stub' }, (args) => {
-      const source = fs.readFileSync(args.path, 'utf8')
-      const { descriptor, errors } = parse(source, { filename: args.path })
-      if (errors.length) return { errors: errors.map((e) => ({ text: String(e.message || e) })) }
-      const id = hash(args.path)
-      let scriptCode = 'const _stub = {}'
-      let bindings
-      if (descriptor.script || descriptor.scriptSetup) {
-        const sc = compileScript(descriptor, { id })
-        scriptCode = sc.content.replace(/export default/, 'const _stub =')
-        bindings = sc.bindings
-      }
-      if (!descriptor.template) {
-        return { contents: `${scriptCode}\nexport default _stub`, loader: 'ts', resolveDir: path.dirname(args.path) }
-      }
-      const tr = compileTemplate({
-        source: descriptor.template.content,
-        filename: args.path,
-        id,
-        isProd: true,
-        compilerOptions: { mode: 'module', bindingMetadata: bindings, isBuiltInComponent: () => false },
-      })
-      if (tr.errors.length) return { errors: tr.errors.map((e) => ({ text: String(e.message || e) })) }
-      return {
-        contents: `${scriptCode}\n${tr.code}\n_stub.render = render\nexport default _stub`,
-        loader: 'ts',
-        resolveDir: path.dirname(args.path),
-      }
-    })
-  },
-}
-
-/**
  * R1-D 血训：真实模板含 TypeScript 语法（`as` 断言、非空 `!`），模板产物必须走
  * ts loader——用 build-ui 默认的 js loader 会报 "Unexpected !"。本插件覆盖
  * vue-template namespace 的 loader 为 ts（与主 vueSfcPlugin 同 namespace，
@@ -254,33 +207,51 @@ const templateTsPlugin = {
   },
 }
 
-// ui-entry = 组件适配工装；app-entry = App 骨架（chrome + overlay 层）
-// chrome-entry = R1 真实 chrome（真实 MenuBar/TabBar/StatusBar + 真 stores + monaco shim）
-buildOnce(path.join(__dirname, '..', 'ui-entry.js'), OUT, 'ui-bundle.cjs')
+// crabpad.js = 产品入口（缺省整壳）；其余四档为开发/中间态对照，住 ui/native/entries/
+// entries/ui.js = 组件适配工装；entries/app.js = App 骨架（chrome + overlay 层）
+// entries/chrome.js = R1 真实 chrome（真实 MenuBar/TabBar/StatusBar + 真 stores + editor shim）
+buildOnce(path.join(ROOT, 'ui', 'native', 'entries', 'ui.js'), OUT, 'ui-bundle.cjs')
   .then(() =>
     buildOnce(
-      path.join(__dirname, '..', 'app-entry.js'),
-      path.join(__dirname, '..', 'app-bundle.cjs'),
+      path.join(ROOT, 'ui', 'native', 'entries', 'app.js'),
+      path.join(BUNDLE_DIR, 'app-bundle.cjs'),
       'app-bundle.cjs'
     )
   )
   .then(() =>
     buildOnce(
-      path.join(__dirname, '..', 'chrome-entry.js'),
-      path.join(__dirname, '..', 'chrome-bundle.cjs'),
+      path.join(ROOT, 'ui', 'native', 'entries', 'chrome.js'),
+      path.join(BUNDLE_DIR, 'chrome-bundle.cjs'),
       'chrome-bundle.cjs'
     )
   )
+  // 此处曾多传一个 stubPlugin（把 EditorHost/PreviewPane 打进根目录 stubs/ 的桩），
+  // 2026-10-23 取证为死代码并连桩删除：它的 onResolve filter
+  // `/\.\/(EditorHost|PreviewPane)\.vue$/` 从不命中——真实 import 是
+  // `./components/EditorHost.vue`（ui/src/App.vue:12,18），名字前是 `components/`
+  // 而非紧邻的 `./`。产物对账：五个 bundle 内 `editor-host-stub` 各 0 次，真组件独有
+  // 的 `editor-host-split`/`editor-host-diff` 各 1 次。事实方案 = 根目录
+  // `ui/native/components/editor-shim.js`（crabpad.js 首个 import）承接编辑器/DOM 面，真实组件照常
+  // 打包，编辑视口与预览的像素仍归 Rust 侧绘制。
   .then(() =>
     buildOnce(
-      path.join(__dirname, '..', 'app-full-entry.js'),
-      path.join(__dirname, '..', 'app-full-bundle.cjs'),
+      path.join(ROOT, 'crabpad.js'),
+      path.join(BUNDLE_DIR, 'app-full-bundle.cjs'),
       'app-full-bundle.cjs',
-      [stubPlugin, templateTsPlugin]
+      [templateTsPlugin]
+    )
+  )
+  // vue-bundle = V 线控件工具包演示档（--vline / --shot-vline 用；不入 dist-app）
+  // 曾是「手工敲一条 esbuild 命令」的产物且不入库 ⇒ 清仓库时删掉就无法重建
+  .then(() =>
+    buildOnce(
+      path.join(ROOT, 'ui', 'native', 'entries', 'vline.js'),
+      path.join(BUNDLE_DIR, 'vue-bundle.cjs'),
+      'vue-bundle.cjs'
     )
   )
   .then(() => {
     // 供 package-app.ps1 填 assets.manifest.json 的 buildId（单一来源）
-    fs.writeFileSync(path.join(__dirname, '..', 'build-id.txt'), `${BUILD_ID}\n`)
+    fs.writeFileSync(path.join(BUNDLE_DIR, 'build-id.txt'), `${BUILD_ID}\n`)
     console.log(`build-id.txt: ${BUILD_ID}`)
   })

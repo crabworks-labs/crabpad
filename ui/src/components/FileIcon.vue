@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 文件类型图标：文件名 → Lucide 线条 SVG + 类型色（与标签栏/预览按钮的
  * Lucide 图标同风格，stroke=currentColor、颜色 inline 注入深浅主题通用）。
- * 扩展名覆盖与 monaco.ts LANG_BY_EXT 支持集呼应（json/jsonc/xml/svg 等），
+ * 扩展名覆盖与 Rust Monarch 插件语言扩展名表呼应（json/jsonc/xml/svg 等），
  * 未知扩展名回退默认文件图标（中性灰）。使用处：工作区树（替代统一圆点）
  * 与标签栏（干净标签显示类型图标，脏标签仍显示珊瑚色脏点）。
  * 路径取自 lucide-static v1.39（ISC）；markdown 无官方图标，按标准 logo 手绘。 */

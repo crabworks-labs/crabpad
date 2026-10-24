@@ -311,7 +311,7 @@ impl EditorSurface {
     /// A.29 换肤：切换 token 色表与编辑区底色（三底座）。
     ///
     /// 只换配色，**不动**文本/光标/选区/undo 栈——所以已开标签切主题是
-    /// 无损的（老架构 Monaco `setTheme` 同语义）。`window_dirty` 置真让
+    /// 无损的（与全局主题切换同语义）。`window_dirty` 置真让
     /// 窗口调度器重算帧（否则大文件窗口标签会保留旧配色直到下次滚动）。
     /// A.31：设置正文字体族（`fontFamily` + `cjkFontFamily` 合成的回退列表）。
     /// 与 `set_theme` 同语义：只改呈现参数并标脏，不动文本/光标/undo 栈。
@@ -407,7 +407,7 @@ impl EditorSurface {
         true
     }
 
-    /// 删除选区或退格（Monaco 语义：有选区删选区，否则删前一字符）
+    /// 删除选区或退格（编辑器语义：有选区删选区，否则删前一字符）
     pub fn delete_backward_at_caret(&mut self) -> bool {
         if self.delete_selection() {
             return true;
@@ -902,7 +902,7 @@ mod tests {
 
     const RUST_MONARCH: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/ui/public/plugins/crabpad-lang-code/lang/rust.monarch.json"
+        "/ui/public/plugins/crabpad-lang-rust/lang/rust.monarch.json"
     ));
 
     fn vp() -> Viewport {

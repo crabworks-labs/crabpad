@@ -92,6 +92,8 @@ watch(
           <path d="M9 3v18" />
           <path d="m14 9 3 3-3 3" />
         </svg>
+        <!-- 点亮态指示条：必须是真子元素（V 线丢弃 ::after 伪元素规则） -->
+        <span class="toggle-indicator" aria-hidden="true"></span>
       </button>
       <div
         v-for="(tab, i) in docs.tabs"
@@ -137,6 +139,7 @@ watch(
           <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
           <path d="m2 2 20 20" />
         </svg>
+        <span class="toggle-indicator" aria-hidden="true"></span>
       </button>
     </div>
   </div>

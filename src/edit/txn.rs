@@ -1,4 +1,4 @@
-//! K2 开篇：事务化撤销（Monaco 分组语义 golden 对齐版）。
+//! K2 开篇：事务化撤销（编辑器分组语义 golden 对齐版）。
 //!
 //! 分组规则（由 K0 golden 三场景实测反推，全部吻合——见 testdata/golden）：
 //! 1. 插入（type/newline）与上一个**插入型**单元合并（跨 moveTo 亦合并）；
@@ -8,7 +8,7 @@
 //!
 //! 推导记录：typing-basic(depth3)= {hello,NL,世界}{BS}{界}；cursor-edit(depth2)=
 //! {ac,NL,第二行,b(跨 move 合并)}{BS}；undo-redo(depth2)= {abc,def}{ghi}——
-//! 文本与 undo_depth 双双与 Monaco 观测精确一致。
+//! 文本与 undo_depth 双双与编辑器观测精确一致。
 
 use super::doc::{EditorKernelDoc, Pos, RopeDoc};
 use crate::k0::Op;
@@ -20,7 +20,7 @@ struct TxnUnit {
     after: String,
 }
 
-/// 带事务撤销的内核文档（K2 第一步：单光标 + Monaco 分组语义）
+/// 带事务撤销的内核文档（K2 第一步：单光标 + 编辑器分组语义）
 pub struct RopeTxn {
     doc: RopeDoc,
     undo_stack: Vec<TxnUnit>,
@@ -163,7 +163,7 @@ impl RopeTxn {
     }
 
     /// 退格。行内删前一 char；行首删 \n 合并到上一行行尾（K0 golden 未覆盖的
-    /// 扩展，语义 = Monaco BS）。backspace 恒开启新撤销单元（规则 2）。
+    /// 扩展，语义 = BS）。backspace 恒开启新撤销单元（规则 2）。
     /// 返回 (新 caret, 是否有删除)。
     pub fn delete_backward(&mut self, caret: Pos) -> (Pos, bool) {
         if caret.line == 1 && caret.col <= 1 {
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn golden_undo_redo_scenario_text_exact() {
-        // golden undo-redo：Monaco 观测最终文本 abcdefghi（含撤销合并语义）
+        // golden undo-redo：编辑器观测最终文本 abcdefghi（含撤销合并语义）
         let t = txn(&[
             Op::Type { text: "abc".into() },
             Op::Type { text: "def".into() },

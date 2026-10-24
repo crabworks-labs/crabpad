@@ -1,8 +1,8 @@
 <script setup lang="ts">
-/** 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + [工作区侧栏] + 标签栏 + Monaco 编辑器
+/** 主界面：标题栏（拖动/窗口控制）+ 菜单栏 + [工作区侧栏] + 标签栏 + 编辑器
  * + 状态栏 + 设置对话框 + 多条件查找面板 + 跨文件查找面板 + 运行命令对话框；
  * 全局快捷键集中于本组件且由 settings.keys 键位表驱动（查找与行操作/列模式为捕获期
- * 拦截——前者防 Monaco 抢 Ctrl+F，后者抢在 Monaco 内置 Ctrl+D/Ctrl+Y 等之前；
+ * 拦截——前者防编辑器抢 Ctrl+F，后者抢在编辑器内置 Ctrl+D/Ctrl+Y 等之前；
  * Ctrl+= / Ctrl+- 字号、Ctrl+P 打印为固定键位），桥消息接线见 onHostMessage；
  * 自动保存定时器（会话快照 + 脏文件写回）；深浅主题；P4：workspaceRoot 回包
  * 写入 ui store（侧栏随 visible 展示）、打印走 @media print 专用打印视图。 */
@@ -40,8 +40,7 @@ import {
 } from './bridge/client'
 import type { FileOpenedMessage, KeyAction } from './bridge/protocol'
 import { matchesBinding } from './keys'
-import { installFileDrop } from './filedrop'
-import { loadMonaco } from './monaco'
+import { loadEditorApi } from './editor'
 import { previewKind } from './preview'
 import { initPlugins } from './plugins/host'
 import { executePluginCommand, pluginCommandForEvent, pluginThemeVars } from './plugins/registry'
@@ -61,26 +60,33 @@ const ui = useUi()
 const meeting = useMeeting()
 const meetingConfig = useMeetingConfig()
 
+/* ---- 首屏过渡遮罩（2026-10-23）：宿主在首帧上屏后阶梯投递 bootVeil.alpha；
+ * alpha 归零即撤下节点（null），此后不参与解析与命中。QuickJS 的定时器是桩，
+ * 淡出不能由 JS 自驱——动效的唯一驱动方是宿主线程。 ---- */
+const bootAlpha = ref<number | null>(null)
+/* 两段式淡出：锁标只在前半段可见（alpha 1→0.5 时已淡到 0），之后只剩
+ * 与 chrome 同源的底色继续溶解——避免遮罩文字和空态引导文字在中心区
+ * 长时间叠字。两个 opacity 相乘（paint 层级联），这里只管锁标自身。 */
+const bootLockAlpha = computed(() =>
+  bootAlpha.value === null ? 0 : Math.max(0, bootAlpha.value * 2 - 1),
+)
+
 /* ---- 启动就绪信号（两段式，2026-09-08 启动性能优化）：
- * 第一段 shellReady：Vue 挂载完成即发 —— 宿主收到即 reveal 显示 WebHost，
- *   用户先看到完整 chrome（标题栏/菜单/标签栏/状态栏），Monaco 与插件后台继续装载；
- * 第二段 monacoReady/editorReady/pluginsReady：装载落定后冲刷排队中的
+ * 第一段 shellReady：Vue 挂载完成即发 —— 宿主收到即 reveal 显示窗口，
+ *   用户先看到完整 chrome（标题栏/菜单/标签栏/状态栏），编辑器与插件后台继续装载；
+ * 第二段 shimReady/editorReady/pluginsReady：装载落定后冲刷排队中的
  *   sessionRestore/启动文件 —— 保住 P-A 语义「标签建模时插件静态贡献已合并」。
- * 插件 main.js 注入与 loadMonaco 的串行约束（P6 define 竞争教训）保持不变。 ---- */
-const monacoReady = ref(false)
+ * 插件 main.js 注入与 loadEditorApi 的串行约束（P6 define 竞争教训）保持不变。 ---- */
+const shimReady = ref(false)
 const editorReady = ref(false)
 const pluginsReady = ref(false)
 let shellReadySent = false
-
-/* 文件拖放接管（filedrop.ts）：拦截 OS 文件拖放防 WebView2 默认导航/外开浏览器，
- * 拖入文件走既有 fileOpen（未知扩展名 plaintext 兜底 = txt 模式） */
-let uninstallFileDrop: (() => void) | null = null
 
 function onEditorReady(): void {
   editorReady.value = true
 }
 
-watch([monacoReady, editorReady, pluginsReady], ([m, e, p]) => {
+watch([shimReady, editorReady, pluginsReady], ([m, e, p]) => {
   if (m && e && p) {
     flushPendingSession()
   }
@@ -173,7 +179,7 @@ function restartAutosave(): void {
 watch(() => settings.autosave, restartAutosave, { deep: true })
 
 /* P3 深浅主题：theme → <html data-theme>（styles.css 深色变量组按此选择器生效，
- * 全部组件走 CSS 变量自动继承；Monaco 侧主题在 EditorHost 同步） */
+ * 全部组件走 CSS 变量自动继承；编辑器着色由宿主 settingsPut 后的渲染层应用） */
 watchEffect(() => {
   document.documentElement.dataset.theme = settings.editor.theme
 })
@@ -223,8 +229,8 @@ watch(previewOn, (on) => {
   if (!on && ui.previewFullscreen) ui.exitPreviewFullscreen()
 })
 
-/** 查找键位捕获期拦截（P2 Task 6）：编辑器持焦时 Ctrl+F 先被 Monaco 内置查找消费，
- * 故在 window 捕获期拦下（阻断 Monaco 与本组件冒泡分发）切换多条件查找面板；
+/** 查找键位捕获期拦截（P2 Task 6）：编辑器持焦时 Ctrl+F 先被编辑器内置查找消费，
+ * 故在 window 捕获期拦下（阻断编辑器与本组件冒泡分发）切换多条件查找面板；
  * 焦点已在面板内时改为聚焦首条件输入（不关闭）。设置对话框打开期间不触发 */
 function onFindKeyCapture(ev: KeyboardEvent): void {
   if (ev.defaultPrevented || ui.settingsOpen) return
@@ -238,10 +244,10 @@ function onFindKeyCapture(ev: KeyboardEvent): void {
 
 /** 编辑器域快捷键捕获期分发表（IDEA 键位族）：Ctrl+D / Ctrl+Y / Alt+Shift+方向 /
  * Alt+Shift+Insert / Ctrl+(/Shift+/) / Ctrl+Shift+U/L/T / Alt+Shift+S/D/R/E/T 等
- * 与 Monaco 内置绑定冲突（多光标、redo、注释、列选），须先于 Monaco 持焦时的
+ * 与编辑器内置绑定冲突（多光标、redo、注释、列选），须先于编辑器持焦时的
  * 冒泡处理拦下；editableOnly 项需可编辑普通标签（大文件只读标签放行原生行为），
  * 列模式与菜单一致不分标签状态。焦点在 chrome 输入控件（查找面板等）时不触发
- * （Monaco 自身的 .inputarea 除外）。 */
+ * （编辑器自身的 .inputarea 除外）。 */
 const EDIT_KEY_TABLE: ReadonlyArray<{ action: KeyAction; editableOnly: boolean; run: () => void }> = [
   { action: 'copyLine', editableOnly: true, run: () => docs.runEditorAction('editor.action.copyLinesDownAction') },
   { action: 'deleteLine', editableOnly: true, run: () => docs.runEditorAction('editor.action.deleteLines') },
@@ -262,7 +268,7 @@ const EDIT_KEY_TABLE: ReadonlyArray<{ action: KeyAction; editableOnly: boolean; 
 
 function onEditKeyCapture(ev: KeyboardEvent): void {
   if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible || ui.workspaceAliasOpen) return
-  // 焦点守卫：chrome 输入控件内不触发编辑器动作（Monaco 的 .inputarea 是 textarea 需放行）
+  // 焦点守卫：chrome 输入控件内不触发编辑器动作（编辑器的 .inputarea 是 textarea 需放行）
   if (ev.target instanceof Element && ev.target.closest('input, textarea:not(.inputarea), select') !== null) {
     return
   }
@@ -279,7 +285,7 @@ function onEditKeyCapture(ev: KeyboardEvent): void {
   }
 }
 
-/** 全局快捷键唯一入口（EditorHost 不注册 Monaco addCommand，避免双发）。
+/** 全局快捷键唯一入口（编辑器实例不注册键位命令）。
  * 键位来自 settings.keys（设置面板可改，响应式即时生效）；模态对话框打开期间不触发 */
 function onKeydown(ev: KeyboardEvent): void {
   if (ev.defaultPrevented || ui.settingsOpen || ui.runDialogVisible || ui.workspaceAliasOpen) return
@@ -367,6 +373,9 @@ function ioOpLabel(op: string): string {
 
 onHostMessage((msg) => {
   switch (msg.t) {
+    case 'bootVeil':
+      bootAlpha.value = msg.alpha > 0 ? msg.alpha : null
+      break
     case 'fileOpened':
       // 同 sessionRestore：启动文件（宿主 Init 直发）装载未落定时排队
       if (pluginsReady.value) void docs.openFromHost(msg)
@@ -502,28 +511,24 @@ onHostMessage((msg) => {
 })
 
 onMounted(() => {
-  window.addEventListener('keydown', onFindKeyCapture, true) // 捕获期：先于 Monaco 内置 Ctrl+F
-  window.addEventListener('keydown', onEditKeyCapture, true) // 捕获期：先于 Monaco 内置行操作/列选键
+  window.addEventListener('keydown', onFindKeyCapture, true) // 捕获期：先于编辑器内置 Ctrl+F
+  window.addEventListener('keydown', onEditKeyCapture, true) // 捕获期：先于编辑器内置行操作/列选键
   window.addEventListener('keydown', onKeydown)
-  uninstallFileDrop = installFileDrop((path) => sendFileOpen(path))
   restartAutosave()
   restartMeetingTick()
   // 两段式 ready 第一段：Vue chrome 挂载完成即发 —— 宿主收到即 reveal 显示窗口，
-  // Monaco/插件后台继续装载（会话恢复/启动文件在装载落定前排队，见「启动就绪信号」）
+  // 编辑器/插件后台继续装载（会话恢复/启动文件在装载落定前排队，见「启动就绪信号」）
   if (!shellReadySent) {
     shellReadySent = true
     sendReady()
   }
   sendSettingsGet()
   sendRecentFiles() // 预热最近文件列表（文件菜单展开时还会刷新）
-  // 串行化（monaco 先、插件后）：injectUmdScript 装载插件 main.js 需临时摘除
-  // window.define（防 Monaco AMD loader 截胡 UMD 包），若与 loadMonaco 的 AMD
-  // 模块链加载并行，editor.main 的 define(...) 注册会落在摘除窗口被吞——模块
-  // 永久 loading、editorReady 永不置位（系统插件将 main.js 注入从 1 次增至
-  // 6 次后该竞争必现，2026-09-08 冒烟定位）。串行约束不因两段式 ready 改变。
-  void loadMonaco()
+  // 顺序固定：先等编辑器门控（原生线由 editor-shim 同步提供），再装载插件——
+  // 插件静态贡献合并与 activate 都可能用到编辑器 API。
+  void loadEditorApi()
     .then(() => {
-      monacoReady.value = true
+      shimReady.value = true
       return initPlugins()
     })
     .then(() => {
@@ -531,8 +536,8 @@ onMounted(() => {
     })
     .catch((err: unknown) => {
       // 失败也放行（排队中的会话恢复/启动文件照常冲刷），后续文件打开再报错
-      console.error('[monaco/插件] 装载失败', err)
-      monacoReady.value = true
+      console.error('[editor/插件] 装载失败', err)
+      shimReady.value = true
       pluginsReady.value = true
     })
 })
@@ -541,7 +546,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onFindKeyCapture, true)
   window.removeEventListener('keydown', onEditKeyCapture, true)
   window.removeEventListener('keydown', onKeydown)
-  uninstallFileDrop?.()
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
   if (meetingTickTimer !== undefined) window.clearInterval(meetingTickTimer)
 })
@@ -616,7 +620,7 @@ onBeforeUnmount(() => {
     <AboutDialog v-if="ui.aboutOpen" />
     <RunDialog v-if="ui.runDialogVisible" />
     <WorkspaceAliasDialog v-if="ui.workspaceAliasOpen" />
-    <!-- P4 编辑器右键菜单（fixed 定位随 ui.contextMenu；接管 Monaco 内置英文菜单） -->
+    <!-- P4 编辑器右键菜单（fixed 定位随 ui.contextMenu；接管编辑器内置英文菜单） -->
     <ContextMenu />
     <!-- 全局消息弹窗（原生 alert/confirm 的现代化替代，唯一实例） -->
     <MessageBox />
@@ -625,6 +629,23 @@ onBeforeUnmount(() => {
     <div v-if="printing" class="print-root">
       <h1>{{ basename(docs.activeTab?.path ?? null) }}</h1>
       <pre>{{ docs.activeTab?.model.getValue() ?? '' }}</pre>
+    </div>
+
+    <!-- 首屏过渡：宿主在 reveal 时推入（alpha=1），随后阶梯降至 0 撤下；
+         底色与启动清屏同源（--chrome），窗口首现与系统纠正尺寸都不露黑底 -->
+    <div v-if="bootAlpha !== null" class="boot-veil" :style="{ opacity: bootAlpha }" aria-hidden="true">
+      <div class="boot-lockup" :style="{ opacity: bootLockAlpha }">
+        <div class="boot-mark">
+          <svg viewBox="0 0 256 256" fill="none" stroke="#ffffff">
+            <path d="M145.1 94.6A50 50 0 1 0 145.1 161.4" stroke-width="30" />
+            <path d="M184 92H202M193 92V164M184 164H202" stroke-width="12" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="boot-word">
+          <span class="boot-name">CrabPad</span>
+          <span class="boot-hint">{{ t('boot.hint') }}</span>
+        </div>
+      </div>
     </div>
   </div>
 </template>

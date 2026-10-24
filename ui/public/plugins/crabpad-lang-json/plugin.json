@@ -19,8 +19,7 @@
           ".json",
           ".jsonc"
         ],
-        "formatCommand": "crabpad-lang-json.format",
-        "formatMonaco": "selection"
+        "formatCommand": "crabpad-lang-json.format"
       }
     ],
     "fileIcons": [

@@ -1,6 +1,6 @@
 /**
  * 行操作纯函数（P4 编辑菜单 · N++ Line Operations 对齐）：
- * 排序（数字感知）/ 去重 / 删空行 / 行转置。全部不触 Monaco，
+ * 排序（数字感知）/ 去重 / 删空行 / 行转置。全部不触编辑器，
  * 由 documents store 取选区行应用后 executeEdits 写回（undo 栈可回退）。
  */
 

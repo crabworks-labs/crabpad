@@ -1,6 +1,6 @@
 //! K4 Monarch-Rust 逐行 tokenizer（对应 monarchLexer.ts）。
 //!
-//! 核心语义与 Monaco Monarch 严格一致：
+//! 核心语义与 Monarch 语法定义严格一致：
 //! - 逐行 tokenize，每行从当前位置尝试当前状态的规则（按出现顺序）
 //! - 第一个匹配的规则获胜（regex 锚定于当前位置）
 //! - 应用 action：emit token → 状态转移（push/pop/switchTo）→ 前进位置

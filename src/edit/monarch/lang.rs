@@ -1,7 +1,6 @@
 //! K4 Monarch-Rust：语言定义 JSON 的解析类型（K4 第一步）。
 //!
-//! 对应 Monaco `monaco-editor/src/basic-languages/monarch/monarchCommon.ts`
-//! 的 ILanguage/ITokenizer/Rule 等接口的 serde 反序列化镜像——JSON 结构
+//! ILanguage/ITokenizer/Rule 等接口的 serde 反序列化镜像——JSON 结构
 //! 与插件 .monarch.json 文件 1:1 对应（后端契约同源，语法高亮资产单源）。
 
 use serde::Deserialize;

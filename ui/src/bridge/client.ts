@@ -1,6 +1,6 @@
 /**
  * 桥客户端：postMessage 发送 + 宿主消息订阅。
- * 无宿主（纯浏览器打开，如 vite dev 裸跑）时发送仅告警，保证页面可独立调试。
+ * 无宿主（非原生环境）时发送仅告警，保证页面可独立调试。
  */
 
 import { parseHostMessage, type ClientMessage, type EditorSettings, type FormatAction, type FormatKind, type HostMessage, type MeetingSearchMessage, type MeetingSearchMode, type SessionTabPayload } from './protocol'

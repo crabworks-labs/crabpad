@@ -119,6 +119,12 @@ impl VlineApp {
         self.host.kernel()
     }
 
+    /// 插件资源读取面：注入 `__crabpadPluginAsset(url)`（front-end `<script>`/fetch 桩消费）。
+    /// 在 chrome 装载后、桥泵首次投递 pluginListResult 之前调用。
+    pub(crate) fn install_asset_reader(&mut self, plugins: std::rc::Rc<crate::plugins::PluginRegistry>) {
+        self.host.install_asset_reader(plugins);
+    }
+
     /// 泛化带参动作（setProps(json) 等）+ sync；返回本次 ops 变更数
     pub fn call_str(&mut self, name: &str, arg: &str) -> usize {
         self.host.call_str(name, arg);
@@ -200,6 +206,10 @@ impl VlineApp {
             "modal-footer",
             "field-row",
             "find-panel",
+            // 首屏过渡遮罩（CRABPAD_DIAG_BOOT 目检：reveal 首帧是否覆盖整窗）
+            "boot-veil",
+            "boot-lockup",
+            "boot-mark",
         ] {
             if let Some(id) = self.tree.find_by_class(cls) {
                 if let Some(r) = layout.rects.get(&id) {

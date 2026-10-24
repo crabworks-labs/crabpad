@@ -15,7 +15,7 @@ pollster = "0.4"
 # K4 Monarch：fancy-regex（lookaround 支持；16 内置语言中 10 个用到）
 fancy-regex = "0.14"
 # K4 Monarch 匹配加速：regex（线性引擎，覆盖 94% 规则；M5 实测比 fancy-regex 快 5×，
-# 20 万行深跳重放从 16s 降到 Monaco 量级）——新增直接依赖，见 M5 commit 说明
+# 20 万行深跳重放从 16s 降到 编辑器量级）——新增直接依赖，见 M5 commit 说明
 regex = "1"
 # K3：diff 引擎（行级）+ oracle 对照（测试用）
 imara-diff = "0.2.0"
@@ -31,7 +31,8 @@ encoding_rs = "0.8"
 # 一整套像素/色彩转换——本渲染器只需要「字节 → RGBA8 + 宽高」，多出来的依赖既
 # 涨体积又要在随包许可清单里加 BSD 版权条款。直连四个解码器换来的是：依赖面
 # 更小、许可全是 MIT/Apache/Zlib，以及**解码上限自己捏**（用户拖进来的图不可信，
-# 宽高与像素总量两道闸必须长在宿主侧，见 `src/render/image.rs`）。
+# 宽高与像素总量两道闸必须长在宿主侧，见 `src/render/image.rs`。
+# 同一 crate 也供 `src/shot.rs` 直接写取证 PNG（不再落 BMP + 另跑转换脚本）。
 png = "0.18.1"
 zune-jpeg = "0.5.15"
 image-webp = "0.2.4"

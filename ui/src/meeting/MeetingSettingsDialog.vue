@@ -6,6 +6,8 @@
  * 分类：语音识别（云端 ASR + 本地引擎 + 引擎状态）/ 纪要生成（大模型）/ 会议存储。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import AppInput from '../components/AppInput.vue'
+import AppSelect from '../components/AppSelect.vue'
 import { onHostMessage, sendPickFolder } from '../bridge/client'
 import type { HostMessage, MeetingSettingsPayload } from '../bridge/protocol'
 import { t, tf } from '../i18n'
@@ -214,57 +216,57 @@ onBeforeUnmount(() => {
             <h4 class="ms-sub">{{ t('ms.cloudAsr') }}</h4>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.asrUrl') }}</span>
-              <input v-model="draft.asrUrl" type="text" placeholder="https://…/v1" spellcheck="false" />
+              <AppInput v-model="draft.asrUrl" class="ai-grow" placeholder="https://…/v1" />
             </label>
             <p class="ms-hint">{{ t('st.asrUrlHint') }}</p>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.asrKey') }}</span>
-              <input v-model="draft.asrKey" type="password" :placeholder="t('st.keyPlaceholder')" spellcheck="false" />
+              <AppInput v-model="draft.asrKey" class="ai-grow" type="password" :placeholder="t('st.keyPlaceholder')" />
             </label>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.asrModel') }}</span>
-              <input v-model="draft.asrModel" type="text" placeholder="whisper-1" spellcheck="false" />
+              <AppInput v-model="draft.asrModel" class="ai-grow" placeholder="whisper-1" />
             </label>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.asrFormat') }}</span>
-              <select v-model="draft.asrFormat" class="ms-select">
+              <AppSelect v-model="draft.asrFormat" class="ai-grow">
                 <option value="openai-audio">openai-audio</option>
                 <option value="whisper-cpp">whisper-cpp</option>
-              </select>
+              </AppSelect>
             </label>
             <p class="ms-hint">{{ t('st.asrFormatHint') }}</p>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.asrLang') }}</span>
-              <select v-model="draft.asrLang" class="ms-select">
+              <AppSelect v-model="draft.asrLang" class="ai-grow">
                 <option value="auto">{{ t('st.asrLangAuto') }}</option>
                 <option value="zh">{{ t('st.asrLangZh') }}</option>
                 <option value="en">{{ t('st.asrLangEn') }}</option>
-              </select>
+              </AppSelect>
             </label>
             <p class="ms-hint">{{ t('st.asrLangHint') }}</p>
 
             <h4 class="ms-sub">{{ t('st.localAsr') }}</h4>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.localEngine') }}</span>
-              <select v-model="draft.local.engine" class="ms-select">
+              <AppSelect v-model="draft.local.engine" class="ai-grow">
                 <option value="whisper">{{ t('st.localEngineWhisper') }}</option>
                 <option value="sherpa">{{ t('st.localEngineSherpa') }}</option>
-              </select>
+              </AppSelect>
             </label>
             <p class="ms-hint">{{ draft.local.engine === 'sherpa' ? t('st.localEngineSherpaHint') : t('st.localEngineWhisperHint') }}</p>
             <template v-if="draft.local.engine === 'sherpa'">
               <label class="ms-row">
                 <span class="ms-label">{{ t('st.sherpaModelType') }}</span>
-                <select v-model="draft.local.modelType" class="ms-select">
+                <AppSelect v-model="draft.local.modelType" class="ai-grow">
                   <option value="sense-voice">{{ t('st.sherpaModelSenseVoice') }}</option>
                   <option value="fire-red-ctc">{{ t('st.sherpaModelFireRed') }}</option>
                   <option value="qwen3-asr">{{ t('st.sherpaModelQwen3') }}</option>
-                </select>
+                </AppSelect>
               </label>
               <p class="ms-hint">{{ t('st.sherpaModelHint') }}</p>
               <label v-if="draft.local.modelType === 'qwen3-asr'" class="ms-row">
                 <span class="ms-label">{{ t('st.sherpaHotwords') }}</span>
-                <input v-model="draft.local.hotwords" type="text" :placeholder="t('st.sherpaHotwordsPh')" spellcheck="false" />
+                <AppInput v-model="draft.local.hotwords" class="ai-grow" :placeholder="t('st.sherpaHotwordsPh')" />
               </label>
               <p v-if="draft.local.modelType === 'qwen3-asr'" class="ms-hint">{{ t('st.sherpaHotwordsHint') }}</p>
               <div v-if="draft.local.modelType === 'sense-voice'" class="ms-row">
@@ -275,7 +277,7 @@ onBeforeUnmount(() => {
                   :class="{ on: draft.local.itn }"
                   :title="draft.local.itn ? t('st.on') : t('st.off')"
                   @click="draft.local.itn = !draft.local.itn"
-                ></button>
+                ><span class="toggle-knob"></span></button>
               </div>
               <p v-if="draft.local.modelType === 'sense-voice'" class="ms-hint">{{ t('st.sherpaItnHint') }}</p>
             </template>
@@ -287,7 +289,7 @@ onBeforeUnmount(() => {
                 :class="{ on: draft.local.enabled }"
                 :title="draft.local.enabled ? t('st.on') : t('st.off')"
                 @click="draft.local.enabled = !draft.local.enabled"
-              ></button>
+              ><span class="toggle-knob"></span></button>
             </div>
             <p class="ms-hint">{{ t('st.localAsrEnableHint') }}</p>
             <div class="ms-row">
@@ -299,15 +301,15 @@ onBeforeUnmount(() => {
             </div>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.localAsrExe') }}</span>
-              <input v-model="draft.local.exe" type="text" spellcheck="false" />
+              <AppInput v-model="draft.local.exe" class="ai-grow" />
             </label>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.localAsrModel') }}</span>
-              <input v-model="draft.local.model" type="text" spellcheck="false" />
+              <AppInput v-model="draft.local.model" class="ai-grow" />
             </label>
             <label v-if="draft.local.engine === 'whisper'" class="ms-row">
               <span class="ms-label">{{ t('st.localAsrPort') }}</span>
-              <input :value="draft.local.port" type="text" spellcheck="false" @change="setLocalPort(($event.target as HTMLInputElement).value)" />
+              <input class="ms-legacy-input" :value="draft.local.port" type="text" spellcheck="false" @change="setLocalPort(($event.target as HTMLInputElement).value)" />
             </label>
           </template>
 
@@ -315,24 +317,24 @@ onBeforeUnmount(() => {
           <template v-else-if="nav === 'minutes'">
             <label class="ms-row">
               <span class="ms-label">{{ t('st.llmUrl') }}</span>
-              <input v-model="draft.llmUrl" type="text" placeholder="https://…/v1" spellcheck="false" />
+              <AppInput v-model="draft.llmUrl" class="ai-grow" placeholder="https://…/v1" />
             </label>
             <p class="ms-hint">{{ t('st.llmUrlHint') }}</p>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.llmKey') }}</span>
-              <input v-model="draft.llmKey" type="password" :placeholder="t('st.keyPlaceholder')" spellcheck="false" />
+              <AppInput v-model="draft.llmKey" class="ai-grow" type="password" :placeholder="t('st.keyPlaceholder')" />
             </label>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.llmModel') }}</span>
-              <input v-model="draft.llmModel" type="text" :placeholder="t('st.llmModelPlaceholder')" spellcheck="false" />
+              <AppInput v-model="draft.llmModel" class="ai-grow" :placeholder="t('st.llmModelPlaceholder')" />
             </label>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.translateLang') }}</span>
-              <select v-model="draft.translateLang" class="ms-select">
+              <AppSelect v-model="draft.translateLang" class="ai-grow">
                 <option value="off">{{ t('st.translateLangOff') }}</option>
                 <option value="zh">{{ t('st.translateLangZh') }}</option>
                 <option value="en">{{ t('st.translateLangEn') }}</option>
-              </select>
+              </AppSelect>
             </label>
             <p class="ms-hint">{{ t('st.translateLangHint') }}</p>
             <div class="ms-row">
@@ -343,7 +345,7 @@ onBeforeUnmount(() => {
                 :class="{ on: draft.minutesNormalize }"
                 :title="draft.minutesNormalize ? t('st.on') : t('st.off')"
                 @click="draft.minutesNormalize = !draft.minutesNormalize"
-              ></button>
+              ><span class="toggle-knob"></span></button>
             </div>
             <p class="ms-hint">{{ t('st.minutesNormalizeHint') }}</p>
           </template>
@@ -352,7 +354,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.meetingDir') }}</span>
-              <input :value="draft.storageDir || t('st.default')" type="text" readonly :title="draft.storageDir || t('st.meetingDirHint')" />
+              <input class="ms-legacy-input" :value="draft.storageDir || t('st.default')" type="text" readonly :title="draft.storageDir || t('st.meetingDirHint')" />
               <button type="button" class="btn" @click="browseDir">{{ t('common.browse') }}</button>
               <button type="button" class="btn" :disabled="draft.storageDir === ''" @click="resetDir">{{ t('st.meetingDirReset') }}</button>
             </label>
@@ -390,33 +392,50 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.ms-mask{position:absolute;inset:0;z-index:60;display:grid;place-items:start center;padding-top:var(--dialog-top);background:rgba(0,0,0,.34)}
-.ms-dialog{width:min(760px,calc(100% - 40px));max-height:calc(100% - var(--dialog-top) - 20px);display:flex;flex-direction:column;border:1px solid var(--border);border-radius:8px;background:var(--surface);box-shadow:0 16px 48px rgba(0,0,0,.28);color:var(--text)}
-.ms-head{padding:12px 16px;background:var(--chrome);border-bottom:1px solid var(--border)}
-.ms-body{display:grid;grid-template-columns:150px 1fr;min-height:0;flex:1}
-.ms-nav{border-right:1px solid var(--border);background:var(--chrome);padding:8px 6px;display:flex;flex-direction:column;gap:2px}
+.ms-mask{position:absolute;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;padding-top:var(--dialog-top);padding-bottom:10px;background:rgba(0,0,0,.34)}
+/* 限高**不能**用 max-height：`.ms-mask` 绝对定位在 `.meeting-home`
+ * （overflow:hidden，起于 chrome 之下）内，而 CSS 层对 `calc()` 里的 `%` 按
+ * **视口**近似求值（cssrules.rs `Viewport` 注释）——`calc(100% - 20px)` 会变成
+ * 固定 700px，仍越过会议区底边（200% DPI 1080x720 实测：footer 与「本地端口」
+ * 行不可见且面板不滚）。故改由**弹性容器收缩**定高：遮罩是定高的 column flex，
+ * 弹窗 base = 内容高、`min-height:0` + overflow:hidden 允许被压到容器内容盒，
+ * 面板（.ms-panel overflow:auto）随之真正滚动。`padding-bottom` 留出底边余量。 */
+.ms-dialog{width:760px;max-width:calc(100vw - 48px);min-height:0;flex-shrink:1;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-modal,0 16px 48px rgba(0,0,0,.28));color:var(--text);overflow:hidden}
+.ms-head{padding:12px 16px;background:var(--chrome);border-bottom:1px solid var(--border);flex-shrink:0}
+/* 不定高的列容器里给 `.ms-body` 写 `flex:1`，其 basis 是 0%：Taffy 照字面算 ⇒ 本行内容
+ * 对父高度贡献 0，弹窗正文整片塌掉（浏览器对「不定高 + 百分比 basis」有特例，V 线
+ * 没有）。故按内容撑开，靠 `.ms-dialog` 的 max-height + 默认 shrink 收口，与
+ * `.modal-body` 同构。 */
+.ms-body{display:flex;min-height:0}
+.ms-nav{width:150px;flex-shrink:0;border-right:1px solid var(--border);background:var(--chrome);padding:8px 6px;display:flex;flex-direction:column;gap:2px}
 .ms-nav-item{border:0;background:transparent;color:var(--text2);text-align:left;padding:7px 12px;border-radius:5px;cursor:pointer;font-size:var(--fs-m)}
 .ms-nav-item:hover{background:var(--hover);color:var(--text)}
 .ms-nav-item.on{background:var(--hover2);color:var(--text);font-weight:600}
-.ms-panel{padding:14px 16px;overflow:auto;display:flex;flex-direction:column;gap:9px;min-width:0}
+.ms-panel{padding:14px 16px;overflow:auto;display:flex;flex-direction:column;gap:9px;min-width:0;flex:1}
 /* 对话框限高时禁止行被压缩（shrink 会造成行间视觉重叠） */
 .ms-panel>*{flex-shrink:0}
 .ms-sub{margin:6px 0 0;font-size:var(--fs-m);color:var(--text);border-bottom:1px solid var(--border);padding-bottom:5px}
 .ms-row{display:flex;align-items:center;gap:8px;min-height:28px;flex-wrap:wrap}
 .ms-label{width:130px;flex-shrink:0;color:var(--text2);font-size:var(--fs-s)}
-.ms-panel input,.ms-select{flex:1 1 200px;min-width:0;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);padding:5px 8px;font:inherit}
-.ms-panel input:focus,.ms-select:focus{outline:1px solid var(--accent)}
+/* 输入控件统一走 AppInput、下拉统一走 AppSelect（`.ai-grow` 是它们的弹性壳）；
+ * 仅剩 `readonly` 目录行与 `@change` 提交的端口行还是裸 input，靠
+ * `.ms-legacy-input` 对齐同一套视觉语言（28 高 / 6 圆角 / border+box-shadow
+ * 焦点环——原生子集不画 outline）。
+ * 选择器不再用 `input`/`select` 通配：那会连组件内层控件一起上边框与内距。 */
+.ms-panel .app-input{flex:1 1 200px;min-width:0}
+.ms-panel .ms-legacy-input{flex:1 1 200px;min-width:0;min-height:28px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);padding:0 9px;font:inherit}
+.ms-panel .ms-legacy-input:focus{border-color:rgba(0,122,255,.55);box-shadow:0 0 0 3px rgba(0,122,255,.18)}
 .ms-hint{margin:0;color:var(--text2);font-size:var(--fs-s);line-height:1.5}
 .ms-hint.fail{color:#c46a6a}
 .ms-engine{font-size:var(--fs-s);color:var(--text2)}
 .ms-engine.ok{color:#4f9d58}
 .ms-engine.warn{color:#c9a13c}
-.ms-foot{padding:10px 16px;background:var(--chrome);border-top:1px solid var(--border);display:flex;align-items:center;gap:8px}
+.ms-foot{padding:10px 16px;background:var(--chrome);border-top:1px solid var(--border);display:flex;align-items:center;gap:8px;flex-shrink:0}
 .ms-spacer{flex:1}
 .ms-error{color:#c46a6a;font-size:var(--fs-s)}
 .toggle{width:34px;height:19px;border-radius:999px;border:1px solid var(--border);background:var(--hover);position:relative;cursor:pointer;padding:0}
-.toggle::after{content:'';position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text2);transition:left .15s}
+/* 滑块必须是真子元素：V-line 丢弃伪元素规则（同 styles.css 的 .toggle-knob 说明） */
+.toggle-knob{position:absolute;top:1px;left:1px;width:15px;height:15px;border-radius:8px;background:var(--text2)}
 .toggle.on{background:var(--accent);border-color:var(--accent)}
-.toggle.on::after{left:17px;background:#fff}
-@media(max-width:640px){.ms-body{grid-template-columns:1fr}.ms-nav{flex-direction:row;border-right:0;border-bottom:1px solid var(--border)}.ms-label{width:100%}}
+.toggle.on .toggle-knob{left:17px;background:#fff}
 </style>

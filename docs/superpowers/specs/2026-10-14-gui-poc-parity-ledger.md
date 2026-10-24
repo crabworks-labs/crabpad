@@ -6,19 +6,20 @@
 > `gui/tools`→`tools/`、`gui/assets`→`assets/`）；旧 WebView2 宿主已退出主干（Git 历史 +
 > 仓库外快照可恢复）。本表下列命令均以根工程 `src/appshell.rs` 为准。
 >
-> **口径**：本表只写「可复现证据」。每一项的判定都能用下面四条命令之一重放，
+> **口径**：本表只写「可复现证据」。每一项的判定都能用下面这张表里的命令之一重放，
 > 不写印象、不写推断。已实测项（`已对齐 72` / `未对齐 0`）来自桥台账工具；
 > 组件面与按设计不支持项来自模块清单与前端源码行号。
 
-## 0. 复现口径（四条命令）
+## 0. 复现口径（命令表）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `tools/coverage-bridge.py` | `python tools/coverage-bridge.py` | **已分派 75 / 75 = 100%**（A.24 起；A.23 为 74） |
-| 已实现命令的 UI 可达性 | `tools/coverage-reach.py` | `python tools/coverage-reach.py` | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点在桩文件 / 被大文件标签门控） |
-| 样式 class 覆盖 | `tools/vue-nativec/coverage-sheet.py` | `python tools/vue-nativec/coverage-sheet.py` | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**） |
-| §0 口径自检（A.23 新增，A.26/A.26b/A.27/A.28 扩断言） | `tools/check-coverage-tools.py` | `python tools/check-coverage-tools.py` | **A：§0 引用的每个工具路径真实存在；B：`tools` 下每个 python 工具都带 UTF-8 输出守卫；C：`coverage-reach.py` 的老分母降级必须显式记账（`degraded` 未指定路径且文件缺失 / `broken` 存在但提取不到 / `typo` 显式指定却不可用，**三态分开**）、漂移比对须门控、降级态须向读者挑明；C5/C5b 外部指向入口且已接线；C6 行为探针——真起子进程、以 argv/env 双入口 import 模块后比对 `OLD_BRIDGE` 实际解析结果；C7–C12 数据来源行为探针——真跑工具核对**打印的老分母数字与退出码**（假归档 2 条臂⇒必须打印 2 / 解析失败⇒非零退出 / 候选按 `fn parse_inbound` 挑 / **未指定路径时**真缺失⇒降级 exit=0 / 非 UTF-8 二进制⇒不得抛 traceback 而须走同一 broken 归因 / **显式指定却不可用**⇒非零退出且不得套用「已归档到仓库外」）；C13 同族工具 `check-ledger-complete.py` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零 / 存在但提取不到 `enum Inbound`⇒非零）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 同族工具 `check-ledger-complete.py` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零 / 存在但提取不到 `enum Inbound`⇒非零）；**C14/C15 存在≠读得出来**——归档内 `src/bridge.rs` 若是**目录**（`exists()` 仍为 True、`open()` 抛 `PermissionError`），两工具都必须非零退出且归因「读取失败：<原因>」，**不得**折叠成「提取口径失效」，同时「读得到但没有命令臂」时**不得**出现「读取失败」（两种原因折叠会把「你给的是个目录」误导成「解析器坏了」）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 补同族工具未跟着收；A.28 补 C14/C15 防「存在但读不出来」被当成口径漂移） |
-| 回归基线 | 截图 + 单测 + 探针 | `gui-poc --shot-app-full` / `cargo test --release --lib` / `node tools/check-*.cjs` | **十八帧 fails=0**（A.33 M3.2 收口后；此前 A.32/§6.4 为十五帧）/ **392 passed 0 failed 1 ignored**（A.31 收口后 369；A.29–A.31 主题/字体/字号 +20；M1 收口 385；M3.1 +5 → 390；M3.2 +2 → 392；更早 A.25 复核收缴后 349、A.24 落地时 340、A.23 为 327、A.22 为 310）/ 离线 JS 检查 **6/6 PASS**（A.23 起）；**判据**：每个 JS 检查都必须打出终态行且 assert 行完整，`check-stores` 另有 `beforeExit` fail-closed 门禁——脏标签关闭等待的确认框在 Node 下不会自己结算，未决 Promise 不维持事件循环，缺这层门禁就会「自然退出 0」假绿（A.23 实修） |
+| 桥命令 75 条 | `src/tools/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-bridge` | **已分派 75 / 75 = 100%**（A.24 起；A.23 为 74；A.35 起原 `coverage-bridge.py` 并入宿主工具壳，判据与旧脚本逐字节对账） |
+| 已实现命令的 UI 可达性 | `src/tools/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-reach [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点的事件/API 面未接 / 被大文件标签门控；原记「调用点在桩文件」的依据已于 2026-10-23 作废）（A.35 起原 `coverage-reach.py` 并入宿主工具壳，三态口径不变） |
+| 台账逐条覆盖 | `src/tools/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe ledger-complete [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 老架构 75 条命令在台账中逐一出现（原 `check-ledger-complete.py`，A.35 并入工具壳；A.35 起与 `coverage-reach` 同一三级入口，此前只认 argv——设了环境变量而它仍打「已归档到仓库外」= 同族两个工具对同一指向各说一套） |
+| 样式 class 覆盖 | `src/tools/styles.rs`+`cssrules.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-sheet`（先跑 `styles` 生成 `target/native-styles.json`） | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**；A.35 起原 `vue-nativec/coverage-sheet.py` 并入宿主工具壳） |
+| §0 口径自检（A.23 新增，A.26/A.26b/A.27/A.28 扩断言，A.35 改驱工具壳） | `tools/check-coverage-tools.py` | `python tools/check-coverage-tools.py` | **A：§0 引用的每个工具路径真实存在（含工具壳 exe）；B：`tools` 下每个残留 python 工具都带 UTF-8 输出守卫；B′：工具壳中文输出以 UTF-8 字节写出且可严格解码；C：`coverage-reach` 的老分母降级必须显式记账（`degraded` 未指定路径且文件缺失 / `broken` 存在但提取不到 / `typo` 显式指定却不可用，**三态分开**）、漂移比对须门控、降级态须向读者挑明；C5/C5b 外部指向入口且已接线；C6 行为探针——真起子进程、以 argv/env 双入口 import 模块后比对 `OLD_BRIDGE` 实际解析结果；C7–C12 数据来源行为探针——真跑工具核对**打印的老分母数字与退出码**（假归档 2 条臂⇒必须打印 2 / 解析失败⇒非零退出 / 候选按 `fn parse_inbound` 挑 / **未指定路径时**真缺失⇒降级 exit=0 / 非 UTF-8 二进制⇒不得抛 traceback 而须走同一 broken 归因 / **显式指定却不可用**⇒非零退出且不得套用「已归档到仓库外」）；C13 同族工具 `ledger-complete` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零（argv 与 env 双入口都要）/ 存在但提取不到 `enum Inbound`⇒非零）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 同族工具 `check-ledger-complete.py` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零 / 存在但提取不到 `enum Inbound`⇒非零）；**C14/C15 存在≠读得出来**——归档内 `src/bridge.rs` 若是**目录**（`exists()` 仍为 True、`open()` 抛 `PermissionError`），两工具都必须非零退出且归因「读取失败：<原因>」，**不得**折叠成「提取口径失效」，同时「读得到但没有命令臂」时**不得**出现「读取失败」（两种原因折叠会把「你给的是个目录」误导成「解析器坏了」）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 补同族工具未跟着收；A.28 补 C14/C15 防「存在但读不出来」被当成口径漂移；A.35 把 C 族从「源码字面匹配」整体改成真起 `crabpad-tools.exe` 子进程比对退出码与文案，另补 **D：无法行为化的门控保留字面锁并写明为什么抓不住**） |
+| 回归基线 | 一条命令闸门 `tools/verify.cjs`（三套截图 + 工具壳预检 + 覆盖率/台账 + 口径锁 + 闸门自测） | `node tools/verify.cjs` / `cargo test --offline --release --lib` / `tools\smoke-window.ps1 -Suite all` | **`verify.cjs` 14 项 / 失败 0**（第十四批为 15 项；第十五批 D 把六个 `check-*.cjs` 折进五个工具壳档后为 14 项）＝ 5 装载预检 + 4 覆盖率/台账对账 + 1 口径锁 + 1 闸门自测（`node --test tools/tests` 7 项）+ 3 截图档：**`--shot-app-full` 32 帧 fails=0**（A.32/§6.4 十五帧 → A.33 十八帧 → 第十批 32 帧，含 `theme-*`/`fontsize-20`/`settings_*`/`find_geometry`/`pick*`/`settings-open`/`settings-scrolled`/`sif-*`/`edge` 描边对账）、`--shot-vline` verdict 2/2、`--shot-ui` 四场景 ALL PASS；**`cargo test --lib` 532 passed / 0 failed / 1 ignored**（A.31 369 → M3.2 392 → 热修四批 419 → 七批 428 → 十批 441 → 十一批 463 → 工具壳 468 → 第十五批 `src/tools/` 六模块 +64 = 532）；活窗冒烟 `smoke-window.ps1 -Suite all` **六例 PASS**。**判据四条**：① 三套截图档退出码**不对称**（`--shot-app-full` 走 `el.exit()`、`--shot-vline` 在 join 回来的线程里 `return`，失败也退 0），闸门按「exit=0 **且** stdout verdict 为真」双闸收口；② 缺 release 二进制 / 缺 bundle 时**照记 FAIL**——缺件不能是静默绿；③ 装载预检跑的是产品真正使用的 QuickJS，A.23 那条 Node `beforeExit` 门禁随之外移：脏标签关闭确认在宿主档里靠**显式泵** `settle(n)` 结算，未结算即断言红（三条口径差写在 `src/tools/check.rs` 的「`.cjs` 用 beforeExit 兜异步驱动没跑完」注释处）；④ **每步留底 + 按批次归档**（A.35）：`target/verify/verdict.txt` 的闸门行数与 `logs/` 文件数必须成对，`crabpad-tools archive-evidence <批次>` 四条 fail-closed 判据（缺结论表 / 日志数≠闸门行数 / 打包三件套不齐 / 批次目录已存在且非空）全在写入**之前**拒绝，证据落 `docs/test-evidence/<批次>/` 并自列 `checksums.txt` |
 
 判定用词：**已对齐** = 老架构行为在新架构有等效实现且有实测证据；**未对齐** = 老架构有、新架构没有（缺口）；**按设计不支持** = 目标架构的四项决策（Monaco / WebView2 / Vue 运行期 / JS 引擎）**有意不做**，不算缺陷——**注意这是目标态，当前运行期仍是 QuickJS + Vue runtime（编译器仅阶段 A 已落地）**，见 §3 开头的口径校正。
 
@@ -54,7 +55,7 @@
 | `backupSave` / `readBackup` / `clearBackups` | `appshell.rs:1212/1227/1249` |
 | `searchInFiles` / `replaceInFiles` / `searchCancel` | A.12/A.13/A.14（见 §1.3）；注意 A.15 纠偏：`searchCancel` 的真实作用对象是 `searchFile`（老 `SEARCH_SEQ`），不是 `searchInFiles` |
 | `pluginList` | A.10（见 §1.3） |
-| `windowMin` / `windowMax` / `windowClose` / `windowDrag` | A.8（见 §1.3）；`probe-window-style.ps1` 无边框 rect==客户区（边框差 0px） |
+| `windowMin` / `windowMax` / `windowClose` / `windowDrag` | A.8（见 §1.3）；`tools/probe-window.ps1 -What styles` 无边框 rect==客户区（边框差 0px） |
 | `readLines` / `writeSlice` | A.15：`src/large.rs` 行窗口（BOM/CRLF 剥除、`count` clamp 2000、每次全文件数总行数）+ 切片写回（两遍流式、主导行尾重排、头尾原样字节、tmp+rename、`totalLinesBefore` 校验、返回新总行数） |
 | `searchFile` / `searchFileExtract` | A.15：首命中急送 + 每 500 一批 + 进度双闸（8192 行 / 350ms，带 `scannedBytes/totalBytes`）+ 命中上限 10000 截断 + `seq` 失效取消；提取命中行**全文**（10000 行 / 800 万字符双闸） |
 | `readImage` / `imagePaste` | A.15：扩展名白名单 + 8MB 上限 + data URL；截图落 `assets/截图-<stamp>.<ext>`（同秒 `-N` 去重，返回 `/` 分隔相对路径） |
@@ -138,7 +139,8 @@
 
 **机械事实（工具产出，判定人工写）**：`python tools/coverage-reach.py`
 （口径与 `coverage-bridge.py` **同源**：按 `"ready"` 臂缩进动态探测顶层臂、分组臂一次
-收全；分母漂移会告警）。输出「命令 / 宿主臂 / 前端发送函数 / 调用文件（是否桩）」：
+收全；分母漂移会告警）。输出「命令 / 宿主臂 / 前端发送函数 / 调用文件」（原第五列
+「是否桩」2026-10-23 已撤，理由见 §1.2c 更正）：
 
 > **A.26 降级态提示**：融合后 `src/bridge.rs` 已归档到仓库外，工具**无法**在本地取得
 > 老架构分母。此时它会明确打印「老架构入站命令: 不可用（bridge.rs 已归档，未校验）」，
@@ -155,24 +157,37 @@
 
 | 命令 | 前端调用点 | 机械事实 | 当前可达性 |
 |---|---|---|---|
-| `readImage` | `ui/src/components/PreviewPane.vue:198` | 该组件在新架构用 **桩** 替换（`stubs/PreviewPane.vue`，905B） | ✗ 不可达（无 Markdown 预览管线） |
-| `imagePaste` | `ui/src/components/EditorHost.vue:780` | 该组件在新架构用 **桩** 替换（`stubs/EditorHost.vue`：只 `emit('ready')`，视口由 Rust `EditorSurface` 画） | ✗ 不可达（桩内无粘贴处理） |
-| `readLines` / `writeSlice` | `ui/src/stores/documents.ts`（5 + 1 处） | 调用点全在**大文件标签**逻辑里；而大文件标签由前端 `case 'fileLarge'` 创建。A.18 后宿主已发 `fileLarge`（open_path 超阈值 → sniff + 首窗 + 出站 fileLarge）。 | 部分（宿主触发已就位；前端大文件逻辑仍 gated 于 large 标签 + EditorHost 桩） |
-| `searchFile` / `searchFileExtract` | `ui/src/components/FindPanel.vue` | 组件是**真组件**（非桩），但这两条只在活动标签为**大文件标签**时发送。A.18 后可触发条件（宿主发 fileLarge）。 | 部分（同上） |
+| `readImage` | `ui/src/components/PreviewPane.vue:198` | 调用点在**真实组件**里（预览需 `v-html` 的 HTML 通道 + `IntersectionObserver`，假 DOM 无 `IntersectionObserver` 桩、宿主未实现 HTML 通道） | ✗ 不可达（无 Markdown 预览管线） |
+| `imagePaste` | `ui/src/components/EditorHost.vue:780` | 调用点在**真实组件**里（`EditorHost.vue:229 addEventListener('paste', …)`）；宿主**不合成 `paste` 事件**（appshell.rs 内 `"paste"` 0 处）、假 DOM 无 `FileReader` 桩 | ✗ 不可达（事件与 API 面未覆盖） |
+| `readLines` / `writeSlice` | `ui/src/stores/documents.ts`（5 + 1 处） | 调用点全在**大文件标签**逻辑里；而大文件标签由前端 `case 'fileLarge'` 创建。A.18 后宿主已发 `fileLarge`（open_path 超阈值 → sniff + 首窗 + 出站 fileLarge）。 | 部分（宿主触发已就位；前端大文件逻辑仍 gated 于 large 标签 + EditorHost 未接的窗调度） |
+| `searchFile` / `searchFileExtract` | `ui/src/components/FindPanel.vue` | 组件是**真实组件**，但这两条只在活动标签为**大文件标签**时发送。A.18 后可触发条件（宿主发 fileLarge）。 | 部分（同上） |
+
+> **2026-10-23 依据更正（结论不变、判据作废）**：本节原把「根目录 `stubs/<Name>.vue`
+> 存在」当作「该组件在新架构是桩 ⇒ 路径不可达」的机械判据。取证结果：打包插件
+> `crabpad-stubs` 的 onResolve filter `/\.\/(EditorHost|PreviewPane)\.vue$/` **从不命中**
+> 真实 import `./components/EditorHost.vue`（`ui/src/App.vue:12,18`），五个 bundle 内
+> `editor-host-stub` 各 0 次、真组件独有的 `editor-host-split`/`editor-host-diff` 各 1 次
+> ⇒ 桩从未进过任何 bundle，桩目录与插件已删除。可达性的**结论**由其他事实支撑
+> （宿主不合成 `paste`、无 `FileReader`/`IntersectionObserver` 桩、`v-html` 无 HTML 通道、
+> 大文件窗调度未接），但「盘上有没有同名桩文件」既非充分也非必要条件，已从
+> `tools/coverage-reach.py` 撤列。**教训**：用「某个文件存在」代理「某段代码被执行」，
+> 中间缺的是打包器的实际解析结果——代理判据必须对齐产物，不能对齐目录。
 
 **为什么不可达（读到代码的根因，非推断）**：
 - 新架构的编辑视口是**宿主原生** `DocTab.surface`（`appshell.rs:866 make_surface` +
-  原生绘制），前端 `EditorHost` 只是「留给宿主画编辑表面的洞」→ 编辑器域的
-  `imagePaste` 自然没有调用点。
+  原生绘制），前端 `EditorHost` 在屏幕上只是「留给宿主画编辑表面的洞」→ 粘贴处理的
+  调用点在，但它挂在假 DOM 的 `paste` 事件上，而宿主从不合成该事件（2026-10-23 更正
+  措辞：原文写「自然没有调用点」，实为「有调用点、无事件源」）。
 - 宿主 → 前端的状态在 A.16 之前确实一条都没走通（A.16 修通 fileOpened）。A.18 后
   宿主**会发 fileLarge**（open_path 超阈值 → sniff + 首窗 + `file_opened_message` 回
   `fileLarge`）。**此后 readLines/writeSlice/searchFile/searchFileExtract 的宿主触发
   条件已具备**。
 - 仍不可达的剩余原因：
-  ① 前端 `EditorHost.vue` / `PreviewPane.vue` 仍是**桩**（`stubs/`），没有大文件
-     标签的完整渲染/事件通路。
+  ① 前端 `EditorHost.vue` / `PreviewPane.vue` 里的大文件标签渲染/事件通路未接
+     （真实组件在 bundle 内，靠 `monaco-shim.js` 承接 Monaco 面；大文件换窗所需的
+     DOM 侧滚动/窗调度不在 shim 覆盖范围内）。
   ② 大文件标签的创建依赖前端收到 `fileLarge` 后走 `openLargeFromHost` + `appendTab`
-    （`documents.ts:263`），而 EditorHost 桩不提供完整的 large 标签模型/滚动换窗环境。
+    （`documents.ts:263`），而 EditorHost 一侧不提供完整的 large 标签模型/滚动换窗环境。
   ③ 查找面板等调用点有 `if (tab.large)` 守卫，没有 large 标签就发不出命令。
 - **实测（A.18 后）**：42MB 多行文件 `--shot-app-full --file <big>` 能让宿主打
   `large_total_lines`、回 `fileLarge`、前端 store 出现该路径、`single_rope` 对窗口
@@ -450,7 +465,8 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 
 `windowMin` `windowMax` `windowClose` `windowDrag` 四条此前**全落进 `_ => Silent` 静默无效**——`ui/src/App.vue:557-558` 的 – / □ 按钮、`:106` 标题栏拖拽、`ui/src/bridge/client.ts:57` 的 ✕ 都在发它们。已实现（winit 同义 API）+ 同时把窗口改为**无边框**（老架构即无边框 + 自绘标题栏，此前系统标题栏与自绘标题栏双层并存）。
 
-证据：`tools/probe-window-style.ps1` —— 无边框时**窗口 rect == 客户区**（边框差 **0px**）；反事实（临时注释该行重建）客户区 0x0、边框差 **25px**。WM_CLOSE 退出码 0。
+证据：`tools/probe-window.ps1 -What styles`（2026-10-22 起，原 `tools/probe-window-style.ps1`
+已并入）—— 无边框时**窗口 rect == 客户区**（边框差 **0px**）；反事实（临时注释该行重建）客户区 0x0、边框差 **25px**。WM_CLOSE 退出码 0。
 **遗留**：端到端点击（真点 – / □ / ✕ / 拖标题栏）需人工或物理输入注入，'本轮只到「编译通过 + 与既有 `request_exit()` 同路径」。
 
 **A.10 `pluginList`（消除启动 2s 停顿）**：`ui/src/plugins/host.ts:77-95` 在**有宿主**时发 `pluginList`
@@ -460,7 +476,8 @@ cargo 输出时必须先看尾部原文**，绿色结论只能来自完整的 `t
 一个放了插件也无效的目录）。证据：`CRABPAD_DIAG_BRIDGE=1` 下 `--shot-app-full` 留痕
 `diag-bridge: pluginList -> pluginListResult(空清单, 即时应答)` —— 真实 App.vue 初始化序列里该臂
 被走到并当场回包即判据（JS 等的就是这条消息；没它必走满 2000ms）。
-**边界如实**：这只对齐「有问必答」的契约；插件**发现/装载/main.js 执行**仍属未对齐（§3 末行决策）。'
+**边界如实**：A.10 当时只对齐「有问必答」的契约；插件**发现/装载/main.js 执行**已于
+A.36（2026-10-23）落地——`pluginList` 现回真实清单（16 个系统插件），见 §A.36。
 
 ### 1.4 A.20：格式化 / 运行命令 / 内存监控 / 缓存与便携 / 插件管理 / 目录选择 / 对比选文件（13 条，全部移出「未对齐」）
 
@@ -822,9 +839,9 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
 | 组件 | 状态 | 证据 |
 |---|---|---|
 | `MeetingMode.vue` / `MeetingHome.vue` / `MeetingSettingsDialog.vue` / `TranscriptStream.vue` / `ParticipantAddDialog.vue` / `ParticipantManagerDialog.vue` | **命令面全对齐（A.21 十六条 + A.22 八条 + A.23 五条 + A.24 一条）** | A.21 起「进入工作台 → 建草稿会 → 计时/暂停/继续/结束/取消 → 笔记 → 列表 → 打开 → 改名」全链路有真实回包（§1.5 端到端契约测试）；A.22 起再补「转写段确认整理（改说话人/正文）→ 归档 → explorer 定位 → 完整录音合并回放 → 全文检索」五条（§1.6）；**A.23 起会议设置弹窗（语音识别/纪要生成/会议存储三页签）与参会人管理（分单位分组/新增/编辑/删除）可真实读写并即时生效**（§1.7）；**A.24 起「会议存储」页签改路径会触发整根迁移并回真实 `sources` 账目**（§1.8）；**A.25 起该迁移由宿主在设置落库时自动发起**，用户无需再点重试（§1.9）。**仍缺**：`meetingSummarize`/`meetingTranslateSeg`/`meetingRetrySeg` 已接线但恒走老架构「未配置」失败路径（纪要页签/译按钮/重转按钮**不再无响应**，但拿不到真实结果） |
-| `PreviewPane.vue` | **未对齐** | 新架构以 `stubs/PreviewPane.vue`（905B）替换，仅满足接口契约；Markdown/SVG/图片预览无宿主管线 |
+| `PreviewPane.vue` | **未对齐** | 真实组件已随 app-full 打包（曾计划的 `stubs/` 桩从未生效，2026-10-23 已删）；但其 `v-html` HTML 通道与 `IntersectionObserver` 在假 DOM 上未覆盖，Markdown/SVG/图片预览无宿主管线 |
 | `SearchInFilesPanel.vue` / `sif-form` | **命令面已对齐（A.12/A.13）**，UI 可达性待核 | `searchInFiles`/`replaceInFiles` 宿主臂齐备（§1.1）；面板渲染在 App.vue 整壳内 |
-| 设置面板插件管理区 | **命令面已对齐（A.10/A.20）**；插件**装载/执行**仍缺 | `pluginList` 即时应答（A.10）已消除启动 2s 停顿；`pluginSetEnabled`/`pluginUninstall` 落 A.20 → 列表/启用/卸载三条宿主臂齐备；`main.js` 执行面留 §3 末行决策 |
+| 设置面板插件管理区 | **已对齐（A.10/A.20/A.36）** | `pluginList` 回真实清单（系统 16 + 用户插件，A.36）；`pluginSetEnabled`/`pluginUninstall` 宿主臂齐备（A.20）；`main.js` 经 `__crabpadPluginAsset` + 间接 eval 在 chrome QuickJS 内执行（A.36，实测 5 个动态插件入口被读取执行） |
 | 查找面板 `FindPanel.vue` | **部分**：前端链路已验（`probe-find.cjs` PASS），宿主跨文件命令**已齐**（A.12/A.13/A.14） | 同 §1.1 查找替换 3 |
 
 ### 2.2 已对齐（本轮及既往验证）
@@ -835,7 +852,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
 | 标签栏空态 → 建标签迁移 | 第 11 帧 `probeStore("newTab")` → `bar=true n_tab=1 named=true` assert=PASS |
 | 样式引擎 | CSS 规则表 673 规则**已切默认样式源**；`.tabbar-row` = 1680x**68**（34 逻辑 × scale2，与 `styles.css` `min-height:34px` 逐位相符），`CRABPAD_CSS_LAYER=0` 可回退旧行为 |
 | DPI 缩放 | `--diag-frame`：titlebar 88 / statusbar 48 / 文本 26px（scale=2 全链路） |
-| 编辑内核 | `src/edit/`（`doc.rs` rope、`txn.rs` 事务、`monarch/` 高亮、`window_sched.rs` 大文件换窗、`find.rs` 文内查找、`diff.rs`）——Monaco 已按设计丢弃，文本编辑自研；Rust 侧绘制编辑表面（`EditorSurface`），前端 `EditorHost.vue` 为契约桩（`stubs/EditorHost.vue`，`emit('ready')` 必须保留，否则会话恢复永久排队） |
+| 编辑内核 | `src/edit/`（`doc.rs` rope、`txn.rs` 事务、`monarch/` 高亮、`window_sched.rs` 大文件换窗、`find.rs` 文内查找、`diff.rs`）——Monaco 已按设计丢弃，文本编辑自研；Rust 侧绘制编辑表面（`EditorSurface`），前端 `EditorHost.vue` 是**真实组件**（经根目录 `monaco-shim.js` 把 model 面转发给 Rust 内核），它 `emit('ready')`（`EditorHost.vue:189,231`）必须成立，否则会话恢复永久排队 |
 | 内核桥 `__kb` | 12 个同步函数，QuickJS 装载期注入；`check-kernel.cjs` PASS（含无 `__kb` 退化路径） |
 | 桥客户端零改动 | `ui/src/bridge/client.ts` 未改，靠 `window.chrome?.webview.postMessage` shim；`check-bridge.cjs` PASS |
 
@@ -857,14 +874,14 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
 | Monaco 编辑器与 `ui/public/vendor/monaco/**` | 用户明确「Monaco 不再计划内，所有文本编辑自研」；新架构 `edit/` 自研内核替代 |
 | WebView2 / WebHost COM | 四项决策②「运行期去 JS 引擎，全部编译到 Rust」；新架构 = wgpu + winit 自绘（**WebView2 确已去掉**：当前跑的是 QuickJS，不是 WebView2） |
 | Vue 运行期（`vue` runtime-core + RendererOptions 补丁） | 决策①「产物 = 原生 IR + 极薄运行期」；`ui/src/**` 零改动红线保留（前端源码仍按老架构书写，由 gui-poc 侧承载）。**当前仍经 QuickJS 加载 Vue runtime，属迁移未完成而非已完成** |
-| 插件 `main.js`（UMD，`CrabPadPlugin.activate(ctx)`）在宿主内执行 | 决策②后插件 JS 无处运行 —— **待用户拍板**（规格 §4-C）：(a) 插件一并编译 (b) 仅插件保留受限 JS 引擎 (c) 声明式清单 + 内建 Rust 实现。**这是当前唯一阻塞项** |
+| ~~插件 `main.js`（UMD，`CrabPadPlugin.activate(ctx)`）在宿主内执行~~ | **已落地（A.36，2026-10-23）**：按用户要求走「(b) 仅插件保留受限 JS 引擎」——复用 chrome 的 QuickJS runtime，宿主只开放 `__crabpadPluginAsset(url)` 只读资源通道（插件目录内 canonicalize 约束，8MB 上限）+ 既有桥命令面；`<script>`/`fetch` 桩补齐后 `main.js` 与预览库 UMD 正常执行 |
 | `meetingExportDocx` | 老架构自身即未实施（P7-M4 记录：按「新增依赖先确认」约定留待确认） |
 
 ---
 
 ## 4. 已知缺陷与开放项（与对齐无关，但要跟踪）
 
-1. ~~**启动 2s 停顿**~~ **已修（A.10）**：见 §1.3。插件**发现/装载/执行**仍未移植（老 `plugins.rs` 26KB），属未对齐。
+1. ~~**启动 2s 停顿**~~ **已修（A.10）**：见 §1.3。~~插件**发现/装载/执行**仍未移植~~ **已落地（A.36）**：`src/plugins.rs` 对齐老 `plugins.rs` 的清单/发现/语言映射面，`main.js` 在 chrome QuickJS 内执行。
 2. **`*` 通用选择器规则被丢弃**：`compile-styles.mjs` 的 `parseCss` 对无 tag/id/class 的 compound 产出空 chain → 老 CSS `*{box-sizing:border-box;margin:0;padding:0}` reset 未进规则表，需先有框架侧 box-sizing 语义。
 3. **伪元素规则整条丢弃**：`:before/:after/::x` 规则载入期过滤（17 行），策略待定（当前丢弃是有意的，见 A.4 修复）。
 4. **探针自身教训（已写进工具注释）**：覆盖面工具的分母必须独立计数校正（A.7 三次假数 71→36→75）；窗口样式判定必须用 rect vs 客户区（样式位保留 WS_CAPTION，A.8 误判过一次）；`cargo test` 只重建测试骨架，行为验证必须 rebuilt bin（A.6 踩坑）。
@@ -877,11 +894,15 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
 6. **自检验证习惯（本轮再次获益）**：先看 `cargo test` **尾部原文**再看结论（A.14 教训）本轮又救一次
    ——`large.rs` 的测试体有 borrow 错误（E0716），`cargo build --release` 却是绿的（测试体不进 bin），
    只筛 `^test result` 会把它误判成「输出被吞」。
-7. **「命令实现了」与「有人调用」是两件事（建议纳入每轮检查）**：A.15 六条命令宿主侧全绿、
-   真实事件循环也实证了多包投递，但前端调用点落在桩文件 / 被大文件标签门控 → UI 上 0/6 可用。
-   已加 `tools/coverage-reach.py`（机械列出「命令 → 前端发送函数 → 调用文件（是否桩）」，
-   分母与 `coverage-bridge.py` 同源并带漂移告警）。**判定（前置门控/是否真会到达）仍须人工读代码**，
-   工具不代答。
+7. **「命令实现了」、「有人调用」、「调用点跑得起来」是三件事（建议纳入每轮检查）**：A.15
+   六条命令宿主侧全绿、真实事件循环也实证了多包投递，但前端调用点被大文件标签门控、
+   或挂在假 DOM 没有的事件/API 上 → UI 上 0/6 可用。已加 `tools/coverage-reach.py`
+   （机械列出「命令 → 前端发送函数 → 调用文件」，分母与 `coverage-bridge.py` 同源并带
+   漂移告警）。**判定（前置门控/是否真会到达）仍须人工读代码**，工具不代答。
+   **A.15 当时补的第五列「是否桩」是错的代理判据**（依据 = 根目录 `stubs/<Name>.vue`
+   存在，而该桩从未被打包器命中）——2026-10-23 收缴，见 §1.2c 更正。**教训**：代理判据
+   必须对齐**产物的实际解析结果**，不能对齐目录里有没有某个文件；一行不命中的
+   `onResolve` filter 就能让「按存在性推断行为」整条链静默失真。
 8. **分母必须复用权威工具**：`coverage-reach.py` 首版自写正则取老架构命令面得 **71**（漏了分组臂
    `"a" | "b" =>`），与权威 `coverage-bridge.py` 的 **75** 对不上——这正是台账 §4.4 记过的
    「分母必须独立计数校正」第 N 次复现。已改为照抄 `top_arm_names`（按 `"ready"` 臂缩进动态探测 +
@@ -1132,13 +1153,13 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   ⑤ ~~**单一 rope**~~（A.17 已修：宿主 Surface 与前端 model 共用一份文本，含反证回归锁）
   ⑥ ~~格式化 / 编码 / 缓存 / 未归类 15~~（A.19/A.20 全部落地）
   ⑦ 宿主原生大文件窗口（`fileLarge` 等价入口，解锁 §1.2c 四条）
-  ⑧ 编辑器粘贴/预览管线（换掉两个桩）⑨ 插件系统**执行面**（待决策）
+  ⑧ 编辑器粘贴/预览管线（换掉两个桩）⑨ ~~插件系统**执行面**~~（A.36 已落地）
   ⑩ ~~会议 30~~ **→ 会议 14**（A.21 骨架 16 条）**→ 会议 6**（A.22 八条）
   **→ 会议 1**（A.23 配置库 5 条）**→ 会议 0**（**A.24 `meetingStorageMigrate` 落地，
   用户已裁定「整根搬迁」语义；A.25 再补「设置改根即自动迁移」的触发接线**）。
-  **A.24 之后的建议顺序**：⑦⑧⑨ 三项组件面（大文件窗口入口 / 两个桩 / 插件执行面决策）——
-  三项均需用户决策或属组件面大工程，本轮按用户指示**不做**。
-- **按设计不支持的 5 项**已单列，其中**插件 JS 执行形态是唯一阻塞决策**（§3 末行）。
+  **A.24 之后的建议顺序**：⑦⑧ 两项组件面（大文件窗口入口 / 两个桩）——均需用户决策或属
+  组件面大工程，本轮按用户指示**不做**；⑨ 插件执行面已按用户 2026-10-23 指示落地（A.36）。
+- **按设计不支持的项**已单列；~~插件 JS 执行形态是唯一阻塞决策~~ **已按用户指示实现（A.36）**。
 - 回归基线：单测 **369 passed / 0 failed / 1 ignored**（A.29–A.31 收口后；此前 A.25 两轮复核
   收缴后 349、A.24 收口与 A.25 首版均为 345〔A.25 只改接线未加用例〕、A.24 落地时 340、
   A.23 为 327）、
@@ -1567,3 +1588,157 @@ gui-poc --shot-app-full <dir>
 - **明确边界（留后续）**：多选/`<optgroup>` 不消费；键盘 Enter/Space/方向键展开与导航 → M3.3；
   select 焦点环 → M3.3；选项超视口只翻方向、列表不滚动 → M3.4。
 - **详细执行记录**：`2026-10-20-native-plan-v2.md` §6.5；下一步 = M3.3 input/textarea 键盘与 IME。
+
+### A.34 —— 闸门收口一条命令 + 截图档独占指针（验证基建诚实性，已完成 2026-10-23）
+
+- **用户拍板**：「写 `tools/verify.cjs` 一条命令（推荐）……并在 `tools/build-all.ps1` 加一个
+  `-Checks` 步，让 AGENTS.md 里那串记忆化基线变成一条命令」。落地为 **15 项**
+  （6 个 `check-*.cjs` + 5 个 Python 工具 + `node --test tools/tests/*.test.cjs` + 三套 `--shot*`），
+  `-Checks` 钉在 **Rust release 之后、组包之前**。
+- **退出码不对称是本批的口径核心**：`--shot-ui` 失败退 1，而 `--shot-app-full`（打完终态行
+  `el.exit()`）与 `--shot-vline`（join 回来的线程里 `return`）**失败也退 0** ⇒ 双闸
+  「exit==0 **且** stdout verdict 为真」；缺 exe 时三条截图档照记 FAIL。
+  这与 A.26/A.27 同源：**工具的结论必须写在自己的输出里**，不能靠读者记住哪一档退几。
+- **A.26b 那条「静态锁必须配行为探针」在闸门自己身上复现**：新增
+  `tools/tests/verify-gates.test.cjs` 用真实红/绿日志喂 gate；变异验证 = 删掉
+  「终态行存在且 `fails==0`」这一子句，第 3 用例立刻红。**否则「一条命令」只是把十六个
+  可能静默绿的入口串成一个可能静默绿的入口。**
+- **`menu_sub` 偶发塌红的根因是 OS 光标，不在渲染**：`--shot-app-full` 第 24 帧 7/24 轮塌，
+  归因行显示整个父下拉缺席；临时 setup 探针证明塌点前状态与绿色轮逐字相同 ⇒ 范围收到
+  `CursorMoved/CursorEntered/CursorLeft` 三臂——出图窗口是真的桌面窗口，人工鼠标掠过会经
+  `refresh_hover` 派发 mouseleave 链，把 harness 刚点开的下拉按「`<nav>` 移出立即收起」收掉。
+  修复 = 截图档**独占指针**（三臂 `if self.shot.is_some() => {}`），与同档抑制 blink 线程/
+  `ImageLoader` 同一口径；修后 24/24 绿。**规范推论**：凡异步帧源或外部事件能改视觉状态，
+  在按步出图的窗口里要么关掉、要么由 harness 驱动。
+- **复合判据的 FAIL 必须拆到子判据**：`menu_sub` 四条（host 在场 / 几何贴边 / 悬停归属 /
+  父下拉含「新建」）原串一条 `&&`，现无条件打 `PASS=`、塌时打 `归因 …` 八项真值；
+  与第十三批 `base`/`menu` 两臂补子判据同族（A.33「一次说不清的红会让人下调对全部绿的信任」）。
+- **两处诚实性收口**：① 终态行不再写死帧数（曾钉「十八帧」而帧表已 32，**数错了没人会发现**），
+  条数由闸门自己数；② 某轮外部改窗（25 fails / surface 314×50 而布局报 2160×1440）
+  60 轮仅 1 次且不可复现 ⇒ 记「一次观测、未复现、归因未定」，改在截图档 `Resized` 分支自曝
+  `RESIZED 外部改窗`，复发即可归属。
+- **第十三批折入段的回归**：`check-stores.cjs` 折入的 survey 直调 `fs.readFileSync`，而 VM 夹具
+  按设计给 `fs: {}` ⇒ `exit 1` 且无终态汇总（2 个 `node --test` 用例红）。改为 try/catch +
+  如实打「未统计——不含结论，勿当『无依赖』引用」。**约束补一条**：闸门里「只打印、
+  不进 `failures`」的段落，不得有任何路径能改终态与退出码。
+- **验收**：`cargo test --offline --release --lib` **468 passed / 0 failed / 1 ignored**；
+  `node tools/verify.cjs` **15 项 / 失败 0**（app-full `帧=32 fails=0`、vline `verdict=2/2`、
+  ui `ALL PASS`）。详细执行记录：`2026-10-21-native-fidelity-hotfix-and-packaging-design.md` §25。
+
+### A.35 —— 目录归位与工具同源（第十五批 A–E，已完成 2026-10-23）
+
+- **用户诉求与拍板范围**：「根目录 JS 删无用/合同类」「`stubs/` 的 vue 该在 `ui/` 吗」「只该有
+  前台与后台 rust 两类，py/ps1 也改 rust」「单元测试单独存档」。四项拍板 = ①归档的是**测试证据**
+  （不是把 `#[test]` 搬出源码）②桶 A 八个纯计算工具全量 Rust + `check-*.cjs` 改宿主档
+  ③`stubs/` 删目录 + 改注释 ④根 JS 收成一档。**桶 B（编排 `.ps1`）与桶 C（Win32/GDI 取证探针）
+  本轮不做**，需用户决策。
+- **A｜`stubs/` 是两个从未生效的桩**：`app-full-bundle.cjs` 的 8 条 import 全部指向主工作树真实
+  组件，桩从未进 bundle。危害不在体积而在认知——文档里「打包的是桩，所以缺功能是设计使然」会
+  把真实缺口（宿主不合成 `paste`、无 `FileReader`/`IntersectionObserver` 桩、`v-html` 通道未实现）
+  掩护成已交代的事。处置 = 删目录 + 三处文档把「桩」改成「真实组件 + 未覆盖的 API 面」。
+- **B｜根 JS 从 10 个到 9 个**：`dom-ops.js` 并入 `renderer-ops.js`，公共原语抽 `ops-core.js`
+  （`OP_SEP='\u{1e}'` / `FIELD_SEP='\u{1f}'` / op 码 `c t m s i r p y q`）。三条**有意的**行为变化
+  写在 diff 里而非藏在 diff 里：`tap` 统一带 `target=element`（热修 §13 单事件+坐标语义）、
+  `ui-entry` 补 focus→`q` 通道、四份化石 entry 补 `setScopeId/cloneNode/insertStaticContent`。
+- **C｜八个纯计算工具进 `src/tools/` + 一个控制台壳**：`styles`/`css`/`coverage`/`assets`/`check`/
+  `evidence`，零新增 crate 依赖。**验收口径 = 产物 `cmp` 逐字节相同**（`native-styles.tbl`
+  707 条规则与 node 版只差首行 provenance 注释）；`sha256-const` 从「打印常量表由人贴」升级成
+  「推导 + 与 `src/sha256.rs` 编译期常量对账，不等即非零」——贴错一位原形态没有任何闸门会发现。
+  搬完 `cargo test --lib` 直接覆盖解析函数（原 py/mjs 零自带测试，靠外部脚本起子进程代跑）。
+- **D｜装载预检五档换引擎**：`tools/check-{bridge,app,chrome,kernel,stores}.cjs`（Node V8 替身）
+  → `crabpad-tools check-<面>`（**产品真正使用的 rquickjs + 同一份 `VlineHost` 装载代码**）。
+  `check-ui.cjs` **删除**：四条场景判据被 `--shot-ui` 逐条覆盖且带像素对账——**删判据的条件是
+  证明等价覆盖，不是「看起来重复」**。逐条对账（五面 15→16 / 17→14 / 19→14 / 6→13 / 20→22，
+  每条「旧有新无」写明去向）留底在 `docs/test-evidence/2026-10-23-批次15/batch15-context/`。
+  **收缴一类假绿**：探针读数原按 `!s.starts_with("ERR")` 判，而求值失败串是 `EVAL_ERR…`、
+  不存在的键返回 `'null'` ⇒ 探针整个缺席时「store 可访问」仍绿。改按形状收口
+  （`probe_count`/`probe_string`/`theme_valid`）+ 单测锁线形；两条编造的 FAIL detail
+  （`typeof=`/`len=`）换成探针原样读数。
+- **E｜证据按批次归档**：`verify.cjs` 每档原始输出落 `target/verify/logs/<序号>-<闸门名>.txt` +
+  结论表 `verdict.txt`，**开跑前先清空 `logs/`**（闸门改过名就会留下旧文件，与新一轮凑成
+  「日志数 == 闸门行数」的假配平）；`crabpad-tools archive-evidence <批次>` 把 `target/verify`
+  整棵 + 打包对账搬到 `docs/test-evidence/<批次>/` 并自列 `checksums.txt`。四条 fail-closed
+  （缺结论表 / 日志与闸门数不等 / 打包三件套不齐 / 批次目录已存在非空）全部在写入之前拒绝。
+  **为什么必须搬出来**：`build-all.ps1` ⓪ 步每次编译清空 `target/`（第十二批定的规矩），
+  不搬则「本轮 32 帧 fails=0」只剩一句口头结论——A.33「说不清的红」的时间维度版本。
+  **fixture 与实现共谋的错**：首次真跑红在「zip 当目录内文件找」（真实落点是 `crabpad-vline`
+  的**同级** `crabpad-vline.zip`），而测试 fixture 把 zip 摆在同一个错位置，于是「缺 zip 必须拒」
+  对着一个从不存在的路径空过——单测永远抓不住这类错，只有真跑会。修正后三件套逐个缺一次，
+  并断言「拒绝时必须还没有写出批次目录」。
+- **环境事实两条（不是缺陷，但会让判据说谎）**：① 沙箱里**新构建的 exe 只能写 `target/`**：
+  `crabpad-tools styles` 写 `src/vline/native-styles.tbl` 被拒（os error 5），
+  `archive-evidence` 写 `docs/test-evidence/` 同样被拒（同一进程级写过滤；git-bash 的 `cp`
+  进得去）——`-SkipStyles` 跳过等于默认「在场版本仍是当前 CSS 的产物」，须用 scratch-root
+  复算 + `cmp` 证明；归档的跑法见 AGENTS「agent 沙箱里新构建的 exe 只能写 `target/`」条
+  （临时根 + 目录 junction + `--root`，搬完按 `checksums.txt` 逐文件复核；收 junction 用
+  `cmd /c rmdir`，`rm -rf` 会跟随它删进真实 `target/`）。**工具本身一条都没改**：直跑打
+  89 条「拒绝访问」并 exit=1 是正确行为，为跑通而静默它就是把 fail-closed 拆了；② `Start-Process` 冷启动 release GUI
+  子程实测 **21.7 s**（杀软扫新写入的 16MB exe；同目录 console exe 1.3 s）——活窗冒烟在这种机器上
+  慢是环境使然，但 `-WaitSec` 太短会把「还没建窗」读成「建窗失败」，收口按 12s 跑。
+- **`tools/` 现状**：`.py` 只剩 `check-coverage-tools.py`（它要在 crate 之外真起 release 工具壳做
+  行为探针，`cargo test --lib` 不能依赖自己尚未构建的兄弟 bin）；`.cjs` 剩 `build-ui`/`verify` +
+  三个 `probe-*`（R2/R3/R4 证据链）；`.ps1` 剩构建/打包/活窗/窗样式探针（桶 B/C，待用户裁决）。
+- **验收**：`cargo test --offline --release --lib` **532 passed / 0 failed / 1 ignored**
+  （468→532 = 本批 `src/tools/` 六模块新增 64 条单测）；`node tools/verify.cjs` **14 项 / 失败 0**
+  （app-full `帧=32 fails=0`、vline `verdict=2/2`、ui `ALL PASS`）；`node --test tools/tests/*.test.cjs`
+  **7/7**；`tools/smoke-window.ps1 -Suite all -WaitSec 12` 六例 PASS；包 38,402,933 B（36.6 MiB）
+  + zip 19,589,039 B（18.7 MiB，清单 buildId `10f6a72+2026-10-23T02-37-47-945Z` / 25 项资产），包内 `crabpad.exe`
+  与被测二进制逐字节相同（MD5 `cf1f9c55ea325af16e361cd274320403`）。归档已落
+  `docs/test-evidence/2026-10-23-批次15/`：90 个文件（`verdict.txt` + `logs/` 14 份 + 三套截图 +
+  单测/活窗日志 + `batch15-context/` + `package.txt` + `checksums.txt` 89 条），复制进 `docs/`
+  后逐文件复核 sha256 与 size 无一条不符。执行记录：
+  `2026-10-21-native-fidelity-hotfix-and-packaging-design.md` §26。
+
+### A.36 —— 原生插件体系（发现/校验/执行/打包，已完成 2026-10-23）
+
+**起因（用户指示）**：「请完成新架构插件的研发」+「code 插件不要笼统为一个要细分 java rust 这些」。
+新架构此前只有 A.10 的空清单回包与 A.20 的管理臂，插件**发现/装载/main.js 执行**均缺位；
+系统插件树仍是 WebView2 时代内嵌 ASSETS，融合后没有对应物。
+
+**决策**：插件 JS 复用 chrome 的 QuickJS runtime（决策②的例外仅限插件，用户已拍板）；
+宿主只开放一个只读资源通道 `__crabpadPluginAsset(url)`，不新增桥命令（命令面保持 75/75）。
+
+**落地**：
+
+1. `src/plugins.rs`（新模块）：系统插件根 `exe\plugins\`（开发态回退 `ui/public/plugins`）+
+   用户插件根 `<data_root>\plugins\`；清单校验逐条移植老 `plugins.rs`（id/name/version/
+   engines/entry/languages/fileIcons/commands/previewers/themes 及数量上限）；
+   `PLUGIN_API_VERSION = "1.0"` 单独定常量（crate semver 0.1.0 不能拿来比清单 `^1.0`）；
+   语言映射与前端 `registry.ts::mergeStaticContributions` 同语义（ext 先到先得、语言显示名
+   先到先得、共享语言 monarch 允许后到插件补齐）；`read_asset` 只认
+   `app.local/plugins/<id>/<rel>`，canonicalize 前缀校验 + 8MB 上限（拒 `..`/`%`/`\`/`:`）。
+2. `appshell.rs` 接线：`plugins: OnceCell<Rc<PluginRegistry>>`（映射冻结在启动期 =
+   「启用/禁用重启生效」同老语义）；`make_surface`/大文件窗口取 monarch、`push_state` 取语言
+   显示名、`pluginList` 回真实清单（16 个系统插件）；chrome 装载后注入资源读取器。
+3. 执行面：`editor-shim.js` 的 `<script>` 桩改为经 `__crabpadPluginAsset` 取源码 + **间接 eval**
+   （`(0, eval)`，UMD 顶层 `this` = window、声明落全局），回调 `onload`/`onerror`；`fetch` 桩
+   返回 `{ok,status,text(),json()}`（主题 JSON 用）；同时修复假 URL 拼接缺前导 `/` 的既有缺陷
+   （`https://app.localplugins/` → 全部插件资源取不到）。
+4. 插件拆分：`crabpad-lang-code` → `crabpad-lang-{cpp,java,python,rust,go,csharp,php,lua}`；
+   原 `code` 的 toml/cfg/conf、psm1、bash/zsh、xaml/csproj/vcxproj 等扩展名分别并入
+   config/shell/xml 清单；系统插件 9 → **16**，`SYSTEM_PLUGIN_IDS` 与目录树由单测锁死
+   （`system_plugin_ids_match_bundled_plugins`）。
+5. 打包：`package-app.ps1` 由「摊平 `lang\*.monarch.json`」改为整目录拷 `plugins\<id>\`
+   （旧摊平布局在新解析器下会让随包语言全部失配，且开发机回退会掩盖问题）；缺源目录/
+   缺 `plugin.json`/id 与目录名不符即中止；清单改为 UTF-8 读取（PS 5.1 缺省 ANSI 会把中文
+   清单解坏，实测 `crabpad-lang-config` 直接抛 `ConvertFrom-Json`）。
+
+**判据与证据**：
+
+- `cargo test --offline --release --lib` **544 passed / 0 failed / 1 ignored**（532 → 544 = 12 条
+  `src/plugins.rs` 单测：清单校验/不安全路径/类型错误/用户插件不顶替系统/共享语言 monarch/
+  资产 URL 越界/系统清单全量校验）。
+- `node tools/verify.cjs` **14 项 / 失败 0**（`--shot-app-full` 32 帧 fails=0、`--shot-vline` 2/2、
+  `--shot-ui` ALL PASS）；`smoke-window.ps1 -Suite all -WaitSec 12` **6/6 PASS**。
+- 执行面实测：`CRABPAD_DIAG_PLUGINS=1` 下 `--shot-app-full` 打印 5 条
+  `asset …/main.js → N bytes`（json/markdown/sql/svg/xml 五个动态插件入口被读取并执行）；
+  **打包版 exe**（`target/dist-app-plugins/crabpad-vline`）同样 5 条且 `fails=0`，证明
+  `exe\plugins\` 解析生效而非开发态回退。
+- 设置面板插件列表从空态变为 16 项，内容高度超过一屏：`settings-scrolled` 档的单次滚轮
+  （-60 行 ≈ 3600px）不够到 4434px，改为按 `chrome_scroll_ranges` 连续投轮至 max（上限 32 次）
+  ——判据仍是「真实 wheel 路由把偏移送到内容底」，未放宽。
+
+**边界如实**：`PreviewPane` 仍是桩，插件 `previewers` 的渲染函数虽已注册但消费端未落地；
+插件代码按完全信任模型执行（等同用户安装的程序）；插件 `enabled` 变更对语言映射仍要重启生效
+（与老架构一致）；`file:` 形态插件图标在开发态缺 `ui/public` 候选根（当前 16 个插件全用内建
+glyph，不触发）。

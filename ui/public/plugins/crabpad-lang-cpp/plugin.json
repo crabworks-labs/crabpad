@@ -1,0 +1,63 @@
+{
+  "id": "crabpad-lang-cpp",
+  "name": "C/C++ 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "C/C++ 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "cpp",
+        "aliases": [
+          "C/C++"
+        ],
+        "extensions": [
+          ".c",
+          ".cpp",
+          ".h",
+          ".hpp",
+          ".cc",
+          ".cxx"
+        ],
+        "monarch": "lang/cpp.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "c",
+        "glyph": "fileCode",
+        "color": "#56b6c2"
+      },
+      {
+        "extension": "cpp",
+        "glyph": "fileCode",
+        "color": "#56b6c2"
+      },
+      {
+        "extension": "h",
+        "glyph": "fileCode",
+        "color": "#56b6c2"
+      },
+      {
+        "extension": "hpp",
+        "glyph": "fileCode",
+        "color": "#56b6c2"
+      },
+      {
+        "extension": "cc",
+        "glyph": "fileCode",
+        "color": "#56b6c2"
+      },
+      {
+        "extension": "cxx",
+        "glyph": "fileCode",
+        "color": "#56b6c2"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.cpp"
+}

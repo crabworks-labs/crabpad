@@ -6,7 +6,7 @@ Vue 3 运行时渲染 + Monarch 语法内核移植**，Windows 优先、单文�
 
 > **2026-10-19 工程融合**：`gui/` 原生方案已定为最终形态并上提为仓库根工程
 > （原 `gui/src` → `src/`、`gui/tools` → `tools/`、`gui/assets` → `assets/`）。
-> 旧 WebView2 宿主（WebHost COM + Monaco 全量前端）已退出主干，源码仅存于 Git 历史
+> 旧 WebView2 宿主（WebHost COM + 编辑器全量前端）已退出主干，源码仅存于 Git 历史
 > （冻结前 HEAD `e19fb49`；仓库外快照已于 2026-10-20 删除，需要时从 Git 取）。
 
 ## 架构
@@ -22,8 +22,8 @@ Rust 原生宿主（src/，单 exe）
  ├─ large.rs         大文件切片模式   workspace_find.rs  跨文件查找替换
  ├─ format.rs        JSON·SQL·Markdown·XML 等格式化
  └─ meeting.rs       会议纪要：状态机 / 存储树 / 转写与纪要 / 存储根迁移
-QuickJS 运行时（rquickjs）承载 Vue 3 组件树（vline-entry.js → vue-bundle.cjs）
-JS 桥：*-entry.js → *.cjs bundle（esbuild 产物，随仓库提交）
+QuickJS 运行时（rquickjs）承载 Vue 3 组件树（ui/native/entries/vline.js → vue-bundle.cjs）
+JS 桥：ui/native/** → *.cjs bundle（esbuild 产物，落 target/bundles）
 语法内核：Monarch 移植（编译器 + 16 语言定义，自 ui/public/plugins 装载）
 ```
 
@@ -33,7 +33,7 @@ JS 桥：*-entry.js → *.cjs bundle（esbuild 产物，随仓库提交）
 | --- | --- | --- |
 | 渲染 | WebView2/Chromium DOM | 自绘（wgpu Vulkan 后端 + cosmic-text） |
 | 前端 | Vite 打包 HTML/JS，浏览器渲染 | QuickJS 内 Vue 运行时 → V 线盒模型自绘 |
-| 编辑内核 | Monaco 全量 | Monarch 语法内核移植 + 自研 doc/find/diff |
+| 编辑内核 | 第三方编辑器全量 | Monarch 语法内核移植 + 自研 doc/find/diff |
 | 运行时依赖 | 系统 WebView2 Runtime | 无外部运行时依赖 |
 
 ## 功能总览
@@ -51,9 +51,9 @@ JS 桥：*-entry.js → *.cjs bundle（esbuild 产物，随仓库提交）
 ### 编辑
 - **多标签页**：新建 / 关闭 / Ctrl+Tab 切换、脏标记圆点、标签类型图标（Lucide SVG）
 - **编码自动检测与写回**：UTF-8 / GBK / UTF-16LE / UTF-16BE（BOM 优先 → chardetng 启发式）
-- **格式识别**：JSON / SQL / Markdown / XML / YAML / INI / 脚本 / 主流编程语言语法高亮（Monaco）
+- **格式识别**：JSON / SQL / Markdown / XML / YAML / INI / 脚本 / 主流编程语言语法高亮（Monarch）
 - **大文件模式**：超阈值进入只读窗口，切片编辑（偏移写回）、流式全文查找、滚动驱动自动换窗
-- **列模式**：Monaco 列选择（Alt+Shift+Insert）+ Alt+滚轮纵向列选择；自动换行开关
+- **列模式**：编辑器列选择（Alt+Shift+Insert）+ Alt+滚轮纵向列选择；自动换行开关
 - **同文件分屏对照**（双视图）、彩虹括号
 
 ### 行操作与编辑增强（IDEA 键位）
@@ -99,11 +99,13 @@ JS 桥：*-entry.js → *.cjs bundle（esbuild 产物，随仓库提交）
 
 ### 分发与平台
 - 交付形态 = **exe + 同目录外置资产**（bundle / lang / fonts / `assets.manifest.json`）；
-  exe 本体约 15.0 MB，整包约 32.2 MB
+  exe 本体约 15.6 MB，整包约 36.7 MB（含随包 CJK 兜底字体 20 MB + 16 语言包）
 - 数据根：**便携** = `Data\portable.marker` 存在 → `<包>\Data`；**安装版**（无 marker）→
   独立 `%APPDATA%\CrabPadVline`（不与老架构同名共根，见设计规格 §6.5 改判）
-- `--shot-app-full` 十五帧截图回归基建（含三主题与字号帧）
-- 打包：`tools\build-all.ps1 -Installer` → `target\dist-app\crabpad-vline` + zip +
+- `--shot-app-full` 全帧表截图回归基建（当前 42 帧：三主题 / 字号（settings 直写 + **菜单路径
+  增减**） / settings+find 几何 / 下拉选中 / 六菜单 / 二级与三级子菜单 / SIF / 容器滚动 /
+  会议域五帧 / 大小写变换 / **真鼠标拖选** / 窗口描边像素对账 + 任务栏图标档位）
+- 打包：`tools\build-all.ps1 -Checks -Installer` → `target\dist-app\crabpad-vline` + zip +
   `target\installer\CrabPad-VLine-Setup-<ver>.exe`（Inno Setup 6，V 线自有脚本
   `tools\crabpad-vline.iss`，与老版 AppId 独立可并排共存）
 - **资产对账**：exe 启动时（建窗之前）校验当前 bundle 与 `assets.manifest.json` 的 sha256，
@@ -137,14 +139,14 @@ cargo build --release --offline   # 生产构建（依赖已缓存可 --offline�
 target\release\gui-poc.exe [file...]
 ```
 
-JS bundle 的入库口径（与 `.gitignore` 一致）：**`app-bundle.cjs` / `app-full-bundle.cjs` /
-`chrome-bundle.cjs` 已随仓库提交**（运行期必需，勿忽略）；`ui-bundle.cjs` / `vue-bundle.cjs`
-是本地构建产物、**不入库**——全新克隆后需先打一次。仅当改动对应 `*-entry.js` 时才需重打
-（在仓库根执行）：
+JS bundle 的产出与入库口径：五档 bundle 全是构建产物，**一律落 `target/bundles/`、不入库**
+（全新克隆先打一次；未构建时宿主按「bundle 缺失」可读地 fatal，不会静默回退）。仓库根的
+`crabpad.js` 是**唯一入口**（缺省整壳）；其余四档开发/中间态入口住 `ui/native/entries/`，
+共享渲染器与宿主 shim 住 `ui/native/components/`。改动任一处都要重打（在仓库根执行）：
 
 ```sh
-node tools/build-ui.cjs            # 全部 entry → *.cjs（含 ui-bundle / vue-bundle）
-npm run bundle                     # 只重打 vline-entry.js → vue-bundle.cjs
+node tools/build-ui.cjs            # 五档入口 → target/bundles/*.cjs + build-id.txt
+npm run bundle                     # 等价（同一脚本）
 ```
 
 ## 目录
@@ -152,41 +154,75 @@ npm run bundle                     # 只重打 vline-entry.js → vue-bundle.cjs
 ```
 src/            Rust 宿主（appshell/appstore/surface/view/vline/edit/large/format/meeting…）
   bin/k0.rs     K0 渲染基线对照工具
-tools/          检查器与回归工具（check-*.cjs、probe-*.cjs、coverage-*.py、package-app.ps1）
+tools/          检查器与回归工具（verify.cjs 一条命令、probe-*.cjs、
+                check-coverage-tools.py、package-app.ps1、build-all.ps1）
   tests/        Node 检查器自测（node --test）
-  vue-nativec/  V 线 CSS 规则表编译与覆盖率工具
-ui/             旧前端源码（协议镜像 ui/src/bridge/protocol、插件与 Monaco vendored 资源）
-stubs/          EditorHost.vue / PreviewPane.vue 桩组件（大文件与前端预览管线未接线）
+src/tools/      覆盖率/台账/CSS 规则表/字体与 sha256 对账 + 装载预检五档 + 批次证据归档的
+                **实现**（控制台壳 `src/bin/crabpad-tools.rs` → `target\release\crabpad-tools.exe`）
+ui/             组件与协议真源（ui/src/**）、插件资源 ui/public/plugins、原生 JS 渲染器 ui/native/**
 assets/         字体 + 窗口图标
 testdata/       测试样本与 golden 基线
 docs/           设计规格 / 计划 / 台账（docs/ 被 .gitignore 忽略，改动需 git add -f）
-*-entry.js      JS 桥入口（esbuild 源）
-*.cjs           已提交的 JS bundle（QuickJS 加载；ui-bundle/vue-bundle 为本地构建产物）
+crabpad.js      唯一 JS 入口（esbuild 源；其余入口在 ui/native/entries/）
+target/bundles/ 五档 JS bundle（构建产物，不入库）
 ```
 
 ## 测试
 
 ```sh
-cargo test --offline --release --lib     # 宿主全量单测（当前 369 passed / 0 failed / 1 ignored）
+cargo test --offline --release --lib     # 宿主全量单测（当前 532 passed / 0 failed / 1 ignored）
 cargo check --offline                    # 最快编译校验
+node tools/verify.cjs                    # ★ 全套闸门一条命令：14 项逐条打印退出码/verdict，
+                                         #   任一红即 exit 1（= 下列 5 个装载预检 + 4 个工具壳
+                                         #   对账 + 口径锁 + 检查器自测 + 三套 --shot* 截图回归）
+                                         #   三套截图档退出码不对称（--shot-app-full / --shot-vline
+                                         #   失败也退 0），故闸门按「exit=0 且 stdout verdict 为真」
+                                         #   双闸收口；缺 release 二进制时截图档照记 FAIL
+                                         #   同一入口也可作为 build 的一步：tools\build-all.ps1 -Checks
+                                         #   ★ 每步原始输出留底 `target/verify/logs/<序号>-<闸门名>.txt`
+                                         #     + 一张结论表 `target/verify/verdict.txt`
 
-node tools/check-bridge.cjs              # 桥命令白名单 ↔ 协议镜像
-node tools/check-app.cjs                 # 依次：check-app / check-chrome / check-kernel /
-node tools/check-chrome.cjs              #       check-ui / check-stores（六项全 PASS 才算绿）
-node tools/check-kernel.cjs
-node tools/check-ui.cjs
-node tools/check-stores.cjs
-node --test "tools/tests/*.test.cjs"     # 检查器自测（9 项：6 + 3）
-python tools/check-ledger-complete.py    # 台账完整性（无老架构 src/bridge.rs 时降级：只提示、不校验，见下）
+target\release\crabpad-tools.exe archive-evidence <批次标签>
+                                         # 收口归档：把 target/verify 整棵（结论表 + 14 份日志 +
+                                         #   三套截图）+ 打包对账搬到 docs/test-evidence/<批次标签>/
+                                         #   并自列 sha256 清单。四条 fail-closed 判据：缺结论表 /
+                                         #   日志数 ≠ 闸门行数 / 打包三件套不齐 / 批次目录已存在
+                                         #   ——全都在归档**之前**拒绝（build-all ⓪ 步每次清空
+                                         #   target/，不搬出来「本轮 32 帧 fails=0」就只剩一句话）
+
+# —— 单项入口（只想跑其中一条时）——
+#   ↓ 装载预检五档：2026-10-23 第十五批 D 起住 `src/tools/check.rs`，跑的是**产品真正
+#     使用的 QuickJS**（原 `tools/check-*.cjs` 是 Node V8 替身，「预检绿、真机红」的
+#     环境差就此消失）。需先有 bundle：node tools/build-ui.cjs
+target\release\crabpad-tools.exe check-bridge
+                                         # 桥通道：chrome.webview 收发语义（对象入队/保序/退订）
+target\release\crabpad-tools.exe check-app
+                                         # 真实 App.vue 整壳装载 + store 驱动重渲染
+target\release\crabpad-tools.exe check-chrome
+                                         # chrome 三件套装载 + 事件回流（末段依赖面 survey 只打印）
+target\release\crabpad-tools.exe check-kernel
+                                         # 内核桥两路：无 __kb 退化内存表 + 有 __kb 落 Rust rope
+target\release\crabpad-tools.exe check-stores
+                                         # documents store 驱动（含关闭确认结算；survey 只打印）
+#   组件场景档不在这里：MessageBox/RecoveryBanner/FileIcon/AboutDialog 四场景的判据
+#   由 --shot-ui 场景表逐条覆盖并附像素对账（`node tools/check-ui.cjs` 已随之删除）
+node --test "tools/tests/*.test.cjs"     # 闸门判据自测（当前 7 项，含 verify.cjs 的 gate 区分力
+                                         #   + 闸门表指向工具壳 + 日志留底文件名可复原）
+#   ↓ 这四条 + styles/prepare-fonts/sha256-const 同住 src/tools/，共用一个控制台壳
+#     （2026-10-23 第十五批 C 起；原 tools/*.py 与 tools/vue-nativec/* 已删）
+target\release\crabpad-tools.exe ledger-complete
+                                         # 台账完整性（无老架构 src/bridge.rs 时降级：只提示、不校验，见下）
 #   融合后 src/bridge.rs 已归档到仓库外。要真做逐条核对：
 #   git show HEAD:src/bridge.rs > <归档目录>/src/bridge.rs
-#   python tools/check-ledger-complete.py <归档目录>   # → 75/75 命令在台账中逐一出现
+#   target\release\crabpad-tools.exe ledger-complete <归档目录>   # → 75/75 命令在台账中逐一出现
 #   A.27：显式传入的路径不可用 / 文件存在但解析不出 enum Inbound 时均非零退出，
 #   不再把它们当「已归档」降级放行
-python tools/coverage-bridge.py          # 桥覆盖率（75 条命令，当前 75/75 已分派）
-python tools/coverage-reach.py           # UI 可达性（老侧降级：不校验老分母，末段有提示）
+target\release\crabpad-tools.exe coverage-bridge
+                                         # 桥覆盖率（75 条命令，当前 75/75 已分派）
+target\release\crabpad-tools.exe coverage-reach
+                                         # UI 可达性（老侧降级：不校验老分母，末段有提示）
 #   要真校验老侧分母（不必把归档文件拷回工作树）：
-#   python tools/coverage-reach.py <归档目录>     # 或 CRABPAD_OLD_BRIDGE=<归档目录|文件>
+#   target\release\crabpad-tools.exe coverage-reach <归档目录>   # 或 CRABPAD_OLD_BRIDGE=<归档目录|文件>
 #   注意：文件**存在但提取不到命令**时工具会非零退出（解析口径失效 ≠ 文件已归档）
 python tools/check-coverage-tools.py     # §0 口径自检（工具路径存在 + UTF-8 守卫 + 断言 C/C6–C15）
 #   A.26b：C6 会真起子进程验证「外部指向入口」确实生效
@@ -194,22 +230,28 @@ python tools/check-coverage-tools.py     # §0 口径自检（工具路径存在
 #   解析失败必须非零退出、候选按 `fn parse_inbound` 挑、真缺失仍降级 exit=0、
 #   非 UTF-8 二进制归档不得抛 traceback（须走同一 broken 归因）、
 #   显式指定的归档路径不可用必须非零退出且不得套用「已归档到仓库外」（C12）
-#   A.27 同族：C13 真跑 check-ledger-complete.py 三态——无参数且无文件⇒exit=0
-#   并明示未校验；显式给不存在目录⇒非零；文件存在但提取不到⇒非零
+#   A.27 同族：C13 真跑 ledger-complete 三态——无参数且无文件⇒exit=0
+#   并明示未校验；显式给不存在目录⇒非零（argv 与 CRABPAD_OLD_BRIDGE 双入口都要）；
+#   文件存在但提取不到⇒非零
 #   A.28：C14/C15 归档**不可读**（如 src/bridge.rs 是目录 ⇒ PermissionError）不得抛
 #   #   traceback，须走 broken 归因并先打印「读取失败：<原因>」；而「读得到但无命令臂」
 #   #   绝不能也自称「读取失败」（exists() 只说明名字有东西，不说明能读出内容）
-python tools/vue-nativec/coverage-sheet.py
+target\release\crabpad-tools.exe coverage-sheet
+                                         # sheet.rs 手写注册 vs CSS 声明 class 对账
+                                         # （读 target/native-styles.json，先跑 … styles 生成）
 
 cd ui && node --test                    # 前端单测（当前 83 passed / 0 failed，12 个 mjs）
 cd ui && node --test "tests/*.test.mjs" # 同上（显式 glob，等价）
 ```
 
 截图/窗口回归：`<target>\release\gui-poc.exe --shot-app-full <out.png>`；
-`tools\smoke-app-window.ps1` / `smoke-vline-window.ps1`；
-打包一条命令 `tools\build-all.ps1 -Installer`（bundle → CSS 规则表 → cargo release →
-`tools\package-app.ps1` → ISCC；产物 `target\dist-app\crabpad-vline`（双击 `crabpad.exe`
-即真实整壳，零参 == `--app-full`）+ zip + `target\installer\CrabPad-VLine-Setup-<ver>.exe`）。
+`tools\smoke-window.ps1 -Suite all`（活窗冒烟六例一条命令）；
+`tools\probe-window.ps1 -What styles`（活窗样式/无边框判据）/ `-What content`（PrintWindow 取像，
+只能判「在不在画」，UI 保真看 `--shot*`）；
+打包一条命令 `tools\build-all.ps1 -Checks -Installer`（bundle → CSS 规则表 → cargo release →
+全套闸门 `tools\verify.cjs` → `tools\package-app.ps1` → ISCC；产物 `target\dist-app\crabpad-vline`
+（双击 `crabpad.exe` 即真实整壳，零参 == `--app-full`）+ zip +
+`target\installer\CrabPad-VLine-Setup-<ver>.exe`）。闸门红了不组包。
 脚本与打包按 `$env:CARGO_TARGET_DIR` 解析产物路径（未设则回退仓库内 `target`）。
 
 ## 环境备忘（本机）

@@ -5,6 +5,8 @@
  * 名单在 meeting store participants（按名去重由 addParticipantProfile 把关）。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import AppInput from './AppInput.vue'
+import { InputRules } from './appInputRules'
 import type { MeetingProfilePayload } from '../bridge/protocol'
 import { participantTooltip, useMeeting } from '../meeting/store'
 import { groupProfilesByOrg, useMeetingConfig } from '../stores/meetingConfig'
@@ -29,6 +31,7 @@ function pick(profile: MeetingProfilePayload): void {
 async function addNew(): Promise<void> {
   const profile = { ...form }
   if (profile.name.trim() === '') return
+  if (InputRules.phone.validate(profile.contact) !== true) return
   // 同名档案按名唯一 upsert：覆盖前确认（此前旧单位/职务/联系方式被静默清掉）
   const existing = config.profiles.find((p) => p.name === profile.name.trim())
   if (existing !== undefined) {
@@ -65,66 +68,57 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
     <section class="pad-dialog" role="dialog" aria-modal="true" :aria-label="t('meeting.pickTitle')">
       <header class="pad-head"><strong>{{ t('meeting.pickTitle') }}</strong><span v-if="meeting.participants.length" class="pad-total">{{ meeting.participants.map((p) => p.name).join('、') }}</span></header>
       <div class="pad-body">
-        <input v-model="query" class="pad-search" type="text" :placeholder="t('meeting.pmSearch')" spellcheck="false" />
+        <AppInput v-model="query" class="ai-block" :placeholder="t('meeting.pmSearch')" />
         <p v-if="groups.length === 0" class="pad-empty">{{ query.trim() === '' ? t('meeting.pmEmpty') : t('meeting.participantHistoryEmpty') }}</p>
         <section v-for="group in groups" :key="group.organization" class="pad-group">
-          <div class="pad-group-head"><strong>{{ orgLabel(group.organization) }}</strong><span class="pad-count">{{ group.members.length }}</span></div>
-          <div class="pad-members">
-            <button
-              v-for="p in group.members"
-              :key="p.name"
-              type="button"
-              class="pad-member"
-              :class="{ on: inMeeting(p.name) }"
-              :title="participantTooltip(p)"
-              :disabled="inMeeting(p.name)"
-              @click="pick(p)"
-            ><strong>{{ p.name }}</strong><small>{{ subText(p) }}</small><span v-if="inMeeting(p.name)" class="pad-added">{{ t('meeting.pickAdded') }}</span></button>
-          </div>
+          <div class="pad-group-head">{{ orgLabel(group.organization) }}</div>
+          <button
+            v-for="p in group.members"
+            :key="p.name"
+            type="button"
+            class="pad-member"
+            :class="{ on: inMeeting(p.name) }"
+            :title="participantTooltip(p)"
+            :disabled="inMeeting(p.name)"
+            @click="pick(p)"
+          ><strong>{{ p.name }}</strong><small>{{ subText(p) }}</small><span v-if="inMeeting(p.name)" class="pad-added">{{ t('meeting.pickAdded') }}</span></button>
         </section>
         <div class="pad-new">
           <div class="pad-new-head">{{ t('meeting.pickNew') }}</div>
           <div class="pad-new-row">
-            <input v-model="form.name" type="text" :placeholder="t('meeting.participantName')" spellcheck="false" />
-            <input v-model="form.organization" type="text" :placeholder="t('meeting.participantOrganization')" spellcheck="false" />
-            <input v-model="form.title" type="text" :placeholder="t('meeting.participantTitle')" spellcheck="false" />
-            <input v-model="form.contact" type="text" :placeholder="t('meeting.participantContact')" spellcheck="false" @keydown.enter="addNew" />
+            <AppInput v-model="form.name" class="ai-grow" :placeholder="t('meeting.participantName')" :rule="InputRules.required" @enter="addNew" />
             <button class="btn primary" type="button" :disabled="form.name.trim() === ''" @click="addNew">{{ t('meeting.participantAdd') }}</button>
+          </div>
+          <div class="pad-new-row">
+            <AppInput v-model="form.organization" class="ai-grow" :placeholder="t('meeting.participantOrganization')" />
+            <AppInput v-model="form.title" class="ai-grow" :placeholder="t('meeting.participantTitle')" />
+            <AppInput v-model="form.contact" class="ai-grow" :placeholder="t('meeting.participantContact')" :rule="InputRules.phone" />
           </div>
         </div>
       </div>
-      <footer class="pad-foot">
-        <button class="btn primary" type="button" @click="emit('close')">{{ t('common.close') }}</button>
-      </footer>
     </section>
   </div>
 </template>
 
 <style scoped>
-.pad-mask{position:absolute;inset:0;z-index:70;display:grid;place-items:start center;padding-top:var(--dialog-top);background:rgba(0,0,0,.34)}
-.pad-dialog{width:min(560px,calc(100% - 40px));max-height:calc(100% - var(--dialog-top) - 20px);display:flex;flex-direction:column;border:1px solid var(--border);border-radius:8px;background:var(--surface);box-shadow:0 16px 48px rgba(0,0,0,.28);color:var(--text)}
-.pad-head,.pad-foot{padding:12px 16px;background:var(--chrome);display:flex;align-items:center;gap:10px}.pad-head{border-bottom:1px solid var(--border)}.pad-foot{border-top:1px solid var(--border);justify-content:flex-end}
-.pad-total{color:var(--text2);font-size:var(--fs-s);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.pad-body{padding:12px 16px;display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0}
+.pad-mask{position:absolute;inset:0;z-index:70;display:flex;align-items:flex-start;justify-content:center;padding-top:var(--dialog-top);background:rgba(0,0,0,.34)}
+.pad-dialog{width:520px;max-width:calc(100vw - 48px);max-height:calc(100vh - var(--dialog-top) - 20px);display:flex;flex-direction:column;border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-modal,0 16px 48px rgba(0,0,0,.28));color:var(--text);overflow:hidden}
+.pad-head{padding:14px 16px 4px;display:flex;align-items:baseline;gap:10px}
+.pad-total{color:var(--text2);font-size:var(--fs-s);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;margin-left:auto}
+.pad-body{padding:8px 16px 14px;display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0}
 .pad-body>*{flex-shrink:0}
-.pad-search{border:1px solid var(--border);border-radius:5px;background:var(--surface);color:var(--text);padding:6px 9px;font:inherit}
-.pad-search:focus{outline:1px solid var(--accent)}
 .pad-empty{margin:6px 0;color:var(--text2);text-align:center}
-.pad-group{border:1px solid var(--border);border-radius:7px;overflow:hidden}
-.pad-group-head{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--chrome)}
-.pad-count{color:var(--text2);font-size:var(--fs-s)}
-.pad-members{display:flex;flex-direction:column}
-.pad-member{display:flex;align-items:center;gap:10px;border:0;border-top:1px solid var(--border);padding:7px 10px;background:transparent;color:var(--text);text-align:left;cursor:pointer}
-.pad-group-head+.pad-members .pad-member:first-child{border-top:0}
+.pad-group{display:flex;flex-direction:column}
+.pad-group-head{padding:2px 2px;color:var(--text2);font-size:var(--fs-s)}
+.pad-member{display:flex;align-items:center;gap:10px;border:0;border-radius:6px;padding:7px 8px;background:transparent;color:var(--text);text-align:left;cursor:pointer}
 .pad-member:hover{background:var(--hover)}
 .pad-member.on{cursor:default;color:var(--text2)}
 .pad-member:not(.on):hover{background:var(--hover)}
 .pad-member strong{flex-shrink:0;min-width:64px}
 .pad-member small{color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
 .pad-added{flex-shrink:0;color:var(--text2);font-size:var(--fs-s)}
-.pad-new{border-top:1px dashed var(--border);padding-top:8px}
-.pad-new-head{color:var(--text2);font-size:var(--fs-s);margin-bottom:6px}
-.pad-new-row{display:flex;gap:6px;flex-wrap:wrap}
-.pad-new-row input{flex:1 1 110px;min-width:0;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);padding:6px 8px;font:inherit}
-.pad-new-row input:focus{outline:1px solid var(--accent)}
+.pad-new{border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.pad-new-head{color:var(--text2);font-size:var(--fs-s)}
+.pad-new-row{display:flex;gap:8px;flex-wrap:wrap}
+.pad-new-row .btn{flex-shrink:0}
 </style>

@@ -1,11 +1,8 @@
 <script setup lang="ts">
-/** 会议模式工作台（M1 起，M4 后迭代重排用户需求）。
+/** 会议纪要工作台（M1 起，M4 后迭代重排用户需求）。
  * 双视图：store.view = list（MeetingHome 首页）/ workbench（本组件主体）。
- * 进入工作台 = 新建（MeetingCreateDialog 草稿 → createDraft/startDraft）
- * 或历史打开（meetingOpen 全量快照）。主题输入即重命名会话目录（防抖）；
- * 结束后工作台保留可生成纪要/回放，返回列表落盘复位。计时秒针与 5s 状态
- * 兜底轮询在 App.vue 常驻，最小化期间照常运转。 */
-
+ * 布局约束（本平台原生渲染器）：flex/block only——媒体查询与关键帧动画会被
+ * 丢弃，窄窗改由 flex 收缩；不使用网格列模板。 */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import NotesPane from '../meeting/NotesPane.vue'
 import TranscriptStream from '../meeting/TranscriptStream.vue'
@@ -161,12 +158,12 @@ onBeforeUnmount(() => {
     <!-- 工作台 -->
     <template v-else>
       <header class="mm-topbar">
-        <!-- 行1：导航 + 标题 | 相位计时胶囊（签名元素：状态灯+相位+计时聚合，录制中呼吸） -->
-        <div class="mm-row mm-primary">
-          <button type="button" class="btn" @click="backToList">{{ t('meeting.backToList') }}</button>
+        <!-- 行1：导航 + 标题 | 相位计时胶囊（签名元素：状态灯+相位+计时聚合） -->
+        <div class="mm-primary">
+          <button type="button" class="mm-back" @click="backToList">← {{ t('meeting.backToList') }}</button>
           <input
             v-model="meeting.title"
-            class="mm-input mm-title"
+            class="mm-title"
             type="text"
             :placeholder="t('meeting.titlePlaceholder')"
             :title="t('meeting.titleRenameHint')"
@@ -186,90 +183,96 @@ onBeforeUnmount(() => {
             <span class="mm-timer">{{ meeting.elapsedText }}</span>
           </span>
         </div>
+
         <!-- 行2：控制组聚簇（录音组 | 纪要 | 取消），换行按组断行 -->
-        <div class="mm-row mm-controls">
+        <div class="mm-controls">
           <span class="mm-group">
             <button
               v-if="meeting.phase === 'draft'"
               type="button"
-              class="btn primary"
+              class="mm-btn primary"
               @click="meeting.startDraft()"
             >{{ t('meeting.homeStart') }}</button>
             <button
               type="button"
-              class="btn"
+              class="mm-btn"
               :disabled="!meeting.isActive"
               @click="toggleRecord"
             >{{ meeting.recordOn ? t('meeting.recordStop') : t('meeting.recordStart') }}</button>
             <button
               v-if="meeting.phase === 'recording'"
               type="button"
-              class="btn"
+              class="mm-btn"
               @click="meeting.pauseMeeting()"
             >{{ t('meeting.pause') }}</button>
             <button
               v-else-if="meeting.phase === 'paused'"
               type="button"
-              class="btn"
+              class="mm-btn"
               @click="meeting.resumeMeeting()"
             >{{ t('meeting.resume') }}</button>
             <button
               type="button"
-              class="btn primary"
+              class="mm-btn"
               :disabled="meeting.phase !== 'recording' && meeting.phase !== 'paused'"
               @click="meeting.stopMeeting()"
             >{{ t('meeting.stop') }}</button>
           </span>
+          <span class="mm-sep"></span>
           <span class="mm-group">
             <button
               type="button"
-              class="btn"
+              class="mm-btn"
               :title="meeting.hasPendingEdits ? t('meeting.summaryPendingHint') : t('meeting.summaryHint')"
               :disabled="meeting.summaryBusy || meeting.meetingId === null || meeting.hasPendingEdits"
               @click="generateSummary"
             >{{ meeting.summaryBusy ? t('meeting.summarizing') : t('meeting.summary') }}</button>
-          </span>
-          <span class="mm-group">
             <button
               type="button"
-              class="btn"
+              class="mm-btn"
               :disabled="!meeting.isActive"
               @click="doCancel"
             >{{ t('meeting.cancel') }}</button>
           </span>
           <button
             type="button"
-            class="btn mm-meta-toggle"
+            class="mm-meta-toggle"
             :title="t('meeting.metaToggle')"
             @click="metaExpanded = !metaExpanded"
-          >{{ metaExpanded ? '▾' : '▸' }}{{ t('meeting.meta') }}</button>
+          >{{ metaExpanded ? '▾' : '▸' }} {{ t('meeting.meta') }}</button>
         </div>
-        <div v-if="metaExpanded" class="mm-row mm-meta">
-          <label class="mm-label">{{ t('meeting.project') }}</label>
-          <input
-            v-model="meeting.project"
-            class="mm-input"
-            type="text"
-            :placeholder="t('meeting.projectPlaceholder')"
-            :disabled="meeting.meetingId !== null"
-            :title="t('meeting.projectFixedHint')"
-          />
-          <label class="mm-label">{{ t('meeting.participants') }}</label>
-          <input
-            v-model="meeting.participantInput"
-            class="mm-input"
-            type="text"
-            :placeholder="t('meeting.participantInputHint')"
-            @keydown="onParticipantKeydown"
-          />
-          <button type="button" class="btn" @click="meeting.commitParticipantInput(); meeting.saveParticipants()">{{ t('meeting.participantAdd') }}</button>
+
+        <!-- 行3（可折叠）：项目 / 参会人 / 资料 -->
+        <div v-if="metaExpanded" class="mm-meta">
+          <div class="mm-field">
+            <span class="mm-label">{{ t('meeting.project') }}</span>
+            <input
+              v-model="meeting.project"
+              class="mm-input"
+              type="text"
+              :placeholder="t('meeting.projectPlaceholder')"
+              :disabled="meeting.meetingId !== null"
+              :title="t('meeting.projectFixedHint')"
+            />
+          </div>
+          <div class="mm-field">
+            <span class="mm-label">{{ t('meeting.participants') }}</span>
+            <input
+              v-model="meeting.participantInput"
+              class="mm-input"
+              type="text"
+              :placeholder="t('meeting.participantInputHint')"
+              @keydown="onParticipantKeydown"
+            />
+          </div>
+          <button type="button" class="mm-btn" @click="meeting.commitParticipantInput(); meeting.saveParticipants()">{{ t('meeting.participantAdd') }}</button>
           <span class="mm-chips">
             <span v-for="p in meeting.participants" :key="p.name" class="mm-chip" :title="participantTooltip(p)">
               {{ p.name }}
               <button type="button" class="mm-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p.name); meeting.saveParticipants()">×</button>
             </span>
           </span>
-          <button v-if="meeting.meetingId !== null" type="button" class="btn" @click="meeting.saveParticipants()">{{ t('meeting.saveParticipants') }}</button>
+          <button v-if="meeting.meetingId !== null" type="button" class="mm-btn" @click="meeting.saveParticipants()">{{ t('meeting.saveParticipants') }}</button>
           <span class="mm-history">
             <input v-model="meeting.participantSearch" class="mm-input" :placeholder="t('meeting.participantSearch')" />
             <span v-if="meeting.participantSearch.trim() !== ''" class="mm-history-menu">
@@ -287,7 +290,7 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <!-- 双栏：手工记录（Monaco 第二实例） | 转写流（含回放） -->
+      <!-- 双栏：手工记录 | 转写流（含回放）。窄窗由 flex-wrap 上下堆叠 -->
       <div class="mm-body">
         <section class="mm-notes">
           <div class="mm-pane-head">
@@ -309,7 +312,7 @@ onBeforeUnmount(() => {
             <button
               v-if="meeting.summaryView === 'notes'"
               type="button"
-              class="btn"
+              class="mm-btn"
               :title="t('meeting.markHint')"
               :disabled="!meeting.isActive && meeting.phase !== 'done'"
               @click="meeting.markHighlight()"
@@ -321,7 +324,7 @@ onBeforeUnmount(() => {
             <template v-else>
               <div v-if="meeting.summaryError !== null" class="mm-result-error">
                 <span>{{ tf('meeting.summaryFail', meeting.summaryError) }}</span>
-                <button type="button" class="btn" @click="generateSummary">{{ t('meeting.retry') }}</button>
+                <button type="button" class="mm-btn" @click="generateSummary">{{ t('meeting.retry') }}</button>
               </div>
               <div v-if="meeting.summaryResult !== null" class="mm-result-body">
                 <!-- 安全 Markdown 渲染（先全文转义再转换，见 meeting/markdown.ts） -->
@@ -331,12 +334,12 @@ onBeforeUnmount(() => {
                   <button
                     v-if="meeting.summaryResult.path !== null"
                     type="button"
-                    class="btn"
+                    class="mm-btn"
                     @click="meeting.requestReveal('minutes.md')"
                   >{{ t('meeting.revealDir') }}</button>
                   <button
                     type="button"
-                    class="btn"
+                    class="mm-btn"
                     :disabled="meeting.summaryBusy || meeting.hasPendingEdits"
                     @click="generateSummary"
                   >{{ t('meeting.regenerate') }}</button>
@@ -359,8 +362,8 @@ onBeforeUnmount(() => {
           :class="{ ok: meeting.localEngine?.running, warn: meeting.localEngine !== null && !meeting.localEngine.running && !meeting.localEngine.bundled }"
           :title="t('st.localAsrStatus')"
         >● {{ engineText }}</span>
-        <span class="mm-foot-flex"></span>
-        <button type="button" class="btn" @click="settingsOpen = true">⚙ {{ t('ms.title') }}</button>
+        <span class="mm-spacer"></span>
+        <button type="button" class="mm-btn" @click="settingsOpen = true">⚙ {{ t('ms.title') }}</button>
         <span v-if="meeting.lastError !== null" class="mm-error">
           {{ tf('meeting.sbError', meeting.lastError) }}
         </span>
@@ -384,92 +387,109 @@ onBeforeUnmount(() => {
 }
 .mm-topbar {
   border-bottom: 1px solid var(--border);
-  padding: 6px 12px;
+  padding: 10px 16px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
   background: var(--chrome);
 }
-.mm-row {
+.mm-primary {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 30px;
+  gap: 10px;
+  min-height: 32px;
   flex-wrap: wrap;
+  min-width: 0;
 }
-/* 控制行：按钮按语义聚簇，组间用 --mm-group-gap 拉开（换行时按组断行） */
-.mm-controls { gap: var(--mm-group-gap); }
-.mm-group { display: inline-flex; align-items: center; gap: 6px; }
-.mm-meta { padding-left: 2px; }
-.mm-input {
+.mm-back {
+  min-height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text2);
+  font-size: var(--fs-m);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.mm-back:hover { background: var(--hover2); color: var(--text); }
+.mm-title {
+  flex: 1 1 220px;
+  min-width: 120px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(var(--ui-font-size) + 2px);
+  font-weight: 600;
+}
+.mm-title:hover { border-color: var(--border); }
+.mm-title:focus { background: var(--surface); border-color: var(--border); }
+
+.mm-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--mm-group-gap);
+  flex-wrap: wrap;
+  min-height: 28px;
+}
+.mm-group { display: inline-flex; align-items: center; gap: 6px; }
+.mm-sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
+.mm-btn {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
   background: var(--surface);
   color: var(--text);
-  padding: 3px 8px;
+  font-size: var(--fs-m);
+  cursor: pointer;
+}
+.mm-btn:hover:not(:disabled) { background: var(--hover2); }
+.mm-btn:disabled { color: var(--text2); cursor: default; }
+.mm-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.mm-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.mm-btn.primary:disabled { opacity: 0.45; }
+.mm-meta-toggle {
+  margin-left: auto;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text2);
+  font-size: var(--fs-s);
+  cursor: pointer;
+}
+.mm-meta-toggle:hover { background: var(--hover2); color: var(--text); }
+
+.mm-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  min-width: 0;
+}
+.mm-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 200px; min-width: 0; }
+.mm-label { color: var(--text2); font-size: var(--fs-s); white-space: nowrap; }
+.mm-input {
+  min-height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 0 9px;
   font-size: var(--fs-m);
   min-width: 0;
 }
-.mm-input:focus { outline: 1px solid var(--accent); }
-.mm-input:disabled { opacity: 0.6; }
-.mm-title { flex: 1 1 220px; min-width: 120px; font-weight: 600; }
-.mm-label { color: var(--text2); font-size: var(--fs-s); white-space: nowrap; }
-/* 相位计时胶囊（签名元素）：状态灯+相位+计时聚合锚定行1右缘 */
-.mm-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 3px 12px;
-  border-radius: 999px;
-  background: var(--hover);
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-.mm-phase-text { color: var(--text2); font-size: var(--fs-s); }
-.mm-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text2);
-  flex-shrink: 0;
-}
-.mm-capsule.rec .mm-dot { background: #d5474a; animation: mm-blink 1.2s ease-in-out infinite; }
-.mm-capsule.live .mm-dot { background: #d5883a; }
-.mm-capsule.paused .mm-dot { background: #c9b13c; }
-.mm-capsule.stopping .mm-dot { background: #7a7ad0; }
-.mm-capsule.done .mm-dot { background: #4f9d58; }
-.mm-capsule.cancelled .mm-dot { background: var(--text2); }
-@keyframes mm-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-.mm-timer {
-  font-size: 18px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-  min-width: 64px;
-  text-align: center;
-}
-/* 麦克风音量柱：5 根细柱随 audioLevel 起伏（录音中可见） */
-.mm-vu {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 16px;
-}
-.mm-vu i {
-  width: 3px;
-  border-radius: 2px;
-  background: #d5474a;
-  transition: height 0.12s ease-out;
-  display: inline-block;
-}
-.mm-engine { font-size: var(--fs-s); color: var(--text2); white-space: nowrap; }
-.mm-engine.ok { color: #4f9d58; }
-.mm-engine.warn { color: #c9a13c; }
-.mm-foot-flex { flex: 1; }
-.mm-meta-toggle { margin-left: auto; font-size: var(--fs-s); }
+.mm-input:disabled { background: var(--hover2); color: var(--text2); }
 .mm-chips { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .mm-chip {
   display: inline-flex;
@@ -490,25 +510,38 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 .mm-chip-x:hover { color: #c46a6a; }
-/* 参会人资料行：auto-fit 自适应列数（宽 4 列 → 窄 2 列 → 1 列），任意窗宽无横滚 */
+/* 参会人资料行：弹性换行（宽 4 列 → 窄 1 列），任意窗宽无横滚 */
 .mm-profile {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
+.mm-profile .mm-input { flex: 1 1 150px; }
 .mm-history { position: relative; }
-.mm-history-menu { position: absolute; z-index: 5; top: 100%; left: 0; width: min(320px, 80vw); max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 8px 20px rgba(0,0,0,.18); }
-.mm-history-menu button { width: 100%; display: flex; gap: 8px; border: 0; border-bottom: 1px solid var(--border); padding: 6px 8px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.mm-history-menu { position: absolute; z-index: 5; top: 100%; left: 0; width: min(320px, 80vw); max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-modal, 0 8px 20px rgba(0,0,0,.18)); }
+.mm-history-menu button { width: 100%; display: flex; gap: 8px; border: 0; border-bottom: 1px solid var(--border); padding: 7px 10px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .mm-history-menu button:hover { background: var(--hover); }
 .mm-history-menu small { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mm-body { flex: 1; min-height: 0; display: flex; }
-.mm-notes { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+.mm-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.mm-notes {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .mm-pane-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   color: var(--text);
   font-size: var(--fs-m);
@@ -522,23 +555,27 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--text2);
   font-size: var(--fs-m);
-  padding: 3px 10px;
-  border-radius: 4px;
+  padding: 4px 10px;
+  border-radius: 6px;
   cursor: pointer;
 }
 .mm-tab:hover:not(:disabled) { background: var(--hover); }
 .mm-tab.on { color: var(--text); background: var(--hover2); font-weight: 600; }
 .mm-tab:disabled { color: var(--text2); opacity: 0.5; cursor: default; }
-.mm-transcript { flex: 1; min-width: 0; border-left: 1px solid var(--border); }
-/* 窄窗口：双栏改上下堆叠（内置自适应优先，media 只做栏向兜底） */
-@media (max-width: 760px) {
-  .mm-body { flex-direction: column; }
-  .mm-transcript { border-left: none; border-top: 1px solid var(--border); }
+.mm-transcript {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
 }
 .mm-status {
   border-top: 1px solid var(--border);
-  padding: 3px 12px;
+  padding: 5px 16px;
   display: flex;
+  align-items: center;
   gap: 16px;
   color: var(--text2);
   font-size: var(--fs-s);
@@ -546,14 +583,65 @@ onBeforeUnmount(() => {
   background: var(--chrome);
   flex-wrap: wrap;
 }
+.mm-spacer { flex: 1; }
+.mm-engine { font-size: var(--fs-s); color: var(--text2); white-space: nowrap; }
+.mm-engine.ok { color: #4f9d58; }
+.mm-engine.warn { color: #c9a13c; }
 .mm-error { color: #c46a6a; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 相位计时胶囊（签名元素）：状态灯+相位+计时聚合锚定行1右缘 */
+.mm-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--hover);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.mm-phase-text { color: var(--text2); font-size: var(--fs-s); }
+.mm-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--text2);
+  flex-shrink: 0;
+}
+.mm-capsule.rec .mm-dot { background: #d5474a; }
+.mm-capsule.live .mm-dot { background: #d5883a; }
+.mm-capsule.paused .mm-dot { background: #c9b13c; }
+.mm-capsule.stopping .mm-dot { background: #7a7ad0; }
+.mm-capsule.done .mm-dot { background: #4f9d58; }
+.mm-capsule.cancelled .mm-dot { background: var(--text2); }
+.mm-timer {
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  min-width: 62px;
+  text-align: center;
+}
+/* 麦克风音量柱：5 根细柱随 audioLevel 起伏（录音中可见） */
+.mm-vu {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 16px;
+}
+.mm-vu i {
+  width: 3px;
+  border-radius: 2px;
+  background: #d5474a;
+  display: inline-block;
+}
+
 .mm-result {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 10px 14px;
-  gap: 8px;
+  padding: 12px 16px;
+  gap: 10px;
   overflow-y: auto;
 }
 .mm-result-busy {
@@ -566,18 +654,17 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #c46a6a;
+  color: #e06c75;
   font-size: var(--fs-s);
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--chrome);
   flex-wrap: wrap;
 }
 .mm-result-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .mm-result-md {
   margin: 0;
-  word-break: break-word;
   color: var(--text);
   font-size: var(--fs-m);
   line-height: 1.65;

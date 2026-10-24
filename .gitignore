@@ -4,7 +4,10 @@
 /.cache
 .idea
 .cargo
+.codeartsdoer
 
+# worktree 目录（含各自的裁剪工作树）——曾被 .gitignore 丢过一次，
+# 丢掉的后果是 worktree 内容整片变未跟踪、可被 git add -A 卷进主干
 .worktrees/
 **/*/dist
 /dist
@@ -15,6 +18,8 @@ docs
 *.exe
 # 本地语音识别随包资产（tools/prepare-asr.ps1 下载缓存：引擎子集 + ggml 模型，
 # 60MB+ 不入库；打包时 build-installer.ps1 调 prepare 脚本落盘）
+# 注意：prepare-asr.ps1 与 build-installer.ps1 已随融合提交 e647f32 删除 ⇒ 现在这份缓存
+# **不可重新生成**，只能当本地资产保住（删了就没了），别顺手清掉这个目录。
 /assets/asr/
 .zcode/
 
@@ -29,12 +34,14 @@ docs
 .dsh
 .dsh-acl-recovery/
 
-# 随包兜底字体（prepare-fonts.ps1 下载缓存，不入库；OFL.txt 许可文本入库）
-# 融合后字体目录上提为根 assets/fonts/——2026-10-19 前这里写的是 gui/assets/fonts/，
-# 融合后失效会让 17.7MB 下载字体变成可提交（与 bundle 忽略同类的路径失效缺陷）。
-/assets/fonts/*.ttf
-/assets/fonts/*.otf
-/assets/fonts/*.ttc
+# 随包兜底字体：2026-10-22 用户拍板「字体可以随包入库」⇒ 这里**刻意不再有** 
+# /assets/fonts/*.ttf 之类的忽略规则（原规则随下载器 prepare-fonts.ps1 一起被 e647f32
+# 删掉后通道静默断供，包从 32.6MB 掉到 16.5MB 且全链路无一道闸报警，见打包规格 §23）。
+# 现在 assets/fonts/ 两份 Noto Sans SC 静态字面 + OFL.txt 是随包资产，不再被忽略；
+# **注意「不再被忽略」≠「已在版本库里」**：OFL.txt 已跟踪，两份 .ttf 截至本批仍是未跟踪
+# （本会话按约定不做 git 提交）——全新克隆前必须先把它俩提交进去，否则就是 §23 那次断供
+# 的同一个洞。tools/prepare-fonts.ps1 只做哈希合规校验（不做下载），
+# package-app.ps1 缺资产即中止。
 
 # E5 V 线离屏截图产物（--shot-ui 落盘 BMP；PNG 汇总在 dist-run/screenshots，均不入库）
 # 融合后 gui/*.bmp → /*.bmp（同一路径失效修正）
@@ -48,9 +55,5 @@ node_modules/
 # Python 工具（tools/*.py）被 import 后落地的字节码缓存，属本地产物
 __pycache__/
 *.pyc
-# 仅这两个 bundle 在旧 gui/.gitignore 里就是「本地自看产物」（不入库）；
-# app-bundle.cjs / app-full-bundle.cjs / chrome-bundle.cjs 在 HEAD 中是被跟踪的，
-# 且是运行期必需资源（README「JS bundle 已随仓库提交」）——**不得忽略**，
-# 否则融合后这三个已提交产物会从仓库消失。
-/vue-bundle.cjs
-/ui-bundle.cjs
+# 五档 JS bundle 一律落 target/bundles（build-ui.cjs 产物，已被上方 target/ 规则忽略）；
+# 仓库根不再放任何 bundle——上一代副本不会被运行期解析器静默命中。

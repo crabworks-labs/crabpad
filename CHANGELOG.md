@@ -16,7 +16,7 @@
 - JS 运行时：rquickjs 承载 Vue 3 组件树（`*-entry.js` → 已提交的 `*-bundle.cjs`）
 - 编辑内核：Monarch 语法移植（`src/edit/monarch/`，16 语言）+ 自研 doc/find/diff/大文件切片
 - 桥协议：`src/appshell.rs` 白名单分发 ↔ `ui/src/bridge/protocol/` 镜像（前端仅保留协议镜像、
-  插件资源与 Monaco vendored 资源，不再是运行主体）
+  插件资源与 vendored 编辑资源，不再是运行主体）
 - 工程布局：`gui/src`→`src/`、`gui/tools`→`tools/`、`gui/assets`→`assets/`；构建缓存建议外置
   （`CARGO_TARGET_DIR`），`tools/*.ps1` 已按该变量解析产物路径
 
@@ -258,17 +258,195 @@
 - 验收：单测 **412 passed / 0 failed**（+sha256 3、+资产对账 6）；`cargo check` 0 warning；
   `target/pkg-smoke.ps1` 七档真机进程 **11 断言全绿**（含篡改被拦 + exit=2 + 数据根 sha256 前后不变）。
 
+### 工具整合：探针折入闸门 + 窗口取证四合一（2026-10-22）
+
+用户指令「分析 tools 下的工具，删除没用的，整合同类的」。先逐个跑一遍拿证据，再动手——
+`tools/` 下**没有一个是死代码**，但有三处「同族多副本」和一处「真孤儿」。
+
+- **`tools/probe-app.cjs` 删除**（唯一真孤儿）：全仓库零引用，且判据严格弱于
+  `check-app.cjs`（后者是前者的超集）。
+- **`probe-chrome.cjs` / `probe-stores.cjs` 的依赖面 survey 折进 `check-chrome.cjs` /
+  `check-stores.cjs`**，两个探针删除。折入而非保留的理由：这两个探针的全部产出就是
+  「组件用了哪些浏览器 API / store 用了哪些编辑器 API」的计数，而这两句话正是
+  仓库根 `editor-shim.js` 头注释里「设计判据（实测，非推测）」的**出处**——
+  探针不被任何闸门调用，出处就会随一次清理蒸发（同 `sha256-const.mjs` 那条血训）。
+  折入方式：只打印、不进 `failures`、退出码不变（survey 是账目不是判据）；路径改按
+  仓库相对取（探针曾写死 `D:/cache/...`，仓库一挪就静默扫到别的树）。
+  已核对折入前后计数逐项相同（`setValue x11 / createModel x3 / 编辑器全局 API x14 /
+  pushEditOperations x4`），两个 check 仍 `exit 0`。`editor-shim.js` 两处引用改指
+  `check-*.cjs` 的 survey 段。
+- **`probe-find.cjs` / `probe-settings.cjs` / `probe-workspace.cjs` 保留**：R2/R3/R4
+  三批的证据链，被台账与 R3 调查文档点名引用，且**没有**对应的 `check-*` 成员可折。
+- **四个窗口脚本 → 两个 + 一份共享底盘**：
+  `smoke-app-window.ps1` + `smoke-vline-window.ps1` → **`tools/smoke-window.ps1`**
+  （`-Suite app-full|app|vline|all`，`all` 一次跑六例）；
+  `capture-window-content.ps1` + `probe-window-style.ps1` → **`tools/probe-window.ps1`**
+  （`-What styles|content|both`）；两者的 user32 声明、按 PID 找窗、exe 定位统一进
+  **`tools/winprobe-lib.ps1`**。合并的触发点不是「文件多」而是**同一个坑有四个副本且
+  两样判据**：两条 smoke 用 `$p.MainWindowHandle` 找窗，而 `probe-window-style.ps1`
+  自己的头注释就写着它「只给一个句柄、曾据此误判无边框不生效」——改对一侧、另一侧照旧。
+  逐档对过：`-Suite all` 六例 PASS 且比原件多打 window/client 几何与类名；
+  `-What styles` 与原 `probe-window-style.ps1` 输出同构（4 个顶层窗、样式位、
+  无边框判定 `True`），且对 `--vline-ui about` 正确判 `False`（那批演示窗带系统标题栏，
+  边框差 36px）——判据有区分度，不是恒真。
+- 顺手修三处（都是合并时实测撞到的）：① `PostMessage` 的 P/Invoke 未标
+  `SetLastError` 却读 `GetLastWin32Error()`（读到的是垃圾值）；② `-Mode` 原设计成
+  `string[]`，但 `pwsh -File` 不做表达式求值，`-Mode '--vline-ui','about'` 会并成一个
+  token 交给 exe ⇒ 退回缺省 demo 窗而**标题仍含 CrabPad**，光看「有没有窗」查不出来；
+  改为一整串按空格拆并把 `argv=[..] [..]` 打出来；③ 取像 `Save` 的父目录不存在时
+  GDI+ 抛 `directory does not exist`，而 ⓪ 步每次编译清空 `target/` ⇒ 「先构建再取证」
+  必然踩到，改为建目录。
+- **PrintWindow 档的能力边界写进脚本头注释**（实测，不是推测）：同一 exe 连跑两次的
+  两张实拍，采样差异 **90.4%**、maxChannelDelta=216，其中一张几乎空白、另两张各带一个
+  「没人点过」的浮层，三张顶部都有一条**不存在的**系统标题栏。故 content 档只能证明
+  「窗口在不在画」，UI 保真判据一律走 `--shot*`（宿主内存采样）或 BitBlt 桌面真值——
+  与热修第四批那条血训同源，此前只写在文档里、工具自己不说。
+
+### 闸门收口一条命令 + 截图档指针独占（2026-10-23）
+
+用户拍板「写 `tools/verify.cjs` 一条命令（推荐）……并在 `tools/build-all.ps1` 加一个 `-Checks`
+步，让 AGENTS.md 里那串记忆化基线变成一条命令」。同批收口 `menu_sub` 的偶发塌红。
+
+- **新增 `tools/verify.cjs`（15 项一条命令）**：6 个 `check-*.cjs` + 5 个 Python 工具 +
+  `node --test tools/tests/*.test.cjs` + 三套 `--shot*`，逐条打印 `PASS/FAIL` 与退出码/帧数/
+  verdict 真值，失败项附原始红行，任一红即 `exit 1`。`TEMP`/`TMP` 钉到仓库内 `.tmp`
+  （**不是** `target/`——那个每次编译前被 ⓪ 步清空），否则新构建的 exe 在沙箱里写不出图。
+- **退出码不对称是这条命令唯一不显然的地方**：`--shot-ui` 失败 `std::process::exit(1)`，
+  而 `--shot-app-full`（打完终态行走 `el.exit()`）与 `--shot-vline`（在 join 回来的线程里
+  `return`）**失败也退 0**。结论只在 stdout 的 verdict 行里 ⇒ 闸门一律按「exit=0 **且**
+  verdict 为真」双闸收口；只改 Rust 的退出码解决不了「打印与判据分家」，口径写在闸门这一边。
+  缺 release 二进制时三条截图档**照记 FAIL**（缺件不能是静默绿），并提示先跑 `build-all.ps1`。
+- **`tools/build-all.ps1` 加 `-Checks`**，位置在 **Rust release 之后、组包之前**：闸门红了就别
+  组包——30+ MB 的红产物会以「上一代目录包」的形态活到下一轮，正是 ⓪ 步清空要防的那类骗人
+  留底。步骤号随之重排（③ release → ④ checks → ⑤ 组包 → ⑥ 安装器），头注释同步。
+- **闸门自己的判据必须有区分力**（AGENTS A.26b「静态锁必须配行为探针」同一口径）：新增
+  `tools/tests/verify-gates.test.cjs` 用**真实红/绿日志**直接喂三个 gate 函数——`menu_sub`
+  塌红那一轮的原样输出为 RED、`fails=0 帧=32` 为 GREEN，另加「终态行缺失」「verdict 少一行」
+  「场景表 failed 非空」三类。变异验证：删掉 `gateShotAppFull` 里「终态行 + fails==0」这条
+  子句，第 3 个用例立刻红（`# pass 5 # fail 1`），复原后 `# pass 5 / # fail 0`。
+- **`menu_sub` 偶发塌红的根因是 OS 光标，不是渲染**：`--shot-app-full` 第 24 帧实测 7/24 轮
+  塌（此前 3/7）。归因行显示整个父下拉缺席；临时 setup 探针证明**塌点与绿色轮的状态逐字相同**，
+  于是范围收到 assert 之前的事件臂——出图窗口是**真的桌面窗口**，人手工把鼠标掠过 chrome 会经
+  `CursorMoved`/`CursorEntered`/`CursorLeft` 改 `mouse`/`mouse_inside` → `refresh_hover` →
+  向 Vue 派发 mouseleave 链 → 「`<nav>` 移出立即收起」把 harness 刚点开的下拉收掉。
+  修复 = **截图档独占指针**：这三条臂在 `self.shot.is_some()` 时 no-op，与同一档里关掉 blink
+  线程（6100）、`load_sync_all` 关图像装载（6118）是同一口径——**凡是异步或外部事件能改视觉
+  状态的通道，出图窗口要么关掉、要么由 harness 驱动**，否则闸门测的是「这段时间里谁碰了鼠标」。
+  修后连续 24 轮全绿；临时探针按约定清理，未进主干。
+- **`menu_sub` 判据拆条**：原先四条（host 在场 / 二级菜单几何贴边 / 悬停归属 / 父下拉含「新建」）
+  串成一条 `&&`，红了只答「塌了」。现在 `menu_sub PASS=<bool>` 无条件打印，塌时另打
+  `menu_sub 归因 host=… submenu=… sub_x=… dd_right=… 贴边=… 悬停归属=… hover=… 父下拉含新建=…`，
+  verify 闸门把「归因」行一并算进红行。
+- **终态行不再写死帧数**：`PASS(App 骨架十八帧含主题/字号/下拉)` → `PASS(app-full 帧表全绿)`。
+  帧表实际已长到 32，那句串里的数字早就对不上而**数错了没人会发现**；条数由闸门自己数，
+  判据只认 `fails=0`。
+- **一次观测、未复现的外部改窗**：某轮 25 fails、surface 报 314x50 而布局仍按 2160x1440 算，
+  60 轮里只出现这一次且无法复现 ⇒ **不臆断归因**，改为在截图档的 `WindowEvent::Resized` 分支
+  自曝 `shot-app: RESIZED 外部改窗 WxH（当前面 WxH）`，复发即可归属。
+- **折入段落的回归收缴**（第十三批遗留）：survey 折进 `check-stores.cjs` 后直调
+  `fs.readFileSync`，而 `tools/tests/check-stores-completion.test.cjs` 的 VM 夹具**按设计**给
+  `fs: {}` ⇒ `预检异常: TypeError` + `exit 1`，`node --test` 两项红。改为 try/catch +
+  如实打印「未统计（读 documents.ts 失败）——不含结论，勿当『无依赖』引用」。教训：
+  闸门里「只打印、不进 `failures`」的段落不得有任何路径能改终态与退出码。
+- **基线（本批收口，`tools\build-all.ps1 -Checks` 一条命令从零跑完）**：
+  `cargo test --offline --release --lib` **468 passed / 0 failed / 1 ignored**；
+  `node tools/verify.cjs` 对**本轮新建的二进制** **15 项 / 失败 0**（app-full `帧=32 fails=0`、
+  vline `verdict=2/2`、ui `ALL PASS`）；全量一轮用时 ⓪7.0 / ①1.8 / ②0.3 / ③114.9 /
+  ④23.6 / ⑤5.5 s ≈ **153 s**；包 `target/dist-app/crabpad-vline` **36.7 MB** + zip 19.6 MB，
+  包内 `crabpad.exe` 与 `target/release/gui-poc.exe` 逐字节相同
+  （exe MD5 `dc6243d3197a137ab7aabbf5b11b3053`，zip MD5 `fbdbf5e281562e09261471a1bcdcf07b`）。
+
+### 目录归位与工具同源（2026-10-23，第十五批 A–E）
+
+用户诉求原文：「分析根目录下的 js 文件，删除没用的，合并功能类似的；stubs 文件夹中的 vue 文件
+不应在 ui 目录下吗？我理解应该是只有两类，一类是前台、一类是后台 rust；其他的 py ps1 等文件
+我希望优化为 rust 代码；单元测试我希望单独存档」。四项拍板范围：证据归档（非把 `#[test]` 搬出
+源码）、桶 A 纯计算工具全量 Rust 化 + `check-*.cjs` 改宿主档、`stubs/` 删目录改注释、
+根 JS 收成一档（`dom-ops` 并入 + `ops-core` 抽取）。**编排类 `.ps1`（桶 B）与 Win32/GDI
+取证探针（桶 C）本轮不做**，需用户决策。
+
+- **A｜`stubs/` 目录删除**：`stubs/EditorHost.vue` / `stubs/PreviewPane.vue` 是第十一批前后
+  计划的「打包态替身」，**从未进过任何 bundle**（`app-full-bundle.cjs` 里 8 条 import 全部指向
+  主工作树真实组件）。留着它们会让人以为「打包的是桩、所以界面缺功能是设计使然」——本轮取证
+  的直接产物是把这条错误认知从 AGENTS/README/CHANGELOG 三处文档里拔掉；真实缺口（`paste` 未合成 /
+  无 `FileReader` / `IntersectionObserver` 桩 / `v-html` 通道未实现）原样保留在「已知缺口」。
+- **B｜根 JS 三档合一**：`dom-ops.js` 并入 `renderer-ops.js`（两者的调用方一直是同一批
+  `*-entry.js`，分开只是历史偶然），公共原语抽到新的 `ops-core.js`（`OP_SEP`/`FIELD_SEP`
+  与 op 编解码）。**三条有意的行为变化**（不是重构副产物）：`ui`/`chrome`/`app` 三档的 `tap`
+  现在都带 `target = element`（对齐热修 §13「单事件 + 带坐标」）；`ui-entry` 补 focus→`q` op
+  通道；四份化石 entry 补 `setScopeId` / `cloneNode` / `insertStaticContent`（缺一个就是
+  静默不渲染，而不是报错）。
+- **C｜8 个纯计算工具进 `src/tools/`**（原 `tools/*.py` × 4、`tools/vue-nativec/*` × 4、
+  `prepare-fonts.ps1`、`sha256-const.mjs`），控制台壳 `src/bin/crabpad-tools.rs`；逻辑留在
+  `gui_poc::tools` 因此被 `cargo test --lib` 直接覆盖（原 py/mjs 自带零测试，靠外部脚本起子进程代跑）。
+  **验收口径 = 与旧工具产物 `cmp` 逐字节相同**：`native-styles.tbl` 707 条规则与 node 版只差
+  第一行 provenance 注释。搬 `sha256-const` 时顺手把「打印常量表由人贴进 Rust」升级成
+  「推导 + 与 `src/sha256.rs` 编译期常量对账，不等即非零退出」——原形态里「贴错一位」只会让
+  校验恒失败且没有任何闸门会发现。
+- **D｜装载预检五档从 Node V8 搬进产品真正跑的 QuickJS**（`src/tools/check.rs`，
+  `crabpad-tools check-{bridge,app,chrome,kernel,stores}`）：同一个 rquickjs、同一份
+  `VlineHost` 装载代码 ⇒ 「预检绿、真机红」的环境差消失。`check-ui.cjs` **删除**而非搬迁——
+  它的四条场景判据已被 `--shot-ui` 场景表逐条覆盖且更强（带像素对账）。逐条判据对账见
+  归档 `batch15-context/criteria-diff.txt`（五面 15→16 / 17→14 / 19→14 / 6→13 / 20→22，
+  每条「旧有新无」写明去向）。
+- **E｜测试证据按批次归档**：`verify.cjs` 现在把每档**原始 stdout+stderr** 写
+  `target/verify/logs/<序号>-<闸门名>.txt`、结论汇总写 `target/verify/verdict.txt`，开跑前先清空
+  `logs/`（否则改了名的上一轮日志会与新一轮凑成假配平）；新增 `crabpad-tools archive-evidence <批次>`
+  把整棵 `target/verify` + 打包对账（含「打包 exe 与被测二进制是否逐字节相同」）搬到
+  `docs/test-evidence/<批次>/` 并自列 `checksums.txt`。**为什么必须搬**：`build-all.ps1` 的 ⓪ 步
+  每次编译前清空 `target/`（第十二批定的规矩），不搬则「本轮 32 帧 fails=0」只剩一句口头结论。
+  四条 fail-closed 判据全部在写入**之前**拒绝：缺结论表 / 日志数 ≠ 闸门行数 / 打包三件套不齐 /
+  批次目录已存在且非空。
+- **三类假绿（本批收缴）**：
+  ① 探针读数判据 `!s.starts_with("ERR")` 放过两种「缺件」线形——`js()` 的求值失败串以
+    `EVAL_ERR` 开头、`probeStore` 对不存在的键返回 `'null'`，于是「store 可访问」在探针整个
+    缺席时仍然绿。改成按判据真正要的形状收口（`probe_count` / `probe_string` / `theme_valid`），
+    由单测 `probe_readings_reject_the_missing_seam_line_shapes` 锁住；同时把两条编造的 FAIL
+    detail（`typeof=…` / `len=…`）换成探针原样读数——归因行不能写没测的东西。
+  ② `archive-evidence` 第一次真跑就红：我把 zip 当目录**内**文件找，真实落点是
+    `target/dist-app/crabpad-vline.zip`（与 `crabpad-vline/` **同级**）。修正的同时暴露更贵的
+    一类：测试 fixture 把 zip 摆在了同一个错位置，于是「缺 zip 必须拒」那条断言对着一个
+    从不存在的路径空过——fixture 与实现共谋的错，单测永远抓不住。现在三件套逐个缺一次，
+    且断言「拒绝时必须还没有写出批次目录」。
+  ③ 沙箱里 `crabpad-tools styles` 写 `src/vline/native-styles.tbl` 被拒（os error 5），
+    `build-all.ps1` 的 ②b 步红而**产物仍是上一代**：这类「工具写不进自己的产物目录」必须用
+    scratch-root 复算 + `cmp` 证明在场版本仍是当前 CSS 的编译产物，而不是靠 `-SkipStyles` 跳过。
+    同一条写过滤也挡住 `archive-evidence` 写 `docs/`（90 个目标文件逐个「拒绝访问」+ exit=1，
+    **拒绝是正确行为**）；跑法是临时根 + 目录 junction + `--root`，见 AGENTS 与 §26.7。
+- **依赖与许可**：零新增 crate 依赖（`src/tools/*` 只用已有的 `regex`/`serde`/`serde_json` 与
+  自研 `sha256`）。`python tools/check-coverage-tools.py` 暂留（它要在 crate 之外真起 release
+  工具壳做行为探针，`cargo test --lib` 无法依赖自己尚未构建的兄弟 bin），已是 `tools/` 下唯一 `.py`。
+- **基线（本批收口，一条命令从零跑完）**：`cargo test --offline --release --lib`
+  **532 passed / 0 failed / 1 ignored**（468 → 532 全部来自本批新增的 `src/tools/` 六模块
+  64 条单测：`css` 17 / `coverage` 11 / `check` 9 / `evidence` 9 / `styles` 8 / `assets` 6 /
+  `mod` 4）；
+  `node tools/verify.cjs` 对**本轮新建的二进制** **14 项 / 失败 0**（app-full `帧=32 fails=0`、
+  vline `verdict=2/2`、ui `ALL PASS`）；`node --test "tools/tests/*.test.cjs"` 7/7；
+  `tools/smoke-window.ps1 -Suite all -WaitSec 12` 六例 PASS（杀软在场时新 GUI exe 冷启动实测
+  21.7s，等待秒数取小了会把「还没建窗」读成「建窗失败」）；
+  包 `target/dist-app/crabpad-vline` 38,402,933 B（36.6 MiB）+ zip 19,589,039 B（18.7 MiB），
+  清单 buildId `10f6a72+2026-10-23T02-37-47-945Z`、25 项资产；包内 `crabpad.exe` 与
+  `target/release/gui-poc.exe` 逐字节相同（exe MD5 `cf1f9c55ea325af16e361cd274320403` /
+  SHA-256 `cfe3b7c7743ba06e7df3831981df258e39b57f41c8de6690c3a76c68ee903dea`，
+  zip MD5 `9ca4282666b7b09710bc15f022f586cd` / SHA-256 `23bc87012b346c4822210e2172a4d7cc6ea7c6ef49984b18ccda92b1e9a13a66`）；
+  证据归档 `docs/test-evidence/2026-10-23-批次15/`（结论表 + 14 份日志 + 单测/活窗日志 +
+  三套截图 + `batch15-context/` + `package.txt` + `checksums.txt` 89 条，复制进 `docs/` 后
+  逐文件复核无一条不符）。执行记录：设计规格 §26；台账 A.35。
+
 ### 已知缺口（本轮不做，用户明示）
 
 - 宿主原生大文件窗口入口（`fileLarge` 已发出，前端窗口 UI 仍为桩）
-- 两个桩组件：`EditorHost` / `PreviewPane`
+- 两个编辑器/DOM 深耦合组件 `EditorHost` / `PreviewPane`：**真实组件已随 app-full 打包**
+  （2026-10-23 取证：曾计划的 `stubs/` 桩从未进 bundle，桩目录与打包插件已删），但其依赖的
+  事件与 API 面在假 DOM 上未覆盖——宿主不合成 `paste`、无 `FileReader` /
+  `IntersectionObserver` 桩、`v-html` 的 HTML 通道未实现 ⇒ 粘贴图片与前端预览仍不可用
 - 插件系统执行形态（第三方 `main.js` 的 `CrabPadPlugin.activate(ctx)` 不在原生侧执行）
 
 ## [1.0.0] - 2026-09-02
 
-首个正式发布版本。CrabPad 为 **Rust 薄宿主 + WebHost Evergreen + Monaco** 的轻量文本编辑器（Windows 优先、单文件 exe）。
+首个正式发布版本。CrabPad 为 **Rust 薄宿主 + WebHost Evergreen + 编辑器** 的轻量文本编辑器（Windows 优先、单文件 exe）。
 
-> **档案说明**：本节及其下各节记录的是**已冻结的旧 WebView2 宿主**（`WebHost COM + Monaco 全量前端`）
+> **档案说明**：本节及其下各节记录的是**已冻结的旧 WebView2 宿主**（`WebHost COM + 编辑器全量前端`）
 > 1.0.0 的形态，源码已退出主干，仅存 Git 历史与仓库外快照。阅读时按历史背景理解。
 
 ### 架构
@@ -276,7 +454,7 @@
 - Rust 窗口壳：无边框圆角窗口、边缘缩放、DPI 感知、单消息循环
 - WebHost Evergreen（系统 Runtime，不随包分发 Chromium），手写 COM FFI 集成（零封装 crate）
 - 前端：Vue 3 + Vite + TypeScript + Pinia（`ui/`）
-- 编辑内核：Monaco（vendored 静态资源）；Markdown 预览：marked.js + DOMPurify（vendored）
+- 编辑内核：编辑器（vendored 静态资源）；Markdown 预览：marked.js + DOMPurify（vendored）
 - 桥协议：postMessage JSON 白名单分发（`src/bridge.rs` ↔ `ui/src/bridge/protocol.ts` 镜像）
 - 前端资源内嵌：build.rs 升序字节表 + 二分查找，单文件 release 链路端到端
 
@@ -286,7 +464,7 @@
 - 编码自动检测与写回：UTF-8 / GBK / UTF-16LE / UTF-16BE（BOM 优先 → chardetng 启发式）
 - 格式识别与语法高亮：JSON / JSONC / Markdown / SQL / XML / YAML / INI / Shell / 脚本 / 主流编程语言
 - 大文件模式：超阈值只读窗口、切片编辑（偏移写回）、流式全文查找、滚动驱动自动换窗
-- 列模式（Monaco columnSelection，Alt+Shift+Insert）+ Alt+滚轮纵向列选择；自动换行开关
+- 列模式（columnSelection，Alt+Shift+Insert）+ Alt+滚轮纵向列选择；自动换行开关
 - 同文件分屏对照（双视图）、彩虹括号、内容嗅探（无扩展名标签自动判定语言）
 
 ### 行操作与编辑增强（IDEA 键位）
@@ -334,7 +512,7 @@
 - 单行标题栏菜单（文件/编辑/视图/运行/帮助）
 - 状态栏（编码 / 格式 / 光标 / 大文件徽标 / 列模式徽标）
 - 设置面板：字体 / 中文字体 / 界面字体 / 行间距四档 / 深浅主题 / 快捷键录制（冲突检测）/ 大文件阈值 / 远程图片直载
-- 深浅主题三处同步（chrome / 编辑器 / 预览）、界面语言中英文
+- 深浅主题三处同步（chrome / 编辑器/ 预览）、界面语言中英文
 - 运行外部命令（RunDialog 宏替换）
 - 原生启动画面（消除白屏）
 

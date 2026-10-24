@@ -1,6 +1,6 @@
 //! K2 后续（M3）：单光标导航 + 坐标桥接。
 //!
-//! 坐标口径沿 K1：`Pos { line, col }` 1 起、col 按 char 计（Monaco 对齐）。
+//! 坐标口径沿 K1：`Pos { line, col }` 1 起、col 按 char 计（编辑器对齐）。
 //! 渲染层（view.rs）为行内字节口径——`col_of_byte`/`byte_of_col` 是两套口径
 //! 的唯一桥。纯 lib（禁 wgpu/winit），headless 单测。
 //! RopeTxn 的 M3 编辑事务（insert_text_at/delete_backward/delete_range）在

@@ -8,6 +8,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/crabpad.rc");
+    println!("cargo:rerun-if-changed=assets/crabpad.ico");
     println!("cargo:rerun-if-changed=assets/icons");
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;

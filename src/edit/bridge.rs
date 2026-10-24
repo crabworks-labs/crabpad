@@ -1,7 +1,7 @@
-//! R1-E 内核桥：JS 的 `window.monaco.editor.createModel` ↔ Rust 编辑内核（rope）。
+//! R1-E 内核桥：JS 的 `window.crabpadEditor.editor.createModel` ↔ Rust 编辑内核（rope）。
 //!
 //! 背景（R1-B 实测）：真实 `ui/src/stores/documents.ts`（1003 行）零改动在 QuickJS
-//! 装载，但它的 `ITextModel` 由 `monaco-shim.js` 代理。本模块提供该代理背后的
+//! 装载，但它的 `ITextModel` 由 `ui/native/components/editor-shim.js` 代理。本模块提供该代理背后的
 //! **真实文本宿主**——一份 `id → RopeDoc` 注册表，供 JS 经同步函数通道读写。
 //!
 //! 为什么同步：`documents.ts` 在**同步路径**里读 `model.getValue()`（保存时取全文、
@@ -84,7 +84,7 @@ impl KernelBridge {
         self.by_uri.len()
     }
 
-    /// 建模型（`monaco.editor.createModel(text, langId, uri)`）→ 返回句柄。
+    /// 建模型（`editorApi.editor.createModel(text, langId, uri)`）→ 返回句柄。
     /// 命中宿主登记（同 URI）→ **绑定同一份 rope**（单一权威，忽略入参 text：
     /// 宿主已把文件内容装进 Surface）；未命中 → 新建独立 rope。
     pub fn create_for(&mut self, text: &str, lang_id: &str, uri: &str) -> u32 {
@@ -119,7 +119,7 @@ impl KernelBridge {
     }
 
     /// 整段替换（`model.setValue(text)`）。注：走 `EditorKernelDoc::insert/remove`
-    /// 直改 rope，**不产生 undo 单元**——与 Monaco `setValue` 重置 undo 栈的语义同向
+    /// 直改 rope，**不产生 undo 单元**——与 `setValue` 重置 undo 栈的语义同向
     /// （宿主侧 undo 由 `EditorSurface` 的 txn 承担，前端 setValue 属 reload 级操作）。
     pub fn set_value(&mut self, id: u32, text: &str) -> bool {
         match self.docs.get(&id) {
@@ -164,7 +164,7 @@ impl KernelBridge {
         self.langs.insert(id, lang.to_string());
     }
 
-    /// 行数（Monaco 语义：空文本 1 行；"a\nb"=2；"a\n"=2）——与 RopeDoc 一致
+    /// 行数（编辑器语义：空文本 1 行；"a\nb"=2；"a\n"=2）——与 RopeDoc 一致
     pub fn line_count(&self, id: u32) -> usize {
         self.docs
             .get(&id)
@@ -246,12 +246,12 @@ mod tests {
     }
 
     #[test]
-    fn line_semantics_match_monaco() {
+    fn line_semantics_match_reference() {
         let mut kb = KernelBridge::new();
         // 空文本 = 1 行
         let e = kb.create("", "plaintext");
         assert_eq!(kb.line_count(e), 1);
-        // 末尾换行：分隔符数即行数（Monaco 口径）
+        // 末尾换行：分隔符数即行数（编辑器口径）
         let t = kb.create("a\n", "plaintext");
         assert_eq!(kb.line_count(t), 2);
         assert_eq!(kb.line_content(t, 2), "");
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn offset_and_position_roundtrip_with_cjk() {
         let mut kb = KernelBridge::new();
-        // CJK 每字符 1 个 char（非字节）——坐标口径与 Monaco 一致
+        // CJK 每字符 1 个 char（非字节）——坐标口径与编辑器一致
         let id = kb.create("中文abc\n下一行", "plaintext");
         let off = kb.offset_at(id, 1, 3); // 第 1 行第 3 列 = 'a'
         assert_eq!(off, 2);
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn registered_rope_keeps_txn_undo_visible_to_frontend() {
         // 宿主侧 undo（RopeTxn 事务）与前端读取共用一份 rope —— 前端 setValue 直改
-        // 不进 undo 栈（Monaco setValue 语义），但宿主 txn 的 undo 对前端可见。
+        // 不进 undo 栈（setValue 语义），但宿主 txn 的 undo 对前端可见。
         let mut kb = KernelBridge::new();
         let host: SharedDoc = Rc::new(RefCell::new(RopeTxn::new("abc")));
         kb.register("d:/w/a.md", host.clone());

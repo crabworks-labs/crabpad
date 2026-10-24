@@ -2,7 +2,7 @@
 //!
 //! `EditorKernelDoc` 是内核的稳定接口面：K0 harness、K2 事务/撤销、K3 查找、
 //! K4 Monarch 着色、M5 渲染对接全部只依赖此 trait（+ K2 将追加的事务分组
-//! 能力）。坐标口径与 Monaco/K0 对齐：line/col 均 1 起，col 按 char 计。
+//! 能力）。坐标口径与编辑器/K0 对齐：line/col 均 1 起，col 按 char 计。
 //!
 //! 本模块位于 edit/ 纯 lib（禁依赖 wgpu/winit），headless 单测。
 //!
@@ -12,7 +12,7 @@
 
 use std::ops::Range;
 
-/// 行列位置（1 起，col 按 char 计；与 Monaco Position / K0 脚本同口径）
+/// 行列位置（1 起，col 按 char 计；与 Position / K0 脚本同口径）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pos {
     pub line: usize,
@@ -31,7 +31,7 @@ pub trait EditorKernelDoc {
     fn is_empty(&self) -> bool {
         self.len_chars() == 0
     }
-    /// 行数（1 起；"a\nb" = 2 行，"a\n" = 2 行——与 Monaco lineCount 口径一致）
+    /// 行数（1 起；"a\nb" = 2 行，"a\n" = 2 行——与 lineCount 口径一致）
     fn line_count(&self) -> usize;
     /// 某行文本（1 起；不含行尾符；越界返回空串）
     fn line_str(&self, line: usize) -> String;
@@ -69,7 +69,7 @@ impl EditorKernelDoc for RopeDoc {
     }
 
     fn line_count(&self) -> usize {
-        // ropey len_lines：末尾 \n 后的空行计入（"a\n"=2 行），与 Monaco lineCount 对齐
+        // ropey len_lines：末尾 \n 后的空行计入（"a\n"=2 行），与 lineCount 对齐
         self.rope.len_lines()
     }
 
@@ -124,8 +124,8 @@ mod tests {
     }
 
     #[test]
-    fn line_count_matches_monaco_semantics() {
-        assert_eq!(doc("").line_count(), 1); // Monaco：空文档 lineCount=1
+    fn line_count_matches_reference_semantics() {
+        assert_eq!(doc("").line_count(), 1); // 编辑器：空文档 lineCount=1
         assert_eq!(doc("a").line_count(), 1);
         assert_eq!(doc("a\nb").line_count(), 2);
         assert_eq!(doc("a\n").line_count(), 2); // 尾换行 = 末尾空行计入

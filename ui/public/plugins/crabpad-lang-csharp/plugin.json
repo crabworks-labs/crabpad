@@ -1,0 +1,33 @@
+{
+  "id": "crabpad-lang-csharp",
+  "name": "C# 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "C# 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "csharp",
+        "aliases": [
+          "C#"
+        ],
+        "extensions": [
+          ".cs"
+        ],
+        "monarch": "lang/csharp.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "cs",
+        "glyph": "fileCode",
+        "color": "#a074c4"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.csharp"
+}

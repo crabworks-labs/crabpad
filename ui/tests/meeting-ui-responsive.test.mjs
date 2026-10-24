@@ -11,7 +11,13 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
-const read = (p) => readFileSync(join(root, p), 'utf8')
+// 归一化排版空白：断言锁「声明形状」（display:flex / flex:1 1 220px），
+// 不该因为源码写成多行缩进而误判。
+const read = (p) =>
+  readFileSync(join(root, p), 'utf8')
+    .replace(/:\s+/g, ':')
+    .replace(/\s*\{\s*/g, '{')
+    .replace(/\s*\}/g, '}')
 
 const styles = read('styles.css')
 const meetingMode = read('components/MeetingMode.vue')
@@ -19,6 +25,7 @@ const meetingHome = read('components/MeetingHome.vue')
 const transcriptStream = read('meeting/TranscriptStream.vue')
 const createDialog = read('components/MeetingCreateDialog.vue')
 const addDialog = read('components/ParticipantAddDialog.vue')
+const managerDialog = read('components/ParticipantManagerDialog.vue')
 
 test('dialog token: --dialog-top anchored overlay spec exists', () => {
   assert.match(styles, /--dialog-top:\s*clamp\(40px,\s*14vh,\s*200px\)/)
@@ -35,17 +42,21 @@ test('all modal overlays anchor top (not vertical center)', () => {
   const msgboxBlock = styles.match(/\.msgbox-overlay\s*\{[^}]+\}/)?.[0] ?? ''
   assert.match(msgboxBlock, /align-items:\s*flex-start/)
   assert.match(msgboxBlock, /padding-top:\s*var\(--dialog-top\)/)
-  // 会议新建弹窗：grid 顶部锚定
+  // 会议新建弹窗：flex 顶部锚定（V 线不支持 place-items 居中）
   const maskBlock = createDialog.match(/\.mcd-mask\{[^}]+\}/)?.[0] ?? ''
-  assert.match(maskBlock, /place-items:\s*start center/)
+  assert.match(maskBlock, /display:flex/)
+  assert.match(maskBlock, /align-items:\s*flex-start/)
+  assert.match(maskBlock, /justify-content:\s*center/)
   assert.match(maskBlock, /padding-top:\s*var\(--dialog-top\)/)
 })
 
-test('H1: participant profile grid auto-fits instead of fixed 4 columns', () => {
+test('H1: participant profile row flex-wraps instead of fixed columns', () => {
   const block = meetingMode.match(/\.mm-profile\s*\{[^}]+\}/)?.[0] ?? ''
-  assert.match(block, /auto-fit/, '参会人资料行须 auto-fit 自适应列数')
-  assert.match(block, /minmax\(min\(150px,\s*100%\),\s*1fr\)/, '列轨道须可收缩到 100%')
-  assert.doesNotMatch(block, /repeat\(4/, '禁止固定 4 列（窄窗横滚根因）')
+  assert.match(block, /display:flex/, '参会人资料行须弹性换行布局')
+  assert.match(block, /flex-wrap:wrap/)
+  assert.doesNotMatch(block, /grid-template-columns/, '禁网格列模板（V 线丢弃该声明）')
+  const input = meetingMode.match(/\.mm-profile \.mm-input\s*\{[^}]+\}/)?.[0] ?? ''
+  assert.match(input, /flex:1 1 150px/, '资料输入框须可收缩到窄窗单列')
 })
 
 test('H2/H3: meeting home rows wrap and list never scrolls horizontally', () => {
@@ -70,16 +81,22 @@ test('H4: home search input grows and shrinks', () => {
   assert.match(input, /min-width:0/)
 })
 
-test('H5: create dialog chips wrap; add-participant form row flexes instead of 4-column grid', () => {
+test('H5: create dialog chips wrap; participant inputs use AppInput with definite flex basis', () => {
   // 2026-09-13 重设计：内联资料行迁入 ParticipantAddDialog，新建弹窗只留 chips
+  // 2026-10-23 重排 + AppInput 统一组件：布局由 wrapper（.app-input.ai-grow）扛，
+  // 内层 input 只管文字。不变量两代同源：① 行内可换行/可收缩不横滚；
+  // ② 可打字 input 必须带确定 flex-basis——flex:1 1 0 曾把文字测量打没
+  //（占位符消失、单位/职务/联系方式无法输入），用户实测红样 2026-10-23。
   const chips = createDialog.match(/\.mcd-chips\{[^}]+\}/)?.[0] ?? ''
   assert.match(chips, /flex-wrap:wrap/, '已选参会人 chips 须换行布局')
-  const block = addDialog.match(/\.pad-new-row\{[^}]+\}/)?.[0] ?? ''
-  assert.match(block, /flex-wrap:wrap/, '弹窗内新建表单行须换行布局（720px 弹窗内横滚根因）')
-  assert.doesNotMatch(block, /repeat\(4/)
-  const inputRule = addDialog.match(/\.pad-new-row input\{[^}]+\}/)?.[0] ?? ''
-  assert.match(inputRule, /flex:1 1 110px/)
-  assert.match(inputRule, /min-width:0/)
+  assert.doesNotMatch(addDialog, /repeat\(4/)
+  assert.match(addDialog, /<AppInput/, '参会人弹窗输入框须走统一 AppInput 组件')
+  for (const row of [...addDialog.match(/\.pad-new-row\{[^}]+\}/g) ?? [], ...managerDialog.match(/\.pmd-new-row\{[^}]+\}/g) ?? []]) {
+    assert.match(row, /flex-wrap:wrap/, '表单行须可换行（窄窗横滚根因锁）')
+  }
+  const grow = styles.match(/\.app-input\.ai-grow\{[^}]+\}/)?.[0] ?? ''
+  assert.match(grow, /flex:1 1 120px/, 'AppInput 弹性行内须带确定 basis（V 线文字测量法则）')
+  assert.match(grow, /min-width:0/)
 })
 
 test('H6: transcript meta row wraps; edit speaker input shrinks', () => {
@@ -97,11 +114,34 @@ test('H7: participant history menu clamps to viewport', () => {
   assert.match(menu, /width:\s*min\(320px,\s*80vw\)/)
 })
 
-test('H8: meeting mode layer clips overflow; narrow windows stack panes', () => {
+test('H8: meeting mode layer clips overflow; split panes shrink without page scroll', () => {
   const layer = meetingMode.match(/\.meeting-mode\s*\{[^}]+\}/)?.[0] ?? ''
   assert.match(layer, /overflow:\s*hidden/, '工作台整层兜底禁页面级横滚')
-  const media = meetingMode.match(/@media \(max-width: 760px\)\s*\{[\s\S]+?\n\}/)?.[0] ?? ''
-  assert.match(media, /flex-direction:\s*column/, '窄窗口双栏改上下堆叠')
+  const body = meetingMode.match(/\.mm-body\s*\{[^}]+\}/)?.[0] ?? ''
+  assert.match(body, /display:\s*flex/)
+  const notes = meetingMode.match(/\.mm-notes\s*\{[^}]+\}/)?.[0] ?? ''
+  const transcript = meetingMode.match(/\.mm-transcript\s*\{[^}]+\}/)?.[0] ?? ''
+  assert.match(notes, /min-width:\s*0/, '左栏须可收缩')
+  assert.match(transcript, /min-width:\s*0/, '右栏须可收缩')
+})
+
+test('meeting surfaces avoid CSS the native renderer drops', () => {
+  // V 线丢弃 @media / @keyframes / grid-template-columns / 伪元素 —— 会议面曾因此「变形」
+  for (const [name, src] of [
+    ['MeetingHome', meetingHome],
+    ['MeetingMode', meetingMode],
+    ['MeetingCreateDialog', createDialog],
+    ['ParticipantAddDialog', addDialog],
+  ]) {
+    assert.ok(!/@media/.test(src), `${name} 不得依赖 @media（宿主不消费）`)
+    assert.ok(!/@keyframes/.test(src), `${name} 不得依赖 @keyframes（宿主不消费）`)
+    assert.ok(!/grid-template-columns/.test(src), `${name} 不得依赖网格列模板`)
+  }
+  // 设置弹窗导航列：grid 模板列会被丢弃 → 必须改成固定宽 + flex 主列
+  const settings = read('meeting/MeetingSettingsDialog.vue')
+  assert.ok(!/grid-template-columns/.test(settings))
+  const settingsBody = settings.match(/\.ms-body\{[^}]+\}/)?.[0] ?? ''
+  assert.match(settingsBody, /display:flex/)
 })
 
 test('controls cluster into semantic groups with group gap token', () => {

@@ -1,10 +1,10 @@
 //! K4 Monarch-Rust（实现方案 §3 K4）：Monarch 求值器 Rust 移植。
-//! 一份插件 monarch JSON 喂 TS 与 Rust 两个求值器，token 流差分防漂移。
+//! 插件 monarch JSON 由本求值器装载；token 流比对用 K0 已冻结的 golden corpus。
 //!
-//! 模块结构对应 Monaco monarch 三文件：
-//! - `lang.rs`   — monarchCommon.ts（类型定义，serde 反序列化）
-//! - `compile.rs` — monarchCompile.ts（@引用替换 + include 展开 + regex/action 编译）
-//! - `lexer.rs`   — monarchLexer.ts（逐行 tokenize，状态栈推进）
+//! 模块划分：
+//! - `lang.rs`   — 类型定义（serde 反序列化）
+//! - `compile.rs` — @引用替换 + include 展开 + regex/action 编译
+//! - `lexer.rs`   — 逐行 tokenize，状态栈推进
 
 pub mod compile;
 pub mod lang;
@@ -241,7 +241,7 @@ mod tests {
         let json = include_str!(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/ui/public/plugins/crabpad-lang-code/lang/rust.monarch.json"
+                "/ui/public/plugins/crabpad-lang-rust/lang/rust.monarch.json"
             )
         );
         let compiled = compile(json).expect("rust compile");
@@ -318,7 +318,7 @@ mod tests {
     fn dollar_n_state_ref_capture() {
         let json = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/ui/public/plugins/crabpad-lang-code/lang/rust.monarch.json"
+            "/ui/public/plugins/crabpad-lang-rust/lang/rust.monarch.json"
         ));
         let compiled = compile(json).expect("rust compile");
         let mut lexer = MonarchLexer::new(compiled);
@@ -332,18 +332,18 @@ mod tests {
     }
 
     /// K4 gate：全部 16 内置语言加载 + tokenize 冒烟
-    ///（token 流与 Monaco CDP 采样对拍留待 K0 golden corpus 管线落地）
+    ///（token 流比对用 K0 已冻结的 golden corpus；生成器随 WebView2 退役删除）
     #[test]
     fn all_16_languages_load_and_tokenize() {
         const LANGS: &[(&str, &str, &str)] = &[
-            ("cpp", "crabpad-lang-code", "cpp"),
-            ("csharp", "crabpad-lang-code", "csharp"),
-            ("go", "crabpad-lang-code", "go"),
-            ("java", "crabpad-lang-code", "java"),
-            ("lua", "crabpad-lang-code", "lua"),
-            ("php", "crabpad-lang-code", "php"),
-            ("python", "crabpad-lang-code", "python"),
-            ("rust", "crabpad-lang-code", "rust"),
+            ("cpp", "crabpad-lang-cpp", "cpp"),
+            ("csharp", "crabpad-lang-csharp", "csharp"),
+            ("go", "crabpad-lang-go", "go"),
+            ("java", "crabpad-lang-java", "java"),
+            ("lua", "crabpad-lang-lua", "lua"),
+            ("php", "crabpad-lang-php", "php"),
+            ("python", "crabpad-lang-python", "python"),
+            ("rust", "crabpad-lang-rust", "rust"),
             ("ini", "crabpad-lang-config", "ini"),
             ("yaml", "crabpad-lang-config", "yaml"),
             ("markdown", "crabpad-lang-markdown", "markdown"),

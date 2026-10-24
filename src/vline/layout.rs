@@ -106,9 +106,35 @@ impl VLayout {
                     } else {
                         &node.text
                     };
-                    if measure_text.is_empty() { return Size::ZERO; }
                     let size = node.style.font_size.unwrap_or(13.0).max(1.0);
                     let line = node.style.line_height.unwrap_or(size * 1.4).max(size);
+                    if measure_text.is_empty() {
+                        // 替换元素的内禀内容高度：浏览器给 `<input>` 一个行高，
+                        // `<textarea>` 一个 `rows` 行高。引擎此前一律返回 0 ⇒ 盒高
+                        // 只剩 padding+border（会议设置那批裸 input 实测 12 逻辑 px），
+                        // paint_input 的内容盒被算成 0 而早退，值与 caret 都画不出来。
+                        // 值文本不进 `node.text`（那是 select 标签通道），所以量高**
+                        // 与值无关**——一律给行高，宽度仍交给 flex（0）。
+                        let rows = if node.tag == "textarea" {
+                            node.prop("rows")
+                                .and_then(|r| r.parse::<usize>().ok())
+                                .unwrap_or(2)
+                                .clamp(1, 64) as f32
+                        } else {
+                            0.0
+                        };
+                        let replacement = if node.tag == "input" {
+                            Some(line)
+                        } else if node.tag == "textarea" {
+                            Some(line * rows)
+                        } else {
+                            None
+                        };
+                        return match replacement {
+                            Some(h) => Size { width: 0.0, height: h },
+                            None => Size::ZERO,
+                        };
+                    }
                     let width = known.width.or_else(|| match available.width {
                         AvailableSpace::Definite(w) => Some(w),
                         _ => None,
@@ -357,12 +383,36 @@ fn raised_topmost(tree: &Tree) -> Vec<u32> {
             collect(tree, c, found, seq);
         }
     }
+    fn is_ancestor(tree: &Tree, anc: u32, id: u32) -> bool {
+        let mut cur = id;
+        while let Some(node) = tree.get(cur) {
+            match node.parent {
+                Some(p) if p == anc => return true,
+                Some(p) => cur = p,
+                None => return false,
+            }
+        }
+        false
+    }
     let mut found = Vec::new();
     let mut seq = 0usize;
     if let Some(root) = tree.root {
         collect(tree, root, &mut found, &mut seq);
     }
-    found.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    found.sort_by(|a, b| {
+        // 堆叠上下文语义：祖先永远画在自己的后代之下（paint 浮层内按 DFS 序，
+        // 后代后画 = 在上）。命中也必须先后代、后祖先，否则指针走进祖先的
+        // 衬边（padding/border）与后代矩形的重叠区时，祖先凭更高的 z-index
+        // 先命中、返回容器自身——`.has-sub:hover` 链断，子菜单闪没
+        // （#67：真机三级菜单选不中的根因）。
+        if is_ancestor(tree, a.2, b.2) {
+            return std::cmp::Ordering::Greater;
+        }
+        if is_ancestor(tree, b.2, a.2) {
+            return std::cmp::Ordering::Less;
+        }
+        (b.0, b.1).cmp(&(a.0, a.1))
+    });
     found.into_iter().map(|(_, _, id)| id).collect()
 }
 
@@ -657,6 +707,52 @@ mod tests {
         // panel 在 root 左上角（flex-start 默认）
         assert!(panel_rect.x >= 0.0);
         assert!(panel_rect.y >= 0.0);
+    }
+
+    #[test]
+    fn bare_input_and_textarea_keep_intrinsic_line_height() {
+        // 会议设置那批裸 `<input>`：CSS 只给了 padding/border，没有 height。
+        // 浏览器语义 = 内容高至少一行行高；引擎此前返回 0 ⇒ 盒高只剩
+        // padding(5+5) + border(1+1) = 12px，paint_input 的内容盒为 0 而早退，
+        // 值文本与 caret 一个像素都画不出来（真机实测现场）。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fwidth\x1f600px",
+            "y\x1f1\x1fheight\x1f400px",
+            // 缺省 align-items:stretch 会把 auto 高的子项拉满容器——实测锚点
+            // 必须是「不被拉伸时的自然高」，与 `.ms-row{align-items:center}` 同形。
+            "y\x1f1\x1falign-items\x1fflex-start",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1finput",
+            "y\x1f2\x1fpadding\x1f5px 8px",
+            "y\x1f2\x1fborder\x1f1px solid #e8e8ed",
+            "y\x1f2\x1ffont-size\x1f13px",
+            "i\x1f3\x1f1\x1f-",
+            "c\x1f3\x1ftextarea",
+            "p\x1f3\x1frows\x1f3",
+            "y\x1f3\x1fpadding\x1f4px 8px",
+            "y\x1f3\x1fborder\x1f1px solid #e8e8ed",
+            "y\x1f3\x1ffont-size\x1f13px",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 600.0, 400.0).expect("layout");
+
+        let input = layout.rects.get(&2).expect("input rect");
+        let input_content_h = input.h - 10.0 - 2.0;
+        assert!(
+            input_content_h >= 13.0,
+            "input 应有一行行高的内禀内容高，实测 content_h={input_content_h}（盒高 {}）",
+            input.h
+        );
+
+        let textarea = layout.rects.get(&3).expect("textarea rect");
+        let ta_content_h = textarea.h - 8.0 - 2.0;
+        assert!(
+            ta_content_h >= input_content_h * 2.9,
+            "textarea rows=3 应有三行内容高，实测 content_h={ta_content_h}"
+        );
     }
 
     #[test]

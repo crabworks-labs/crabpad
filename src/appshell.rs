@@ -12,8 +12,10 @@
 //! 几何权威：chrome 树 tabbar/statusbar 标签节点的 layout rect 推导编辑器视口
 //!（单一来源——chrome 改高度无需改 Rust 常量）。
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -45,7 +47,7 @@ use crate::vline::VlineApp;
 /// 只随 DPI 变，`fontSize`/`lineHeight`/`uiFontSize` 在生产代码零消费 ——
 /// 用户改字号「JSON 变了、画面不变」，正是这个结构体没有设置入口。
 ///
-/// 口径与老架构 Monaco 一致：`fontSize` 是**逻辑** px、`lineHeight` 是**倍数**，
+/// 口径与老架构编辑器一致：`fontSize` 是**逻辑** px、`lineHeight` 是**倍数**，
 /// 物理 px = 逻辑 × dpi。
 /// 宿主编辑中的表单控件（M3.3-lite：input/textarea 单行）。
 /// 文本权威在宿主（真实浏览器里也是 DOM 输入状态），每键经 `VLINE.inputSet`
@@ -497,9 +499,9 @@ fn maybe_diag_bg_searchfile(app: &mut AppShell, path: &str) {
 }
 
 /// A.16 自检：**「打开文件 → 前端标签」链路是否接通**——对照宿主 `self.tabs` 与
-/// 真实前端 store（`VLINE.probeStore`，app-full-entry.js 暴露的真实 store 面）。
+/// 真实前端 store（`VLINE.probeStore`，`crabpad.js` 暴露的真实 store 面）。
 ///
-/// 动机（读码推出的疑点，用实测裁决）：`app-full-entry.js:172-175` 的 `setProps`
+/// 动机（读码推出的疑点，用实测裁决）：`crabpad.js` 的 `setProps`
 /// 是**空实现**，注释写「App.vue 不需要宿主 props（状态全走真实 store + 桥协议）」；
 /// 而宿主 `push_state()` 只发 `setProps`，`open_path()`/`fileOpen` 臂**不发**
 /// `fileOpened`。若两者都成立，前端 store 的标签数会恒为 0 —— 即宿主 `EditorSurface`
@@ -679,77 +681,14 @@ impl Overlay {
     }
 }
 
-/// 扩展名 → monarch 语言（K4 高亮；16 内置语言的 app 侧映射；大小写不敏感）
-fn monarch_name(ext: &str) -> Option<&'static str> {
-    let lower = ext.to_ascii_lowercase();
-    let ext = lower.as_str();
-    Some(match ext {
-        "rs" => "rust",
-        "go" => "go",
-        "java" => "java",
-        "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" => "cpp",
-        "cs" => "csharp",
-        "py" => "python",
-        "php" => "php",
-        "lua" => "lua",
-        "sql" => "sql",
-        "xml" | "svg" | "xaml" | "csproj" | "vcxproj" => "xml",
-        "md" | "markdown" => "markdown",
-        "ini" | "cfg" | "conf" | "toml" => "ini",
-        "yml" | "yaml" => "yaml",
-        "bat" | "cmd" => "bat",
-        "ps1" | "psm1" => "powershell",
-        "sh" | "bash" | "zsh" => "shell",
-        _ => return None,
-    })
-}
-
-/// monarch 插件目录名（按语言名）
-fn monarch_plugin(name: &str) -> &'static str {
-    match name {
-        "rust" | "go" | "java" | "cpp" | "csharp" | "python" | "php" | "lua" => {
-            "crabpad-lang-code"
-        }
-        "ini" | "yaml" => "crabpad-lang-config",
-        "markdown" => "crabpad-lang-markdown",
-        "sql" => "crabpad-lang-sql",
-        "xml" => "crabpad-lang-xml",
-        "bat" | "powershell" | "shell" => "crabpad-lang-shell",
-        _ => "crabpad-lang-code",
-    }
-}
-
-/// 语言显示名（状态栏）
-fn lang_display(monarch: &str) -> &'static str {
-    match monarch {
-        "rust" => "Rust",
-        "go" => "Go",
-        "java" => "Java",
-        "cpp" => "C++",
-        "csharp" => "C#",
-        "python" => "Python",
-        "php" => "PHP",
-        "lua" => "Lua",
-        "sql" => "SQL",
-        "xml" => "XML",
-        "markdown" => "Markdown",
-        "ini" => "Ini",
-        "yaml" => "YAML",
-        "bat" => "Batch",
-        "powershell" => "PowerShell",
-        "shell" => "Shell",
-        _ => "",
-    }
-}
-
 /// 宿主「纯文本识别名」——**逐字照抄老 `lang.rs::Format::name` 的五个值**
 /// （Plain/Markdown/Json/Log/Sql，见 src/lang.rs:126-149）。
 ///
-/// 为什么不用本文件的 `lang_display`（那套按 monarch 名给 Rust/XML/YAML…）：
-/// 前端 `ui/src/stores/documents.ts:200-206` 的语义是「宿主只报『纯文本』时，
-/// 用**插件语言名**升级状态栏显示」。若宿主对 .rs/.xml 直接报 "Rust"/"XML"，
-/// 前端就不再走插件专名分支（老架构里这些正是靠「纯文本」升级出来的），
-/// 显示名会与老版漂移。故此处严格复刻老口径。
+/// 为什么不用插件语言显示名（`PluginRegistry::lang_display_for_ext`，那套按
+/// aliases 给 Rust/XML/YAML…）：前端 `ui/src/stores/documents.ts:200-206` 的语义是
+/// 「宿主只报『纯文本』时，用**插件语言名**升级状态栏显示」。若宿主对 .rs/.xml 直接
+/// 报 "Rust"/"XML"，前端就不再走插件专名分支（老架构里这些正是靠「纯文本」升级出来
+/// 的），显示名会与老版漂移。故此处严格复刻老口径。
 pub(crate) fn file_format_display(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "md" | "markdown" => "Markdown",
@@ -764,7 +703,7 @@ pub(crate) fn file_format_display(ext: &str) -> &'static str {
 ///
 /// A.16：真实前端 store（标签栏/状态栏/会话快照）`只`认这条消息——
 /// `open_path` 此前只更新宿主自身 `tabs`/`EditorSurface` 并调 `push_state()`，
-/// 而 app-full 的 `setProps` 是空实现（app-full-entry.js:172-175），
+/// 而 app-full 的 `setProps` 是空实现（`crabpad.js`），
 /// 故前端始终不知道有文件被打开（实测：宿主 tabs=2 而前端 store count=0）。
 fn outbound_file_opened(path: &str, text: &str, encoding: &str, format: &str, bom: bool) -> String {
     serde_json::json!({
@@ -778,36 +717,12 @@ fn outbound_file_opened(path: &str, text: &str, encoding: &str, format: &str, bo
     .to_string()
 }
 
-/// monarch JSON 加载：exe 同目录 lang\ 优先（发行包布局），仓库 ui/public/plugins
-/// 回退（开发构建）。缺文件 = 该语言无高亮（不致命）。
-fn load_monarch(name: &str) -> Option<String> {
-    let file = format!("{name}.monarch.json");
-    let rel = Path::new(monarch_plugin(name)).join("lang").join(&file);
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-    {
-        candidates.push(dir.join("lang").join(&file));
-    }
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("ui/public/plugins")
-            .join(&rel),
-    );
-    for c in &candidates {
-        if let Ok(s) = std::fs::read_to_string(c) {
-            return Some(s);
-        }
-    }
-    None
-}
-
 /// bundle 解析序（热修 §6.1）：**第 0 候选 = `CRABPAD_BUNDLE_DIR`**（安装到
 /// Program Files 后做开发对照用，仅本进程读，不构成攻击面——它只改「往哪儿找
 /// .cjs」，找到的仍要过 §6.3 资产对账）> exe 同目录（安装/便携布局）>
-/// `CARGO_MANIFEST_DIR`（源码树 `cargo run`）。
-fn bundle_candidates(file: &str) -> Vec<PathBuf> {
+/// `CARGO_MANIFEST_DIR/target/bundles`（源码树 `cargo run`；产物由
+/// `node tools/build-ui.cjs` 生成，仓库根不再放 bundle——上一代副本不会被静默命中）。
+pub fn bundle_candidates(file: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(dir) = std::env::var("CRABPAD_BUNDLE_DIR") {
         if !dir.trim().is_empty() {
@@ -819,7 +734,10 @@ fn bundle_candidates(file: &str) -> Vec<PathBuf> {
         out.push(dir.join(file));
     }
     out.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("bundles")
+            .join(file),
     );
     out
 }
@@ -847,12 +765,12 @@ fn app_bundle_path() -> PathBuf {
     resolve_bundle("app-bundle.cjs").unwrap_or_else(|e| fatal_asset("缺省资产", &e))
 }
 
-/// 真实整壳 bundle（R1-D/E）：真实 App.vue + 真 stores + monaco shim + 内核桥。
+/// 真实整壳 bundle（R1-D/E）：真实 App.vue + 真 stores + editor shim + 内核桥。
 fn app_full_bundle_path() -> PathBuf {
     resolve_bundle("app-full-bundle.cjs").unwrap_or_else(|e| fatal_asset("缺省资产", &e))
 }
 
-/// 真实 chrome bundle（R1-C）：真实 MenuBar/TabBar/StatusBar + 真 stores + monaco shim。
+/// 真实 chrome bundle（R1-C）：真实 MenuBar/TabBar/StatusBar + 真 stores + editor shim。
 fn chrome_bundle_path() -> PathBuf {
     resolve_bundle("chrome-bundle.cjs").unwrap_or_else(|e| fatal_asset("缺省资产", &e))
 }
@@ -1108,6 +1026,21 @@ impl FrameScheduler {
     }
 }
 
+/// 点击延迟仪表（`CRABPAD_DIAG_CLICK=1`，门控）：同一 T0 打点，读日志即得
+/// 「按下 → 命中/派发 → 下一帧 → 桥命令执行」各段耗时。默认关闭，零输出。
+/// 归因实证（2026-10-23）：命中布局曾走 `VLayout::build` 现建 FontSystem，
+/// 每次按下 ~400ms；改用共享 FontSystem 后整段 <10ms。
+fn diag_click_log(msg: &str) {
+    use std::sync::OnceLock;
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    let t0 = T0.get_or_init(std::time::Instant::now);
+    println!("diag-click: +{}ms {msg}", t0.elapsed().as_millis());
+}
+
+fn diag_click_on() -> bool {
+    std::env::var("CRABPAD_DIAG_CLICK").is_ok()
+}
+
 /// blink 线程主体。
 ///
 /// 非活动态（编辑区无焦点 / 窗口失焦 / 无标签）**完全阻塞**在 `recv()` 上——
@@ -1144,6 +1077,31 @@ fn blink_loop(
             window.request_redraw();
         }
     }
+}
+
+/// 首屏 veil 淡出（宿主线程）。QuickJS 的定时器是桩、JS 不能自驱动画，所以由
+/// 宿主按固定阶梯投递 alpha：首帧上屏后停留 160ms 让品牌画面被看清，随后约
+/// 450ms ease-out 淡出，末帧显式投 0 撤下遮罩节点。只表达「画面已就绪」这一个
+/// 事实，不做假进度。**启动方是 `show_boot_window` 的首帧合成之后**——提前起
+/// 线程会让整段阶梯挤进一次 deliver_bg（实测：239ms 冷首帧期间全投完，遮罩没
+/// 上过一帧就被 0 撤掉）。
+fn boot_veil_fade(done: &std::sync::atomic::AtomicBool) {
+    const STEPS: u32 = 14;
+    const STEP_MS: u64 = 33;
+    let diag = std::env::var("CRABPAD_DIAG_BOOT").is_ok();
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    for i in 1..=STEPS {
+        let t = i as f64 / STEPS as f64;
+        let alpha = (1.0 - t).powi(3);
+        if diag {
+            println!("diag-boot: fade post alpha={alpha:.4} step={i}");
+        }
+        post_to_ui(format!(r#"{{"t":"bootVeil","alpha":{alpha:.4}}}"#));
+        if i < STEPS {
+            std::thread::sleep(std::time::Duration::from_millis(STEP_MS));
+        }
+    }
+    done.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// 编辑器视口推导（chrome 树 tabbar/statusbar rect；单一几何权威）
@@ -1199,6 +1157,9 @@ fn editor_rect_from(tree: &Tree, layout: &VLayout, w: u32, h: u32) -> Option<[f3
 /// 排干一个 VlineApp 的 act 队列
 fn drain(app: &VlineApp) -> Vec<(String, String)> {
     let s = app.call_str_ret("drainActs");
+    if diag_click_on() && !s.is_empty() && !s.starts_with('[') {
+        diag_click_log(&format!("drainActs non-json: {}", &s.chars().take(200).collect::<String>()));
+    }
     serde_json::from_str::<Vec<serde_json::Value>>(&s)
         .map(|v| {
             v.into_iter()
@@ -1297,40 +1258,6 @@ fn load_bundled_fonts(font: &mut FontSystem) -> usize {
         }
     }
     loaded
-}
-
-fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
-    use std::io::Write;
-    if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).expect("create screenshot directory");
-    }
-    let mut out = Vec::with_capacity(54 + px.len());
-    let row = w * 4;
-    let data_size = row * h;
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&(54 + data_size).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&54u32.to_le_bytes());
-    out.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER
-    out.extend_from_slice(&(w as i32).to_le_bytes());
-    out.extend_from_slice(&(h as i32).to_le_bytes()); // 正高 = bottom-up
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&32u16.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out.extend_from_slice(&data_size.to_le_bytes());
-    out.extend_from_slice(&2835u32.to_le_bytes());
-    out.extend_from_slice(&2835u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    for yy in (0..h).rev() {
-        for xx in 0..w as usize {
-            let i = (yy as usize * w as usize + xx) * 4;
-            out.extend_from_slice(&[px[i + 2], px[i + 1], px[i], 255]);
-        }
-    }
-    std::fs::File::create(path)
-        .and_then(|mut f| f.write_all(&out))
-        .expect("write bmp");
 }
 
 /// 新架构零音频栈：录音/采集类命令的如实失败文案（老架构 `start_capture` Err 同路径）。
@@ -1472,6 +1399,9 @@ pub struct AppShell {
     pending_session: Option<String>,
     /// R4：应用数据根持久化（settings.json / session.json / backup\ / 最近工作区）
     store: AppStore,
+    /// 插件注册表（系统 `plugins\` + 用户 `data_root\plugins`；懒建于首次识别/列表请求）。
+    /// 语言映射在装载期固化——启用/禁用按老架构「重启生效」语义。
+    plugins: OnceCell<Rc<crate::plugins::PluginRegistry>>,
     /// R4：当前工作区根（工作区侧栏 WorkspacePane 的数据源；None = 未打开）
     workspace_root: Option<String>,
     // —— A.21 会议域（老架构 meeting.rs / meeting_host.rs 的非音频切面移植）——
@@ -1495,12 +1425,26 @@ pub struct AppShell {
     diag_frame: bool,
     /// 窗口档已合成帧数（diag 计数）
     frames: u32,
+    /// 首帧合成前窗口保持隐藏（真实窗口档；--shot/--diag 除外）：避免「窗口已可见
+    /// 但 chrome 还没画完」的空窗期，以及系统纠正尺寸时新长区域的底部黑条。
+    boot_hidden: bool,
+    /// 首屏过渡遮罩：整壳档在首帧前把不透明的 boot veil 推给 App.vue（其余档无此 UI）
+    boot_veil: bool,
+    /// veil 淡出线程已启动（reveal 时启动一次）
+    boot_reveal_started: bool,
+    /// veil 淡出阶梯已投完（后台线程置位）——尺寸纠正据此从「纯底色补帧」恢复
+    boot_fade_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 enum PendingAction {
     CloseTab(u64),
     Exit,
 }
+
+/// M4 会议帧：宿主键入的固定文本（”输入框能输入”的回读真值，四端共用）。
+const SHOT_MEETING_TITLE: &str = "季度评审会";
+/// M4 大小写帧：宿主选区的固定文本（转换后应为全大写 HELLO WORLD）。
+const SHOT_CASE_TEXT: &str = "hello World";
 
 /// --shot-app 脚本态（base → menu → dialog 三帧）
 struct ShotState {
@@ -1511,6 +1455,8 @@ struct ShotState {
     pick_select: Option<u32>,
     pick_index: Option<u64>,
     pick_expect: Option<String>,
+    /// #62 字号增减菜单路径帧：点击前的前端 store fontSize（期望值 = 它 ±1）
+    font_before: Option<f64>,
 }
 
 /// 节点 → 根路径（根在前）。环防御：已收录节点即停。
@@ -1653,7 +1599,9 @@ impl AppShell {
                 pick_select: None,
                 pick_index: None,
                 pick_expect: None,
+                font_before: None,
             }),
+            plugins: OnceCell::new(),
             chrome_mode: ChromeMode::Placeholder,
             pending_session: None,
             workspace_root: None,
@@ -1664,6 +1612,10 @@ impl AppShell {
             pending_auto_migrate: None,
             diag_frame: false,
             frames: 0,
+            boot_hidden: false,
+            boot_veil: false,
+            boot_reveal_started: false,
+            boot_fade_done: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -1682,13 +1634,79 @@ impl AppShell {
     /// R4：注入指定数据根（单测 / 冒烟沙箱用；真实运行走 AppStore::load）
     pub fn with_store(mut self: Box<Self>, store: AppStore) -> Box<Self> {
         self.store = store;
+        self.plugins = OnceCell::new();
         self
+    }
+
+    /// 插件注册表句柄（懒建）：系统插件根随 exe/仓库解析，用户插件根随数据根。
+    fn plugins_rc(&self) -> &Rc<crate::plugins::PluginRegistry> {
+        self.plugins.get_or_init(|| {
+            Rc::new(crate::plugins::PluginRegistry::load(self.store.root(), |id| {
+                self.store.plugin_enabled(id)
+            }))
+        })
+    }
+
+    fn plugins(&self) -> &crate::plugins::PluginRegistry {
+        self.plugins_rc()
     }
 
     /// `--diag-frame`：真实窗口档帧诊断（第 3 帧后 dump 并退出）
     pub fn with_frame_diag(mut self: Box<Self>) -> Box<Self> {
         self.diag_frame = true;
         self
+    }
+
+    /// 首屏 reveal：显示窗口并启动 veil 淡出。**首帧在显示之后同步合成**——
+    /// 隐藏窗的 surface 不保证能 acquire（实测 get_current_texture 失败时窗口
+    /// 会停在建窗清屏那一帧），而显示后的 surface 一定能 present；两者底色同源，
+    /// 中间不出现黑底/异色。**即使合成失败也必须显示**——隐藏窗不保证再收到
+    /// 重绘事件，不显示就是应用永远不出现；后续帧由 RedrawRequested 补画。
+    fn show_boot_window(&mut self) {
+        if !self.boot_hidden {
+            return;
+        }
+        self.boot_hidden = false;
+        if let Some(w) = &self.window {
+            w.set_visible(true);
+            w.focus_window();
+        }
+        // 隐藏期 surface 可能仍停在建窗瞬间的 1x1 配置（系统尺寸纠正的 Resized
+        // 事件尚未派发）：reveal 首帧必须按当前窗口尺寸合成，否则 veil 只盖住
+        // 左上角一个像素，其余区域还是 DWM 黑底——正是要消灭的首屏黑条。
+        let boot_bg = chrome_background(self.theme_kind());
+        if let (Some(w), Some(r)) = (&self.window, self.renderer.as_mut()) {
+            let s = w.inner_size();
+            if s.width > 0 && s.height > 0 && (s.width, s.height) != r.size() {
+                r.resize(s.width, s.height);
+            }
+            // 先铺一帧纯 chrome 底色再合成 veil：显示瞬间的 fallback 也永不发黑。
+            r.set_clear(boot_bg);
+            r.present_background();
+        }
+        self.request_redraw();
+        let t0 = std::time::Instant::now();
+        self.compose(false);
+        if std::env::var("CRABPAD_DIAG_BOOT").is_ok() {
+            let hint = match (self.chrome.as_ref(), self.chrome_layout.as_ref()) {
+                (Some(c), Some(l)) => c.layout_dump(l),
+                _ => String::from("(no layout)"),
+            };
+            println!(
+                "diag-boot: reveal compose {}ms veil_nodes={:?} | {}",
+                t0.elapsed().as_millis(),
+                self.chrome.as_ref().and_then(|c| c.tree().find_by_class("boot-veil")),
+                hint
+            );
+        }
+        // 淡出必须在**首帧真的上屏之后**才开始：首帧合成含字体/排版冷启动，
+        // 实测 239ms > 整段阶梯时长，先起线程会让 12 条 alpha 全挤在同一次
+        // deliver_bg 里派发（末条 0 直接撤掉遮罩），用户永远看不到 veil。
+        if self.boot_veil && !self.boot_reveal_started {
+            self.boot_reveal_started = true;
+            let done = self.boot_fade_done.clone();
+            std::thread::spawn(move || boot_veil_fade(&done));
+        }
     }
 
     /// 当前生效编辑器设置：缺省表 ⊕ 落盘 settings.json 的 editor 子树
@@ -1928,7 +1946,7 @@ impl AppShell {
     }
 
     fn make_surface(&self, text: &str, ext: &str) -> EditorSurface {
-        let monarch = monarch_name(ext).and_then(load_monarch);
+        let monarch = self.plugins().monarch_json_for_ext(ext);
         let mut s = EditorSurface::new(text, monarch.as_deref(), self.editor_theme(), LARGE_WINDOW)
             .unwrap_or_else(|e| panic!("monarch 编译失败: {e}"));
         s.set_font_family(self.editor_font_family());
@@ -1972,7 +1990,7 @@ impl AppShell {
                 .extension()
                 .map(|e| e.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
-            let monarch = monarch_name(&ext).and_then(load_monarch);
+            let monarch = self.plugins().monarch_json_for_ext(&ext);
             let mut surface = EditorSurface::new_windowed(
                 &w.text,
                 w.total_lines as usize,
@@ -2142,7 +2160,7 @@ impl AppShell {
             .collect();
         let (lines, ln, col, enc, path, lang) = match self.tabs.get(self.active) {
             Some(t) => {
-                let monarch = monarch_name(&t.ext()).unwrap_or("");
+                let lang = self.plugins().lang_display_for_ext(&t.ext()).unwrap_or("");
                 (
                     t.surface.line_count(),
                     t.surface.caret_line(),
@@ -2152,7 +2170,7 @@ impl AppShell {
                         .as_ref()
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_default(),
-                    if monarch.is_empty() { "" } else { lang_display(monarch) },
+                    lang,
                 )
             }
             None => (0usize, 1usize, 1usize, "UTF-8", String::new(), ""),
@@ -2190,7 +2208,10 @@ impl AppShell {
         let cvars = self.chrome_vars();
         let pointer = self.pointer_state(false);
         tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, pointer);
-        let layout = match VLayout::build(&tree, w as f32, h as f32) {
+        // 命中布局必须与 compose/paint 共用宿主 FontSystem：`VLayout::build` 会现建
+        // `FontSystem::new()`（实测每次 ~400ms，点击卡顿的根因），且系统回退字形的
+        // advance 与随包字体不同 → 命中矩形与画面不同源（血训）。
+        let layout = match VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut()) {
             Some(l) => l,
             None => return,
         };
@@ -2217,6 +2238,12 @@ impl AppShell {
         });
         let bundle = app_bundle_path();
         let app = VlineApp::new_overlay(&bundle, "menu", &props.to_string());
+        if diag_click_on() {
+            diag_click_log(&format!(
+                "open_menu idx={idx} anchor=({x:.0},{y:.0}) overlay_loaded={}",
+                !app.tree().nodes.is_empty()
+            ));
+        }
         self.overlay = Some(Overlay::Menu { app });
         self.hover_overlay = None;
         self.overlay_layout = None;
@@ -2426,6 +2453,10 @@ impl AppShell {
             Some(c) => drain(c),
             None => Vec::new(),
         };
+        if diag_click_on() && !acts.is_empty() {
+            let names: Vec<&str> = acts.iter().map(|(n, _)| n.as_str()).collect();
+            diag_click_log(&format!("chrome acts: {names:?}"));
+        }
         let mut state_dirty = false;
         for (name, arg) in acts {
             match name.as_str() {
@@ -2454,12 +2485,72 @@ impl AppShell {
                         }
                     }
                 }
+                // 菜单编辑命令（大小写转换）：JS shim 的 getAction 无法直连内核，
+                // 经此私有 act 通道回到宿主的 EditorSurface 选区面。
+                "editor.action" => {
+                    if self.run_editor_action(&arg) {
+                        state_dirty = true;
+                        self.request_redraw();
+                    }
+                }
                 _ => {}
             }
         }
         if state_dirty {
             self.push_state();
         }
+    }
+
+    /// 菜单编辑命令（Monaco 动作 id 口径）：大小写转换作用在**宿主选区**上。
+    ///
+    /// JS 侧 `getAction(id).run()` 是空壳（编辑内核在 Rust），故 shim 经
+    /// `editor.action` act 转发到此——不改桥命令表（75/75 口径不动）。
+    /// 返回 true = 文本/选区已变；无选区、选区无字母、大文件窗口标签一律不动。
+    fn run_editor_action(&mut self, action: &str) -> bool {
+        let Some(t) = self.tabs.get_mut(self.active) else { return false };
+        if t.large_total_lines.is_some() {
+            return false;
+        }
+        let Some((start, _end)) = t.surface.selection() else { return false };
+        let sel = t.surface.selection_text();
+        if sel.is_empty() {
+            return false;
+        }
+        let next = match action {
+            "editor.action.transformToUppercase" => sel.to_uppercase(),
+            "editor.action.transformToLowercase" => sel.to_lowercase(),
+            "editor.action.transformToTitlecase" => Self::titlecase_text(&sel),
+            _ => return false,
+        };
+        if next == sel {
+            return false;
+        }
+        // 整段替换后按插入末端重新框选，用户可连续执行（大写→小写不丢选区）
+        let caret_end = t.surface.replace_selection(&next);
+        t.surface.select(start, caret_end);
+        t.dirty = true;
+        true
+    }
+
+    /// 首字母大写（Monaco `transformToTitlecase` 语义）：词边界 = 非字母数字；
+    /// 每个词首字符大写、其余小写，非字母字符原样保留。
+    fn titlecase_text(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut boundary = true;
+        for c in s.chars() {
+            if c.is_alphanumeric() {
+                if boundary {
+                    out.extend(c.to_uppercase());
+                } else {
+                    out.extend(c.to_lowercase());
+                }
+                boundary = false;
+            } else {
+                out.push(c);
+                boundary = true;
+            }
+        }
+        out
     }
 
     // ---------- 桥通道（R1）：JS chrome.webview.postMessage ↔ 宿主命令 ----------
@@ -2945,12 +3036,18 @@ impl AppShell {
             // bridge/client.ts:57 的 ✕，此前四条全落进 `_ => Silent` —— 静默无效
             // （点最小化/最大化没反应、拖标题栏不动、自绘 ✕ 关不掉窗口）。
             "windowMin" => {
+                if diag_click_on() {
+                    diag_click_log("cmd windowMin");
+                }
                 if let Some(w) = self.window.clone() {
                     w.set_minimized(true);
                 }
                 BridgeOutcome::Silent
             }
             "windowMax" => {
+                if diag_click_on() {
+                    diag_click_log("cmd windowMax");
+                }
                 if let Some(w) = self.window.clone() {
                     let maxed = w.is_maximized();
                     w.set_maximized(!maxed);
@@ -2958,6 +3055,9 @@ impl AppShell {
                 BridgeOutcome::Silent
             }
             "windowClose" => {
+                if diag_click_on() {
+                    diag_click_log("cmd windowClose");
+                }
                 // 复用菜单退出的同一条路径（request_exit 内含会议进行中守卫等既有语义），
                 // 保证 ✕ 与「文件→退出」行为一致，不各写一份。
                 if self.request_exit() {
@@ -2971,30 +3071,26 @@ impl AppShell {
                 }
                 BridgeOutcome::Silent
             }
-            // R6/A.10 pluginList：**能力如实的回包**，目的是拆掉启动门控上的 2s 停顿。
+            // R6/A.10 pluginList：有问必答（启动门控只等这条回包，超时 2s 会拖慢 ready）。
             //
-            // 缺口实证：`ui/src/plugins/host.ts:77-95` 在**有宿主**时发 pluginList 并
-            // `setTimeout(..., 2000)` 等回包（无宿主才走立即空列表的短路），而
-            // `App.vue` 的 ready 门控 await 这个 init → 新架构此前从无该臂，**每次启动
-            // 白等满 2s** 才冲刷排队中的 sessionRestore/启动文件（观感即「打开文件慢/没
-            // 反应」，与 EditorHost 桩注释里记的那类静默缺失同族）。
-            //
-            // 语义取舍：新架构尚无插件系统（无 plugins.rs、无 main.js 执行面——见
-            // §4-C 待决），故 plugins 返回空表、pluginsDir 返回 null（与 host.ts 自身
-            // 退化路径同形），**不谎报一个用户放了插件也无效的目录**。插件发现/装载/
-            // 执行仍属「未对齐」，本条只对齐「有问必答」这一契约。
+            // 新架构插件面（P-A 原生线）：系统插件从 exe 同级 `plugins\`（开发态仓库
+            // `ui/public/plugins`）扫描，用户插件从 `data_root\plugins\` 扫描；清单校验/
+            // 去重/启用过滤在 `crate::plugins::PluginRegistry`。前端据此合并静态贡献
+            // （语言映射/图标/格式化/预览/主题），并经 `<script>` 通道执行 main.js。
             "pluginList" => {
-                // 桥臂留痕开关（CRABPAD_DIAG_BRIDGE=1）：用于证明某条入站命令在**真实
-                // App.vue 初始化序列**里被走到并当场回包（本条的判据 = ready 门控不再走满
-                // host.ts 的 2000ms 超时闸）。默认关闭，窗口档无控制台时不做无谓 IO。
+                let (plugins, plugins_dir) =
+                    self.plugins().list_payload(|id| self.store.plugin_enabled(id));
                 if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
-                    println!("diag-bridge: pluginList -> pluginListResult(空清单, 即时应答)");
+                    println!(
+                        "diag-bridge: pluginList -> pluginListResult({} 个插件, dir={plugins_dir:?})",
+                        plugins.len()
+                    );
                 }
                 BridgeOutcome::Reply(
                     serde_json::json!({
                         "t": "pluginListResult",
-                        "plugins": [],
-                        "pluginsDir": serde_json::Value::Null,
+                        "plugins": plugins,
+                        "pluginsDir": plugins_dir,
                     })
                     .to_string(),
                 )
@@ -5535,7 +5631,8 @@ impl AppShell {
         let alt = self.modifiers.alt_key();
         let Some(id) = self.focus else { return };
         let key_name = browser_key_name(&event.logical_key);
-        if self.dispatch_form_keydown(id, &key_name, ctrl, shift, alt) {
+        let prevented = self.dispatch_form_keydown(id, &key_name, ctrl, shift, alt);
+        if prevented {
             self.request_redraw();
             return;
         }
@@ -5631,6 +5728,32 @@ impl AppShell {
             )
         };
         Pos { line: line0 + 1, col: nav::col_of_byte(&text, byte) }
+    }
+
+    /// 拖选一拍（真事件 `CursorMoved` 与截图档拖选帧共用同一实现）。
+    /// 锚点必须取 `anchor_pos()`（持久锚点）而非 `caret()`——caret 是选区
+    /// **头部**，按下后第一次移动就把 caret 挪到了终点，再拿它当锚点会让
+    /// 选区每拍塌缩成最后一步的增量（真机「拖不出选区」的根因）。
+    fn drag_selection_tick(&mut self) -> bool {
+        let Some(rect) = self.editor_rect() else { return false };
+        let [_, ey, _, eh] = rect;
+        let lh = self.scale.line_h();
+        let pad = self.scale.pad();
+        let margin = lh;
+        let content_h = self.content_height();
+        let c = self.hit_caret_at(self.mouse[0], self.mouse[1]);
+        let Some(tab) = self.tabs.get_mut(self.active) else { return false };
+        let mut changed = false;
+        if self.mouse[1] < ey + pad + margin {
+            tab.scroll_y = crate::view::clamp_scroll(tab.scroll_y - lh, eh, content_h);
+            changed = true;
+        } else if self.mouse[1] > ey + eh - pad - margin {
+            tab.scroll_y = crate::view::clamp_scroll(tab.scroll_y + lh, eh, content_h);
+            changed = true;
+        }
+        let anchor = tab.surface.anchor_pos();
+        tab.surface.select(anchor, c);
+        changed
     }
 
     /// A.30：chrome 层的运行期 CSS 变量覆盖（设置驱动字号/字体族）。
@@ -6028,9 +6151,10 @@ impl ApplicationHandler<BgEvent> for AppShell {
             println!("diag-bg: user_event 唤醒 → 投递 {posted} 条回包给 JS");
         }
         if posted > 0 {
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
+            // 必须走 `request_redraw`（置脏）：只调 `Window::request_redraw` 时
+            // RedrawRequested 会被空转闸拦下——JS 状态变了却不合成新帧。
+            // 首屏 veil 的阶梯淡出（后台线程）就是这条通道的第一位真实用户。
+            self.request_redraw();
         }
     }
 
@@ -6054,6 +6178,11 @@ impl ApplicationHandler<BgEvent> for AppShell {
         };
         // 首屏请求尺寸（逻辑像素）：落位与尺寸纠正都以它为口径，见下方「首屏落位」。
         const START_LOGICAL: (f64, f64) = (1080.0, 720.0);
+        // 首屏过渡（2026-10-23）：真实窗口档先隐藏窗口，等首帧真的合成并 present
+        // 之后再 reveal —— 可见空窗期与底部黑条都从「窗口先可见、内容后到」来。
+        // 截图/帧诊断档保持原可见行为（32 帧回归与 dump 判据依赖它）。
+        self.boot_hidden = self.shot.is_none() && !self.diag_frame;
+        self.boot_veil = self.boot_hidden && matches!(&self.chrome_mode, ChromeMode::AppFull);
         let attrs = Window::default_attributes()
             .with_title("CrabPad")
             // R6/A.8：**无边框**。老架构即「无边框圆角窗口 + 自绘标题栏」，而
@@ -6064,6 +6193,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
             // 原生；拖拽由 JS 标题栏手势 → windowDrag → window.drag_window()，
             // 与四条窗口命令**必须同一增量落地**——否则无边框窗口既不能拖也不能关。
             .with_decorations(false)
+            .with_visible(!self.boot_hidden)
             .with_inner_size(winit::dpi::LogicalSize::new(START_LOGICAL.0, START_LOGICAL.1));
         let window = Arc::new(el.create_window(attrs).expect("app window"));
         window.set_ime_allowed(true);
@@ -6124,7 +6254,29 @@ impl ApplicationHandler<BgEvent> for AppShell {
             None,
             Some(&json!({ "scale": scale }).to_string()),
         ));
+        // 插件代码执行面：把 `__crabpadPluginAsset(url)` 注入 chrome 的 QuickJS 全局，
+        // 由 `ui/native/components/editor-shim.js` 的 `<script>` / `fetch` 桩调用。
+        // 必须在桥泵第一次投递 pluginListResult 之前装好（前端收到清单即开始装载）。
+        {
+            let plugins = self.plugins_rc().clone();
+            if let Some(chrome) = self.chrome.as_mut() {
+                chrome.install_asset_reader(plugins);
+            }
+        }
         self.push_state();
+        // 首屏 veil 必须在首帧合成之前立起来：首帧一上屏就是完整品牌画面，
+        // 而不是「壳先出现、编辑器后到」的半成品（alpha 由宿主随后阶梯降至 0）。
+        if self.boot_veil {
+            if let Some(chrome) = self.chrome.as_mut() {
+                let n = chrome.push_host(r#"{"t":"bootVeil","alpha":1}"#);
+                if std::env::var("CRABPAD_DIAG_BOOT").is_ok() {
+                    println!(
+                        "diag-boot: veil alpha=1 pushed → listeners={n} tree_has_veil={}",
+                        chrome.tree().find_by_class("boot-veil").is_some()
+                    );
+                }
+            }
+        }
 
         // 光标闪烁线程（热修 §4-2 门控版）。旧实现是「每 100ms 无条件
         // request_redraw」——零输入时 10Hz 全量合成，是「极度卡顿」的底座空转源。
@@ -6156,6 +6308,16 @@ impl ApplicationHandler<BgEvent> for AppShell {
             ));
         }
         window.request_redraw();
+
+        // 首帧同步合成后再 reveal：隐藏窗不保证收到 RedrawRequested（Windows 的
+        // 重绘靠 WM_PAINT），等事件驱动可能永远不显示。合成前先排空 JS 在 mount
+        // 期发出的 ready/settingsGet/recentFiles —— 否则首帧用缺省主题（深色设置
+        // 会先闪一帧浅色）。--shot/--diag 档窗口一创建即可见，不走这里。
+        if self.boot_hidden {
+            let _ = self.pump_bridge();
+            self.drain_acts();
+            self.show_boot_window();
+        }
     }
 
     /// 热修 §4 验收仪表（门控，不进主干输出）：`CRABPAD_DIAG_FRAMES=1` 时退出
@@ -6248,6 +6410,15 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 self.window_focused = f;
                 self.request_redraw();
             }
+            // 截图档指针独占（与 6100/6118 关掉 blink/图像装载同一口径）：出图窗口
+            // 是真的桌面窗口，人工光标掠过会经下面三臂改 `mouse`/`mouse_inside`
+            // → `refresh_hover` → 向 Vue 派发 mouseleave 链，「`<nav>` 移出立即收起」
+            // 于是把 harness 刚点开的下拉收掉。实测 `--shot-app-full` 第 24 帧
+            // （menu_sub）7/24 轮因此塌红——setup 与绿色轮的状态逐字相同，塌点在这三臂。
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::CursorLeft { .. }
+                if self.shot.is_some() => {}
             WindowEvent::CursorEntered { .. } => {
                 self.mouse_inside = true;
                 if self.refresh_hover() {
@@ -6264,27 +6435,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 self.mouse = [position.x as f32, position.y as f32];
                 let mut changed = self.refresh_hover();
                 if self.dragging_selection {
-                    if let Some(rect) = self.editor_rect() {
-                        let [_, ey, _, eh] = rect;
-                        let lh = self.scale.line_h();
-                        let pad = self.scale.pad();
-                        let margin = lh;
-                        let content_h = self.content_height();
-                        let c = self.hit_caret_at(self.mouse[0], self.mouse[1]);
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
-                            if self.mouse[1] < ey + pad + margin {
-                                tab.scroll_y =
-                                    crate::view::clamp_scroll(tab.scroll_y - lh, eh, content_h);
-                                changed = true;
-                            } else if self.mouse[1] > ey + eh - pad - margin {
-                                tab.scroll_y =
-                                    crate::view::clamp_scroll(tab.scroll_y + lh, eh, content_h);
-                                changed = true;
-                            }
-                            let anchor = tab.surface.caret();
-                            tab.surface.select(anchor, c);
-                        }
-                    }
+                    changed |= self.drag_selection_tick();
                 } else if self.dragging_thumb {
                     if let (Some(geom), Some(rect)) = (self.thumb_geom, self.editor_rect()) {
                         let [_, ey, _, eh] = rect;
@@ -6317,28 +6468,59 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 }
             }
             WindowEvent::Resized(size) => {
+                // 诊断（截图档自曝外部几何扰动）：实测有一轮在 base 帧之后窗口被
+                // 改成 314x50，此后 25 帧全塌——先留痕，判据不因此变化。
+                if self.shot.is_some() {
+                    let cur = self.renderer.as_ref().map(|r| r.size()).unwrap_or((0, 0));
+                    if (size.width, size.height) != cur {
+                        println!(
+                            "shot-app: RESIZED 外部改窗 {}x{}（当前面 {}x{}）",
+                            size.width, size.height, cur.0, cur.1
+                        );
+                    }
+                }
                 if size.width == 0 || size.height == 0 {
                     return;
                 }
-                // 热修 §7：首帧之前（`composed == 0`）的每一次尺寸变化都先补一帧
-                // 纯底色——建窗后系统纠正尺寸时新长出来的区域若等首帧合成（字体
-                // 加载 + QuickJS/Vue 装载完才开始画），期间一直是 DWM 的黑底。
-                let boot_clear = if self.sched.composed == 0 {
+                // 热修 §7：启动早期的每一次尺寸变化都先补一帧纯底色——建窗后系统
+                // 纠正尺寸时新长出来的区域若等首帧合成（字体加载 + QuickJS/Vue
+                // 装载完才开始画），期间一直是 DWM 的黑底。
+                // 2026-10-23 首屏 reveal：首帧改为 `resumed` 末尾同步合成（不计入
+                // `composed`），系统那次尺寸纠正可能落在首帧之后——把补清屏窗口
+                // 扩到前三帧，底色与 boot veil 同源，reveal 期间不出现黑条/异色闪。
+                let boot_clear = if self.sched.composed < 3 || self.boot_hidden {
                     Some(chrome_background(self.theme_kind()))
                 } else {
                     None
                 };
+                // veil 在屏期间（reveal 后、淡出未投完）：纯底色 present 会把
+                // 遮罩整帧刷掉再等下一次 RedrawRequested 补回（肉眼=遮罩闪没）。
+                // 改为按新尺寸同步重合成——遮罩/界面直接铺满新区域，不经过空底。
+                let boot_recompose = self.boot_veil
+                    && self.boot_reveal_started
+                    && !self.boot_fade_done.load(std::sync::atomic::Ordering::Acquire);
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(size.width, size.height);
                     if let Some(c) = boot_clear {
                         r.set_clear(c);
-                        r.present_background();
+                        if !boot_recompose {
+                            r.present_background();
+                        }
                     }
+                }
+                if boot_recompose {
+                    self.compose(false);
                 }
                 self.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale = Scale::from_settings(effective_dpi(scale_factor as f32), &self.effective_settings());
+                // 任务栏 / Alt-Tab 图标档位随 dpi 走，Shell 不会自己换档 → 重挂
+                // （见 `appicon` 模块头：拿 32px 位图喂 150% 的 48px 槽位 = 「图标糊」）。
+                #[cfg(target_os = "windows")]
+                if let Some(window) = self.window.as_ref() {
+                    crate::appicon::attach_at(window, scale_factor);
+                }
                 self.push_state();
                 self.request_redraw();
             }
@@ -6361,7 +6543,13 @@ impl ApplicationHandler<BgEvent> for AppShell {
                     self.sched.mark_dirty();
                 }
                 if self.shot.is_none() && !self.sched.take_frame() {
+                    if diag_click_on() {
+                        diag_click_log("redraw event — idle, skipped");
+                    }
                     return;
+                }
+                if diag_click_on() {
+                    diag_click_log("frame begin");
                 }
                 let (w, h) = match self.renderer.as_ref() {
                     Some(r) => r.size(),
@@ -6373,7 +6561,13 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 // 桥通道先于 act 排空（JS 侧桥请求可能改标签/状态，先落地再收敛视图）
                 let _bridged = self.pump_bridge();
                 self.drain_acts();
+                if diag_click_on() {
+                    diag_click_log(&format!("pump_bridge done bridged={_bridged}"));
+                }
                 self.compose(self.shot.is_some());
+                if diag_click_on() {
+                    diag_click_log("compose done");
+                }
                 if self.shot.is_some() {
                     self.shot_step(el);
                 } else if self.diag_frame {
@@ -6524,6 +6718,9 @@ impl AppShell {
 
     fn on_mouse(&mut self, state: ElementState) {
         let (mx, my) = (self.mouse[0], self.mouse[1]);
+        if diag_click_on() {
+            diag_click_log(&format!("mouse {state:?} at ({mx:.0},{my:.0})"));
+        }
         // A.29：命中测试的 resolve 必须与 compose 用**同一主题**——否则浅色下
         // 命中矩形按暗色样式算，点击位置与视觉位置错位（尤其 padding/border 不同）。
         let theme = self.theme_kind();
@@ -6532,6 +6729,9 @@ impl AppShell {
         // M3.1：命中解析必须与 compose 同指针状态（否则 :hover 改变 padding 时命中错位）
         let chrome_pointer = self.pointer_state(false);
         let overlay_pointer = self.pointer_state(true);
+        if diag_click_on() {
+            diag_click_log("prelude done");
+        }
         match state {
             ElementState::Pressed => {
                 // M3.1：任何一次按下先失焦；命中表单控件时在路由 2 重新置焦。
@@ -6560,7 +6760,7 @@ impl AppShell {
                     let mut tree = app.tree().clone();
                     let dpi = self.scale.dpi.max(0.25);
                     tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, overlay_pointer);
-                    if let Some(layout) = VLayout::build(&tree, w as f32, h as f32) {
+                    if let Some(layout) = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut()) {
                         if let Some(hit) = layout.hit_test(&tree, mx, my) {
                             app.tap_press(hit, mx, my);
                             app.sync();
@@ -6587,9 +6787,18 @@ impl AppShell {
                         .map(|r| r.size())
                         .unwrap_or((0, 0));
                     let mut tree = chrome.tree().clone();
+                    if diag_click_on() {
+                        diag_click_log("tree cloned");
+                    }
                     let dpi = self.scale.dpi.max(0.25);
                     tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, chrome_pointer);
-                    if let Some(layout) = VLayout::build(&tree, w as f32, h as f32) {
+                    if diag_click_on() {
+                        diag_click_log("tree resolved");
+                    }
+                    if let Some(layout) = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut()) {
+                        if diag_click_on() {
+                            diag_click_log("layout built");
+                        }
                         // M3.1：表单控件不是 clickable，hit_test 拿不到——先深命中。
                         // M3.2：select 点击展开原生下拉；input/textarea 仅置焦（M3.3）。
                         let deep = layout.hit_test_deep(&tree, mx, my);
@@ -6662,9 +6871,18 @@ impl AppShell {
                                 return;
                             }
                         } else if let Some(hit) = layout.hit_test(&tree, mx, my) {
-                            chrome.tap_press(hit, mx, my);
+                            if diag_click_on() {
+                                diag_click_log(&format!("hit chrome node={hit}"));
+                            }
+                            let ops = chrome.tap_press(hit, mx, my);
+                            if diag_click_on() {
+                                diag_click_log(&format!("tap_press ops={ops:?}"));
+                            }
                             chrome.sync();
                             self.drain_acts();
+                            if diag_click_on() {
+                                diag_click_log("chrome tap+sync done");
+                            }
                             self.set_editor_focus(false);
                             self.request_redraw();
                             return;
@@ -6841,11 +7059,40 @@ impl AppShell {
             // 以下的分组永远不可达；纯像素帧证明内容真的进了可视区）。
             29 => "settings-open",
             30 => "settings-scrolled",
+            // M4 会议域重设计：首页 / 新建弹窗 / 宿主键入回读三帧。走真实 store 与
+            // 真实焦点链（probeMeeting + on_mouse + form_insert），帧断言在下方
+            // `step == 32..=34` 的结构闸里，不看像素色块（会议面板是内容态）。
+            31 => "meeting-entry",
+            32 => "meeting-home",
+            33 => "meeting-create",
+            34 => "meeting-typed",
+            35 => "meeting-workbench",
+            36 => "case-upper",
+            // #60：视图 → 主题 → 浅色（三级菜单）两帧：子菜单画面 / 点击后换肤。
+            37 => "menu-theme-open",
+            38 => "theme-light-applied",
+            // #62：字号增减走**真实菜单路径**（视图菜单 → 字号增大/减小 →
+            // bumpFontSize → persistEditorSoon 同步落盘）。帧 14 只证 settings_put
+            // 直写链路，用户报的是菜单项无效——这里逐帧补上菜单入口的证明。
+            39 => "fontsize-up",
+            40 => "fontsize-down",
+            // #66：真鼠标拖选帧。帧 36 的选区是宿主直写 surface.select，走不到
+            // on_mouse 路由；真机「按住拖不出选区」只有这条臂能塌出来。
+            41 => "drag-select",
+            // #67：三级菜单真鼠标复现帧——此前 harness 全是瞬移指针，永远跳过
+            // 「主题行 → 子菜单」之间真实鼠标要经过的中间点。
+            42 => "menu-gap-cross",
+            // #68：设置开关真点击帧。
+            43 => "toggle-click",
+            // 批次19：会议设置弹窗（`.ms-dialog` 是 `.meeting-home` 内的绝对遮罩层，
+            // 弹窗限高按窗口视口算会越过会议区可用高度，footer 被 overflow:hidden 裁掉）。
+            44 => "meeting-settings",
+            45 => "meeting-settings-scrolled",
             _ => "done",
         }
         .to_string();
-        let path = format!("{}/app-{name}.bmp", dir.trim_end_matches('/'));
-        write_bmp(&path, rw, rh, &data);
+        let path = format!("{}/app-{name}.png", dir.trim_end_matches('/'));
+        crate::shot::write(&path, rw, rh, &data);
         let mut ok = self.shot_assert(&name, rw, rh, &data);
         if step == 0 {
             if let Some(err) = self.shot_window_icons_defect(&data, rw) {
@@ -6856,6 +7103,36 @@ impl AppShell {
                 ok = false;
             } else {
                 println!("shot-app: window_icons PASS（三钮墨迹居中 ±2px）");
+            }
+            // #61：任务栏 / Alt-Tab 图标档位。真机反馈「dock 栏的图标不清楚，是分辨率的
+            // 问题吗」——答：是。系统图标槽位随 DPI 放大（96dpi 基准 32/16），而旧实现
+            // 写死挂 32/16，150% 屏上 Shell 只能把 32px 位图**放大**到 48px 槽位 ⇒ 糊。
+            // 判据读 `appicon::attached()`（实际喂给 Shell 的那一档），不读 `icon_sizes`：
+            // 改回写死 32/16 必须在这里塌，而不是在同义反复里继续绿。
+            #[cfg(target_os = "windows")]
+            {
+                let scale = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0);
+                let (big, small) = crate::appicon::attached();
+                let (need_big, need_small) = ((32.0 * scale).ceil() as u32, (16.0 * scale).ceil() as u32);
+                println!(
+                    "shot-app: taskbar_icon dpi={scale:.2} attached={big}/{small}px need>={need_big}/{need_small}px"
+                );
+                let err = if (big, small) == (0, 0) {
+                    Some("appicon::attach 未执行（任务栏退回 Shell 缓存档）".to_string())
+                } else if big < need_big || small < need_small {
+                    Some(format!("档位低于 DPI 槽位：big {big}<{need_big} 或 small {small}<{need_small}"))
+                } else {
+                    None
+                };
+                if let Some(err) = err {
+                    println!("shot-app: taskbar_icon FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("taskbar-icon".to_string());
+                    }
+                    ok = false;
+                } else {
+                    println!("shot-app: taskbar_icon PASS（随 dpi 取档，Shell 只做缩小）");
+                }
             }
         }
         // 第 11 帧（"tabs"）：结构级断言——标签栏真的落地了。
@@ -7022,17 +7299,27 @@ impl AppShell {
         }
         if step == 24 {
             // §18：二级菜单视觉帧的结构真值（画面之外再锁几何）
-            let mut sub_ok = false;
-            if let Some((ws, _)) = self.shot_find_menu_has_sub("最近的工作区") {
-                if let Some((_, (sx, _, _, _))) = self.shot_menu_submenu_rect(ws) {
-                    let dd_right = self.shot_dropdown_right();
-                    sub_ok = dd_right.is_some_and(|r| sx >= r - 24.0)
-                        && self.shot_hover_under(ws)
-                        && self.shot_has_dropdown("新建");
-                }
-            }
+            let host = self.shot_find_menu_has_sub("最近的工作区");
+            let submenu = host.as_ref().and_then(|(id, _)| self.shot_menu_submenu_rect(*id));
+            let dd_right = self.shot_dropdown_right();
+            let sub_x = submenu.as_ref().map(|(_, r)| r.0);
+            let geom_ok = matches!((sub_x, dd_right), (Some(sx), Some(r)) if sx >= r - 24.0);
+            let hover_ok = host.as_ref().is_some_and(|(id, _)| self.shot_hover_under(*id));
+            let has_dd = self.shot_has_dropdown("新建");
+            let sub_ok = host.is_some() && geom_ok && hover_ok && has_dd;
             println!("shot-app: menu_sub PASS={sub_ok}");
             if !sub_ok {
+                // 四条子判据串成一条 && ——红的时候必须能自己回答「塌哪条、真值多少」
+                // （AGENTS「闸门 FAIL 必须自带归因」；此臂此前只打一个 bool，偶发轮次无从复盘）。
+                println!(
+                    "shot-app: menu_sub 归因 host={} submenu={} sub_x={sub_x:?} dd_right={dd_right:?} 贴边={geom_ok} 悬停归属={hover_ok} hover={:?} 父下拉含新建={has_dd}",
+                    host.map(|(_, (cx, cy))| format!("行@{cx:.0},{cy:.0}"))
+                        .unwrap_or_else(|| "缺「最近的工作区」行".to_string()),
+                    submenu
+                        .map(|(_, (x, y, w, h))| format!("{x:.0},{y:.0} {w:.0}x{h:.0}"))
+                        .unwrap_or_else(|| "无 rect/尺寸未展开".to_string()),
+                    self.hover
+                );
                 if let Some(shot) = self.shot.as_mut() {
                     shot.failures.push("menu-sub".to_string());
                 }
@@ -7111,6 +7398,134 @@ impl AppShell {
                     ok = false;
                 }
                 None => println!("shot-app: settings_scrolled PASS（滚到内容底且末组尾部可见）"),
+            }
+        }
+        // M4 会议域重设计：三帧各验一个真故障面——首页铺满/无横滚、弹窗几何、
+        // 「输入框真的能输入」（宿主编辑链 → v-model → 绘制三层回读）。
+        if step == 32 {
+            match self.shot_meeting_home_defect() {
+                Some(err) => {
+                    println!("shot-app: meeting_home FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-home".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: meeting_home PASS（铺满编辑区 + 页头/搜索框有 rect + 子树无横向溢出）"
+                ),
+            }
+        }
+        if step == 33 {
+            match self.shot_meeting_create_defect() {
+                Some(err) => {
+                    println!("shot-app: meeting_create FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-create".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: meeting_create PASS（弹窗在窗内 + 顶部锚定 + 字段撑满内容宽 + 标题输入框可命中）"
+                ),
+            }
+        }
+        if step == 34 {
+            match self.shot_meeting_typed_defect() {
+                Some(err) => {
+                    println!("shot-app: meeting_typed FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-typed".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: meeting_typed PASS（FormState/JS input.value/store/paint 四端一致）"
+                ),
+            }
+        }
+        if step == 36 {
+            match self.shot_case_upper_defect() {
+                Some(err) => {
+                    println!("shot-app: case_upper FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("case-upper".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: case_upper PASS（菜单动作链 → 宿主选区转换 + 选区保留）"
+                ),
+            }
+        }
+        if step == 35 {
+            match self.shot_meeting_workbench_defect() {
+                Some(err) => {
+                    println!("shot-app: meeting_workbench FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-workbench".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: meeting_workbench PASS（页头/标题输入框/双栏并排 + 笔记录入框 + 无横向溢出）"
+                ),
+            }
+        }
+        if step == 37 {
+            match self.shot_theme_submenu_defect() {
+                Some(err) => {
+                    println!("shot-app: theme_submenu FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("theme-submenu".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: theme_submenu PASS（指针进入子菜单后 :hover 链不断 + 三项齐全）"
+                ),
+            }
+        }
+        if step == 38 {
+            match self.shot_theme_applied_defect(rw, &data) {
+                Some(err) => {
+                    println!("shot-app: theme_applied FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("theme-applied".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: theme_applied PASS（点击「浅色」→ 菜单收起 + 宿主/前端/像素三端换肤）"
+                ),
+            }
+        }
+        if step == 44 {
+            match self.shot_meeting_settings_defect() {
+                Some(err) => {
+                    println!("shot-app: meeting_settings FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-settings".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: meeting_settings PASS（弹窗在窗内 + footer 完整可见 + 面板可滚动）"
+                ),
+            }
+        }
+        if step == 45 {
+            match self.shot_meeting_settings_scrolled_defect() {
+                Some(err) => {
+                    println!("shot-app: meeting_settings_scrolled FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-settings-scrolled".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: meeting_settings_scrolled PASS（滚到内容底 + 末行进入可视区 + footer 仍在窗内）"
+                ),
             }
         }
         if !ok {
@@ -7271,10 +7686,10 @@ impl AppShell {
                 self.request_redraw();
             }
             10 => {
-                // 空态 → 标签栏迁移。走 **check-chrome.cjs 已验的那个真实 store 面**
+                // 空态 → 标签栏迁移。走 **`crabpad-tools check-chrome` 已验的那个真实 store 面**
                 // （VLINE.probeStore）：newTab() → docs.tabs 变更 → Vue 重渲染 →
                 // TabBar（`v-if="docs.tabs.length > 0"`）出现 → ops 回流改 Rust 树。
-                // 注：newTab 内部 appendTab 是 async（await loadMonaco），故建标签与
+                // 注：newTab 内部 appendTab 是 async（await loadEditorApi），故建标签与
                 // 出图要分两拍——本臂建标签，帧 10 出图（R1-B 血训）。
                 if let Some(chrome) = self.chrome.as_mut() {
                     let r = chrome.call_str_ret_arg("probeStore", "newTab");
@@ -7523,11 +7938,28 @@ impl AppShell {
                         .and_then(|id| l.rects.get(&id).copied().map(|r| (id, r)))
                 });
                 match body {
-                    Some((_, r)) => {
+                    Some((body_id, r)) => {
                         self.shot_point(r.x + r.w * 0.5, r.y + r.h * 0.5);
-                        let consumed = self.wheel_scroll(-60.0);
+                        // 内容高度随设置项（插件列表条数）变化，单次滚轮不一定到底：
+                        // 按滚动范围连续投轮直到 max（上限 32 次防死循环），判据不变
+                        // ——仍要求「真的事件路由把偏移送到内容底」。
+                        let max = self
+                            .chrome_scroll_ranges
+                            .get(&body_id)
+                            .map(|r| (r.content_h - r.client_h).max(0.0))
+                            .unwrap_or(0.0);
+                        let mut consumed = false;
+                        let mut ticks = 0;
+                        for _ in 0..32 {
+                            consumed = self.wheel_scroll(-60.0);
+                            ticks += 1;
+                            let off = self.chrome_scroll.get(&body_id).copied().unwrap_or(0.0);
+                            if !consumed || off >= max - 0.5 {
+                                break;
+                            }
+                        }
                         println!(
-                            "shot-app: settings_wheel consumed={consumed} mouse={:?}",
+                            "shot-app: settings_wheel consumed={consumed} ticks={ticks} mouse={:?}",
                             self.mouse
                         );
                         if !consumed {
@@ -7546,13 +7978,545 @@ impl AppShell {
                 self.request_redraw();
             }
             31 => {
-                // 第 31 帧 = "done"：收设置面板。
+                // 帧 31 = "meeting-entry"（过渡）：收设置面板，映在下一拍。
                 if let Some(chrome) = self.chrome.as_mut() {
-                    let _ = chrome.call_str_ret_arg("probeUi", r#"["settingsOpen",false]"#);
+                    let r = chrome.call_str_ret_arg("probeUi", r#"["settingsOpen",false]"#);
+                    println!("shot-app: settings_close_for_meeting -> {r}");
                 }
                 self.request_redraw();
             }
-            _ => {
+            32 => {
+                // 帧 32 = "meeting-home"：走真实入口 `ui.openMeetingMode`（工具菜单同一条）
+                // ——顺手验会议模式四条桥请求（modeOn/status/list/config）在整壳档里发得出去。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome.call_str_ret_arg("probeMeeting", "open");
+                    println!("shot-app: meeting_open -> {r}");
+                }
+                self.request_redraw();
+            }
+            33 => {
+                // 帧 33 = "meeting-create"：打开新建弹窗（映在下一拍）。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome.call_str_ret_arg("probeMeeting", "create");
+                    println!("shot-app: meeting_create -> {r}");
+                }
+                self.request_redraw();
+            }
+            34 => {
+                // 帧 34 = "meeting-typed"：走真实点击链把焦点落到标题输入框
+                // （`on_mouse` 深命中 input → FormState），再用宿主编辑态 `form_insert`
+                // 键入、`commit_form_text` 回写 v-model——下一帧即结果。
+                // 这条链与用户敲键盘完全同源（不经 `probeSettings` 之类直改 store）。
+                let hit = self
+                    .chrome
+                    .as_ref()
+                    .and_then(|c| c.tree().find_by_class("mcd-title-input"));
+                let rect = hit.and_then(|id| {
+                    self.chrome_layout
+                        .as_ref()
+                        .and_then(|l| l.rects.get(&id).copied())
+                });
+                match (hit, rect) {
+                    (Some(_), Some(r)) => {
+                        self.shot_point(r.x + r.w * 0.5, r.y + r.h * 0.5);
+                        self.on_mouse(ElementState::Pressed);
+                        self.on_mouse(ElementState::Released);
+                        let focused = self.form.is_some();
+                        if focused && self.form_insert(SHOT_MEETING_TITLE) {
+                            self.commit_form_text();
+                        }
+                        let now = self.form.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+                        println!("shot-app: meeting_type focused={focused} text='{now}'");
+                        if !focused {
+                            println!("shot-app: meeting_type FAIL（点击未激活 FormState，输入框不可输入）");
+                            if let Some(shot) = self.shot.as_mut() {
+                                shot.failures.push("meeting-focus".to_string());
+                            }
+                        }
+                    }
+                    _ => {
+                        println!("shot-app: meeting_type FAIL（缺 .mcd-title-input 或其 rect）");
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("meeting-focus".to_string());
+                        }
+                    }
+                }
+                self.request_redraw();
+            }
+            35 => {
+                // 帧 35 = "meeting-workbench"：切工作台空壳（不建会话、不写盘）——
+                // 两栏（笔记/转写）几何回归，见下方 `step == 35` 结构闸。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome.call_str_ret_arg("probeMeeting", "workbench");
+                    println!("shot-app: meeting_workbench -> {r}");
+                }
+                self.request_redraw();
+            }
+            36 => {
+                // 帧 36 = "case-upper"：回编辑区 → 宿主选区 → 走**真实菜单动作链**
+                // （documents.runEditorAction → shim getAction → `editor.action` act
+                // → 宿主 run_editor_action）。映在下一拍，断言见 `step == 36`。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let _ = chrome.call_str_ret_arg("probeMeeting", "list");
+                    let _ = chrome.call_str_ret_arg("probeUi", r#"["closeMeetingMode"]"#);
+                }
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.surface.replace_all(SHOT_CASE_TEXT);
+                    t.surface.select(
+                        Pos { line: 1, col: 1 },
+                        Pos { line: 1, col: SHOT_CASE_TEXT.chars().count() + 1 },
+                    );
+                }
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome
+                        .call_str_ret_arg("probeEditorAction", "editor.action.transformToUppercase");
+                    println!("shot-app: case_action -> {r}");
+                }
+                self.request_redraw();
+            }
+            37 => {
+                // 帧 37 = "menu-theme-open"：用户报「视图→主题→浅色 选不上、直接闪没」。
+                // 复现真实指针路径：点开视图下拉 → 悬停「主题」行使子菜单展开 →
+                // **再把指针移进子菜单**（这一步正是 `.has-sub:hover` 链断掉就闪没的
+                // 位置）。悬停链每跳都要重算布局，否则子菜单行没有 rect。
+                self.shot_point(1080.0, 700.0);
+                if !self.shot_has_dropdown("预览") {
+                    self.tap_menu_title(2);
+                    self.shot_relayout_chrome();
+                }
+                match self.shot_find_menu_has_sub("主题") {
+                    Some((row_id, row)) => {
+                        self.shot_point(row.0, row.1);
+                        match self.shot_menu_submenu_rect(row_id) {
+                            Some((_, sub)) => {
+                                // 移入子菜单首项中心（浅色行）
+                                self.shot_point(sub.0 + sub.2 * 0.5, sub.1 + 18.0);
+                            }
+                            None => println!("shot-app: theme_sub setup FAIL（悬停后子菜单仍无 rect）"),
+                        }
+                    }
+                    None => println!("shot-app: theme_sub setup FAIL（视图菜单未展开或缺「主题」行）"),
+                }
+                self.request_redraw();
+            }
+            38 => {
+                // 帧 38 = "theme-light-applied"：真实指针点击子菜单「浅色」——
+                // on_mouse Pressed → hit_test 命中按钮 → @click → settings.setTheme
+                // → persistEditorSoon（同步 settingsPut，不存在 setTimeout 永不执行的坑）。
+                // 映在下一拍（pump_bridge 先于 compose，故帧 38 已是浅色画面）。
+                let target = self.shot_submenu_item_center("浅色");
+                match target {
+                    Some((id, (cx, cy))) => {
+                        self.shot_point(cx, cy);
+                        self.on_mouse(ElementState::Pressed);
+                        self.on_mouse(ElementState::Released);
+                        let theme = self
+                            .chrome
+                            .as_mut()
+                            .map(|c| c.call_str_ret_arg("probeStore", "theme"))
+                            .unwrap_or_default();
+                        println!("shot-app: theme_click node={id} store_theme={theme}");
+                        if theme != "light" {
+                            println!("shot-app: theme_click FAIL（点击未触发 setTheme，store={theme}）");
+                            if let Some(shot) = self.shot.as_mut() {
+                                shot.failures.push("theme-click".to_string());
+                            }
+                        }
+                    }
+                    None => {
+                        println!("shot-app: theme_click FAIL（子菜单里没有可点的「浅色」行）");
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("theme-click".to_string());
+                        }
+                    }
+                }
+                self.request_redraw();
+            }
+            39 | 40 => {
+                // 帧 39/40 = "fontsize-up"/"fontsize-down"：用户报「视图字号增大
+                // 减少功能不能用了」。复现真实路径：点开视图菜单 → 点「字号增大 /
+                // 字号减小」→ bumpFontSize → persistEditorSoon（同步落盘）→
+                // settingsPut → 宿主 settings_put → apply_render_settings。
+                // 与帧 14（settings_put 直写）互斥覆盖：菜单入口断了这里必须塌。
+                let up = next == 39;
+                let item_text = if up { "字号增大" } else { "字号减小" };
+                // 点击前记 store fontSize（帧断言按它 ±1 对账三端）
+                let before = self
+                    .chrome
+                    .as_mut()
+                    .map(|c| c.call_str_ret_arg("probeStore", "settings"))
+                    .unwrap_or_default();
+                let before = serde_json::from_str::<serde_json::Value>(&before)
+                    .ok()
+                    .and_then(|s| s.get("fontSize").and_then(|v| v.as_f64()));
+                if let Some(shot) = self.shot.as_mut() {
+                    shot.font_before = before;
+                }
+                println!("shot-app: fontsize_click item={item_text} before={before:?}");
+                let Some(before) = before else {
+                    println!("shot-app: fontsize_click FAIL（probeStore 读不到 fontSize）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("fontsize-click".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                };
+                // 视图菜单可能在帧 38 点击「浅色」后已收起——先补指针位置再点标题。
+                self.shot_point(1080.0, 700.0);
+                if !self.shot_has_dropdown("预览") {
+                    self.tap_menu_title(2);
+                    self.shot_relayout_chrome();
+                }
+                let target = self.shot_menu_item_center(item_text);
+                match target {
+                    Some((id, (cx, cy))) => {
+                        self.shot_point(cx, cy);
+                        self.on_mouse(ElementState::Pressed);
+                        self.on_mouse(ElementState::Released);
+                        let raw = self
+                            .chrome
+                            .as_mut()
+                            .map(|c| c.call_str_ret_arg("probeStore", "settings"))
+                            .unwrap_or_default();
+                        let now = serde_json::from_str::<serde_json::Value>(&raw)
+                            .ok()
+                            .and_then(|s| s.get("fontSize").and_then(|v| v.as_f64()));
+                        let want = if up { before + 1.0 } else { before - 1.0 };
+                        println!(
+                            "shot-app: fontsize_click node={id} store={} want={want}",
+                            now.map(|v| v.to_string()).unwrap_or_default()
+                        );
+                        if now != Some(want) {
+                            println!(
+                                "shot-app: fontsize_click FAIL（点击未触发 bumpFontSize，store={now:?} 期望 {want}）"
+                            );
+                            if let Some(shot) = self.shot.as_mut() {
+                                shot.failures.push("fontsize-click".to_string());
+                            }
+                        }
+                    }
+                    None => {
+                        println!(
+                            "shot-app: fontsize_click FAIL（视图下拉里没有可点的「{item_text}」行）"
+                        );
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("fontsize-click".to_string());
+                        }
+                    }
+                }
+                self.request_redraw();
+            }
+            41 => {
+                // 帧 41 = "drag-select"：真鼠标拖选。on_mouse(Pressed) 走 route 3
+                // 进编辑器 → 三拍 drag_selection_tick()（= CursorMoved 拖选的同一段
+                // 实现，真事件只差把 mouse 换成系统坐标）→ on_mouse(Released)。
+                // #66 根因：拖选锚点曾取 surface.caret()（选区**头部**），第一拍后
+                // 锚点跟着头跑，选区每拍塌缩成最后一步增量——症状即「拖不出选区」。
+                // 判据：选区起点必须仍在按下行首附近（塌缩时起点会跳到倒数第二拍），
+                // 且选区文本 ≥ 5 字符（11 字符文本拖过 ~2/3 宽，实测 66px≈6 字符）。
+                let Some(rect) = self.editor_rect() else {
+                    println!("shot-app: drag_select FAIL（无编辑区矩形）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("drag-select".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                };
+                let [ex, ey, _, _] = rect;
+                let pad = self.scale.pad();
+                let lh = self.scale.line_h();
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.surface.replace_all(SHOT_CASE_TEXT);
+                    t.surface.set_caret(Pos { line: 1, col: 1 });
+                }
+                let text_x = {
+                    let nlines = self
+                        .tabs
+                        .get(self.active)
+                        .map(|t| t.surface.line_count())
+                        .unwrap_or(1);
+                    let family = self.active_font_family();
+                    let f = self.font.as_mut().expect("font ready");
+                    let gw = crate::view::gutter_width_family(
+                        f,
+                        nlines + 1,
+                        self.scale.font_size(),
+                        pad,
+                        &family,
+                    );
+                    ex + gw + pad
+                };
+                let y = ey + pad + lh * 0.5;
+                let x0 = text_x + 2.0;
+                self.shot_point(x0, y);
+                self.on_mouse(ElementState::Pressed);
+                for dx in [22.0f32, 44.0, 66.0] {
+                    self.mouse = [x0 + dx, y];
+                    let _ = self.drag_selection_tick();
+                }
+                self.on_mouse(ElementState::Released);
+                let sel = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|t| t.surface.selection());
+                let sel_text = self
+                    .tabs
+                    .get(self.active)
+                    .map(|t| t.surface.selection_text())
+                    .unwrap_or_default();
+                let start_ok = sel.is_some_and(|(s, _)| s.line == 1 && s.col <= 2);
+                let len = sel_text.chars().count();
+                println!(
+                    "shot-app: drag_select sel={sel:?} text={sel_text:?} len={len} start_ok={start_ok}"
+                );
+                if !start_ok || len < 5 {
+                    println!(
+                        "shot-app: drag_select FAIL（锚点塌缩或选区过短：start_ok={start_ok} len={len}）"
+                    );
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("drag-select".to_string());
+                    }
+                }
+                self.request_redraw();
+            }
+            42 => {
+                // 帧 42 = "menu-gap-cross"：#67 真鼠标三级菜单复现。沿「主题行中心 →
+                // 浅色项中心」直线按 ~4px 步进走完 hover 链，每步断言视图下拉仍在：
+                // 真机「闪没」若是缝隙/中间点让 hover 链离开 nav（mouseleave→closeMenu），
+                // 这一帧必然塌出具体步号。
+                self.shot_point(1080.0, 700.0);
+                if !self.shot_has_dropdown("预览") {
+                    self.tap_menu_title(2);
+                    self.shot_relayout_chrome();
+                }
+                let row = self.shot_find_menu_has_sub("主题");
+                let Some((_, (rx, ry))) = row else {
+                    println!("shot-app: gap_cross FAIL（视图下拉或缺「主题」行）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("menu-gap-cross".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                };
+                // 必须先悬停行（子菜单 display:none 时布局里没有 rect，浅色项取不到）
+                self.shot_point(rx, ry);
+                let (_, (tx, ty)) = match self.shot_submenu_item_center("浅色") {
+                    Some(d) => d,
+                    None => {
+                        println!("shot-app: gap_cross FAIL（悬停「主题」后子菜单仍无「浅色」项 rect）");
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("menu-gap-cross".to_string());
+                        }
+                        self.request_redraw();
+                        return;
+                    }
+                };
+                let dist = (tx - rx).abs().max((ty - ry).abs());
+                let steps = ((dist / 4.0).ceil() as usize).max(1);
+                let mut broken_at: Option<usize> = None;
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    let (px, py) = (rx + (tx - rx) * t, ry + (ty - ry) * t);
+                    // 与 shot_point 相同的链路；塌步留自曝：指针那一刻命中了哪个节点
+                    self.mouse = [px, py];
+                    self.mouse_inside = true;
+                    self.refresh_hover();
+                    self.shot_relayout_chrome();
+                    if !self.shot_has_dropdown("预览") {
+                        let hit_desc = self.hover.map_or("None".to_string(), |id| {
+                            self.chrome_hit_tree
+                                .as_ref()
+                                .and_then(|tr| tr.get(id))
+                                .map(|n| {
+                                    format!(
+                                        "#{} <{} class={:?}>",
+                                        id,
+                                        n.tag,
+                                        n.prop("class").unwrap_or("")
+                                    )
+                                })
+                                .unwrap_or_else(|| format!("#{id} (无节点)"))
+                        });
+                        println!(
+                            "shot-app: gap_cross FAIL（第 {i}/{steps} 步 ({px:.0},{py:.0}) hover={hit_desc}——hover 链在中间点离开 nav）"
+                        );
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("menu-gap-cross".to_string());
+                        }
+                        broken_at = Some(i);
+                        break;
+                    }
+                }
+                if broken_at.is_none() {
+                    println!("shot-app: gap_cross PASS（{steps} 步全程下拉未收）");
+                }
+                self.request_redraw();
+            }
+            43 => {
+                // 帧 43 = "toggle-click"：#68 设置开关点击。真实路径：打开设置面板 →
+                // on_mouse 点击树里第一个 `.toggle`（远程图片）→ draft 翻转 →
+                // class `on` 翻转。用户报「样式可以了但点了没反应」——harness 此前
+                // 从未点过开关，这条臂塌了就是命中/点击链断了。
+                self.shot_point(1080.0, 700.0);
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome.call_str_ret_arg("probeUi", r#"["openSettings"]"#);
+                    println!("shot-app: toggle_open -> {r}");
+                }
+                self.shot_relayout_chrome();
+                let toggle = self
+                    .chrome_hit_tree
+                    .as_ref()
+                    .and_then(|t| t.find_by_class("toggle"));
+                let Some(id) = toggle else {
+                    println!("shot-app: toggle_click FAIL（设置面板里没有 .toggle 节点）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("toggle-click".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                };
+                let class_before = self
+                    .chrome_hit_tree
+                    .as_ref()
+                    .and_then(|t| t.get(id))
+                    .and_then(|n| n.prop("class"))
+                    .unwrap_or_default()
+                    .to_string();
+                let Some(rect) = self.chrome_layout.as_ref().and_then(|l| l.rects.get(&id)).copied()
+                else {
+                    println!("shot-app: toggle_click FAIL（.toggle 无布局 rect）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("toggle-click".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                };
+                self.shot_point(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                self.on_mouse(ElementState::Pressed);
+                self.on_mouse(ElementState::Released);
+                self.shot_relayout_chrome();
+                let class_after = self
+                    .chrome_hit_tree
+                    .as_ref()
+                    .and_then(|t| t.get(id))
+                    .and_then(|n| n.prop("class"))
+                    .unwrap_or_default()
+                    .to_string();
+                let on = |c: &str| c.split_whitespace().any(|s| s == "on");
+                println!(
+                    "shot-app: toggle_click node={id} before={class_before:?} after={class_after:?}"
+                );
+                if on(&class_before) == on(&class_after) {
+                    println!("shot-app: toggle_click FAIL（点击后 class on 未翻转）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("toggle-click".to_string());
+                    }
+                }
+                // 面板保持开着出图（帧 43 = 翻转后的开关画面）；收盘面挪到收口臂
+                self.request_redraw();
+            }
+            44 => {
+                // 帧 44 = "meeting-settings"：从帧 43 的设置面板回到会议首页，点真实
+                // 「会议设置」按钮（组件本地 state，只能走点击链）。两步之间必须
+                // relayout——会议首页节点要先有 rect 才能命中；弹窗挂载后再 relayout
+                // 一次，确认 `.ms-dialog` 真进了树。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let _ = chrome.call_str_ret_arg("probeUi", r#"["settingsOpen",false]"#);
+                    let r = chrome.call_str_ret_arg("probeMeeting", "open");
+                    println!("shot-app: meeting_settings_open -> {r}");
+                }
+                self.shot_relayout_chrome();
+                let target = self
+                    .chrome_hit_tree
+                    .as_ref()
+                    .and_then(|t| t.find_by_class("mh-settings"))
+                    .and_then(|id| {
+                        self.chrome_layout
+                            .as_ref()
+                            .and_then(|l| l.rects.get(&id).copied())
+                    });
+                match target {
+                    Some(r) => {
+                        self.shot_point(r.x + r.w * 0.5, r.y + r.h * 0.5);
+                        self.on_mouse(ElementState::Pressed);
+                        self.on_mouse(ElementState::Released);
+                        self.shot_relayout_chrome();
+                        let mounted = self
+                            .chrome_hit_tree
+                            .as_ref()
+                            .is_some_and(|t| t.find_by_class("ms-dialog").is_some());
+                        println!("shot-app: meeting_settings_click mounted={mounted}");
+                        if !mounted {
+                            if let Some(shot) = self.shot.as_mut() {
+                                shot.failures.push("meeting-settings-open".to_string());
+                            }
+                        }
+                    }
+                    None => {
+                        println!("shot-app: meeting_settings_click FAIL（缺 .mh-settings 或其 rect）");
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("meeting-settings-open".to_string());
+                        }
+                    }
+                }
+                self.request_redraw();
+            }
+            45 => {
+                // 帧 45 = "meeting-settings-scrolled"：在 `.ms-panel` 中心投滚轮，
+                // 走真实路由（指针 → 最近 overflow-y 容器）直到内容底。用户报的
+                // 「下面没展示全」不止要 footer 可见，长页签还必须真的能滚到末行。
+                let panel = self.chrome_layout.as_ref().and_then(|l| {
+                    self
+                        .chrome
+                        .as_ref()
+                        .and_then(|c| c.tree().find_by_class("ms-panel"))
+                        .and_then(|id| l.rects.get(&id).copied().map(|r| (id, r)))
+                });
+                match panel {
+                    Some((id, r)) => {
+                        self.shot_point(r.x + r.w * 0.5, r.y + r.h * 0.5);
+                        let max = self
+                            .chrome_scroll_ranges
+                            .get(&id)
+                            .map(|r| (r.content_h - r.client_h).max(0.0))
+                            .unwrap_or(0.0);
+                        let mut consumed = false;
+                        let mut ticks = 0;
+                        for _ in 0..40 {
+                            consumed = self.wheel_scroll(-60.0);
+                            ticks += 1;
+                            let off =
+                                self.chrome_scroll.get(&id).copied().unwrap_or(0.0);
+                            if !consumed || off >= max - 0.5 {
+                                break;
+                            }
+                        }
+                        println!(
+                            "shot-app: meeting_settings_wheel consumed={consumed} ticks={ticks} max={max:.0} mouse={:?}",
+                            self.mouse
+                        );
+                        if !consumed {
+                            if let Some(shot) = self.shot.as_mut() {
+                                shot.failures.push("meeting-settings-wheel".to_string());
+                            }
+                        }
+                    }
+                    None => {
+                        println!("shot-app: meeting_settings_wheel FAIL（缺 .ms-panel rect）");
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("meeting-settings-wheel".to_string());
+                        }
+                    }
+                }
+                self.request_redraw();
+            }
+            46 => {
+                // M4 收尾：把新建弹窗收掉，终帧回到会议首页（不影响下方启动档断言）。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let _ = chrome.call_str_ret_arg("probeUi", r#"["settingsOpen",false]"#);
+                    let r = chrome.call_str_ret_arg("probeMeeting", "closeCreate");
+                    println!("shot-app: meeting_close -> {r}");
+                }
                 // A.16 回归锁：启动文件档（`--file` / 双击）**必须**在前端真实 store 里
                 // 建出标签。十一帧此前只断言 chrome/覆盖层外观，从不校验这条链路，
                 // 以致「宿主打开了文件但前端 store 恒为空」长期无人发现。
@@ -7636,13 +8600,16 @@ impl AppShell {
                 println!(
                     "shot-app: done fails={fails} chrome_diag={diag} overlay_diag={odiag} {}",
                     if fails == 0 {
-                        "PASS(App 骨架十八帧含主题/字号/下拉)"
+                        // 帧数不写进终态行：这条串曾钉「十八帧」而帧表已长到 32，
+                        // 数错了没人会发现——判据只认 fails=0，条数由闸门自己数。
+                        "PASS(app-full 帧表全绿)"
                     } else {
                         "FAIL"
                     }
                 );
                 el.exit();
             }
+            _ => {}
         }
     }
 
@@ -8109,7 +9076,8 @@ impl AppShell {
             if tree.find_by_class("sif-replace-toggle").is_none() {
                 return Some("缺少替换切换图标按钮".into());
             }
-            // 静态提升子树经 dom-ops 解析：属性通道断裂时图标元素在树里但零描边
+            // 静态提升子树经假 DOM 的 HTML 片段解析器（renderer-ops.js）解析：
+            // 属性通道断裂时图标元素在树里但零描边
             // （曾因闭合标签未剥 '/' 且 viewBox/d 未进 props，整个图标不可见）。
             {
                 let l = self.chrome_layout.as_ref()?;
@@ -8427,6 +9395,167 @@ impl AppShell {
         false
     }
 
+    /// 展开中的子菜单里按文本找可点行 → (节点 id, 中心坐标)。
+    /// 帧 37/38 用：点击必须发生在**解析后的真实 rect** 上，而不是按行序猜。
+    fn shot_submenu_item_center(&self, text: &str) -> Option<(u32, (f32, f32))> {
+        let tree = self.chrome_frame_tree()?;
+        let layout = self.chrome_layout.as_ref()?;
+        for sub in tree.node_ids_with_class("submenu") {
+            let Some(n) = tree.get(sub) else { continue };
+            for &c in &n.children {
+                let is_item = tree
+                    .get(c)
+                    .and_then(|x| x.prop("class"))
+                    .is_some_and(|s| s.split_whitespace().any(|k| k == "menu-item"));
+                if is_item && subtree_text(&tree, c) == text {
+                    if let Some(r) = layout.rects.get(&c) {
+                        return Some((c, (r.x + r.w / 2.0, r.y + r.h / 2.0)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 当前展开的下拉里按文本找可点行 → (节点 id, 中心坐标)。
+    /// 帧 39/40 用：与 `shot_submenu_item_center` 同口径，但搜的是**一级下拉**
+    /// （字号增大/字号减小是视图菜单的平级项，不在任何 `.submenu` 里）。
+    /// 两点与子菜单不同：① 行不是 `.dropdown` 直接孩子（模板是
+    /// [勾选占位][label][shortcut][▸] 嵌套）——必须下钻子树；② 行文本带快捷键
+    /// 尾巴（「字号增大 Ctrl+=」），按前缀匹配。
+    fn shot_menu_item_center(&self, text: &str) -> Option<(u32, (f32, f32))> {
+        let tree = self.chrome_frame_tree()?;
+        let layout = self.chrome_layout.as_ref()?;
+        fn collect(tree: &Tree, id: u32, out: &mut Vec<u32>) {
+            let Some(n) = tree.get(id) else { return };
+            if n.prop("class")
+                .unwrap_or("")
+                .split_whitespace()
+                .any(|k| k == "menu-item")
+            {
+                out.push(id);
+            }
+            for &c in &n.children {
+                collect(tree, c, out);
+            }
+        }
+        for dd in tree.node_ids_with_class("dropdown") {
+            let mut items = Vec::new();
+            collect(&tree, dd, &mut items);
+            for c in items {
+                if subtree_text(&tree, c).starts_with(text) {
+                    if let Some(r) = layout.rects.get(&c) {
+                        return Some((c, (r.x + r.w / 2.0, r.y + r.h / 2.0)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 帧 37：视图 → 主题 子菜单画面。用户报「三级菜单选不上、直接闪没」，
+    /// 四个子判据分别回答：下拉在不在 / 主题行是不是 has-sub / 子菜单有无 rect
+    /// （`display:none` 时 rect 缺席 = 画面已消失）/ 指针进入子菜单后
+    /// `:hover` 链是否仍归属该行（链断 ⇒ 下一拍子菜单闪没）。
+    fn shot_theme_submenu_defect(&self) -> Option<String> {
+        let tree = self.chrome_frame_tree()?;
+        let layout = self.chrome_layout.as_ref()?;
+        if tree.node_ids_with_class("dropdown").is_empty() {
+            return Some("视图下拉未展开（`.dropdown` 缺失）".into());
+        }
+        let row = tree
+            .node_ids_with_class("has-sub")
+            .into_iter()
+            .find(|id| subtree_text(&tree, *id).contains("主题"));
+        let Some(row) = row else {
+            return Some("视图下拉里缺「主题」子菜单行（`.has-sub`）".into());
+        };
+        let Some((sub_id, sub)) = self.shot_menu_submenu_rect(row) else {
+            return Some(format!(
+                "「主题」子菜单无 rect（display:none 未展开）；hover={:?} 在「主题」行子树={}",
+                self.hover,
+                self.shot_hover_under(row)
+            ));
+        };
+        let mut items: Vec<(u32, String)> = Vec::new();
+        if let Some(n) = tree.get(sub_id) {
+            for &c in &n.children {
+                let is_item = tree
+                    .get(c)
+                    .and_then(|x| x.prop("class"))
+                    .is_some_and(|s| s.split_whitespace().any(|k| k == "menu-item"));
+                if is_item && layout.rects.contains_key(&c) {
+                    items.push((c, subtree_text(&tree, c)));
+                }
+            }
+        }
+        for want in ["浅色", "护眼", "深色"] {
+            if !items.iter().any(|(_, s)| s == want) {
+                let labels: Vec<&str> = items.iter().map(|(_, s)| s.as_str()).collect();
+                return Some(format!("子菜单缺 `{want}` 项，实测={labels:?}"));
+            }
+        }
+        if !self.shot_hover_under(row) {
+            return Some(format!(
+                "指针已移入子菜单，但 hover={:?} 不在「主题」行子树（:hover 链断 ⇒ 子菜单会闪没）",
+                self.hover
+            ));
+        }
+        println!(
+            "shot-app: theme_submenu sub=({:.0},{:.0} {:.0}x{:.0}) items={:?} hover={:?}",
+            sub.0,
+            sub.1,
+            sub.2,
+            sub.3,
+            items.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
+            self.hover
+        );
+        None
+    }
+
+    /// 帧 38：点击「浅色」后的三端真值——宿主设置/前端 store/菜单收起/菜单栏像素换肤。
+    /// 任何一端缺席都对应一条实测故障：settingsPut 丢失（防抖未发）/ 只改 UI 高亮 /
+    /// 菜单不收 / 画面不重绘。
+    fn shot_theme_applied_defect(&mut self, w: u32, px: &[u8]) -> Option<String> {
+        if self.theme_kind() != ThemeKind::Light {
+            return Some(format!(
+                "宿主主题仍是 {:?}（settingsPut 未生效）",
+                self.theme_kind()
+            ));
+        }
+        let js_theme = self
+            .chrome
+            .as_mut()
+            .map(|c| c.call_str_ret_arg("probeStore", "theme"))
+            .unwrap_or_default();
+        if js_theme != "light" {
+            return Some(format!("前端 store theme={js_theme:?} ≠ light"));
+        }
+        let live = self.chrome.as_ref().map(|c| c.tree())?;
+        if !live.node_ids_with_class("dropdown").is_empty()
+            || !live.node_ids_with_class("submenu").is_empty()
+        {
+            return Some("点击「浅色」后菜单/子菜单未收起".into());
+        }
+        let want = self.theme_var_rgb("--chrome");
+        let idx = (((4 * w) + w / 2) * 4) as usize;
+        if px.len() < idx + 3 {
+            return Some(format!("帧数据不足（len={} < {}）", px.len(), idx + 3));
+        }
+        let got = [px[idx], px[idx + 1], px[idx + 2]];
+        let near = |p: [u8; 3]| {
+            p.iter()
+                .zip(want.iter())
+                .all(|(a, b)| (*a as i32 - *b as i32).abs() <= 18)
+        };
+        if !near(got) {
+            return Some(format!(
+                "菜单栏底色 {got:?} ≠ light --chrome {want:?}（画面未换肤）"
+            ));
+        }
+        None
+    }
+
     /// 热修 §3.3 验收「dialog 尺寸 ×dpi」：`.msgbox` 的 CSS 宽是**逻辑 400**，
     /// overlay 树 resolve 经 `scale_all(dpi)` → 物理宽 = 400×dpi（受
     /// `max-width: calc(100vw-64px)` 封顶）；遮罩 `position:fixed; inset:0` 必须铺满窗口。
@@ -8539,7 +9668,7 @@ impl AppShell {
             }
             // 有尺寸还不够：图元来自 `innerHTML`（FileIcon 走 v-html）或子节点，
             // 两路都拿不到 = 零 quad = 屏幕上什么都没有。直查 paint_svg 的产出，
-            // 覆盖「树对、布局对、像素没有」这一段（十八帧回归此前只查前两样）。
+            // 覆盖「树对、布局对、像素没有」这一段（app-full 帧表此前只查前两样）。
             let mut painted = 0usize;
             let mut blank = 0usize;
             for id in icons.iter().filter(|id| {
@@ -8637,6 +9766,566 @@ impl AppShell {
         if pills == 0 {
             return Some("设置面板无 .pill（主题/行距控件未渲染）".into());
         }
+        None
+    }
+
+    /// 会议设置弹窗（用户 200% DPI 截图：底部「本地端口」行与 取消/保存 footer 被裁，
+    /// 面板也不滚）。根因面是**限高基准**：`.ms-mask` 绝对定位在 `.meeting-home`
+    /// （`overflow:hidden`）内，窗口视口高 ≠ 会议区可用高——按 `100vh` 限高会让弹窗
+    /// 越过遮罩底边，被会议首页裁掉。判据四条：
+    ///  1. `.ms-dialog` 完整落在视口内（越界即 footer 不可见）
+    ///  2. `.ms-foot` 完整落在弹窗内且不在视口外
+    ///  3. `.ms-panel` 有真实滚动范围（内容超长时不许硬裁）
+    ///  4. 面板底不越过 footer 顶（正文不得画进页脚带）
+    fn shot_meeting_settings_defect(&self) -> Option<String> {
+        let Some(chrome) = self.chrome.as_ref() else {
+            return Some("chrome 未就绪（会议设置弹窗无从检查）".into());
+        };
+        let Some(layout) = self.chrome_layout.as_ref() else {
+            return Some("chrome 布局未就绪（会议设置弹窗无 rect）".into());
+        };
+        let tree = chrome.tree();
+        let dpi = self.scale.dpi.max(0.25);
+        let Some((vw, vh)) = self.renderer.as_ref().map(|r| r.size()) else {
+            return Some("renderer 未就绪（取不到视口尺寸）".into());
+        };
+        let Some(dialog) = tree.find_by_class("ms-dialog") else {
+            return Some("缺 .ms-dialog 节点（会议设置弹窗未渲染）".into());
+        };
+        let Some(r) = layout.rects.get(&dialog).copied() else {
+            return Some(".ms-dialog 无布局 rect".into());
+        };
+        println!(
+            "shot-app: meeting_settings dialog=({:.0},{:.0} {:.0}x{:.0}) 视口={vw}x{vh} dpi={dpi:.2}",
+            r.x, r.y, r.w, r.h
+        );
+        if r.x < -0.5 || r.y < -0.5 || r.x + r.w > vw as f32 + 0.5 || r.y + r.h > vh as f32 + 0.5 {
+            return Some(format!(
+                "弹窗越出窗体：rect {:.1},{:.1} {:.1}x{:.1} / 视口 {vw}x{vh}（底边超出 {:.1} 物理 px，footer 被裁）",
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                r.y + r.h - vh as f32
+            ));
+        }
+        let Some(foot) = tree
+            .find_by_class("ms-foot")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .ms-foot 或其 rect（footer 未渲染）".into());
+        };
+        if foot.y < r.y - 0.5 || foot.y + foot.h > r.y + r.h + 0.5 {
+            return Some(format!(
+                "footer 不在弹窗内：foot {:.1}..{:.1} / 弹窗 {:.1}..{:.1}（底部被卡片裁掉）",
+                foot.y,
+                foot.y + foot.h,
+                r.y,
+                r.y + r.h
+            ));
+        }
+        if foot.y + foot.h > vh as f32 + 0.5 {
+            return Some(format!(
+                "footer 落在视口外：底边 {:.1} > 视口高 {vh}",
+                foot.y + foot.h
+            ));
+        }
+        let Some(panel) = tree.find_by_class("ms-panel") else {
+            return Some("缺 .ms-panel 节点（正文面板未渲染）".into());
+        };
+        let Some(pr) = layout.rects.get(&panel).copied() else {
+            return Some(".ms-panel 无布局 rect".into());
+        };
+        if pr.y + pr.h > foot.y + 0.5 {
+            return Some(format!(
+                "面板底 {:.1} 越过 footer 顶 {:.1}（正文画进页脚带）",
+                pr.y + pr.h,
+                foot.y
+            ));
+        }
+        let Some(range) = self.chrome_scroll_ranges.get(&panel).copied() else {
+            return Some("面板没有滚动范围（内容超长时被硬裁）".into());
+        };
+        println!(
+            "shot-app: meeting_settings panel=({:.0}..{:.0}) footer=({:.0}..{:.0}) client={:.0} content={:.0}",
+            pr.y,
+            pr.y + pr.h,
+            foot.y,
+            foot.y + foot.h,
+            range.client_h,
+            range.content_h
+        );
+        if range.content_h <= range.client_h + 1.0 {
+            return Some(format!(
+                "面板内容未溢出（content {:.0} ≤ client {:.0}）——asr 页签应超长",
+                range.content_h, range.client_h
+            ));
+        }
+        // AppSelect 落地实证：下拉确实经组件壳渲染（不是源码字面锁）——
+        // 同帧要求 .app-select 与内层原生 .app-select__control 在场且高度达标。
+        if tree.find_by_class("app-select").is_none() {
+            return Some("缺 .app-select 节点（会议设置下拉未走 AppSelect）".into());
+        }
+        let Some(ctrl) = tree.find_by_class("app-select__control") else {
+            return Some("缺 .app-select__control（AppSelect 未渲染原生 select）".into());
+        };
+        let Some(cr) = layout.rects.get(&ctrl).copied() else {
+            return Some(".app-select__control 无布局 rect".into());
+        };
+        if cr.h < 28.0 * dpi - 1.0 {
+            return Some(format!(
+                ".app-select__control 高 {:.1} < 28 逻辑 px（dpi {dpi:.2}，壳未接管控件尺寸）",
+                cr.h
+            ));
+        }
+        None
+    }
+
+    /// 会议设置「内容可达」：帧 44 只证 footer 在窗内；这里把滚轮真的投进
+    /// `.ms-panel`，要求偏移到内容底、末行进入面板可视区，且 footer 仍在窗内
+    /// （面板滚动不得带着页脚走）。
+    fn shot_meeting_settings_scrolled_defect(&self) -> Option<String> {
+        // 必须用解析副本：源码树的 Style 只有内联样式，padding 恒 0 —— 拿它算
+        // 可视区会把上下 padding 各漏一次，好帧判成「末行越界」（AGENTS 血训）。
+        let Some(tree) = self.chrome_frame_tree() else {
+            return Some("chrome 解析副本未就绪（会议设置滚动无从检查）".into());
+        };
+        let Some(layout) = self.chrome_layout.as_ref() else {
+            return Some("chrome 布局未就绪（会议设置滚动无 rect）".into());
+        };
+        let Some((_vw, vh)) = self.renderer.as_ref().map(|r| r.size()) else {
+            return Some("renderer 未就绪（取不到视口尺寸）".into());
+        };
+        let Some(foot) = tree
+            .find_by_class("ms-foot")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .ms-foot 或其 rect".into());
+        };
+        if foot.y + foot.h > vh as f32 + 0.5 {
+            return Some(format!(
+                "滚到底后 footer 出窗：底边 {:.1} > 视口高 {vh}",
+                foot.y + foot.h
+            ));
+        }
+        let Some(panel) = tree.find_by_class("ms-panel") else {
+            return Some("缺 .ms-panel 节点".into());
+        };
+        let Some(pr) = layout.rects.get(&panel).copied() else {
+            return Some(".ms-panel 无布局 rect".into());
+        };
+        let Some(range) = self.chrome_scroll_ranges.get(&panel).copied() else {
+            return Some("面板没有滚动范围".into());
+        };
+        let off = self.chrome_scroll.get(&panel).copied().unwrap_or(0.0);
+        let max = (range.content_h - range.client_h).max(0.0);
+        // padding 取解析后样式（源码树未套 CSS/DPI）
+        let pad = tree.get(panel).map(|n| n.style.padding).unwrap_or_default();
+        let view_top = pr.y + pad.top;
+        let view_bottom = view_top + range.client_h;
+        let rows = tree.node_ids_with_class("ms-row");
+        let Some(last) = rows.last().and_then(|id| layout.rects.get(id)).copied() else {
+            return Some(format!("面板内没有 .ms-row（实测 {} 行）", rows.len()));
+        };
+        println!(
+            "shot-app: meeting_settings_scrolled off={off:.0}/{max:.0} view=[{:.0},{:.0}] last_row=[{:.0},{:.0}] footer={:.0}..{:.0}",
+            view_top,
+            view_bottom,
+            last.y,
+            last.y + last.h,
+            foot.y,
+            foot.y + foot.h
+        );
+        if off <= 0.5 {
+            return Some("滚轮后偏移仍为 0（事件没有落到面板）".into());
+        }
+        if (off - max).abs() > 1.5 {
+            return Some(format!(
+                "滚轮未到内容底（off {off:.0} ≠ max {max:.0}）"
+            ));
+        }
+        if last.y + last.h > view_bottom + 2.0 {
+            return Some(format!(
+                "末行未进入可视区：last_bottom={:.1} > view_bottom={:.1}",
+                last.y + last.h,
+                view_bottom
+            ));
+        }
+        if last.y < view_top - 0.5 {
+            return Some(format!(
+                "末行滚过可视区上沿：last_top={:.1} < view_top={:.1}",
+                last.y, view_top
+            ));
+        }
+        None
+    }
+
+    /// M4 会议首页：三处「变形」真故障面对应的结构判据——
+    ///  1. 旧版 grid 塌缩后整页只剩一条窄列 ⇒ `.meeting-home` 必须铺满编辑区宽
+    ///  2. 页头/搜索框无 rect ⇒ 输入框点不到、也输不进
+    ///  3. 任何盒越出视口右缘 ⇒ 页面级横向滚动条（老症状）
+    fn shot_meeting_home_defect(&self) -> Option<String> {
+        let Some(chrome) = self.chrome.as_ref() else {
+            return Some("chrome 未就绪（会议首页无从检查）".into());
+        };
+        let Some(layout) = self.chrome_layout.as_ref() else {
+            return Some("chrome 布局未就绪（会议首页无 rect）".into());
+        };
+        let tree = chrome.tree();
+        let dpi = self.scale.dpi.max(0.25);
+        let Some((vw, _vh)) = self.renderer.as_ref().map(|r| r.size()) else {
+            return Some("renderer 未就绪（取不到视口尺寸）".into());
+        };
+        let Some(root) = tree.find_by_class("meeting-home") else {
+            return Some("缺 .meeting-home 节点（会议模式未进入首页）".into());
+        };
+        let Some(rr) = layout.rects.get(&root).copied() else {
+            return Some(".meeting-home 无布局 rect".into());
+        };
+        if (rr.w - vw as f32).abs() > 2.0 * dpi || rr.x.abs() > 2.0 * dpi {
+            return Some(format!(
+                ".meeting-home rect x={:.1} w={:.1} ≠ 视口宽 {vw}（编辑区未铺满）",
+                rr.x, rr.w
+            ));
+        }
+        let Some(head) = tree
+            .find_by_class("mh-head")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .mh-head 或其 rect（页头未渲染）".into());
+        };
+        if head.h < 30.0 * dpi {
+            return Some(format!(".mh-head 高 {:.1} 逻辑 px < 30（页头塌陷）", head.h / dpi));
+        }
+        let Some(search) = tree
+            .find_by_class("mh-search-input")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .mh-search-input 或其 rect（搜索框不可点/不可输）".into());
+        };
+        if search.w < 160.0 * dpi || search.h < 18.0 * dpi {
+            return Some(format!(
+                ".mh-search-input {:.1}x{:.1} 逻辑 px 过小（应 ≥160x18）",
+                search.w / dpi,
+                search.h / dpi
+            ));
+        }
+        let has_content = tree.find_by_class("mh-empty").is_some()
+            || tree.find_by_class("mh-group").is_some()
+            || tree.find_by_class("mh-results").is_some();
+        if !has_content {
+            return Some("首页列表既无空态也无分组（内容区空白）".into());
+        }
+        // 横向溢出：子树内任何盒越出视口右缘或左缘即红（老症状＝横向滚动条）
+        let limit = vw as f32 + 2.0 * dpi;
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if let Some(n) = tree.get(id) {
+                stack.extend(n.children.iter().copied());
+                if let Some(r) = layout.rects.get(&id) {
+                    if r.x + r.w > limit || r.x < -2.0 * dpi {
+                        return Some(format!(
+                            "横向溢出：节点 {id} class=\"{}\" rect x={:.1}..{:.1} 越出视口 0..{vw}",
+                            n.prop("class").unwrap_or(""),
+                            r.x,
+                            r.x + r.w
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// M4 新建会议弹窗：几何判据对齐用户可见的「变形」——
+    ///  1. 弹窗必须完整落在窗内（旧 grid 居中把卡片顶到视口外）
+    ///  2. 顶部锚定（居中态会落在窗高一半以下；`--dialog-top` 规范见 styles.css）
+    ///  3. 字段宽度撑满内容区（旧 grid 隐式单列把输入框压成窄条）
+    ///  4. 标题输入框有可命中 rect（可输入的前提）
+    fn shot_meeting_create_defect(&self) -> Option<String> {
+        let Some(chrome) = self.chrome.as_ref() else {
+            return Some("chrome 未就绪（新建弹窗无从检查）".into());
+        };
+        let Some(layout) = self.chrome_layout.as_ref() else {
+            return Some("chrome 布局未就绪（新建弹窗无 rect）".into());
+        };
+        let tree = chrome.tree();
+        let dpi = self.scale.dpi.max(0.25);
+        let Some((vw, vh)) = self.renderer.as_ref().map(|r| r.size()) else {
+            return Some("renderer 未就绪（取不到视口尺寸）".into());
+        };
+        let Some(dialog) = tree.find_by_class("mcd-dialog") else {
+            return Some("缺 .mcd-dialog 节点（新建弹窗未渲染）".into());
+        };
+        let Some(r) = layout.rects.get(&dialog).copied() else {
+            return Some(".mcd-dialog 无布局 rect".into());
+        };
+        if r.x < -0.5 || r.y < -0.5 || r.x + r.w > vw as f32 + 0.5 || r.y + r.h > vh as f32 + 0.5 {
+            return Some(format!(
+                "弹窗越出窗体：rect {:.1},{:.1} {:.1}x{:.1} / 视口 {vw}x{vh}",
+                r.x, r.y, r.w, r.h
+            ));
+        }
+        if r.y >= vh as f32 * 0.5 {
+            return Some(format!(
+                "弹窗未顶部锚定：top={:.1} ≥ 窗高一半 {}（旧居中态）",
+                r.y,
+                vh / 2
+            ));
+        }
+        let want_w = (640.0 * dpi).min(vw as f32 - 48.0 * dpi);
+        if (r.w - want_w).abs() > 2.0 * dpi {
+            return Some(format!(
+                "弹窗宽 {:.1} 逻辑 px ≠ 期望 {:.1}（640 或视口-48）",
+                r.w / dpi,
+                want_w / dpi
+            ));
+        }
+        let want_x = (vw as f32 - r.w) / 2.0;
+        if (r.x - want_x).abs() > 2.0 * dpi {
+            return Some(format!(
+                "弹窗未水平居中：x={:.1} ≠ {:.1}",
+                r.x, want_x
+            ));
+        }
+        let inner_w = r.w - 40.0 * dpi;
+        let fields = tree.node_ids_with_class("mcd-field");
+        if fields.len() < 2 {
+            return Some(format!(".mcd-field 仅 {} 个（项目/标题字段未渲染）", fields.len()));
+        }
+        for id in fields {
+            let Some(fr) = layout.rects.get(&id) else {
+                return Some(format!(".mcd-field 节点 {id} 无 rect"));
+            };
+            if (fr.w - inner_w).abs() > 2.5 * dpi {
+                return Some(format!(
+                    ".mcd-field 宽 {:.1} ≠ 内容宽 {:.1}（旧 grid 隐式单列＝输入框挤成窄条）",
+                    fr.w / dpi,
+                    inner_w / dpi
+                ));
+            }
+        }
+        let Some(title) = tree
+            .find_by_class("mcd-title-input")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .mcd-title-input 或其 rect（标题输入框不可输入）".into());
+        };
+        if title.h < 24.0 * dpi || title.w < inner_w - 2.0 * dpi {
+            return Some(format!(
+                "标题输入框 {:.1}x{:.1} 逻辑 px 过小（应撑满 {:.1} 宽且 ≥24 高）",
+                title.w / dpi,
+                title.h / dpi,
+                inner_w / dpi
+            ));
+        }
+        None
+    }
+
+    /// M4「输入框能正常输入文字」：四端一致性回读——
+    /// 宿主 FormState、JS `input.value`（v-model）、store.title、绘制文本层。
+    /// 只查其中一端都会被「状态对了但没画出来 / 画的是旧值」骗过。
+    fn shot_meeting_typed_defect(&mut self) -> Option<String> {
+        let raw = self
+            .chrome
+            .as_mut()
+            .map(|c| c.call_str_ret_arg("probeMeeting", "state"))
+            .unwrap_or_default();
+        let v: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
+        if title != SHOT_MEETING_TITLE {
+            return Some(format!(
+                "store.title={title:?} ≠ 键入 {SHOT_MEETING_TITLE:?}（宿主编辑链未回写 v-model）"
+            ));
+        }
+        if v.get("create").and_then(|x| x.as_bool()) != Some(true) {
+            return Some("新建弹窗意外关闭（本帧应在弹窗内显示键入文本）".into());
+        }
+        let form_text = self.form.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+        if form_text != SHOT_MEETING_TITLE {
+            return Some(format!("宿主 FormState={form_text:?} ≠ 键入值（焦点被抢走？）"));
+        }
+        let js = self
+            .chrome
+            .as_mut()
+            .map(|c| c.call_str_ret_arg("inputs", ""))
+            .unwrap_or_default();
+        let arr: Vec<serde_json::Value> = serde_json::from_str(&js).unwrap_or_default();
+        let hit = arr
+            .iter()
+            .find(|x| x["className"].as_str().unwrap_or("").contains("mcd-title-input"));
+        let Some(hit) = hit else {
+            return Some(format!("JS 探针找不到 .mcd-title-input（快照 {js}）"));
+        };
+        let js_val = hit["value"].as_str().unwrap_or("");
+        if js_val != SHOT_MEETING_TITLE {
+            return Some(format!("JS input.value={js_val:?} ≠ 键入值（v-model 未同步）"));
+        }
+        let (tree, layout) = match (self.chrome.as_ref(), self.chrome_layout.as_ref()) {
+            (Some(c), Some(l)) => (c.tree(), l),
+            _ => return Some("chrome/layout 未就绪".into()),
+        };
+        let Some(id) = tree.find_by_class("mcd-title-input") else {
+            return Some("树里找不到 .mcd-title-input（键入后节点消失）".into());
+        };
+        let Some(r) = layout.rects.get(&id).copied() else {
+            return Some(".mcd-title-input 无 layout rect".into());
+        };
+        let dpi = self.scale.dpi.max(0.25);
+        let Some(f) = self.font.as_mut() else {
+            return Some("font ctx 未就绪（无法核对绘制层）".into());
+        };
+        let p = crate::vline::paint::paint(tree, layout, f);
+        let painted = p.texts.iter().any(|t| {
+            t.text == SHOT_MEETING_TITLE
+                && t.origin[0] >= r.x - 1.0
+                && t.origin[0] <= r.x + r.w + 1.0
+                && t.origin[1] >= r.y - 2.0
+                && t.origin[1] <= r.y + r.h + 2.0 * dpi
+        });
+        if !painted {
+            return Some("绘制层没有画出键入文本（状态对但屏幕上看不见）".into());
+        }
+        None
+    }
+
+    /// M4 会议工作台：两栏（手工记录 / 转写流）不许塌成单列或越出视口。
+    /// 工作台空壳不建会话（view 切 workbench，meetingId 仍 null），只验布局几何。
+    fn shot_meeting_workbench_defect(&self) -> Option<String> {
+        let Some(chrome) = self.chrome.as_ref() else {
+            return Some("chrome 未就绪（工作台无从检查）".into());
+        };
+        let Some(layout) = self.chrome_layout.as_ref() else {
+            return Some("chrome 布局未就绪（工作台无 rect）".into());
+        };
+        let tree = chrome.tree();
+        let dpi = self.scale.dpi.max(0.25);
+        let Some((vw, vh)) = self.renderer.as_ref().map(|r| r.size()) else {
+            return Some("renderer 未就绪（取不到视口尺寸）".into());
+        };
+        let Some(root) = tree.find_by_class("meeting-mode") else {
+            return Some("缺 .meeting-mode 节点（工作台未渲染）".into());
+        };
+        let Some(top) = tree
+            .find_by_class("mm-topbar")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .mm-topbar 或其 rect（工作台页头未渲染）".into());
+        };
+        if top.h < 40.0 * dpi {
+            return Some(format!(".mm-topbar 高 {:.1} 逻辑 px < 40（页头塌陷）", top.h / dpi));
+        }
+        let Some(title) = tree
+            .find_by_class("mm-title")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .mm-title 或其 rect（标题输入框不可点）".into());
+        };
+        if title.w < 120.0 * dpi || title.h < 24.0 * dpi {
+            return Some(format!(
+                ".mm-title {:.1}x{:.1} 逻辑 px 过小（应 ≥120x24）",
+                title.w / dpi,
+                title.h / dpi
+            ));
+        }
+        let Some(body) = tree
+            .find_by_class("mm-body")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .mm-body 或其 rect（双栏主体未渲染）".into());
+        };
+        let min_body_h = (vh as f32 * 0.4).max(200.0 * dpi);
+        if body.h < min_body_h {
+            return Some(format!(
+                ".mm-body 高 {:.1} < 期望下限 {:.1}（主体塌陷）",
+                body.h, min_body_h
+            ));
+        }
+        let notes = tree
+            .find_by_class("mm-notes")
+            .and_then(|id| layout.rects.get(&id).copied());
+        let transcript = tree
+            .find_by_class("mm-transcript")
+            .and_then(|id| layout.rects.get(&id).copied());
+        let (Some(notes), Some(transcript)) = (notes, transcript) else {
+            return Some("缺 .mm-notes / .mm-transcript 或其 rect（双栏未渲染）".into());
+        };
+        if notes.w < 200.0 * dpi || transcript.w < 200.0 * dpi {
+            return Some(format!(
+                "双栏宽 {:.1}+{:.1} 逻辑 px（应各 ≥200，单栏被压扁）",
+                notes.w / dpi,
+                transcript.w / dpi
+            ));
+        }
+        if (notes.x + notes.w - transcript.x).abs() > 2.0 * dpi {
+            return Some(format!(
+                "双栏未并排：笔记右缘 {:.1} ≠ 转写左缘 {:.1}",
+                notes.x + notes.w,
+                transcript.x
+            ));
+        }
+        if (notes.w + transcript.w - body.w).abs() > 2.0 * dpi {
+            return Some(format!(
+                "双栏总宽 {:.1} ≠ 主体宽 {:.1}",
+                notes.w + transcript.w,
+                body.w
+            ));
+        }
+        let Some(np_input) = tree
+            .find_by_class("np-input")
+            .and_then(|id| layout.rects.get(&id).copied())
+        else {
+            return Some("缺 .np-input 或其 rect（笔记输入框不可点/不可输）".into());
+        };
+        if np_input.w < 120.0 * dpi || np_input.h < 24.0 * dpi {
+            return Some(format!(
+                ".np-input {:.1}x{:.1} 逻辑 px 过小（应 ≥120x24）",
+                np_input.w / dpi,
+                np_input.h / dpi
+            ));
+        }
+        let limit = vw as f32 + 2.0 * dpi;
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if let Some(n) = tree.get(id) {
+                stack.extend(n.children.iter().copied());
+                if let Some(r) = layout.rects.get(&id) {
+                    if r.x + r.w > limit || r.x < -2.0 * dpi {
+                        return Some(format!(
+                            "横向溢出：节点 {id} class=\"{}\" rect x={:.1}..{:.1} 越出视口 0..{vw}",
+                            n.prop("class").unwrap_or(""),
+                            r.x,
+                            r.x + r.w
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// M4 大小写转换：三端一致性——宿主文本/选区、前端 model（同一份 rope）。
+    /// 断言经真实菜单动作链（`probeEditorAction`）执行后的结果，而非直接调宿主函数。
+    fn shot_case_upper_defect(&mut self) -> Option<String> {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return Some("无活动标签（大小写动作无从作用）".into());
+        };
+        let want = SHOT_CASE_TEXT.to_uppercase();
+        let text = tab.surface.text();
+        if text != want {
+            return Some(format!(
+                "宿主文本={text:?} ≠ 期望 {want:?}（菜单动作未作用到选区）"
+            ));
+        }
+        let sel = tab.surface.selection_text();
+        if sel != want {
+            return Some(format!(
+                "选区文本={sel:?} ≠ {want:?}（转换后选区丢失，连续执行会失效）"
+            ));
+        }
+        // 前端 model 绑定只对「宿主打开的文件标签」成立（见 startup_tab/single_rope 帧）；
+        // 本帧活动标签可能是前端自建的空标签（独立 rope），故不跨这条边界断言。
         None
     }
 
@@ -8808,19 +10497,31 @@ impl AppShell {
             "base" => {
                 // menubar 带上有文字笔画（相对 --chrome 底色有明显偏离）
                 let text_present = text_on(4, 100, 0, w / 2, want_bar);
+                let (el, et) = (at(0, h / 2), at(w / 2, 0));
                 println!(
                     "shot-app: frame edge={:?} top={:?} expect={:?}",
-                    at(0, h / 2),
-                    at(w / 2, 0),
-                    frame
+                    el, et, frame
                 );
-                menubar_ok && status_ok && text_present && edge_ok
+                let ok = menubar_ok && status_ok && text_present && edge_ok;
+                if !ok {
+                    // 失败归因：四个子判据同一条 `&&` 串里，只打 assert=FAIL 判不出
+                    // 是哪个塌的（实测一轮 base 假红无从复盘）。带采样真值与期望值。
+                    // 全部具名插值：位置参数与 `{binding}` 混排时顺序错一个就串味。
+                    println!(
+                        "shot-app: base FAIL menubar={menubar_ok}(got={band:?} want={want_bar:?}) \
+                         status={status_ok}(got={b:?}) text={text_present} edge={edge_ok} \
+                         (left={el:?} top={et:?} want={frame:?}) 尺寸={w}x{h}"
+                    );
+                }
+                ok
             }
             "menu" => {
                 // 下拉面板 = var(--surface) 大面积块出现在 menubar 下方
+                let col = w * 2 / 5;
+                let stop = h / 3;
                 let mut popup_hit = false;
-                for y in 60..(h / 3) {
-                    let p = at(w * 2 / 5, y);
+                for y in 60..stop {
+                    let p = at(col, y);
                     if (p[0] as i32 - surface[0] as i32).abs() <= 12
                         && (p[1] as i32 - surface[1] as i32).abs() <= 12
                         && (p[2] as i32 - surface[2] as i32).abs() <= 12
@@ -8829,7 +10530,19 @@ impl AppShell {
                         break;
                     }
                 }
-                menubar_ok && status_ok && popup_hit
+                let ok = menubar_ok && status_ok && popup_hit;
+                if !ok {
+                    // 本帧的结构性风险：点 `.menu-title` 与出帧同一拍序，若下拉还没
+                    // 被 resolve/布局进树，这里就是"整片扫过都不是 surface"——
+                    // 打出扫描列的真值才能分清"没展开"与"展开到别处"。
+                    println!(
+                        "shot-app: menu FAIL menubar={menubar_ok} status={status_ok} \
+                         popup={popup_hit} 采样列 x={col} y=[60,{stop}) \
+                         末样={:?} expect_surface={surface:?} 尺寸={w}x{h}",
+                        at(col, stop.saturating_sub(1))
+                    );
+                }
+                ok
             }
             "dialog" => {
                 // 遮罩生效：`.modal-overlay` 的 `rgba(0,0,0,.32)` 压暗**整窗**
@@ -9042,6 +10755,51 @@ impl AppShell {
                     self.scale.line_h()
                 );
                 metric_ok && glyph_ok && menubar_ok && status_ok
+            }
+            "fontsize-up" | "fontsize-down" => {
+                // #62：菜单路径字号增减的三端对账。帧内时刻 settingsPut 已被
+                // pump_bridge 处理（pump 先于 compose），宿主 Scale 与 settings.json
+                // 必须一致地 = 点击前 ±1（前端 store 那一端在点击臂里同步核过，
+                // shot_assert 是 &self、probeStore 要 &mut，不能在这里重查）。
+                // host 不动 = apply_render_settings 没跑；disk 不动 =
+                // persistEditorSoon 又退回了永不执行的 setTimeout。
+                let up = name == "fontsize-up";
+                let Some(before) = self.shot.as_ref().and_then(|s| s.font_before) else {
+                    println!("shot-app: fontsize_frame FAIL（点击前 fontSize 未记录）");
+                    return false;
+                };
+                let want = if up { before + 1.0 } else { before - 1.0 };
+                let dpi = self.scale.dpi.max(0.25);
+                let disk = self
+                    .store
+                    .root()
+                    .and_then(|r| std::fs::read_to_string(r.join("settings.json")).ok())
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|s| {
+                        s.get("editor")
+                            .and_then(|e| e.get("fontSize"))
+                            .and_then(|v| v.as_f64())
+                    });
+                let host = self.scale.font_size() as f64 / dpi as f64;
+                let host_ok = (host - want).abs() <= 0.05;
+                let disk_ok = disk == Some(want);
+                println!(
+                    "shot-app: fontsize_frame want={want} host={host_ok}({host}) disk={disk_ok}({disk:?})"
+                );
+                host_ok && disk_ok
+            }
+            "drag-select" => {
+                // #66：帧断言 = 拖选帧出图时刻选区仍在（按下臂已同步核过起点/长度，
+                // 这里防「选区在拍前被清掉」的二段故障）。
+                let sel = self.tabs.get(self.active).and_then(|t| t.surface.selection());
+                let len = self
+                    .tabs
+                    .get(self.active)
+                    .map(|t| t.surface.selection_text().chars().count())
+                    .unwrap_or(0);
+                let ok = sel.is_some_and(|(s, _)| s.line == 1 && s.col <= 2) && len >= 5;
+                println!("shot-app: drag_select_frame sel={sel:?} len={len}");
+                ok
             }
             n if n.starts_with("menu-real-") => {
                 // 热修 §3 像素侧证据：**树里有文本 ≠ 屏上有字**（真机故障正是编辑器层的
@@ -9402,14 +11160,22 @@ mod tests {
     }
 
     #[test]
-    fn monarch_ext_table() {
-        assert_eq!(monarch_name("rs"), Some("rust"));
-        assert_eq!(monarch_name("MD"), Some("markdown"));
-        assert_eq!(monarch_name("yml"), Some("yaml"));
-        assert_eq!(monarch_name("exe"), None);
-        assert_eq!(monarch_plugin("rust"), "crabpad-lang-code");
-        assert_eq!(monarch_plugin("powershell"), "crabpad-lang-shell");
-        assert_eq!(lang_display("rust"), "Rust");
+    fn plugin_language_table_from_manifests() {
+        let reg = crate::plugins::PluginRegistry::load_at(
+            Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/public/plugins")),
+            None,
+            |_| true,
+        );
+        assert_eq!(reg.lang_for_ext("rs"), Some("rust"));
+        assert_eq!(reg.lang_for_ext("MD"), Some("markdown"));
+        assert_eq!(reg.lang_for_ext("yml"), Some("yaml"));
+        assert_eq!(reg.lang_for_ext("toml"), Some("ini"), "旧内置映射的 toml→ini 已数据化");
+        assert_eq!(reg.lang_for_ext("exe"), None);
+        assert_eq!(reg.lang_display_for_ext("rs"), Some("Rust"));
+        assert_eq!(reg.lang_display_for_ext("ps1"), Some("PowerShell"));
+        assert!(reg.monarch_json_for_ext("rs").is_some());
+        // svg 插件只声明扩展名、xml 插件提供 monarch——共享语言取后到插件的 monarch
+        assert!(reg.monarch_json_for_ext("svg").is_some());
     }
 
     #[test]
@@ -9865,6 +11631,45 @@ mod tests {
         assert_eq!(app.tabs[0].title(), "未命名");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 菜单大小写转换：JS 侧 `getAction(id).run()` 是空壳，动作经 `editor.action`
+    /// act 回到宿主选区面。要求转换后**选区仍覆盖新文本**（可连续执行）、置脏。
+    #[test]
+    fn editor_action_transforms_case_and_keeps_selection() {
+        let mut app = AppShell::new(None);
+        app.new_tab();
+        let idx = app.active;
+        app.tabs[idx].surface.replace_selection("hello World");
+        app.tabs[idx]
+            .surface
+            .select(Pos { line: 1, col: 1 }, Pos { line: 1, col: 12 });
+
+        assert!(app.run_editor_action("editor.action.transformToUppercase"));
+        assert_eq!(app.tabs[idx].surface.text(), "HELLO WORLD");
+        assert!(app.tabs[idx].dirty);
+        assert_eq!(
+            app.tabs[idx].surface.selection_text(),
+            "HELLO WORLD",
+            "选区必须覆盖替换后的文本，否则第二次点击菜单就对不上了"
+        );
+
+        assert!(app.run_editor_action("editor.action.transformToLowercase"));
+        assert_eq!(app.tabs[idx].surface.text(), "hello world");
+        assert_eq!(app.tabs[idx].surface.selection_text(), "hello world");
+
+        assert!(app.run_editor_action("editor.action.transformToTitlecase"));
+        assert_eq!(app.tabs[idx].surface.text(), "Hello World");
+
+        // 无选区 / 未知动作 = 一律不动
+        app.tabs[idx]
+            .surface
+            .select(Pos { line: 1, col: 1 }, Pos { line: 1, col: 1 });
+        assert!(!app.run_editor_action("editor.action.transformToUppercase"));
+        assert_eq!(app.tabs[idx].surface.text(), "Hello World");
+        assert!(!app.run_editor_action("editor.action.unknown"));
+
+        assert_eq!(AppShell::titlecase_text("o'neil mc-donald"), "O'Neil Mc-Donald");
     }
 
     // ---------- 桥通道集成（R1：真实 bundle × AppShell::bridge_command） ----------
@@ -10803,7 +12608,10 @@ mod tests {
     /// （血训：单端补字段/镜像端漏透传，两端单测都绿仍全绿，只有真链路能暴露）。
     #[test]
     fn bridge_end_to_end_real_bundle_roundtrip() {
-        let bundle = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app-bundle.cjs");
+        let bundle = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("bundles")
+            .join("app-bundle.cjs");
         assert!(bundle.exists(), "app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
         let mut chrome = VlineApp::new(&bundle);
 

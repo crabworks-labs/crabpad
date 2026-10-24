@@ -1,6 +1,6 @@
 /** 编辑器设置（settingsLoaded 的 editor 子树镜像 + settingsPut 持久化源）。
  * P2 Task 5：fontFamily / fontSize / lineHeight 三档 / autosave / keys 快捷键表；
- * P3：theme 深浅主题（全局 CSS 变量 + Monaco vs/vs-dark 双侧消费）
+ * P3：theme 深浅主题（全局 CSS 变量 + 编辑器 token 主题双侧消费）
  * / largeFileMB 大文件阈值（P3 Task 6：超过进入只读窗口模式，宿主 fileOpen 判定）。
  * 宿主 settingsPut 对 editor 子树整体替换 → 持久化必须全量发送（persistEditor）。 */
 
@@ -37,9 +37,6 @@ export function cjkFamilyCss(value: string): string {
 /** 大文件阈值上下限（MB；P3 Task 6） */
 export const LARGE_FILE_MB_MIN = 1
 export const LARGE_FILE_MB_MAX = 2048
-
-/** 持久化防抖句柄（字号增减等高频调整共用，500ms 静默期后全量落盘） */
-let persistTimer: number | undefined
 
 function isAutosave(v: unknown): v is AutosaveSettings {
   return (
@@ -286,28 +283,21 @@ export const useSettings = defineStore('settings', {
       return JSON.parse(JSON.stringify(this.editor)) as EditorSettings
     },
 
-    /** 立即持久化（取消挂起的防抖，本帧全量落盘） */
+    /** 立即持久化（本拍全量落盘） */
     persistEditor(): void {
-      if (persistTimer !== undefined) {
-        window.clearTimeout(persistTimer)
-        persistTimer = undefined
-      }
       sendSettingsPut(this.editorPayload())
     },
 
-    /** 防抖持久化（500ms 静默期，字号增减等高频调整共用） */
+    /** 变更即落盘。原生壳没有定时器泵（setTimeout 回调永不执行，见 host-shims.js），
+     * 原 500ms 防抖 = 静默丢弃：视图菜单里的主题/字号/自动换行改完只有 UI 高亮，
+     * 宿主 settings.json 与呈现层一个字节不动（用户实测「浅色选不上」「字号增减没用」）。
+     * settingsPut 是低频全量替换命令，直接发送。 */
     persistEditorSoon(): void {
-      if (persistTimer !== undefined) window.clearTimeout(persistTimer)
-      persistTimer = window.setTimeout(() => {
-        persistTimer = undefined
-        sendSettingsPut(this.editorPayload())
-      }, 500)
+      this.persistEditor()
     },
 
-    /** 打开设置面板前冲刷挂起的防抖持久化（避免磁盘停留在旧态与快照错位） */
-    flushPendingPersist(): void {
-      if (persistTimer !== undefined) this.persistEditor()
-    },
+    /** 旧调用点兼容：变更已即时落盘，无挂起项 */
+    flushPendingPersist(): void {},
 
     /** 字号增减（视图菜单 / Ctrl+= / Ctrl+-）：钳到 10-24，有变化才防抖落盘 */
     bumpFontSize(delta: number): void {

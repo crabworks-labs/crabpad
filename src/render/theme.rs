@@ -1,10 +1,10 @@
 //! M5 最小主题系统（实现方案 v1.1 注记 4：token class→颜色表）。
 //!
-//! 三底座（A.29 补齐）：`dark()` = Monaco Dark+、`light()` = Monaco Light+、
+//! 三底座（A.29 补齐）：`dark()` = 暗色（Dark+ 同族）、`light()` = 浅色（Light+ 同族）、
 //! `green()` = 护眼绿底。取值与老架构 `ui/src/styles.css` 的护眼主题同族
 //! （`--chrome #cfedd4` / `--surface #c7edcc`），保证 chrome 与编辑器区不撞色。
 //!
-//! 口径与 Monaco 一致：token class 点分层（`keyword.sql`），解析 = 最长前缀
+//! 口径与编辑器一致：token class 点分层（`keyword.sql`），解析 = 最长前缀
 //! 匹配（全串 → 逐级截尾 → 正文兜底色）。tokenPostfix（`.sql`/`.json`…）由
 //! 截尾自然吸收——`keyword.sql` 先查全串、再查 `keyword` 命中。
 //!
@@ -49,7 +49,7 @@ fn rgb(r: u8, g: u8, b: u8) -> [f32; 4] {
 }
 
 impl Theme {
-    /// Dark+ 风格（Monaco 暗色同族）。配色取 Monaco Dark+ 既有值：
+    /// Dark+ 风格（暗色同族）。配色沿用 Dark+ 既有值：
     /// keyword #569CD6 / string #CE9178 / number #B5CEA8 / comment #6A9955 /
     /// selection #264F78 / caret #AEAFAD / bg #1E1E1E。
     pub fn dark() -> Self {
@@ -95,7 +95,7 @@ impl Theme {
         }
     }
 
-    /// Light+ 风格（Monaco 浅色同族）。配色取 Monaco Light+ 既有值：
+    /// Light+ 风格（浅色同族）。配色沿用 Light+ 既有值：
     /// keyword #0000FF / string #A31515 / number #098658 / comment #008000 /
     /// selection #ADD6FF / caret #000000 / bg #FFFFFF。
     pub fn light() -> Self {

@@ -39,9 +39,6 @@ export interface PluginLanguageContribution {
   monarch?: string
   /** 指向 commands 里命令 id（formatUnified 分发用，P-B 接线） */
   formatCommand?: string
-  /** Monaco worker 格式化模式：always = 全文/选区都走 Monaco 内置 action；
-   *  selection = 仅有选区时走 action，无选区走 formatCommand（内置格式插件化） */
-  formatMonaco?: 'always' | 'selection'
 }
 
 export interface PluginFileIconContribution {
@@ -99,19 +96,12 @@ export interface PluginContext {
   preview: { register(matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>): void }
   /** P-C：状态栏插件项（同 id 覆盖） */
   ui: { statusBarItem(item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void }
-  /** P-C-2：Monaco token 级配色（defineTheme + setTheme；深浅切换后需重新应用） */
-  theme: {
-    applyTokenColors(
-      themeName: string,
-      rules: Array<{ token: string; foreground?: string; background?: string; fontStyle?: string }>,
-    ): void
-  }
   host: {
     send(msg: unknown): void
     /** 宿主 lang.rs 格式化请求（reqId 关联回包；json/sql/markdown/xml）；
      * 错误以 resolve.error 携带（text 为空串），不 reject */
     format(format: string, action: string, text: string): Promise<{ text: string; error?: string }>
-    /** UMD 脚本装载（Monaco AMD define 摘除防御；相对 url 以插件根解析） */
+    /** UMD 脚本装载（相对 url 以插件根解析） */
     loadScript(url: string): Promise<void>
   }
   log: { log(...args: unknown[]): void }

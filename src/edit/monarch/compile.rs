@@ -155,7 +155,7 @@ fn expand_state(
                 };
                 // 双引擎：无 lookaround/backref 的规则用线性 `regex`（快 5×，覆盖
                 // 94% 规则）；fancy-regex 只在必须 lookaround 时使用。M5 实测详见
-                // commit 说明（20 万行深跳重放 16s → 线性引擎后趋于 Monaco 量级）。
+                // commit 说明（20 万行深跳重放 16s → 线性引擎后趋于编辑器量级）。
                 let matcher = compile_matcher(&full_pattern)
                     .map_err(|e| CompileError::Regex(format!("{state_name}: {full_pattern}: {e}")))?;
                 out.push(CompiledRule {

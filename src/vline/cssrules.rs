@@ -1,8 +1,8 @@
 //! 阶段 A.2：编译期规则表（`native-styles.tbl`）的消费引擎。
 //!
 //! **为什么需要它**：现行 `sheet.rs` 是手写 class 注册表，实测只覆盖 87/422 个
-//! CSS 声明 class——约 4/5 的样式面没有实现（对账探针 `tools/vue-nativec/
-//! coverage-sheet.py`）。规则表把整份 `styles.css` + SFC `<style>` 编译成可匹配
+//! CSS 声明 class——约 4/5 的样式面没有实现（对账探针 `crabpad-tools coverage-sheet`，
+//! 原 `vue-nativec/coverage-sheet.py`）。规则表把整份 `styles.css` + SFC `<style>` 编译成可匹配
 //! 的表，本模块负责四步：
 //!
 //! 1. **主题变量**：`:root` / `:root[data-theme='dark'|'green']` 块里的 `--x`
@@ -86,7 +86,7 @@ impl StyleSheet {
         S.get_or_init(|| StyleSheet::parse(include_str!("native-styles.tbl")))
     }
 
-    /// 解析 TSV 规则表（见文件头注释与 `compile-styles.mjs` 的行格式）
+    /// 解析 TSV 规则表（见文件头注释与 `src/tools/styles.rs` 的行格式）
     pub fn parse(src: &str) -> Self {
         let mut rules = Vec::new();
         for line in src.lines() {
@@ -1015,7 +1015,7 @@ mod tests {
             assert!(n > 0, "class `{cls}` 在规则表里应有声明，实际 0 条");
         }
         // sheet.rs 覆盖不到、而真 CSS 大面积覆盖的面板类（会议/预览/跨文件查找）
-        for cls in ["preview-body", "mm-result-md", "sif-bar", "mh-phase"] {
+        for cls in ["preview-body", "mm-result-md", "sif-bar", "mh-phase-text"] {
             assert!(s.class_decl_count(cls) > 0, "`{cls}` 应有声明");
         }
     }

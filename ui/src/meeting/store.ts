@@ -5,7 +5,7 @@
  * 计时对账：宿主回包（actionResult/statusResult）携带权威 seconds，本地每秒自增仅在
  * recording 相位生效（暂停冻结），回包到达即归零重锚——事件丢失经低频轮询兜底收敛。
  * 转写插入桥：TranscriptStream 的「引用到笔记」经 insertRequest 递交给 NotesPane
- * （Monaco 第二实例在其内部，跨组件不直接持有编辑器引用）。
+ * （编辑器第二实例在其内部，跨组件不直接持有编辑器引用）。
  */
 
 import { defineStore } from 'pinia'

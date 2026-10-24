@@ -1,0 +1,33 @@
+{
+  "id": "crabpad-lang-lua",
+  "name": "Lua 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "Lua 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "lua",
+        "aliases": [
+          "Lua"
+        ],
+        "extensions": [
+          ".lua"
+        ],
+        "monarch": "lang/lua.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "lua",
+        "glyph": "moon",
+        "color": "#7f73d3"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.lua"
+}

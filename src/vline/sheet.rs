@@ -831,7 +831,7 @@ mod tests {
 
     /// §14 血训：宿主合成浮层的投影要和 CSS 令牌**同源**。`.menu-popup` 在
     /// styles.css 里没有规则（菜单下拉是宿主自绘），值只能手抄进本文件；
-    /// native-styles.tbl 是生成物（tools/vue-nativec/compile-styles.mjs），这里
+    /// native-styles.tbl 是生成物（`crabpad-tools styles`，见 `src/tools/styles.rs`），这里
     /// 直接读它比对——产品改 `--shadow-menu` 而 sheet.rs 忘了跟，当场红。
     #[test]
     fn menu_popup_shadow_matches_the_css_token() {

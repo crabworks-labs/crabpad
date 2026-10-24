@@ -1,0 +1,33 @@
+{
+  "id": "crabpad-lang-java",
+  "name": "Java 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "Java 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "java",
+        "aliases": [
+          "Java"
+        ],
+        "extensions": [
+          ".java"
+        ],
+        "monarch": "lang/java.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "java",
+        "glyph": "coffee",
+        "color": "#cc7832"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.java"
+}

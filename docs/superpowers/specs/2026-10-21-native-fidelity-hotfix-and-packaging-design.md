@@ -360,6 +360,17 @@ composed, skipped}`（`appshell.rs:1004`）+ `BlinkTicker`/`blink_loop`（`:976`
   （仅 release、非 --dev 类档位）校验 manifest 存在性与当前 bundle 的 sha256，
   不符给一次性可理解错误（「资产与程序版本不匹配，请重新安装」），**不静默加载错位资产**
   （错位 bundle 的故障模式是 JS 级静默错乱，排查成本极高——花一次哈希校验换掉它）。
+  - **2026-10-22 收口（生成端同源）**：清单不再由 package-app.ps1 用 `Get-FileHash`
+    逐文件算、再手写 JSON 拼接，而是 `package-app.ps1` 调**刚组好的包内 exe**
+    （`crabpad.exe --write-manifest <dir> --build-id <id> --generated-at <stamp>`，
+    实现见 `asset_manifest::write_manifest`）。理由：判定端一直是 `sha256_hex`，
+    生成端却是 PowerShell 的第二套实现——两套实现「相不相符」取决于机器上的
+    PowerShell 版本，而 §6.3 要拦的正是这类错位。遍历/排序/跳过清单自身一并进 Rust
+    （单测 `write_manifest_round_trips_through_the_verifier`：生成→`verify_bundle`
+    放行→篡改→拦下，含非 ASCII 文件名）。
+    **附带踩坑**：exe 是 `windows_subsystem = "windows"`，PowerShell 里 `& exe` **不等
+    待退出**，`$LASTEXITCODE` 恒为 `$null` ⇒ 门控假报失败而清单其实已写出；
+    改 `Start-Process -Wait -PassThru` 取 `.ExitCode`。
 - 版本号三处同步沿用老约定（iss / rc / 安装脚本产物名）。
 
 ### 6.4 编译管线（「新的编译程序」——两段式，替换现在的手工串联）
@@ -1244,7 +1255,7 @@ bundle `app-full-bundle.cjs` 重建（442,058 B），工作树镜像同步。
   命中序列），不画死按钮；对应能力由结果树与命中行跳转承载。
 - 禁用态从「灰掉的实心白钮」改为描边幽灵钮（两档形态差异），空关键词时 `.sif-go`
   仍可见但不抢焦点；输入即变实心白。
-- 关闭钮/交换钮/放大镜均为静态 SVG，走 insertStaticContent → dom-ops 解析路径
+- 关闭钮/交换钮/放大镜均为静态 SVG，走 insertStaticContent → dom-ops 解析路径（现居 `renderer-ops.js`）
   （不依赖 patchProp）。
 
 **P0 布局根因（本批最通用的一条）**：`v-if` 关闭分支留下注释锚点，假 DOM 把注释建成
@@ -1270,7 +1281,7 @@ bundle `app-full-bundle.cjs` 重建（442,058 B），工作树镜像同步。
 
 **血训**：① 原生 flex 的「空白」优先怀疑**不可见节点仍在布局**（注释/占位），不要先调
 gap/padding；② 静态 SVG 在假 DOM 走 insertStaticContent 旁路，`patchProp` 断点永远不
-命中，图标「有元素无属性」只能从 dom-ops 解析器查；③ 断言「按钮可用」要看两个态：
+命中，图标「有元素无属性」只能从 dom-ops 解析器（现居 `renderer-ops.js`）查；③ 断言「按钮可用」要看两个态：
 禁用=描边幽灵、可用=实心主色——只断言 disabled 属性会漏掉「看起来仍像禁用」的回归。
 
 ## 21. M3.4 容器滚动 + 圆角/失焦描边 + SVG 填充（2026-10-22，第十批）
@@ -1592,6 +1603,354 @@ UI 线程；活窗口（`--app-full` / `--vline`）一律走 `ImageLoader` 线�
   zip `0eb9889fabecf19901a747217b029be3dd2e94718acea4b15ac71ec740015324`。
   三个 app-full/chrome/app bundle 的 MD5 与 §21.6 完全一致（本批没动真实 chrome 源码，
   改动只在 `vline-entry.js` 演示档与宿主侧）。
+
+---
+
+## 23. 随包字体通道断供（第十二批，2026-10-22）
+
+**事实**：融合提交 `e647f32` 删掉了 11 个 tools 文件，其中 `tools/prepare-fonts.ps1`
+是随包 CJK 兜底字体（Noto Sans SC + OFL 许可文本）的**唯一生成器**。打包脚本里那句
+`if (Test-Path $fontsSrc) { Copy-Item … }` 于是静默跳过——包从 32.6 MB 掉到 16.5 MB，
+`fonts\` 整目录消失，**没有一道闸报过这件事**。
+
+**为什么全绿**（这比缺字体本身更值得记）：
+
+- §6.3 资产清单只对**在场**文件算哈希，缺文件 = 少一行，不是错误；
+- 离屏 `--shot*` 与 `cargo test` 都跑在**开发机**上，`load_bundled_fonts` 的第二候选
+  是 `CARGO_MANIFEST_DIR\assets\fonts`，而系统字体本来就有中文——开发态永远看得出中文，
+  于是「装到没有中文字体的机器上会出豆腐块」这个后果在本地不可观测。
+- 换句话说：**生成器被删 ⇒ 兜底能力变成随机项，而验证链路只对在场资产负责。**
+
+**整改**（用户拍板：恢复通道，「一两个字体就行」「字体可以随包入库」）：
+
+1. `assets/fonts/` 落三个文件并入库（两个静态字面 + 许可文本）：
+
+   | 文件 | 大小 | sha256 |
+   |---|---|---|
+   | `NotoSansSC-Regular.ttf` | 10,560,380 | `ae82f4e2a55e1316a55bcc1d05e9555ce08d8bda07e893b486896b626fd852ff` |
+   | `NotoSansSC-Bold.ttf` | 10,550,116 | `297c1dd08c6176525405620d8425213906a7759cc3fe2b8dfa22991163bead36` |
+   | `OFL.txt` | 4,481 | `e35ffdebb2225b49814c31889cbb3ce69cb3509e6a9f431edaba5e1a6de8cd15` |
+
+   来源与核验：本机一份 OFL 1.1 分发的 Noto Sans SC **静态**实例（非变量字体），
+   fontTools 复核 family=`Noto Sans SC`、30,898 字形、name 记录 13/14 携 SIL OFL 1.1
+   与 URL、厂商 Adobe。取两个静态字面而不是原来的 17.7 MB 变量字体：本渲染器按
+   face 列表用字体，不消费 `wght` 轴，静态实例语义更直白，且省掉「变量字体 +
+   `set_variation`」这条未验证的链路。
+2. `tools/prepare-fonts.ps1` **由下载器改写为资产校验器**：脚本内固化上面三条 sha256，
+   逐文件核对（`-LiteralPath`，防 `[wght]` 那类通配踩坑），任一不符或缺失即
+   `throw`。为什么不留下载：这台机器无外网出口（`cdn.jsdelivr.net`/
+   `raw.githubusercontent.com` 实测 `Connection was reset`），**而更根本的理由是
+   来源可追溯性**——「哈希能对上」不等于「这字节是官方那份」，凭第三方站点拉同名字节
+   是伪造合规。恢复通道走 `git checkout -- assets/fonts`，脚本只负责**在场且合规**。
+3. `tools/package-app.ps1`：静默跳过改硬闸——先 `& prepare-fonts.ps1`（不合规矩就
+   中止组包），再**无条件** `Copy-Item $fontsSrc … -Recurse`。半套包比没有包更危险，
+   这条与 ⓪ 步清构建目录、manifest 生成失败即抛是同一个原则。
+
+**验收**：`--fonts` 报 `bundled_loaded=2`，CJK 候选里出现 `Noto Sans SC`；
+`--shot-app-full` / `--shot-vline` / `--shot-ui` 在带字体状态下复绿（见本节末表）。
+
+**同批附带（截图闸门补归因）**：收口期间出现一轮 `--shot-app-full` `fails=3`
+（`base`/`menu` 等帧 `assert=FAIL`），随后 21 轮全绿且不可复现（串行 6 / 同 shot
+目录并行 2 / 另起 3 个负载进程压 9 轮 3 次）。根因不是代码也不是字体，而是
+**判据不带归因**：`shot_assert` 的 `base` 臂把 `menubar_ok && status_ok &&
+text_present && edge_ok` 串成一条返回值，FAIL 行只说「这帧不行」，不说哪一条不行，
+事后无从复盘。现两条臂在 `!ok` 时打印各子判据 + 采样真值 + 期望色 + 帧尺寸
+（与 `settings_scrolled FAIL {err}`、`shadow_ramp` 那类既有的自曝风格一致）。
+教训：**回归闸门的输出必须能独立回答「哪条判据、什么真值」**，否则一次不可复现的
+红就永远只是一次玄学红——而玄学红会让人下调对绿轮的信任。
+
+---
+
+## 24. tools 整合：探针折进闸门 + 窗口取证四合一（第十三批，2026-10-22）
+
+用户指令「分析 tools 下的工具，删除没用的，整合同类的」。做法是先逐个跑一遍拿证据，
+再按证据分四类处置——**结论与直觉相反**：`tools/` 下没有一个是死代码，只有一个真孤儿。
+
+### 24.1 逐个定性（跑过再判，不看文件名）
+
+| 工具 | 表面症状 | 实测 | 处置 |
+|---|---|---|---|
+| `probe-app.cjs` | 名字像临时探针 | 全仓库零引用，判据严格弱于 `check-app.cjs` | **删** |
+| `probe-chrome.cjs` | 不被任何闸门调用 | 是 `monaco-shim.js:3`「设计判据（实测，非推测）」的**出处** | **折进 `check-chrome.cjs`** |
+| `probe-stores.cjs` | 同上 | 同上（shim 覆盖清单那处） | **折进 `check-stores.cjs`** |
+| `probe-{find,settings,workspace}.cjs` | 名字像临时探针 | R2/R3/R4 证据链，被台账与 R3 调查文档点名，且**无** `check-*` 成员可折 | **保留** |
+
+折入的三条约束：**只打印、不进 `failures`、退出码不变**（survey 是账目不是判据，混进
+判据会让「某个浏览器 API 计数变了」变成构建失败）；路径按仓库相对取（探针曾写死
+`D:/cache/...`，仓库一挪就静默扫到别的树——与 `check-stores.cjs` 早前那条 `__dirname`
+修正是同一个坑）；折入前后**逐项核对计数一致**（`setValue x11 / createModel x3 /
+monaco x14 / pushEditOperations x4`），两个 check 仍 `exit 0`。
+
+### 24.2 窗口脚本四合一
+
+合并的触发点不是「文件多」，而是**同一个坑有四个副本且两样判据**：
+
+- `smoke-app-window.ps1` / `smoke-vline-window.ps1` 除 argv 与标题判据外逐字相同，
+  且都用 `$p.MainWindowHandle` 找窗；
+- 而 `probe-window-style.ps1` **自己的头注释**就写着 MainWindowHandle「只给一个句柄，
+  曾据此误判无边框不生效」。改对一侧、另一侧照错，是这类复制粘贴的稳态。
+
+落点：`tools/winprobe-lib.ps1`（user32 声明 + `Get-TopLevelWindows` 全量 +
+`Get-CrabPadWindows` 过滤 + `Resolve-ReleaseExe`/`Resolve-TargetDir` 单一口径）→
+`tools/smoke-window.ps1`（`-Suite app-full|app|vline|all`）与
+`tools/probe-window.ps1`（`-What styles|content|both`）。四个原件删除。
+
+**合并后必须证明判据有区分度**（恒真的判据等于没有判据）：
+
+| 档 | window | client | 边框差 | 无边框判定 |
+|---|---|---|---|---|
+| `--app-full` | 1080×720 | 1080×720 | 0px | **True** |
+| `--vline-ui about` | 513×386 | 500×350 | 36px | **False**（那批演示窗带系统标题栏） |
+
+六例 `-Suite all` 全 PASS，且比原件多打类名与 window/client 几何。
+
+### 24.3 合并时实测撞出的三处缺陷（都已修）
+
+1. **`pwsh -File` 不做表达式求值**：`-Mode '--vline-ui','about'` 原样成一个 token
+   `--vline-ui,about` 交给 exe ⇒ 退回缺省 demo 窗，而**标题仍含 CrabPad**，
+   「有没有窗」这条判据查不出来。改：对外参数收一整串、内部按空格拆，并把
+   `argv=[--vline-ui] [about]` 打进首行输出。
+2. **P/Invoke 未标 `SetLastError` 却读 `GetLastWin32Error()`** —— 读到的是垃圾值，
+   报错信息本身不可信。
+3. **GDI+ `Save` 的父目录不存在即抛** `directory does not exist`，而 `build-all.ps1`
+   ⓪ 步每次编译清空 `target/` ⇒ 「先构建再取证」必然踩到。改：Save 前建父目录。
+
+### 24.4 PrintWindow 档的能力边界（实测，写进工具自己）
+
+同一 exe 连跑两次取到的两张实拍：采样差异 **90.4%**、maxChannelDelta=216；一张几乎
+空白、另两张（含合并版）各带一个**没人点过**的浮层（视图菜单 / 设置弹窗），三张顶部
+都有一条**不存在的**系统标题栏。故 content 档只能回答「窗口在不在画」，UI 保真一律走
+`--shot*`（宿主内存采样）或 BitBlt 桌面真值——这与第四批那条血训同源，区别是**这次把
+边界写进了工具的头注释**，而不是只写在文档里等读者自己去撞。
+
+一次附带观测：某轮 `capture-window-content.ps1`（原件）的枚举里混进 4 个不属于该进程
+的窗（`WorkerW` / `#32770 '打开'` / `ComboLBox` / `NativeHWNDHost 'Mode Indicator'`）。
+怀疑方向是 `EnumWindows` 的内联委托未钉住（回调存活期被 GC 收走），但**按原件写法
+连做 3 轮 + 强制 GC 的 6 轮微实验均未复现**，原件重跑 2 轮也正常，故记为
+「一次观测、5 轮未复现、归因未定」；合并版无论如何都按 P/Invoke 契约用
+`GC.KeepAlive(cb)` 钉住了委托。
+
+---
+
+## 25. 闸门收口一条命令 + 截图档指针独占（第十四批，2026-10-23）
+
+用户两条指令合成这一批：「写 `tools/verify.cjs` 一条命令（推荐）……并在 `tools/build-all.ps1`
+加一个 `-Checks` 步，让 AGENTS.md 里那串记忆化基线变成一条命令」，以及同批收口 `menu_sub`
+的偶发塌红（第十三批只补了归因，没找到根因）。
+
+### 25.1 为什么「一条命令」不是把十六行 shell 拼起来
+
+基线是 **15 个入口**（6 个 `check-*.cjs` + 5 个 Python 工具 + `node --test tools/tests/*.test.cjs`
++ 三套 `--shot*`），各自的调用姿势不同、退出码语义也不同。真正的坑是**退出码不对称**：
+
+| 档 | 失败时退出码 | 结论所在 |
+|---|---|---|
+| `--shot-ui` | `1`（`std::process::exit(1)`） | 退出码 + `scenes=[…] failed=[] ALL PASS` |
+| `--shot-app-full` | **0**（打完终态行走 `el.exit()`） | 只在 `shot-app: done fails=N` 与各帧 `assert=PASS/FAIL` |
+| `--shot-vline` | **0**（在 join 回来的线程里 `return`） | 只在两条 `shot-vline: … PASS(…)` verdict |
+
+⇒ 闸门一律「exit==0 **且** stdout verdict 为真」双闸。只去改 Rust 的退出码并不解决问题：
+「打印」与「判据」仍然分家，下一轮加一条帧忘了加 verdict，退出码照旧是 0。**口径写在闸门这一边**。
+
+另两条：缺 release 二进制时三条截图档**照记 FAIL**（缺件不能是静默绿，并提示先跑
+`build-all.ps1`）；`TEMP`/`TMP` 钉到仓库内 `.tmp` 而**不是** `target/`——那个每次编译前被
+⓪ 步清空，且新构建的 exe 在沙箱里对 `%LOCALAPPDATA%` 无写权限（AGENTS 里那条 PermissionDenied）。
+
+### 25.2 闸门自身要有区分力（A.26b 同一判据）
+
+`tools/tests/verify-gates.test.cjs` 不 mock 被测物，直接拿**真实日志**喂 gate 函数：
+GREEN = `fails=0` + 32 条 `assert=PASS`；RED = `menu_sub` 塌红那轮的原样输出（终态行仍写
+`fails=6`）；再加「终态行缺失」「verdict 少一行」「场景表 failed 非空」三类。
+变异验证：删掉 `gateShotAppFull` 的 `!!done && Number(done[1]) === 0` 一条子句 ⇒
+`not ok 3`（`# pass 5 # fail 1`），复原 ⇒ `# pass 5 / # fail 0`。**没有这一步，
+「一条命令」只是把十六个可能静默绿的入口串成一个可能静默绿的入口。**
+
+### 25.3 `menu_sub` 塌红：闸门测的是「这段时间谁碰了鼠标」
+
+现象：`--shot-app-full` 第 24 帧 `menu_sub` 7/24 轮塌（此前测得 3/7），归因行显示
+**整个父下拉缺席**（`host=None`），即 harness 自己点开的下拉在 assert 之前已经收掉。
+
+排查按「先量速率 → 拆子判据 → 二分定位」：临时在 step 24 的驱动臂前后各打一次状态，
+证明 **setup 时下拉在场、与绿色轮逐字相同**，塌点必然在 setup 与 assert 之间那段
+事件臂；对照该臂唯一的外部输入是 OS 消息，定位到
+`WindowEvent::CursorMoved / CursorEntered / CursorLeft` 三臂——出图窗口是**真的桌面窗口**，
+人手工把鼠标掠过 chrome 就会改 `mouse`/`mouse_inside` → `refresh_hover` → 向 Vue 派发
+mouseleave 链 → 第五批那条「`<nav>` 移出立即收起」把刚点开的下拉收掉。
+
+修复 = **截图档独占指针**：这三条臂在 `self.shot.is_some()` 时 no-op。判据来源不是「看着碍事」
+而是同一档里既有的口径——blink 线程与 `ImageLoader` 在截图档同样被抑制（离屏 harness
+按步出图，插不得异步帧）。修后连续 24 轮全绿；临时探针按硬性约定清理，未进主干。
+
+**推论（写进规范）**：凡是「异步帧源或外部事件能改视觉状态」的通道，在按步出图的窗口里
+要么关掉、要么由 harness 驱动。否则闸门记录的是这一轮人手的轨迹，不是产品的渲染。
+
+### 25.4 复合判据的 FAIL 必须拆到子判据
+
+`menu_sub` 原把四条串一条 `&&`（host 在场 / 二级菜单几何贴边 / 悬停归属 / 父下拉含「新建」），
+红了只答「塌了」。现在无条件打 `menu_sub PASS=<bool>`，塌时另打
+`menu_sub 归因 host=… submenu=… sub_x=… dd_right=… 贴边=… 悬停归属=… hover=… 父下拉含新建=…`，
+`verify.cjs` 把「归因」行一并算进红行。这与第十三批给 `base`/`menu` 两臂补子判据是同一件事：
+**一次说不清的红，会让人下调对全部绿的信任。**
+
+### 25.5 两处措辞与一处未定案
+
+- **终态行不写死帧数**：`PASS(App 骨架十八帧含主题/字号/下拉)` → `PASS(app-full 帧表全绿)`。
+  帧表实际已长到 32，那个数字早就对不上而**数错了没人会发现**。条数由闸门自己数。
+- **未复现的外部改窗**：某轮 25 fails、surface 报 314×50 而布局仍按 2160×1440 算，
+  60 轮只出现这一次且无法复现 ⇒ 记「一次观测、未复现、归因未定」，不臆断；改为在截图档的
+  `WindowEvent::Resized` 分支自曝 `shot-app: RESIZED 外部改窗 WxH（当前面 WxH）`，复发即可归属。
+- **第十三批折入段的回归**：survey 在 `check-stores.cjs` 的 `main()` 里直调 `fs.readFileSync`，
+  而 `check-stores-completion.test.cjs` 的 VM 夹具**按设计**给 `fs: {}` ⇒ `预检异常: TypeError`
+  + `exit 1`，`node --test` 两项红。改 try/catch + 如实打「未统计（读 documents.ts 失败）——
+  不含结论，勿当『无依赖』引用」。教训：24.1 里「只打印、不进 `failures`」这条约束，
+  还必须加上**不得能改终态与退出码**，否则「打印」照样会变成「判据」。
+
+### 25.6 本批终态（2026-10-23，`tools\build-all.ps1 -Checks` 一条命令从零跑完）
+
+清空构建目录后的**全量**一轮（不是增量），逐步用时：⓪ 7.0s → ① bundle 1.8s → ② 规则表 0.3s →
+③ Rust release 114.9s → ④ 全套闸门 23.6s → ⑤ 组包 5.5s（合计约 153s）。
+
+- ④ 闸门对**本轮新建的二进制**跑：**15 项 / 通过 15 / 失败 0**
+  （`shot-app-full exit=0 帧=32 fails=0`、`shot-vline exit=0 verdict=2/2`、
+  `shot-ui exit=0 ALL PASS`）。
+- ⑤ 组包：`prepare-fonts` 三份资产哈希校验通过（Regular 10.07 MB / Bold 10.06 MB / OFL），
+  `target/dist-app/crabpad-vline` **36.7 MB**（lang=16、bundle 三档）+ zip，
+  清单 buildId `10f6a72+2026-10-22T16-49-39-556Z`、25 项资产。
+- 包内 `crabpad.exe` 与 `target/release/gui-poc.exe` **逐字节相同**（读回比对 True）；
+  exe 16,318,976 B = MD5 `dc6243d3197a137ab7aabbf5b11b3053` /
+  SHA-256 `ddb22cffcac26f285a027715f2556ce8…`；zip 19,594,667 B = MD5
+  `fbdbf5e281562e09261471a1bcdcf07b` / SHA-256 `dd1b7d363554bff540ebbaf8fa45da16…`。
+- **诚实记账**：第十三批补进 `shot_assert` 的 `base`/`menu` 两臂子判归因打印，至今**从未执行过**
+  （所有轮次 `fails=0`）——只被编译验证，其正确性尚未被一次真实红轮证明；对照 `menu_sub`
+  那条 `归因` 行已在 7/24 塌红轮里真实打出并据此定到根因。判据价值只在红的时候兑现，
+  全绿的闸门里「写了没跑过的分支」要按未验证对待。
+
+## 26. 目录归位与工具同源（第十五批 A–E，2026-10-23）
+
+用户诉求原文：「分析根目录下的 js 文件，删除没用的，合并功能类似的；stubs 文件夹中的 vue 文件
+不应在 ui 目录下吗？我理解应该是只有两类，一类是前台、一类是后台 rust；其他的 py ps1 等文件
+我希望优化为 rust 代码；单元测试我希望单独存档」。改动内容与逐条结果见 CHANGELOG
+「目录归位与工具同源」，台账 A.35；本节只记**执行过程中的判据与取证手法**——即
+「怎么确认没把判据弄丢」和「本轮撞到的两类假绿」。
+
+### 26.1 四条口径先钉死（AskUserQuestion 拍板，不自行扩张）
+
+| 诉求 | 拍板口径 | 明确不做的部分 |
+|---|---|---|
+| 单元测试单独存档 | 归档**测试证据**（一次性产物落 `target/`，会被 ⓪ 步清空） | 不把 `#[test]` 从源码里搬出去——搬走就脱离 `cargo test --lib` 的覆盖 |
+| py/ps1 → Rust | 桶 A 八个纯计算工具 + 六个 `check-*.cjs` 改宿主模式 | 桶 B（编排 `.ps1`：build-all/package-app/prepare-*/installer）与桶 C（Win32/GDI 活窗探针）需用户决策 |
+| stubs 归位 | 删目录 + 把指向它的注释改对 | 不新写宿主侧 EditorHost/PreviewPane（缺口原样留在「已知缺口」） |
+| 根 JS 收拢 | `dom-ops` 并入 `renderer-ops` + 抽 `ops-core` | 不合并三条 entry（三个运行形态的装载面不同） |
+
+### 26.2 「看起来没用」与「真的没用」之间隔一次装载图取证
+
+`stubs/*.vue` 的处置先问「它们进过产物吗」。取证不是读目录而是读 bundle：
+`app-full-bundle.cjs` 的 8 条 import 全指向主工作树真实组件，esbuild 的依赖图里根本没有
+`stubs/`——**打进 0 字节**。所以这条诉求的实际危害不在产物体积，而在**读代码的人对能力边界的
+判断**：看见 `EditorHost.vue`/`PreviewPane.vue` 会以为「打包态走桩，所以界面缺功能是设计使然」，
+而真实原因是原生壳的这两条通道尚未实现。教训与第十三批「tools 整合」同一条：**先跑一遍拿证据
+再动手**，文件名与目录位置都不构成「没用」的结论。
+
+### 26.3 搬工具唯一的验收口径：与旧工具产物逐字节相同
+
+桶 A 八个纯计算工具（4 个 `coverage-*.py` / `check-ledger-complete.py` / `vue-nativec/*` /
+`prepare-fonts.ps1` / `sha256-const.mjs`，落点是**第十五批 C**）改写成 `src/tools/` 之后，判据不是「新工具自己跑得通」
+而是 `cmp`：`native-styles.tbl` 707 条规则与 node 版**只差第一行 provenance 注释**，
+`coverage-bridge` 的 75/75 与 py 版同数同表。理由与 §6.5 那条血训一脉——
+「工具用自己的数自证自己」是本项目反复收缴的同一类缺陷，改实现的当轮尤其成立。
+
+搬 `sha256-const` 时发现它原先只**打印**常量表、由人贴进 Rust：贴错一位不会有任何闸门变红，
+只会让校验恒失败。顺势升级成「推导 + 与 `src/sha256.rs` 编译期常量对账，不等即非零退出」——
+生成器与对账器必须同源，否则「生成」这一步永远无人验证。
+
+### 26.4 装载预检：换执行环境 = 换判据，必须逐条对账
+
+六个 `check-*.cjs` 跑在 Node V8，产品跑在 rquickjs——预检绿而真机红的差本来就存在。
+桶 D 把它们改成宿主模式（`src/tools/check.rs`，同一个 `VlineHost` 装载代码）之后，
+判据条数变了：bridge 15→16、app 17→14、chrome 19→14、kernel 6→13、stores 20→22。
+**条数变化本身不是问题，无人交代才是**，故逐条列「旧有新无」的去向（归档
+`batch15-context/criteria-diff.txt`）：被哪条更强的新判据覆盖 / 因 Node-QuickJS 环境差本就不成立
+（如 `chrome-bundle.cjs 存在` 这类宿主侧不需要的文件探测）/ 属有意的口径变化。
+`check-ui.cjs` 整档**删除**而非搬迁：它的四条场景判据已被 `--shot-ui` 场景表逐条覆盖且更强
+（带像素对账）——**等价性证明在删之前做，不是删之后补一句「已覆盖」**。
+
+kernel 面从 6 条涨到 13 条是同一件事的反面：搬进真内核后可断言的东西变多了
+（`model.getValue` 读回 Rust rope 全文、`kernelStats.live>=1`、退化路径 JS 内存表接管），
+这些在 V8 替身里根本无从下嘴。
+
+### 26.5 本轮收缴的三类假绿（每一类都单测锁死）
+
+1. **探针读数判据放过「探针缺席」**：`!s.starts_with("ERR")` 的两种绿——`js()` 求值失败串以
+   `EVAL_ERR` 开头、`probeStore` 对不存在的键返回 `'null'`。判据要的是「读数成立」，
+   写成「读数不像错」就永远绿。改按形状收口（`probe_count` / `probe_string` / `theme_valid`），
+   单测 `probe_readings_reject_the_missing_seam_line_shapes` 把这两条线形钉住；同批把两条
+   **编造**的 FAIL detail（`typeof=…` / `len=…`，实际从未采样）换成探针原样读数——
+   归因行不能写没测过的东西，这是 §13「FAIL 必须自带真值」的反向违规。
+2. **fixture 与实现共谋于同一个错**：`archive-evidence` 首次真跑即红——我把 zip 当目录**内**
+   文件找，真实落点是 `target/dist-app/crabpad-vline.zip`（与 `crabpad-vline/` **同级**）。
+   更贵的是跟着暴露的那层：单测 fixture 把 zip 摆在**同样错的位置**，于是
+   「缺 zip 必须拒」这条断言对着一个从不存在的路径空过、永远抓不住实现的错。修法不是只改路径，
+   而是让断言自己证明位置对：三件套逐个缺一次，`remove_file` 的 `unwrap` 即
+   「fixture 摆的位置 == 实现找的位置」的实证；再断「拒绝时批次目录还没被写出来」。
+3. **写不进自己的产物目录被当成跳过**：沙箱里 `crabpad-tools styles` 写
+   `src/vline/native-styles.tbl` 报 os error 5，`build-all.ps1` 的 ②b 步红了，
+   但产物仍是上一代 `.tbl`——即「红的一步与错的产物可以并存」。正确处置不是 `-SkipStyles`，
+   而是把表复算进 scratch 目录、`cmp` 证明在场版本确是当前 CSS 的编译产物，再刷新那一行
+   provenance。管道接 `| tail` 还会把真实 exit=1 吞掉，判成败要看 `$?`/终态行，不看尾部文字。
+
+### 26.6 证据归档的判据分层（为什么日志数要等于闸门行数）
+
+`verify.cjs` 现在每档写 `target/verify/logs/<序号>-<闸门名>.txt`（raw stdout+stderr，不截断）
++ 结论汇总 `verdict.txt`；`archive-evidence` 的四条前置全部在**任何写入之前**拒绝：
+① 缺 `verdict.txt`（证据只能来自真跑过的一轮，不能来自记忆）；② **闸门行数 ≠ 日志文件数**
+（这条锁的是 tee 接线本身：只写结论不写日志、或反过来，都会在这里塌，而不是半年后
+发现批次目录缺归因行）；③ 打包三件套不齐（exe / 清单 / zip 少一件就不是「已收口」）；
+④ 批次目录已存在且非空（证据不可覆写，重跑换标签）。
+
+开跑前先清空 `logs/` 是 ② 的必要配套：闸门改过名（本批 D 把六个 `check-*.cjs` 换成五个工具壳档）
+之后，旧名字的日志会留在目录里与新一轮**凑成假配平**——数目对得上，内容却来自两代闸门。
+这与 ⓪ 步「删不干净即抛」是同一条规矩的两个实例。
+
+终态输出里三个数各管一件事（`90 个文件 = 本轮 verify 留底 88 份 + 闸门日志 14 份 + …`）：
+只印「留底 N 个」会把「搬了多少文件」说成「有多少闸门日志」，而判据 ② 对账的正是后者。
+
+### 26.7 两条环境事实（会决定下一轮的跑法）
+
+- **agent 沙箱里新构建的 exe 对 `docs/` 与 `src/` 无写权限**（os error 5；同一 exe 写
+  `target/` 正常，git-bash 的 `cp` 也正常）。`archive-evidence` 直跑会在拷贝阶段逐条打「拒绝访问」
+  并以 exit=1 收口——**这是正确行为，别为了让它跑通改成静默**。跑法：临时根
+  `.tmp/evroot/`（放 `Cargo.toml` 与 `docs/`，`target/` 用目录 junction 指回仓库 `target/`）
+  + `--root .tmp/evroot`，再用 git-bash `cp -r` 搬进 `docs/test-evidence/`，并按
+  `checksums.txt` 逐文件复核 sha256 与 size（清单记相对路径，搬动不改哈希）。
+  收 junction 用 `cmd /c rmdir <link>`，**不要** `rm -rf`——工具可能跟随 junction 删到真实 `target/`。
+- **杀软在场时 GUI exe 冷启动被拖慢一个量级**：同一台机器上 `Start-Process` 新构建的
+  `gui-poc.exe` 返回耗时实测 21.7s（控制台 exe 1.3s）。活窗冒烟因此**慢而不是挂**；
+  `smoke-window.ps1 -WaitSec` 取默认值会把「窗口还没建好」读成「建窗失败」。
+  本批收口用 `-Suite all -WaitSec 12` 六例 PASS。另外 PowerShell 把 stdout 接管道时缓冲严重，
+  证据文件会长时间 0 字节——直接把输出重定向到目标文件，不要 `| tee`/`| tail`。
+- PowerShell 5.1 读**无 BOM 的 UTF-8 `.ps1`** 时按 ANSI 解，含中文/省略号即语法崩
+  （「字符串缺少终止符」）；写探针脚本要么纯 ASCII，要么带 BOM。
+
+### 26.8 本批收口（终态数字）
+
+- `cargo test --offline --release --lib` **532 passed / 0 failed / 1 ignored**
+  （468 → 532 全部来自 `src/tools/` 六模块 64 条新单测）；跑前必须
+  `TEMP`/`TMP` 指到 `target/tmp`，否则新构建的测试二进制对 `%LOCALAPPDATA%` 无写权限、
+  近百条以 PermissionDenied 红。
+- `node tools/verify.cjs` **14 项 / 通过 14 / 失败 0**（app-full `帧=32 fails=0`、
+  vline `verdict=2/2`、ui `ALL PASS`）；`tools/smoke-window.ps1 -Suite all` **6/6 PASS**。
+- 组包 `target/dist-app/crabpad-vline` 38,402,933 B（36.6 MB）+ zip 19,589,039 B；
+  清单 buildId `10f6a72+2026-10-23T02-37-47-945Z`、25 项资产；包内 `crabpad.exe` 与
+  `target/release/gui-poc.exe` **逐字节相同**（exe MD5 `cf1f9c55ea325af16e361cd274320403` /
+  SHA-256 `cfe3b7c7743ba06e7df3831981df258e39b57f41c8de6690c3a76c68ee903dea`；
+  zip MD5 `9ca4282666b7b09710bc15f022f586cd` / SHA-256 `23bc87012b346c4822210e2172a4d7cc6ea7c6ef49984b18ccda92b1e9a13a66`）。
+- 证据归档 `docs/test-evidence/2026-10-23-批次15/`：90 个文件 = `verdict.txt` + `logs/` 14 份
+  + 三套截图 + `cargo-test-lib.txt` + `smoke-window.txt` + `batch15-context/`（人放进去的
+  判据对账与两张红样）+ `package.txt` + `checksums.txt`（89 条，逐文件复核通过）。
+- **未做（待用户决策）**：桶 B 编排 `.ps1` Rust 化、桶 C 活窗探针 Rust 化、
+  `check-coverage-tools.py`（`tools/` 下唯一 `.py`，它要在 crate 之外真起 release 工具壳做行为
+  探针，`cargo test --lib` 无法依赖尚未构建的兄弟 bin）、`ui/smoke-*.mjs` 十三条老架构脚本、
+  PrintWindow 档（工具自陈「只能判在不在画」，倾向删除）。
 
 ---
 

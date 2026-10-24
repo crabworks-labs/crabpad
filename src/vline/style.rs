@@ -182,9 +182,9 @@ impl Style {
     /// 13 物理 px 文字应 26，肉眼几乎读不出）。
     ///
     /// **只缩放样式表派生值**：JS inline style（`style,<id>,<key>,<value>` op）
-    /// 在 `resolve_node` 里后于本函数应用，且占位 chrome 路径（app-entry.js 的
+    /// 在 `resolve_node` 里后于本函数应用，且占位 chrome 路径（`ui/native/entries/app.js` 的
     /// `px()` 助手）**本来就已乘过 scale**——若连 inline 一起缩会双重放大
-    /// （血训：app-entry.js:381 注释「不再乘 scale（双重缩放血训）」）。
+    /// （血训：`ui/native/entries/app.js` 注释「不再乘 scale（双重缩放血训）」）。
     /// 百分比 / Auto / 纯比例量（flex-grow/shrink）与颜色不缩放。
     pub fn scale_all(&mut self, s: f32) {
         if s == 1.0 {

@@ -6,7 +6,7 @@
  * + P4：同文件双视图分屏（splitView → EditorHost 第二编辑器）/ 工作区侧栏
  * （workspaceRoot + workspaceVisible → WorkspacePane）/ 跨文件查找面板
  * （searchFilesVisible → SearchInFilesPanel）/ 运行命令对话框（runDialogVisible）
- * / 编辑器右键菜单（contextMenu → ContextMenu.vue，P4 接管 Monaco 内置菜单）
+ * / 编辑器右键菜单（contextMenu → ContextMenu.vue，P4 接管编辑器内置菜单）
  * / 工作区别名对话框（workspaceAliasOpen → WorkspaceAliasDialog，目标 = workspaceRoot）。 */
 
 import { defineStore } from 'pinia'

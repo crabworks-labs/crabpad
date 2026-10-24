@@ -1,0 +1,33 @@
+{
+  "id": "crabpad-lang-php",
+  "name": "PHP 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "PHP 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "php",
+        "aliases": [
+          "PHP"
+        ],
+        "extensions": [
+          ".php"
+        ],
+        "monarch": "lang/php.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "php",
+        "glyph": "fileCode",
+        "color": "#8892bf"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.php"
+}

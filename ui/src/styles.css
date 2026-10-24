@@ -76,8 +76,8 @@
   --mm-group-gap: 18px;
 }
 
-/* 全局 reset：font-family 严禁挂 * ——它会直接命中 Monaco 行容器/文本 span（优先于
- * 继承），阻断 .view-lines 上 Monaco 注入字体的继承链，导致编辑器字体设置静默失效
+/* 全局 reset：font-family 严禁挂 * ——它会直接命中 旧编辑器 行容器/文本 span（优先于
+ * 继承），阻断 .view-lines 上 旧编辑器 注入字体的继承链，导致编辑器字体设置静默失效
  * （代码被 Segoe UI 比例字体渲染：字间距不均、空格宽度飘忽）。字体统一挂 body 继承。 */
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -96,7 +96,7 @@ button, input, select, textarea { font-family: inherit; }
 
 /* ---- 全局滚动条（Chromium/WebHost）：透明轨道 + 细圆角滑块，悬浮加深，深浅主题跟随
  * 10px 槽位内缩 2px 透明边（content-box 裁切）→ 视觉 6px 胶囊滑块；
- * 覆盖设置面板/预览/工作区侧栏/查找结果/标签栏横滚等全部 chrome 滚动区（Monaco 自绘不受影响） */
+ * 覆盖设置面板/预览/工作区侧栏/查找结果/标签栏横滚等全部 chrome 滚动区（旧编辑器 自绘不受影响） */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
@@ -108,21 +108,6 @@ button, input, select, textarea { font-family: inherit; }
 }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
 ::-webkit-scrollbar-corner { background: transparent; }
-
-/* Monaco 自绘滚动条（不吃 ::-webkit-scrollbar）：编辑器 create 选项定 10px 槽位，
- * 此处补形状与配色——与全局滚动条同款 6px 胶囊滑块（2px 透明内缩 + content-box 裁切，
- * 全局 * 的 border-box 生效故 inline width 含边框）、颜色跟随深浅主题变量。
- * !important：monaco CSS 由 AMD loader 运行时注入 <head> 末尾，晚于本表加载。 */
-.monaco-scrollable-element > .scrollbar > .slider {
-  border: 2px solid transparent;
-  background-clip: content-box;
-  border-radius: 999px;
-  background-color: var(--scrollbar-thumb) !important;
-}
-.monaco-scrollable-element > .scrollbar > .slider:hover,
-.monaco-scrollable-element > .scrollbar > .slider.active {
-  background-color: var(--scrollbar-thumb-hover) !important;
-}
 
 /* ---- 布局骨架：标题栏 / 菜单栏 / 主区 / 状态栏 ---- */
 .app-shell { display: flex; flex-direction: column; height: 100%; position: relative; }
@@ -320,11 +305,13 @@ button, input, select, textarea { font-family: inherit; }
  * 点亮 = 品牌珊瑚色底横线（与标签脏点同源）；图标随状态整体切换 */
 .tabbar .tab-new.ws-toggle { position: relative; }
 .tabbar .tab-new.ws-toggle.on { color: var(--text); }
-.tabbar .tab-new.ws-toggle.on::after {
-  content: ""; position: absolute; left: 50%; bottom: 0;
-  transform: translateX(-50%);
+/* 点亮指示条用真子元素：V 线丢弃伪元素规则（::after 永不出现） */
+.toggle-indicator {
+  display: none; position: absolute; left: 8px; bottom: 0;
   width: 12px; height: 2.5px; border-radius: 2px; background: var(--brand, #FF6B45);
 }
+.tabbar .tab-new.ws-toggle.on .toggle-indicator,
+.tabbar-actions .preview-toggle.on .toggle-indicator { display: block; }
 .tabbar .tab-new.ws-toggle svg { transition: opacity .15s ease, transform .15s ease; }
 
 /* 标签栏右侧操作区：统一预览按钮（P4；Lucide eye/eye-off 双态，点亮 = 预览开启） */
@@ -350,11 +337,6 @@ button, input, select, textarea { font-family: inherit; }
 }
 .tabbar-actions .preview-toggle:hover:not(:disabled) { background: var(--hover2); color: var(--text); }
 .tabbar-actions .preview-toggle.on { color: var(--text); }
-.tabbar-actions .preview-toggle.on::after {
-  content: ""; position: absolute; left: 50%; bottom: 0;
-  transform: translateX(-50%);
-  width: 12px; height: 2.5px; border-radius: 2px; background: var(--brand, #FF6B45);
-}
 .tabbar-actions .preview-toggle svg { transition: opacity .15s ease, transform .15s ease; }
 .tabbar-actions .preview-toggle:disabled { opacity: 0.35; cursor: default; }
 
@@ -370,8 +352,8 @@ button, input, select, textarea { font-family: inherit; }
 /* P4 分栏拖柄：主/副容器之间 6px 热区（flexGrow 比例由 EditorHost inline style 绑定）；
  * 视觉对齐 VS Code/IDEA 分栏：1px 中线 + hover/拖动高亮 */
 .split-sash { flex: 0 0 6px; cursor: col-resize; background: transparent; position: relative; transition: background .12s ease; }
-.split-sash::after { content: ''; position: absolute; left: 2.5px; top: 0; bottom: 0; width: 1px; background: var(--border); }
-.split-sash:hover::after, .split-sash:active::after { background: var(--accent); width: 2px; left: 2px; }
+.split-sash-line { position: absolute; left: 2px; top: 0; bottom: 0; width: 1px; background: var(--border); }
+.split-sash:hover .split-sash-line, .split-sash:active .split-sash-line { background: var(--accent); width: 2px; left: 1px; }
 /* P4 文件对比：DiffEditor 铺满编辑区（继承 .editor-host 的 flex:1） */
 .editor-host-diff { width: 100%; }
 .diff-wrap { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
@@ -501,7 +483,6 @@ button, input, select, textarea { font-family: inherit; }
 .field-row .hint.ok { color: var(--ok, #3aa257); }
 .field-row .hint.warn { color: var(--warn, #c07f2f); }
 
-.modal select,
 .modal input[type='number'] {
   min-height: 28px; padding: 0 8px;
   border: 1px solid var(--border); border-radius: 6px;
@@ -515,7 +496,6 @@ button, input, select, textarea { font-family: inherit; }
 }
 .modal input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
 .modal input:disabled { background: var(--chrome); color: var(--text2); }
-.modal select:focus,
 .modal input:focus {
   outline: 2px solid rgba(0, 122, 255, 0.35);
   outline-offset: 0;
@@ -589,20 +569,24 @@ button, input, select, textarea { font-family: inherit; }
   align-self: center;
 }
 
+/* 开关：滑块必须是**真子元素**。V-line 引擎按设计丢弃全部伪元素规则
+ * （cssrules.rs 的 pseudo_element_rules_are_dropped），旧 `.toggle::after`
+ * 滑块从未上屏——用户看到的就是「一坨黑色按钮」。 */
 .toggle {
   width: 40px; height: 22px; border-radius: 11px;
-  border: 0; background: var(--hover2); cursor: pointer;
-  position: relative; transition: background 0.15s ease;
-  flex-shrink: 0;
+  border: 0; padding: 0; background: var(--hover2); cursor: pointer;
+  position: relative; flex-shrink: 0;
 }
-.toggle::after {
-  content: ''; position: absolute; top: 2px; left: 2px;
-  width: 18px; height: 18px; border-radius: 50%;
-  background: var(--accent-fg); transition: left 0.15s ease;
+.toggle-knob {
+  position: absolute; top: 2px; left: 2px;
+  /* 圆角必须写**像素**：原生声明解析只认 px（`50%` 这类百分比给 0，
+   * 见 vline/style.rs border-radius 分支），写 50% 滑块会画成方块。 */
+  width: 18px; height: 18px; border-radius: 9px;
+  background: var(--accent-fg);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 .toggle.on { background: var(--accent); }
-.toggle.on::after { left: 20px; }
+.toggle.on .toggle-knob { left: 20px; }
 
 .key-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
 .key-row .key-name { flex: 1; min-width: 0; }
@@ -636,15 +620,11 @@ button, input, select, textarea { font-family: inherit; }
   box-shadow: var(--shadow-menu);
 }
 .find-cond { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.find-cond .find-conn {
-  width: 50px; height: 28px; padding: 0 3px; flex-shrink: 0;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--chrome); color: var(--text);
-  font-size: var(--fs-s);
-}
-.find-cond .find-rule {
-  width: 82px; height: 28px; padding: 0 3px; flex-shrink: 0;
-  border: 1px solid var(--border); border-radius: 6px;
+/* 下拉统一走 AppSelect：外壳吃固定宽度，内层控件沿用查找面板的紧凑字号与 chrome 底 */
+.find-cond .find-conn { width: 50px; flex-shrink: 0; }
+.find-cond .find-rule { width: 82px; flex-shrink: 0; }
+.find-cond .app-select__control {
+  padding: 0 3px;
   background: var(--chrome); color: var(--text);
   font-size: var(--fs-s);
 }
@@ -707,7 +687,7 @@ button, input, select, textarea { font-family: inherit; }
 .find-progress-head { display: flex; align-items: center; gap: 7px; }
 .find-progress-spinner {
   width: 12px; height: 12px; flex-shrink: 0;
-  border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 6px;
   animation: find-spin .7s linear infinite;
 }
 @keyframes find-spin { to { transform: rotate(360deg); } }
@@ -758,13 +738,13 @@ button, input, select, textarea { font-family: inherit; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .btn.on:hover:not(:disabled) { background: var(--accent-hover); }
 
-/* 命中关键字词级高亮（Monaco decorations className；行内全部出现处的关键字底色，
+/* 命中关键字词级高亮（旧编辑器 decorations className；行内全部出现处的关键字底色，
  * P4 默认开启——搜索即看见关键字在哪）。透明度需在当前行带/选区叠加下仍醒目 */
 .find-word-hit { background: rgba(255, 193, 33, 0.55); border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(255, 171, 64, 0.8); }
 /* 当前命中行（大文件跳转落点）：更淡的行定位带，不与词级高亮争视觉 */
 .find-line-current { background: transparent; box-shadow: inset 3px 0 0 rgba(255, 171, 64, 0.9); }
 
-/* 鼠标悬停十字阴影（Monaco decorations className）：消费交互蓝 --find-blue 透明度
+/* 鼠标悬停十字阴影（旧编辑器 decorations className）：消费交互蓝 --find-blue 透明度
  * 分层（行带 7% / 列格 13%，交叉格自然叠加至 ~19% 成"准星"），深浅主题随变量
  * 自动继承；透明度克制——在选区/查找命中（琥珀）叠加下可见但无色彩层级冲突。
  * .crosshair-line = 悬停行整行（isWholeLine）；.crosshair-col = 悬停列字符格（inline） */
@@ -837,7 +817,7 @@ button, input, select, textarea { font-family: inherit; }
   overflow: hidden;
 }
 /* 预览全屏（应用内独占）：预览占满编辑区，编辑器（含分屏副视图）隐藏；
-   EditorHost 用 display:none 而非 v-if——Monaco 实例不销毁，退出即恢复 */
+   EditorHost 用 display:none 而非 v-if——旧编辑器 实例不销毁，退出即恢复 */
 .editor-split.preview-fullscreen > *:not(.preview-pane) { display: none; }
 .editor-split.preview-fullscreen .preview-pane { flex: 1 1 100%; border-left: none; }
 .preview-exit-fullscreen {
@@ -1301,7 +1281,7 @@ button, input, select, textarea { font-family: inherit; }
 }
 .msgbox-main { display: flex; align-items: flex-start; gap: 14px; padding: 22px 20px 16px 22px; }
 .msgbox-icon {
-  width: 38px; height: 38px; border-radius: 50%;
+  width: 38px; height: 38px; border-radius: 19px;
   display: flex; align-items: center; justify-content: center;
   flex-shrink: 0;
 }
@@ -1332,6 +1312,36 @@ button, input, select, textarea { font-family: inherit; }
 .msgbox-leave-active .msgbox { transition: transform 0.12s ease; }
 .msgbox-leave-to .msgbox { transform: scale(0.97) translateY(6px); }
 
+/* ---- 首屏过渡（2026-10-23）----
+ * 窗口在首帧合成前保持隐藏；reveal 时整屏先落「品牌底 + 标记」，随后由宿主
+ * 阶梯投递 opacity 淡出（QuickJS 无定时器，动效不能由 JS 自驱）。底色 = --chrome，
+ * 与建窗清屏色同源：窗口首现、系统纠正尺寸补清屏、veil 三者在像素上无跳变。
+ * z-index 高于消息弹窗（200）：启动期任何浮层都不能先于品牌画面出现。---- */
+.boot-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--chrome);
+}
+.boot-lockup { display: flex; align-items: center; gap: 14px; }
+.boot-mark {
+  width: 56px;
+  height: 56px;
+  border-radius: 13px;
+  background: #ff6b45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.boot-mark svg { width: 56px; height: 56px; }
+.boot-word { display: flex; flex-direction: column; gap: 4px; }
+.boot-name { font-size: 20px; font-weight: 600; color: var(--text); }
+.boot-hint { font-size: var(--fs-s); color: var(--text2); }
+
 /* ---- P4：打印视图（仅 @media print 可见；打印 = 文件名标题 + 等宽正文） ---- */
 .print-root { display: none; }
 .print-root h1 { font-size: 16px; margin: 0 0 12px; }
@@ -1345,7 +1355,8 @@ button, input, select, textarea { font-family: inherit; }
 @media print {
   /* 隐藏全部屏幕 chrome，仅保留打印视图 */
   .titlebar, .tabbar-row, .find-panel, .sif-panel, .statusbar,
-  .workspace-pane, .recovery-banner, .editor-area, .modal-overlay, .msgbox-overlay {
+  .workspace-pane, .recovery-banner, .editor-area, .modal-overlay, .msgbox-overlay,
+  .boot-veil {
     display: none !important;
   }
   .app-body { display: none !important; }
@@ -1378,3 +1389,61 @@ button, input, select, textarea { font-family: inherit; }
 .modal-footer .btn:hover { background: var(--hover); }
 .modal-footer .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .modal-footer .btn:disabled { opacity: 0.5; cursor: default; }
+/* AppInput（ui/src/components/AppInput.vue）：项目统一输入框（n-input 同形）。
+ * 边框/状态画在 wrapper（.app-input__box），内层 input 裸奔只管文字；
+ * 聚焦/错误/禁用态：聚焦用 `:focus-within`（宿主解析期按焦点节点回注祖先——
+ * 已在 find-field/sif-bar 上验证），不依赖 JS 的 @focus（宿主的焦点是 Rust 侧
+ * FormState，不派发 DOM 事件）。焦点环用 border + box-shadow——原生子集不画 outline。
+ * V 线法则：弹性行内布局由 wrapper 的 .ai-grow 锁死确定 basis 120px——
+ * 可打字 input 禁止 flex:1 1 0（文字测量被打没：占位符消失、无法输入）。 */
+.app-input { display: block; min-width: 0; }
+.app-input.ai-block { width: 100%; }
+.app-input.ai-grow { flex: 1 1 120px; min-width: 0; width: auto; }
+.app-input__box {
+  display: flex; align-items: center; gap: 6px;
+  min-height: 28px; padding: 0 9px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface);
+}
+.app-input:focus-within .app-input__box {
+  border-color: rgba(0, 122, 255, 0.55);
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18);
+}
+.app-input.is-error .app-input__box { border-color: #e06c75; }
+.app-input.is-error:focus-within .app-input__box {
+  border-color: #e06c75;
+  box-shadow: 0 0 0 3px rgba(224, 108, 117, 0.18);
+}
+.app-input.is-disabled .app-input__box { background: var(--chrome); }
+.app-input__inner {
+  flex: 1 1 auto; min-width: 0; height: 26px; padding: 0;
+  border: 0; outline: none; background: transparent; color: var(--text);
+  font-family: inherit; font-size: var(--ui-font-size); user-select: text;
+}
+.app-input__side {
+  display: flex; align-items: center; flex-shrink: 0;
+  color: var(--text2); font-size: var(--fs-s);
+}
+.app-input__clear { cursor: pointer; }
+.app-input__clear:hover { color: var(--text); }
+.app-input__error { margin-top: 4px; color: #e06c75; font-size: var(--fs-s); user-select: text; }
+/* AppSelect（ui/src/components/AppSelect.vue）：项目统一下拉，原生 <select> 薄壳。
+ * 选中标签与右侧 ▾ 由宿主绘制（option 不进布局，标签按 __selectedLabel 测量），
+ * 点击由宿主开 Picker 浮层——组件只统一外观与取值。布局壳同 AppInput：
+ * 宽度由父级 flex 决定（.ai-grow / .ai-block），固定宽度写在父级作用域。 */
+.app-select { display: block; min-width: 0; }
+.app-select.ai-block { width: 100%; }
+.app-select.ai-grow { flex: 1 1 200px; min-width: 0; width: auto; }
+.app-select.ai-block .app-select__control,
+.app-select.ai-grow .app-select__control { width: 100%; }
+.app-select__control {
+  display: block; min-width: 0; min-height: 28px; padding: 0 9px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--text);
+  font-family: inherit; font-size: var(--ui-font-size); user-select: text;
+}
+.app-select__control:focus {
+  border-color: rgba(0, 122, 255, 0.55);
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18);
+}
+.app-select.is-disabled .app-select__control { background: var(--chrome); color: var(--text2); }

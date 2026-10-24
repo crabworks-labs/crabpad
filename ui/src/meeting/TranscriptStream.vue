@@ -590,7 +590,7 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 .ts-pulse {
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: 4px;
   background: var(--accent, #5b8dd6);
   animation: ts-pulse 1.1s ease-in-out infinite;
   flex-shrink: 0;
@@ -602,7 +602,7 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 .ts-avatar {
   width: 20px;
   height: 20px;
-  border-radius: 50%;
+  border-radius: 10px;
   color: #fff;
   font-size: 11px;
   display: inline-flex;
@@ -755,7 +755,7 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 .ts-combo-dot {
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: 4px;
   flex-shrink: 0;
 }
 .ts-combo-name {

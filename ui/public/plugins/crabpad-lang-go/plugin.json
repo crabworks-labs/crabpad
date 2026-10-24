@@ -1,0 +1,33 @@
+{
+  "id": "crabpad-lang-go",
+  "name": "Go 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "Go 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "go",
+        "aliases": [
+          "Go"
+        ],
+        "extensions": [
+          ".go"
+        ],
+        "monarch": "lang/go.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "go",
+        "glyph": "code",
+        "color": "#56b6c2"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.go"
+}

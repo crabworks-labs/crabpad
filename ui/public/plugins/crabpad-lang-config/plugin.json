@@ -27,7 +27,10 @@
           "INI"
         ],
         "extensions": [
-          ".ini"
+          ".ini",
+          ".cfg",
+          ".conf",
+          ".toml"
         ],
         "monarch": "lang/ini.monarch.json"
       }

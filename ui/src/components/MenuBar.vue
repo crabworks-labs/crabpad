@@ -72,6 +72,7 @@ const openId = ref<string | null>(null)
  * 下拉是 nav 的后代，指针移入下拉不会触发 leave，无需定时器。
  * 注意：原生渲染壳里 setTimeout 是计数桩（回调不执行），不要用宽限定时器。 */
 function closeMenu(): void {
+  openedByHover.value = false
   openId.value = null
 }
 
@@ -87,8 +88,8 @@ const noEditable = computed(() => {
   return t === null || t.large === true
 })
 
-/** Monaco 内置编辑动作包装（大小写/注释/行移动） */
-function monacoAction(id: string): () => void {
+/** 编辑器内置编辑动作包装（大小写/注释/行移动） */
+function editorAction(id: string): () => void {
   return () => docs.runEditorAction(id)
 }
 
@@ -171,14 +172,14 @@ const menus = computed<MenuDef[]>(() => [
         label: t('menu.lineComment'),
         shortcut: hint('lineComment'),
         disabled: noEditable.value,
-        action: monacoAction('editor.action.commentLine'),
+        action: editorAction('editor.action.commentLine'),
       },
       {
         kind: 'item',
         label: t('menu.blockComment'),
         shortcut: hint('blockComment'),
         disabled: noEditable.value,
-        action: monacoAction('editor.action.blockComment'),
+        action: editorAction('editor.action.blockComment'),
       },
       { kind: 'sep' },
       {
@@ -186,21 +187,21 @@ const menus = computed<MenuDef[]>(() => [
         label: t('menu.upper'),
         shortcut: hint('upper'),
         disabled: noEditable.value,
-        action: monacoAction('editor.action.transformToUppercase'),
+        action: editorAction('editor.action.transformToUppercase'),
       },
       {
         kind: 'item',
         label: t('menu.lower'),
         shortcut: hint('lower'),
         disabled: noEditable.value,
-        action: monacoAction('editor.action.transformToLowercase'),
+        action: editorAction('editor.action.transformToLowercase'),
       },
       {
         kind: 'item',
         label: t('menu.titlecase'),
         shortcut: hint('titlecase'),
         disabled: noEditable.value,
-        action: monacoAction('editor.action.transformToTitlecase'),
+        action: editorAction('editor.action.transformToTitlecase'),
       },
       { kind: 'sep' },
       {
@@ -214,10 +215,10 @@ const menus = computed<MenuDef[]>(() => [
           { kind: 'item', label: t('menu.rmEmpty'), shortcut: hint('rmEmpty'), action: () => docs.applyLineTransform('rmEmpty') },
           { kind: 'item', label: t('menu.transpose'), shortcut: hint('transpose'), action: () => docs.transposeLines() },
           { kind: 'sep' },
-          { kind: 'item', label: t('menu.moveUp'), shortcut: hint('moveLineUp'), action: monacoAction('editor.action.moveLinesUpAction') },
-          { kind: 'item', label: t('menu.moveDown'), shortcut: hint('moveLineDown'), action: monacoAction('editor.action.moveLinesDownAction') },
-          { kind: 'item', label: t('menu.copyLine'), shortcut: hint('copyLine'), action: monacoAction('editor.action.copyLinesDownAction') },
-          { kind: 'item', label: t('menu.deleteLine'), shortcut: hint('deleteLine'), action: monacoAction('editor.action.deleteLines') },
+          { kind: 'item', label: t('menu.moveUp'), shortcut: hint('moveLineUp'), action: editorAction('editor.action.moveLinesUpAction') },
+          { kind: 'item', label: t('menu.moveDown'), shortcut: hint('moveLineDown'), action: editorAction('editor.action.moveLinesDownAction') },
+          { kind: 'item', label: t('menu.copyLine'), shortcut: hint('copyLine'), action: editorAction('editor.action.copyLinesDownAction') },
+          { kind: 'item', label: t('menu.deleteLine'), shortcut: hint('deleteLine'), action: editorAction('editor.action.deleteLines') },
         ],
       },
       { kind: 'sep' },
@@ -389,6 +390,10 @@ const menus = computed<MenuDef[]>(() => [
   },
 ])
 
+/** 当前下拉是否由悬停打开：悬停开→首次按下不收（否则真鼠标移入的
+ * mousemove 先 hoverOpen、随后的 mousedown toggle 立即收起，首击永远无效）。 */
+const openedByHover = ref(false)
+
 function open(id: string): void {
   openId.value = id
   // 展开文件菜单时刷新最近文件/工作区（宿主回包后响应式更新）
@@ -401,8 +406,13 @@ function open(id: string): void {
 /** 标题按下开/收；mousedown 阻止默认，避免菜单抢走编辑器焦点 */
 function toggle(id: string): void {
   if (openId.value === id) {
-    openId.value = null
+    if (openedByHover.value) {
+      openedByHover.value = false
+      return
+    }
+    closeMenu()
   } else {
+    openedByHover.value = false
     open(id)
   }
 }
@@ -411,23 +421,26 @@ function toggle(id: string): void {
  * 收起由 nav 的 mouseleave 负责——下拉/子菜单是 nav 后代，指针移入不触发 leave；
  * 宿主侧 hover 命中用解析副本（含 CSS z-index），越出 nav 矩形的下拉也能命中。 */
 function hoverOpen(id: string): void {
-  if (openId.value !== id) open(id)
+  if (openId.value !== id) {
+    openedByHover.value = true
+    open(id)
+  }
 }
 
 function choose(entry: MenuEntry): void {
   if (entry.disabled) return
   entry.action?.()
-  openId.value = null
+  closeMenu()
 }
 
 function openRecent(path: string): void {
   sendFileOpen(path)
-  openId.value = null
+  closeMenu()
 }
 
 function openRecentWorkspace(path: string): void {
   sendWorkspaceOpenPath(path)
-  openId.value = null
+  closeMenu()
 }
 
 /** 从最近工作区列表移除记录（仅删记录，不打扰当前工作区；菜单保持展开） */
@@ -436,11 +449,11 @@ function removeRecentWorkspace(path: string): void {
 }
 
 function onDocMousedown(ev: MouseEvent): void {
-  if (root.value && !root.value.contains(ev.target as Node)) openId.value = null
+  if (root.value && !root.value.contains(ev.target as Node)) closeMenu()
 }
 
 function onDocKeydown(ev: KeyboardEvent): void {
-  if (ev.key === 'Escape' && openId.value !== null) openId.value = null
+  if (ev.key === 'Escape' && openId.value !== null) closeMenu()
 }
 
 onMounted(() => {

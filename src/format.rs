@@ -1,4 +1,4 @@
-//! 文本格式化器（A.20：对齐老架构 `src/lang.rs` 的纯函数实现，零 WebView2/Monaco 依赖）。
+//! 文本格式化器（A.20：对齐老架构 `src/lang.rs` 的纯函数实现，零 WebView2/编辑器依赖）。
 //!
 //! 供 `formatTextReq` 桥命令（`reqId` 多路复用）调用：
 //! - `("json", "format")` → `format_json`（严格 JSON 走 serde_json pretty；带注释/尾随逗号走 JSONC 保留注释格式化）

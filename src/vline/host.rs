@@ -22,8 +22,12 @@ impl VlineHost {
         Self::new_with(bundle_path, None, None)
     }
 
-    /// 只 eval bundle 不装载（overlay 入口的装载原语）
-    fn new_no_mount(bundle_path: &Path) -> Self {
+    /// 只 eval bundle 不装载（overlay 入口的装载原语）。
+    ///
+    /// 也是 `crabpad-tools check-bridge` 的入口：桥通道预检验的是 host-shims 在
+    /// **eval 期**装好的 `chrome.webview` 收发语义，与「组件挂没挂」无关，
+    /// 故这里不 mount（照抄原 `.cjs` 的口径：eval 即测）。
+    pub fn new_no_mount(bundle_path: &Path) -> Self {
         let bundle =
             std::fs::read_to_string(bundle_path).expect("vline bundle 缺失（先跑 esbuild 打包）");
         let rt = Runtime::new().expect("QuickJS runtime");
@@ -33,7 +37,7 @@ impl VlineHost {
         let kb = ctx.with(|ctx| {
             ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
                 .expect("cjs shim");
-            // R1-E：装载前注入内核桥（monaco-shim 的 __kb 优先取它；缺失则退化内存桩）
+            // R1-E：装载前注入内核桥（editor-shim 的 __kb 优先取它；缺失则退化内存桩）
             let kb = install_kernel_bridge(&ctx);
             if let Err(e) = ctx.eval::<(), _>(bundle.as_bytes().to_vec()) {
                 let msg = if let rquickjs::Error::Exception = &e {
@@ -67,6 +71,25 @@ impl VlineHost {
     /// 组件名与 entry 的 COMPONENTS 注册表镜像，未知组件在 JS 侧抛错；
     /// props_json 为透传 props 对象（空串/None = 无 props）。
     pub fn new_with(bundle_path: &Path, component: Option<&str>, props_json: Option<&str>) -> Self {
+        Self::load_mount(bundle_path, component, props_json, true)
+    }
+
+    /// **不注入 `__kb`** 的装载（第十五批 D：`crabpad-tools check-kernel` 用）。
+    ///
+    /// editor-shim 的 `var kb = G.__kb || null` 因此走纯 JS 内存模型分支（退化路径）。
+    /// 产品链路恒有 `__kb`（装载前注入），这条分支只在「宿主内核不可用」时出现；
+    /// 过去它只有一个 Node 副本在跑（`check-kernel.cjs`），搬到真实 QuickJS 才能
+    /// 证明退化路径在真引擎下也不崩。
+    pub fn new_degraded(bundle_path: &Path, component: Option<&str>, props_json: Option<&str>) -> Self {
+        Self::load_mount(bundle_path, component, props_json, false)
+    }
+
+    fn load_mount(
+        bundle_path: &Path,
+        component: Option<&str>,
+        props_json: Option<&str>,
+        with_kernel: bool,
+    ) -> Self {
         let bundle =
             std::fs::read_to_string(bundle_path).expect("vline bundle 缺失（先跑 esbuild 打包）");
         let rt = Runtime::new().expect("QuickJS runtime");
@@ -79,9 +102,15 @@ impl VlineHost {
         let kb = ctx.with(|ctx| {
             ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
                 .expect("cjs shim");
-            // R1-E：与 new_no_mount 同口径——装载前注入内核桥，否则 monaco-shim
-            // 读不到 __kb（退化为 JS 内存表，文本就不在 Rust rope 了）
-            let kb = install_kernel_bridge(&ctx);
+            // R1-E：与 new_no_mount 同口径——装载前注入内核桥，否则 editor-shim
+            // 读不到 __kb（退化为 JS 内存表，文本就不在 Rust rope 了）。
+            // `with_kernel=false` 是 check-kernel 退化路径档：句柄照样建，但**不挂到
+            // JS 全局**，shim 取 `G.__kb || null` 即落进内存表分支。
+            let kb = if with_kernel {
+                install_kernel_bridge(&ctx)
+            } else {
+                std::rc::Rc::new(std::cell::RefCell::new(crate::edit::KernelBridge::new()))
+            };
             // eval 异常显式处理（rquickjs::Error::Exception 的 Display 恒为
             // "Exception"——须 catch 捉逃逸值 toString 才能定位根因）
             let eval_result = ctx.eval::<(), _>(bundle.as_bytes().to_vec());
@@ -190,6 +219,26 @@ impl VlineHost {
         self.kb.clone()
     }
 
+    /// 插件资源面（P-A 原生线）：注入 `__crabpadPluginAsset(url) -> string`。
+    ///
+    /// 由 `editor-shim.js` 的 `<script>` 装载与 `fetch` 桩同步调用——插件目录之外
+    /// 一律返回空串（宿主侧 canonicalize 前缀校验），错误不抛进 JS（桩按 onerror 处理）。
+    pub(crate) fn install_asset_reader(&self, plugins: std::rc::Rc<crate::plugins::PluginRegistry>) {
+        self.ctx.with(|ctx| {
+            let f = Function::new(ctx.clone(), move |url: String| -> String {
+                let body = plugins.read_asset(&url).unwrap_or_default();
+                if std::env::var("CRABPAD_DIAG_PLUGINS").is_ok() {
+                    println!("diag-plugins: asset {url} → {} bytes", body.len());
+                }
+                body
+            })
+            .expect("__crabpadPluginAsset");
+            ctx.globals()
+                .set("__crabpadPluginAsset", f)
+                .expect("set __crabpadPluginAsset");
+        });
+    }
+
     /// 取 ops 增量（VLINE.take() → 结构化 ops 串）
     pub fn take(&self) -> String {
         self.ctx.with(|ctx| {
@@ -225,7 +274,7 @@ impl VlineHost {
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline
                 .get(name)
-                .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（ui-entry.js 未暴露）"));
+                .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（`ui/native/entries/ui.js` 未暴露）"));
             f.call::<(), rquickjs::Undefined>(()).expect("VLINE 调用");
         });
         let _ = drain_jobs(&self.rt);
@@ -238,7 +287,7 @@ impl VlineHost {
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline
                 .get(name)
-                .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（ui-entry.js 未暴露）"));
+                .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（`ui/native/entries/ui.js` 未暴露）"));
             f.call::<(String,), rquickjs::Undefined>((arg.to_string(),))
                 .expect("VLINE 调用");
         });
@@ -374,7 +423,7 @@ fn drain_jobs(rt: &Runtime) -> usize {
     n
 }
 
-/// R1-E：注入内核桥到 QuickJS 全局 `__kb`（monaco-shim 的 createModel/getValue/…
+/// R1-E：注入内核桥到 QuickJS 全局 `__kb`（editor-shim 的 createModel/getValue/…
 /// 经它直连 Rust 编辑内核）。
 ///
 /// 同步语义（关键）：`documents.ts` 在同步路径读 `model.getValue()`（保存取全文、
@@ -508,7 +557,10 @@ mod tests {
     /// 装载真实 app bundle（桥通道测试用真实产物，不用合成 JS——血训：合成
     /// harness 两侧一致仍全绿，只有真实 entry 才能暴露接线缺口）。
     fn app_host() -> VlineHost {
-        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app-bundle.cjs");
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("bundles")
+            .join("app-bundle.cjs");
         assert!(p.exists(), "app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
         VlineHost::new_overlay_entry(&p, "mount", "", "{}")
     }
@@ -600,7 +652,7 @@ mod tests {
         assert_eq!(h.push_host(r#"{"t":"init"}"#), 0);
     }
 
-    // ---------- R1-E：内核桥（JS monaco-shim ↔ Rust rope） ----------
+    // ---------- R1-E：内核桥（JS editor-shim ↔ Rust rope） ----------
 
     /// 宿主注入的 `__kb` 必须存在且是可调用的函数面
     #[test]
@@ -658,7 +710,7 @@ mod tests {
             })
         };
         assert_eq!(opened, "ok", "openFromHost 应受理");
-        // openFromHost 是 async（await loadMonaco）——等微任务落定
+        // openFromHost 是 async（await loadEditorApi）——等微任务落定
         for _ in 0..8 {
             let _ = chrome.host_mut_for_test().drain_jobs();
         }
@@ -700,7 +752,7 @@ mod tests {
         assert_eq!(value, "甲\n乙\n丙", "内核 rope 应持有注入文本");
     }
 
-    /// 内核桥的行/位换算与 Monaco 口径一致（CJK：char 计非字节）
+    /// 内核桥的行/位换算与编辑器口径一致（CJK：char 计非字节）
     #[test]
     fn kernel_bridge_line_semantics_via_js() {
         let h = app_host();

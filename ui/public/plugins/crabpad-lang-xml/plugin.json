@@ -16,7 +16,10 @@
           "XML"
         ],
         "extensions": [
-          ".xml"
+          ".xml",
+          ".xaml",
+          ".csproj",
+          ".vcxproj"
         ],
         "formatCommand": "crabpad-lang-xml.format",
         "monarch": "lang/xml.monarch.json"

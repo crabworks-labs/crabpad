@@ -3,11 +3,15 @@
 //! 为什么自己写：`sha2` 之类是**新增直接依赖**，项目硬约定要用户确认才能加；
 //! 资产对账只需要一个 32 字节摘要，百来行纯函数 + NIST/openssl 交叉验证的测试向量
 //! 比引入一个 crate 更划算（也保证 debug/release 与任何 target 都能算）。
-//! K/H 常量表由 `target/sha256-const.mjs` 从素数立方根/平方根小数部分**推导**生成，
-//! 不是手抄（手抄错位只会让校验恒失败，排查成本高）。
+//! K/H 常量表由 `crabpad-tools sha256-const`（`src/tools/assets.rs`，原
+//! `tools/sha256-const.mjs`）从素数立方根/平方根小数部分**推导**生成，不是手抄
+//! （手抄错位只会让校验恒失败，排查成本高）；同一条对账也是 `cargo test --lib` 的断言。
 
-/// 前 64 个素数立方根的小数前 32 位（FIPS 180-4 表 4）
-const K: [u32; 64] = [
+/// 前 64 个素数立方根的小数前 32 位（FIPS 180-4 表 4）。
+///
+/// `pub` 是给 `crabpad-tools sha256-const` 对账用的：常量表**必须是推导出来的**，
+/// 手抄错位只会让校验恒失败，所以要有一条「推导值 == 表内值」的判据。
+pub const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
     0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -18,8 +22,8 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// 前 8 个素数平方根的小数前 32 位（初始哈希值）
-const H0: [u32; 8] = [
+/// 前 8 个素数平方根的小数前 32 位（初始哈希值）；可见性同 [`K`]。
+pub const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 

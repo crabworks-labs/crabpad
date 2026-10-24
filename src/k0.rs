@@ -1,6 +1,7 @@
 //! K0 黄金差分 harness（实现方案 §3 K0）：操作脚本 JSON 驱动内核 → 规范化输出
-//! （文本 + 选区 + undo 深度 + token 流）。golden corpus 由 `tools/gen-golden-cdp.mjs`
-//! CDP 驱动现役 CrabPad(Monaco) 生成。
+//! （文本 + 选区 + undo 深度 + token 流）。golden corpus 是 WebView2 时代由
+//! `tools/gen-golden-cdp.mjs`（CDP 驱动编辑器）生成的冻结基线；生成器已随
+//! WebView2 退役删除（仅存于 Git 历史），语料不再重新生成。
 //!
 //! K0 阶段的内核是 NaiveDoc（String + 快照栈）——用于把「脚本解析 → 操作应用 →
 //! 规范化输出 → 对拍」管线先钉死；K1 ropey 模型落地后替换 Doc 实现，脚本格式、
@@ -13,9 +14,9 @@
 //!   "expect": { "text": "...", "selections": [[l,c,l,c]], "undo_depth": 2,
 //!               "tokens": [[{"s":0,"e":5,"t":"..."}]] } }
 //! ```
-//! expect 段由生成器回填（Monaco 观测值）；undo_depth = 连续 undo 至文本不再
-//! 变化的步数（行为语义，Monaco 无公开 undo 深度 API）；tokens 为
-//! monaco.editor.tokenize 的逐行 (startOffset,endOffset,type) 序列。
+//! expect 段由生成器回填（编辑器观测值）；undo_depth = 连续 undo 至文本不再
+//! 变化的步数（行为语义，编辑器无公开 undo 深度 API）；tokens 为
+//! editorApi.editor.tokenize 的逐行 (startOffset,endOffset,type) 序列。
 
 use crate::edit::{EditorKernelDoc, Pos as KernelPos};
 use serde::Deserialize;
@@ -30,7 +31,7 @@ pub struct Script {
     pub initial: String,
     pub ops: Vec<Op>,
     /// 允许分歧的段落（undo_depth/selections/tokens/text）——记录不判失败；
-    /// 典型用途：K0 朴素内核无法表达的 Monaco 语义（如连续 type 合并的撤销粒度），
+    /// 典型用途：K0 朴素内核无法表达的编辑器语义（如连续 type 合并的撤销粒度），
     /// 留待 K2 实现后从 tolerance 移除。
     #[serde(default)]
     pub tolerance: Vec<String>,
@@ -43,7 +44,7 @@ pub struct Script {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Op {
-    /// 在当前光标键入文本（\n 用 newline 表达，保持操作原子性对齐 Monaco）
+    /// 在当前光标键入文本（\n 用 newline 表达，保持操作原子性对齐编辑器）
     Type { text: String },
     /// 回车断行
     Newline,
@@ -52,11 +53,11 @@ pub enum Op {
     /// 撤销 / 重做
     Undo,
     Redo,
-    /// 光标移动（line/col 均 1 起，对齐 Monaco Position 口径）
+    /// 光标移动（line/col 均 1 起，对齐 Position 口径）
     MoveTo { line: usize, col: usize },
 }
 
-/// 规范化输出（Monaco 观测侧与 Rust 侧同一形状）
+/// 规范化输出（编辑器观测侧与 Rust 侧同一形状）
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 pub struct Expect {
     #[serde(default)]
@@ -232,7 +233,7 @@ pub fn run_ops_on_kernel(doc: &mut dyn EditorKernelDoc, ops: &[Op]) -> KernelPos
     caret
 }
 
-/// 对拍：actual（Rust 侧）vs expect（Monaco golden）。返回差异描述列表（空 = 全绿）。
+/// 对拍：actual（Rust 侧）vs expect（golden 观测值）。返回差异描述列表（空 = 全绿）。
 /// `tolerance` 列出的段落差异降级为 note（入返回值的第二段，不判失败）。
 pub fn diff_expect(actual: &Expect, expect: &Expect, tolerance: &[String]) -> (Vec<String>, Vec<String>) {
     let mut diffs = Vec::new();

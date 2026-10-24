@@ -1,0 +1,33 @@
+{
+  "id": "crabpad-lang-python",
+  "name": "Python 支持",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": "Python 高亮映射与图标",
+  "engines": {
+    "crabpad": "^1.0"
+  },
+  "entry": null,
+  "contributes": {
+    "languages": [
+      {
+        "id": "python",
+        "aliases": [
+          "Python"
+        ],
+        "extensions": [
+          ".py"
+        ],
+        "monarch": "lang/python.monarch.json"
+      }
+    ],
+    "fileIcons": [
+      {
+        "extension": "py",
+        "glyph": "fileCode",
+        "color": "#98c379"
+      }
+    ]
+  },
+  "nameKey": "plugin.name.python"
+}

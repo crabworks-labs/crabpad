@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 设置对话框（P2 Task 5）：编辑器（字体/字号/行间距三档）实时预览 + 自动保存 + 快捷键录制
  * + 远程图片加载策略（P3 预览）。
- * 编辑即预览：draft 深度 watch → applyEditor 直写 store（EditorHost 响应式刷 Monaco）；
+ * 编辑即预览：draft 深度 watch → applyEditor 直写 store（EditorHost 响应式刷编辑器实例）；
  * 取消 = 快照回滚；保存 = 全量 settingsPut（宿主整体替换 editor 子树）。
  * 录制：window 捕获阶段拦截（stopPropagation 防全局快捷键误触）；Esc 取消录制、
  * Backspace/Delete 清除为「无快捷键」、纯修饰键忽略继续等待、字母/数字须含 Ctrl/Alt；
@@ -17,6 +17,7 @@ import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifi
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
 import { usePlugins } from '../stores/plugins'
 import { useUi } from '../stores/ui'
+import AppSelect from './AppSelect.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -554,15 +555,15 @@ onBeforeUnmount(() => {
           <h3>{{ t('st.editor') }}</h3>
           <div class="field-row">
             <label>{{ t('st.font') }}</label>
-            <select v-model="draft.fontFamily">
+            <AppSelect v-model="draft.fontFamily">
               <option v-for="f in fontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
-            </select>
+            </AppSelect>
           </div>
           <div class="field-row">
             <label>{{ t('st.cjkFont') }}</label>
-            <select v-model="draft.cjkFontFamily">
+            <AppSelect v-model="draft.cjkFontFamily">
               <option v-for="f in cjkFontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
-            </select>
+            </AppSelect>
             <span class="hint">{{ t('st.cjkFontHint') }}</span>
           </div>
           <div class="field-row">
@@ -612,9 +613,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="field-row">
             <label>{{ t('st.uiFont') }}</label>
-            <select v-model="draft.uiFontFamily">
+            <AppSelect v-model="draft.uiFontFamily">
               <option v-for="f in uiFontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
-            </select>
+            </AppSelect>
             <span class="hint">{{ t('st.uiFontHint') }}</span>
           </div>
           <div class="field-row">
@@ -644,10 +645,10 @@ onBeforeUnmount(() => {
           </div>
           <div class="field-row">
             <label>{{ t('st.lang') }}</label>
-            <select v-model="draft.locale">
+            <AppSelect v-model="draft.locale">
               <option value="zh">中文</option>
               <option value="en">English</option>
-            </select>
+            </AppSelect>
           </div>
           <div class="field-row">
             <label>{{ t('st.remoteImages') }}</label>
@@ -657,7 +658,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.autoLoadRemoteImages }"
               :title="draft.autoLoadRemoteImages ? t('st.autoLoadTitle') : t('st.clickLoadTitle')"
               @click="draft.autoLoadRemoteImages = !draft.autoLoadRemoteImages"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ draft.autoLoadRemoteImages ? t('st.autoLoadOn') : t('st.autoLoadOff') }}</span>
           </div>
           <div class="field-row">
@@ -719,7 +720,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.columnMode }"
               :title="draft.columnMode ? t('st.on') : t('st.off')"
               @click="draft.columnMode = !draft.columnMode"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ t('st.columnHint') }}</span>
           </div>
           <div class="field-row">
@@ -730,7 +731,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.wordWrap }"
               :title="draft.wordWrap ? t('st.on') : t('st.off')"
               @click="draft.wordWrap = !draft.wordWrap"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ draft.wordWrap ? t('st.on') : t('st.off') }}</span>
           </div>
           <div class="field-row">
@@ -741,7 +742,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.rainbowBrackets }"
               :title="draft.rainbowBrackets ? t('st.on') : t('st.off')"
               @click="draft.rainbowBrackets = !draft.rainbowBrackets"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ t('st.rainbowHint') }}</span>
           </div>
           <div class="field-row">
@@ -752,7 +753,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.crosshair }"
               :title="draft.crosshair ? t('st.on') : t('st.off')"
               @click="draft.crosshair = !draft.crosshair"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ t('st.crosshairHint') }}</span>
           </div>
         </section>
@@ -767,7 +768,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.autosave.enabled }"
               :title="draft.autosave.enabled ? t('st.on') : t('st.off')"
               @click="draft.autosave.enabled = !draft.autosave.enabled"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ draft.autosave.enabled ? t('st.on') : t('st.off') }}</span>
           </div>
           <div class="field-row">
@@ -822,7 +823,7 @@ onBeforeUnmount(() => {
               :title="cachePortable ? t('st.on') : t('st.off')"
               :disabled="cacheBusy"
               @click="togglePortable"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ cachePortable ? t('st.portableOn') : t('st.portableOff') }}</span>
           </div>
           <div class="field-row">
@@ -833,7 +834,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.diagLog }"
               :title="draft.diagLog ? t('st.on') : t('st.off')"
               @click="draft.diagLog = !draft.diagLog"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ t('st.diagLogHint') }}</span>
           </div>
           <div class="field-row">
@@ -844,7 +845,7 @@ onBeforeUnmount(() => {
               :class="{ on: draft.lowMemory }"
               :title="draft.lowMemory ? t('st.on') : t('st.off')"
               @click="draft.lowMemory = !draft.lowMemory"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <span class="hint">{{ t('st.lowMemoryHint') }}</span>
           </div>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
@@ -875,7 +876,7 @@ onBeforeUnmount(() => {
               :title="p.enabled ? t('st.on') : t('st.off')"
               :disabled="pluginBusy || p.error !== null"
               @click="togglePlugin(p.id, !p.enabled)"
-            ></button>
+            ><span class="toggle-knob"></span></button>
             <button v-if="!p.system" type="button" class="btn" :disabled="pluginBusy" @click="uninstallPlugin(p.id, p.name)">{{ t('plugin.uninstall') }}</button>
           </div>
           <div class="field-row">

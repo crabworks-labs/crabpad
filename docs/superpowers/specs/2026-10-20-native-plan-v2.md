@@ -568,10 +568,17 @@ gui-poc --shot-app-full target/shots-a4v4
 
 #### 截图取证的两条手法教训
 
-- **`--shot-app-full` 写的是 BMP**，PNG 是另一步转换；本轮曾因对照 12:xx 的**陈旧 PNG**
-  而误判「修复没生效」（新 BMP 其实已是 13:55）。已落 `target/bmp2png.ps1`（PowerShell
-  `System.Drawing`——Git Bash 里的 `convert` 是 System32 的文件系统工具，不是 ImageMagick），
-  判像素前必须先转**本轮**产物。
+- **`--shot-app-full` 的落盘格式历经两次收口**：起初写 BMP，PNG 靠另一步转换；本轮曾因对照
+  12:xx 的**陈旧 PNG** 而误判「修复没生效」（新 BMP 其实已是 13:55）。当时补了转换脚本
+  `bmp2png.ps1`（PowerShell `System.Drawing`——Git Bash 里的 `convert` 是 System32 的文件系统
+  工具，不是 ImageMagick），判像素前必须先转**本轮**产物。
+  **（2026-10-22 更正一：该脚本当时住在 `target/`，随 worktree 清理一起没了；已在
+  `tools/bmp2png.ps1` 重建并实测 4×4 BMP→PNG 红像素保真——取证工具从此一律放 `tools/`，
+  不放会被清空的构建目录。）**
+  **（2026-10-22 更正二：这一环整条取消。** `--shot*` 现由 `src/shot.rs` 用已入库的 `png` crate
+  直接写 PNG（RGB8，alpha 打平成不透明 = 旧 BMP 同口径），`tools/bmp2png.ps1` 随之删除。
+  「BMP 免编码器」当初只省几十行代码，代价却是每条目检链路都要多跑一步、多出一个会陈旧
+  会伪装的文件——正是上面那次误判的成因。）**
 - **诊断必须在与 compose 相同的链路上取**：首版探针直接对**未 resolve** 的 overlay 树调
   `paint`，字号退回缺省 13px，得出「文本完整」的错误结论，与截图矛盾。改为在 shot 步内
   复刻 clone → `resolve_native_styles_scaled_vars_state` → `VLayout::build` → `vpaint` 后，

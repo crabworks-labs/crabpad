@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /** 右键菜单（P4）：单一实例按 contextMenu.kind 分两种形态，
  * 定位/翻转/关闭交互共用（fixed + 事后校正；点击外部/Esc/滚动/失焦关闭）。
- * - editor：接管 Monaco 内置英文菜单（create options contextmenu:false），
- *   条目分两组：剪贴板组（剪切/复制/粘贴/全选，Monaco 内置 actions，仅可编辑标签）
+ * - editor：接管编辑器内置英文菜单（create options contextmenu:false），
+ *   条目分两组：剪贴板组（剪切/复制/粘贴/全选，编辑器内置 actions，仅可编辑标签）
  *   + 格式化项（formatUnified 统一入口）+ 插件命令组（menu:'context' 贡献，
  *   commands[].lang 按当前标签有效语言过滤、titleKey 走 i18n）+ BOM 组（IDEA 式
  *   移除/添加，不可用置灰可见，与状态栏菜单同一套 bomRules）。

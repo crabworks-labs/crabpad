@@ -3,7 +3,7 @@
   "name": "Web 语言支持",
   "version": "1.0.0",
   "author": "CrabPad",
-  "description": "CSS/JS/TS/HTML 高亮映射、图标与 Monaco worker 格式化",
+  "description": "CSS/JS/TS/HTML 高亮映射与文件图标",
   "engines": {
     "crabpad": "^1.0"
   },
@@ -17,8 +17,7 @@
         ],
         "extensions": [
           ".css"
-        ],
-        "formatMonaco": "always"
+        ]
       },
       {
         "id": "javascript",
@@ -46,8 +45,7 @@
         "extensions": [
           ".html",
           ".htm"
-        ],
-        "formatMonaco": "always"
+        ]
       }
     ],
     "fileIcons": [

@@ -15,7 +15,7 @@
 修法：新建 `gui/renderer-ops.js`——**按 `@vue/runtime-core` 的 RendererOptions
 全量接口（11 必需 + 3 可选）一次性实现**，而不是按报错逐个补。
 参考实现来源：`@vue/runtime-dom/dist/runtime-dom.esm-bundler.js:26-89`。
-配套 `gui/dom-ops.js` = 受控 HTML 片段解析器（insertStaticContent 的 content 是
+配套 `gui/dom-ops.js` = 受控 HTML 片段解析器（现居 `renderer-ops.js`，第十五批 B 起折入）（insertStaticContent 的 content 是
 HTML 字符串，需解析成节点树 + anchor 语义，**不能文本化**）。
 
 ### ② sheet.rs 无 `find-*` 规则（与 R1-F 同类缺口）

@@ -1,10 +1,10 @@
 //! K3 diff 引擎（实现方案 §3 K3）：imara-diff 行级 diff + similar 字符细化。
-//! 输出口径对齐 Monaco getLineChanges/getCharChanges（1-based 行列），
+//! 输出口径对齐 getLineChanges/getCharChanges（1-based 行列），
 //! similar 做 oracle 交叉验证（不进产品路径，仅测试）。
 
 use imara_diff::{Algorithm, Diff, InternedInput};
 
-/// 行级变更（Monaco ILineChange 同构；1-based，inclusive）
+/// 行级变更（ILineChange 同构；1-based，inclusive）
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineChange {
     pub orig_start: usize,
@@ -15,7 +15,7 @@ pub struct LineChange {
     pub char_changes: Vec<CharChange>,
 }
 
-/// 字符级变更（Monaco ICharChange 同构；1-based 行列）
+/// 字符级变更（ICharChange 同构；1-based 行列）
 #[derive(Debug, Clone, PartialEq)]
 pub struct CharChange {
     pub orig_start_line: usize,
@@ -28,7 +28,7 @@ pub struct CharChange {
     pub mod_end_col: usize,
 }
 
-/// 行级 diff：两文本 → 变更列表（Monaco getLineChanges 同构）
+/// 行级 diff：两文本 → 变更列表（getLineChanges 同构）
 pub fn diff_lines(orig: &str, modified: &str) -> Vec<LineChange> {
     let input = InternedInput::new(orig, modified);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
@@ -42,7 +42,7 @@ pub fn diff_lines(orig: &str, modified: &str) -> Vec<LineChange> {
         let b = &hunk.before;
         let a = &hunk.after;
         // Hunk.before/after 是 0-based 半开区间（token = 行）
-        // Monaco: 1-based, inclusive; 纯插入时 orig 区间为空（end = start - 1）
+        // 编辑器: 1-based, inclusive; 纯插入时 orig 区间为空（end = start - 1）
         let orig_start = b.start as usize + 1; // 1-based
         let orig_end = b.end as usize; // inclusive 1-based
         let mod_start = a.start as usize + 1;
@@ -70,7 +70,7 @@ pub fn diff_lines(orig: &str, modified: &str) -> Vec<LineChange> {
     changes
 }
 
-/// 字符级细化：对一对行段做字符 diff，产出 Monaco ICharChange 同构的变更。
+/// 字符级细化：对一对行段做字符 diff，产出 ICharChange 同构的变更。
 /// `orig_line_offset` / `mod_line_offset` = 该段首行的 1-based 行号。
 fn char_refine(
     orig_lines: &[&str],

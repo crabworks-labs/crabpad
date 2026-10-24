@@ -9,6 +9,7 @@
 //! 校验只在打包目录里生效，不给开发链路加负担。
 
 use serde::Deserialize;
+use std::path::Path;
 
 use crate::sha256::sha256_hex;
 
@@ -115,6 +116,87 @@ pub fn verify_bundle(bundle: &std::path::Path) -> Option<String> {
     }
 }
 
+/// 打包期生成清单并落盘（`gui-poc.exe --write-manifest <dir>`，由 `tools/package-app.ps1` 调用）。
+///
+/// 为什么在宿主而不在打包脚本：判定端一直是这里的 `sha256_hex`，此前生成端用
+/// PowerShell `Get-FileHash`——同一契约两份实现，换机器/换 PS 版本就可能「清单说
+/// 自己是对的而程序读不懂」，而这正是本模块要拦的那类错位。生成与校验同源之后
+/// 这类分家在结构上不可能发生。返回落盘路径供调用方打印。
+pub fn write_manifest(root: &Path, build_id: &str, generated_at: &str) -> Result<String, String> {
+    if !root.is_dir() {
+        return Err(format!("打包目录不存在或不是目录：{}", root.display()));
+    }
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    collect_assets(root, root, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let rows: Vec<String> = files
+        .iter()
+        .map(|(rel, bytes)| {
+            format!(
+                "    {{\"path\": \"{}\", \"sha256\": \"{}\", \"size\": {}}}",
+                json_str(rel),
+                sha256_hex(bytes),
+                bytes.len()
+            )
+        })
+        .collect();
+    let text = format!(
+        "{{\n  \"buildId\": \"{}\",\n  \"generatedAt\": \"{}\",\n  \"assets\": [\n{}\n  ]\n}}\n",
+        json_str(build_id),
+        json_str(generated_at),
+        rows.join(",\n")
+    );
+    let path = root.join(MANIFEST_FILE);
+    std::fs::write(&path, &text).map_err(|e| format!("写 {} 失败：{e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+/// 递归收集资产：`assets.manifest.json` 自身不入清单（否则每次打包都在给自己记账）。
+fn collect_assets(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("读 {} 失败：{e}", dir.display()))? {
+        let entry = entry.map_err(|e| format!("读 {} 失败：{e}", dir.display()))?;
+        let ft = entry.file_type().map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        if ft.is_dir() {
+            collect_assets(root, &entry.path(), out)?;
+            continue;
+        }
+        if !ft.is_file() {
+            continue; // 符号链接等非常规项：随包布局里不该有，跳过而非中断打包
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == MANIFEST_FILE {
+            continue;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(root)
+            .map_err(|_| format!("{} 不在 {}", entry.path().display(), root.display()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let bytes = std::fs::read(entry.path()).map_err(|e| format!("读 {rel} 失败：{e}"))?;
+        out.push((rel, bytes));
+    }
+    Ok(())
+}
+
+/// JSON 字符串字面量（只转必须转的：`"`、`\`、控制符）。路径里的中文原样留着——
+/// 清单是 UTF-8 文本，旧脚本用 ASCII 编码反而会把非 ASCII 文件名写坏。
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +293,47 @@ mod tests {
         let err = verify_bundle(&bundle).expect("错位资产必须拦下");
         assert!(err.contains("不匹配") && err.contains("整套覆盖"), "文案要能直接照做: {err}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 生成端 → 判定端整链往返：同一份 `sha256_hex` 写出的清单，运行时必须逐条放行，
+    /// 且清单不给自己记账、按路径升序、非 ASCII 文件名不被编码损坏。
+    #[test]
+    fn write_manifest_round_trips_through_the_verifier() {
+        let dir = std::env::temp_dir().join(format!("crabpad-mangen-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("app-full-bundle.cjs"), b"payload").unwrap();
+        std::fs::write(dir.join("assets").join("chrome-bundle.cjs"), b"chrome").unwrap();
+        // 中文名：旧 PS 侧 `Set-Content -Encoding ascii` 会把这类名字写坏，这里必须原样往返
+        std::fs::write(dir.join("说明.txt"), "蟹".as_bytes()).unwrap();
+        // 上一代残留清单：既不能被列进新清单，也要被整体覆盖
+        std::fs::write(dir.join(MANIFEST_FILE), "{\"buildId\":\"stale\",\"assets\":[]}").unwrap();
+
+        let saved = write_manifest(&dir, "bid-7", "2026-10-22T00:00:00Z").expect("generate");
+        assert!(saved.ends_with(MANIFEST_FILE), "{saved}");
+        let text = std::fs::read_to_string(&dir.join(MANIFEST_FILE)).unwrap();
+        let m = Manifest::parse(&text).expect("生成端产物必须被判定端解析");
+        assert_eq!(m.build_id, "bid-7");
+        let paths: Vec<&str> = m.assets.iter().map(|a| a.path.as_str()).collect();
+        assert_eq!(paths, vec!["app-full-bundle.cjs", "assets/chrome-bundle.cjs", "说明.txt"]);
+        assert!(!text.contains("stale"), "旧清单必须被整体覆盖而不是追加");
+
+        // 逐条对账（verify_bundle 按文件名查清单，走的是加载期的同一条路）
+        assert_eq!(verify_bundle(&dir.join("app-full-bundle.cjs")), None);
+        assert_eq!(verify_bundle(&dir.join("assets").join("chrome-bundle.cjs")), None);
+        assert_eq!(verify_bundle(&dir.join("说明.txt")), None);
+        // 只改内容不改清单（错位 bundle 的真实形态）→ 拦
+        std::fs::write(dir.join("app-full-bundle.cjs"), b"payloaD").unwrap();
+        let err = verify_bundle(&dir.join("app-full-bundle.cjs")).expect("错位资产必须拦下");
+        assert!(err.contains("sha256") && err.contains("整套覆盖"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 目录不存在 ≠ 「清单为空」：打包脚本要靠这条非零退出拦住半套产物
+    #[test]
+    fn write_manifest_refuses_a_missing_directory() {
+        let dir = std::env::temp_dir().join("crabpad-mangen-__no_such_dir__");
+        let err = write_manifest(&dir, "b", "t").expect_err("缺目录必须报错");
+        assert!(err.contains("打包目录"), "{err}");
     }
 }

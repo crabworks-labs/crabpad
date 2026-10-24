@@ -1,12 +1,14 @@
 <script setup lang="ts">
-/** Monaco 宿主：单编辑器实例 + 激活标签 model 切换 + 光标采集 + ready 上报
+/** 编辑器宿主：单编辑器实例 + 激活标签 model 切换 + 光标采集 + ready 上报
  * + 设置实时应用（字体/字号/行间距，P2 Task 5）+ 滚动比例采集（P3 预览同步）
- * + Monaco 主题跟随 settings（P3 深浅主题）+ 截图粘贴成文件（P3：Markdown 标签内
- * 拦截 image/* 剪贴板 → 宿主落盘 assets/ → 光标处插入 ![截图](相对路径)）。
+ * + 截图粘贴成文件（P3：Markdown 标签内拦截 image/* 剪贴板 → 宿主落盘 assets/ →
+ * 光标处插入 ![截图](相对路径)）。
+ * 实例与 model 由 `ui/native/components/editor-shim.js` 承载（model 操作转发宿主
+ * Rust rope，绘制由 V 线担纲）；主题/语法配色由宿主 settingsPut 后的 Rust 渲染层
+ * 应用，JS 侧不持有主题状态。
  * P4：同文件双视图分屏（ui.splitView → 副编辑器实例，同一 model 独立滚动/视口，
  * 主编辑器保持 documents.editor 引用职责：格式化写回/查找面板定位）。
- * Ctrl+S 等全局快捷键统一在 App.vue 的 window keydown 处理；本组件仅注册 Ctrl+F
- * 覆盖 Monaco 内置查找（P3 查找接管：内置部件不再弹出，改开多条件查找面板）。 */
+ * Ctrl+S / Ctrl+F 等快捷键统一在 App.vue 的 window keydown 处理。 */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onHostMessage, sendImagePaste } from '../bridge/client'
@@ -14,7 +16,7 @@ import type { HostMessage } from '../bridge/protocol'
 import { tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { matchesWheelBinding } from '../keys'
-import { loadMonaco } from '../monaco'
+import { loadEditorApi } from '../editor'
 import { previewKind } from '../preview'
 import { basename, useDocuments } from '../stores/documents'
 import { cjkFamilyCss, useSettings } from '../stores/settings'
@@ -23,8 +25,8 @@ import MergePane from './MergePane.vue'
 
 const emit = defineEmits<{ ready: [] }>()
 
-/** Monaco 字体栈：等宽字体 + CJK 双名回退 + monospace 兜底。
- * ASCII 取所选等宽字体（步进一致——非等宽字体在 Monaco 等宽网格下字间距/空格
+/** 编辑器字体栈：等宽字体 + CJK 双名回退 + monospace 兜底。
+ * ASCII 取所选等宽字体（步进一致——非等宽字体在编辑器等宽网格下字间距/空格
  * 宽度会不均）；中文字形回退用户所选中文字体——中文系统家族名注册为本地化中文名，
  * 英文名匹配不到，故 cjkFamilyCss 产出「英文名, '中文名'」双名携带（任一命中即生效）；
  * 未覆盖字形再兜底 monospace。
@@ -41,7 +43,7 @@ const ui = useUi()
  * （选中/复制即一整行，不被折成多个视觉行）。activeSingleLine 由当前 model 内容
  * 事件驱动（内容增删行时重算），格式化回写（压缩⇄美化）自动切换折行形态。 */
 const activeSingleLine = ref(false)
-let lineCountSub: MonacoDisposable | null = null
+let lineCountSub: EditorDisposable | null = null
 
 /** 依据当前激活标签重算单行标志，并 (re)挂内容监听（切标签/换 model 时调用） */
 function refreshSingleLine(): void {
@@ -65,7 +67,7 @@ function effectiveWrap(): 'on' | 'off' {
 }
 
 /** P4 大文件行号映射：窗口 model 行号（1..500）→ 真实文件行号（startLine + ln - 1）；
- * 普通标签返回 model 行号原值（Monaco 默认渲染）。回调在每次行渲染时取当前
+ * 普通标签返回 model 行号原值（编辑器默认渲染）。回调在每次行渲染时取当前
  * largeState（响应式 store），换窗后行号自动跟随，无须重设选项。
  * startLine = 0（窗口未落位/瞬态）时回退 ln，避免显示负数/0 行号 */
 function renderLineNumber(ln: number): string {
@@ -85,15 +87,15 @@ function renderLineNumber(ln: number): string {
  * 位置补齐新入视口行的纵格。 ---- */
 
 /** 十字阴影装饰集（主/副编辑器各一；切 model、关设置、鼠标移出时清空） */
-let crosshairMain: MonacoDecorationsCollection | null = null
-let crosshairSec: MonacoDecorationsCollection | null = null
+let crosshairMain: EditorDecorationsCollection | null = null
+let crosshairSec: EditorDecorationsCollection | null = null
 
 /** 构造十字阴影装饰：悬停行整行 + 可视行内悬停列的字符格 */
-function buildCrosshair(ed: MonacoStandaloneCodeEditor, pos: MonacoCursorPosition): MonacoDeltaDecoration[] {
+function buildCrosshair(ed: EditorInstance, pos: EditorCursorPosition): EditorDeltaDecoration[] {
   const model = ed.getModel()
   if (model === null) return []
   const lineCount = model.getLineCount()
-  const out: MonacoDeltaDecoration[] = [
+  const out: EditorDeltaDecoration[] = [
     {
       range: { startLineNumber: pos.lineNumber, startColumn: 1, endLineNumber: pos.lineNumber, endColumn: 1 },
       options: { isWholeLine: true, className: 'crosshair-line' },
@@ -113,10 +115,10 @@ function buildCrosshair(ed: MonacoStandaloneCodeEditor, pos: MonacoCursorPositio
 }
 
 /** 为编辑器实例挂十字阴影（mousemove 定位 + mouseleave 清除 + 滚动补格）；返回装饰集 */
-function attachCrosshair(ed: MonacoStandaloneCodeEditor): MonacoDecorationsCollection {
+function attachCrosshair(ed: EditorInstance): EditorDecorationsCollection {
   const decos = ed.createDecorationsCollection()
   /** 最近悬停位置与签名（null = 鼠标不在文本区；签名防同格重复重建装饰） */
-  let lastPos: MonacoCursorPosition | null = null
+  let lastPos: EditorCursorPosition | null = null
   let lastKey = ''
   ed.onMouseMove((e) => {
     const pos = e.target?.position ?? null
@@ -148,50 +150,29 @@ function attachCrosshair(ed: MonacoStandaloneCodeEditor): MonacoDecorationsColle
 
 const container = ref<HTMLElement | null>(null)
 
-/** 主题三值 → Monaco 主题名（P4 后迭代护眼：green = vs 浅色底座 + 豆沙绿背景覆盖） */
-function monacoThemeName(theme: 'light' | 'dark' | 'green'): string {
-  if (theme === 'dark') return 'vs-dark'
-  if (theme === 'green') return 'crabpad-green'
-  return 'vs'
-}
-
-/** 护眼主题注册（一次即可；仅覆盖背景/行号等少数色键，其余继承 vs 语法配色） */
-function defineGreenTheme(m: MonacoApi): void {
-  m.editor.defineTheme('crabpad-green', {
-    base: 'vs',
-    inherit: true,
-    rules: [],
-    colors: {
-      'editor.background': '#C7EDCC',
-      'editor.foreground': '#1D1D1F',
-      'editorLineNumber.foreground': '#5F6B61',
-      'editorLineNumber.activeForeground': '#1D1D1F',
-    },
-  })
-}
-/** 滚轮列选择监听挂载点（编辑区分屏容器；捕获期先于 Monaco 内部 wheel 监听） */
+/** 滚轮列选择监听挂载点（编辑区分屏容器；捕获期先于编辑器内部 wheel 监听） */
 const splitRoot = ref<HTMLElement | null>(null)
-let editor: MonacoStandaloneCodeEditor | null = null
-let monacoApi: MonacoApi | null = null
+let editor: EditorInstance | null = null
+let editorApi: EditorApi | null = null
 
 onMounted(async () => {
-  // 滚轮列选择：捕获期先于 Monaco 内部 wheel 监听（preventDefault + stopPropagation
+  // 滚轮列选择：捕获期先于编辑器内部 wheel 监听（preventDefault + stopPropagation
   // 拦下其滚动），仅修饰键组合命中时接管；mousedown 亦捕获期复位会话
   splitRoot.value?.addEventListener('wheel', onWheelCapture, { capture: true, passive: false })
   splitRoot.value?.addEventListener('mousedown', onWheelSelectReset, true)
   // Ctrl+Shift+Alt+左键拖拽列选择：捕获期入口（命中三修饰键才接管，见 onDragColumnDown）
   splitRoot.value?.addEventListener('mousedown', onDragColumnDown, true)
-  let monaco: MonacoApi
+  let api: EditorApi
   try {
-    monaco = await loadMonaco()
+    api = await loadEditorApi()
   } catch (err) {
-    console.error('[monaco] 装载失败，编辑器不可用', err)
+    console.error('[editor] 装载失败，编辑器不可用', err)
     emit('ready') // 失败也放行，避免启动加载层永久停留
     return
   }
   if (!container.value) return
-  monacoApi = monaco
-  editor = monaco.editor.create(container.value, {
+  editorApi = api
+  editor = editorApi.editor.create(container.value, {
     model: null,
     fontFamily: fontCss(settings.fontFamily),
     fontSize: settings.fontSize,
@@ -212,13 +193,7 @@ onMounted(async () => {
     renderLineHighlight: 'none', // 当前行边框盒关闭（行定位由十字阴影承担）
     unicodeHighlight: { ambiguousCharacters: false }, // 全角标点：；（）等不再画"易混淆字符"框
   })
-  // P3 深浅主题 + 护眼：持久化主题在建实例后立即应用（注册 green 后按三值映射）
-  defineGreenTheme(monaco)
-  monaco.editor.setTheme(monacoThemeName(settings.editor.theme))
-  // P3 查找接管：addCommand 覆盖 Monaco 内置 Ctrl+F（内置查找部件不再弹出）改开
-  // 多条件查找面板。已知取舍：addCommand 不感知自定义键位——用户把 find 改绑其他键后
-  // Ctrl+F 仍会打开面板（Monaco 仅吞注册过的组合键；改绑键位由 App.vue 捕获期分发）。
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF, () => ui.openFindPanel())
+  // P3 查找接管：Ctrl+F 由 App.vue 捕获期分发改开多条件查找面板
   editor.updateOptions({ readOnly: docs.activeTab?.large === true }) // P3 Task 6 大文件只读
   editor.setModel(docs.activeTab?.model ?? null)
   refreshSingleLine() // 初始标签的单行监听（后续切换由 model watch 驱动）
@@ -334,7 +309,7 @@ watch(
   },
 )
 
-// 设置实时生效（P2 Task 5 设置面板 live 预览）：字体（含中文回退）/字号/行间距变更即刻刷 Monaco
+// 设置实时生效（P2 Task 5 设置面板 live 预览）：字体（含中文回退）/字号/行间距变更即刻刷编辑器
 watch(
   () => [settings.fontFamily, settings.editor.cjkFontFamily, settings.fontSize, settings.lineHeight] as const,
   ([fontFamily, , fontSize, lineHeight]) => {
@@ -350,7 +325,7 @@ watch(
 )
 
 // P4 列模式/自动换行（含单行 JSON 抑制）：双实例同步（columnSelection 与 readOnly
-// 正交；切换保留光标与选区——Monaco 既有行为）
+// 正交；切换保留光标与选区——编辑器既有行为）
 watch(
   () => [settings.editor.columnMode, settings.editor.wordWrap, activeSingleLine.value, docs.activeTab?.format] as const,
   ([columnMode]) => {
@@ -377,14 +352,14 @@ watch(
  * 主编辑器保持 documents.editor 职责不变 ---- */
 
 const secondaryContainer = ref<HTMLElement | null>(null)
-let secondaryEditor: MonacoStandaloneCodeEditor | null = null
+let secondaryEditor: EditorInstance | null = null
 
 /* ---- P4 文件对比：activeTab.diffTarget 有值 → DiffEditor 接管编辑区
  * （左 original = 对比目标只读，右 modified = 当前标签 model 可编辑，差异行级/字符级
  * 高亮 + 中间 sash 原生拖动）；标签级状态，切标签各自独立；退出 = 清 diffTarget。 ---- */
 
 const diffContainer = ref<HTMLElement | null>(null)
-let diffEditor: MonacoDiffEditor | null = null
+let diffEditor: DiffEditorApi | null = null
 
 /** 对比态标签（diffTarget 存在的 activeTab；模板窄化用，避免链式可选的 TS 报错） */
 const diffTab = computed(() => {
@@ -398,7 +373,7 @@ const mergeTab = computed(() => {
 })
 
 /** 对比模式共享选项（对齐主/副编辑器观感：字体栈/换行/无 minimap/无内置右键等） */
-function diffOptions(): MonacoDiffEditorOptions {
+function diffOptions(): EditorDiffOptions {
   return {
     originalEditable: false, // 左侧对比目标只读
     renderSideBySide: true,
@@ -427,13 +402,12 @@ function ensureDiffView(): void {
   if (target !== null && tab?.merge === undefined) {
     // 互斥：进入对比自动关同文件分屏（两个双栏视图无叠加意义）
     if (ui.splitView) ui.splitView = false
-    const m = monacoApi
+    const m = editorApi
     if (m === null || diffContainer.value === null) return
     if (diffEditor === null) {
       diffEditor = m.editor.createDiffEditor(diffContainer.value, diffOptions())
-      // 光标上报与 Ctrl+F 接管挂 modified（右）侧——对比模式唯一可编辑侧
+      // 光标上报挂 modified（右）侧——对比模式唯一可编辑侧
       const mod = diffEditor.getModifiedEditor()
-      mod.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyF, () => ui.openFindPanel())
       mod.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
     }
     diffEditor.setModel({ original: target.model, modified: docs.activeTab?.model ?? target.model })
@@ -448,7 +422,7 @@ watch(
   () => ensureDiffView(),
   // flush:'post'——v-if 容器渲染挂载后触发，ref 已就绪（sync + nextTick 不可靠：
   // sync watcher 先于 render 入队执行时无 pending flush，nextTick 立即 resolve 拿到 null 容器）。
-  // dispose 安全：disposeTab 同步段与本 post 回调间无 Monaco 宏任务回调介入窗口。
+  // dispose 安全：disposeTab 同步段与本 post 回调间无编辑器宏任务回调介入窗口。
   { flush: 'post' },
 )
 
@@ -509,7 +483,7 @@ watch(
   async (on) => {
     if (on) {
       await nextTick()
-      const m = monacoApi
+      const m = editorApi
       if (m === null || secondaryContainer.value === null) return
       secondaryEditor = m.editor.create(secondaryContainer.value, {
         model: docs.activeTab?.model ?? null,
@@ -531,7 +505,6 @@ watch(
         renderLineHighlight: 'none', // 当前行边框盒关闭
         unicodeHighlight: { ambiguousCharacters: false }, // 全角标点不画框
       })
-      secondaryEditor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyF, () => ui.openFindPanel())
       secondaryEditor.onDidChangeCursorPosition((e) => ui.setCursor(e.position.lineNumber, e.position.column))
       crosshairSec = attachCrosshair(secondaryEditor) // 副编辑器同步挂十字阴影
     } else {
@@ -551,7 +524,7 @@ watch(
 
 /** 滚轮列选择会话（同 model 内连续滚动共享锚点与行距累积） */
 interface WheelColumnSession {
-  model: MonacoTextModel
+  model: EditorTextModel
   anchorLine: number
   startCol: number
   endCol: number
@@ -564,11 +537,11 @@ interface WheelColumnSession {
 }
 
 let wheelCol: WheelColumnSession | null = null
-/** 每行选择的滚轮像素当量（对齐 Monaco 默认滚速观感） */
+/** 每行选择的滚轮像素当量（对齐编辑器默认滚速观感） */
 const WHEEL_LINE_PX = 40
 
 /** 选区签名（行:列-行:列 串接；与 setSelections 构造集一致比对） */
-function selectionSig(sels: MonacoSelection[]): string {
+function selectionSig(sels: EditorSelection[]): string {
   return sels.map((s) => `${s.startLineNumber}:${s.startColumn}-${s.endLineNumber}:${s.endColumn}`).join('|')
 }
 
@@ -593,7 +566,7 @@ function onWheelCapture(ev: WheelEvent): void {
   if (ed === null || tab === null || tab.large === true || tab.model !== ed.getModel()) return
   if (ev.deltaY === 0) return // 纯横向滚动（斜轮）：不接管
   ev.preventDefault()
-  ev.stopPropagation() // 拦下 Monaco 自身滚动（含 Alt 快滚）
+  ev.stopPropagation() // 拦下编辑器自身滚动（含 Alt 快滚）
   const model = tab.model
   const lineCount = model.getLineCount()
   // 重锚：无会话 / 换 model / 选区已被用户改动（点击、输入、方向键移动）
@@ -623,7 +596,7 @@ function onWheelCapture(ev: WheelEvent): void {
   s.extent = Math.max(1 - s.anchorLine, Math.min(lineCount - s.anchorLine, s.extent + lines))
   const top = Math.min(s.anchorLine, s.anchorLine + s.extent)
   const bottom = Math.max(s.anchorLine, s.anchorLine + s.extent)
-  const sels: MonacoISelection[] = []
+  const sels: EditorSelectionShape[] = []
   for (let ln = top; ln <= bottom; ln++) {
     const maxCol = model.getLineMaxColumn(ln)
     const c1 = Math.min(s.startCol, maxCol)
@@ -642,12 +615,12 @@ function onWheelCapture(ev: WheelEvent): void {
 
 /* ---- Ctrl+Shift+Alt+左键拖拽列选择：三修饰键按住时按下左键锚定，拖动逐行矩形块选
  * （多光标选区，列区间取锚/当前列 min-max，短行按行尾钳位——与滚轮列选择同语义）；
- * 捕获期拦下 Monaco 原生拖选，松开左键或修饰键中途释放、切 model 均结束会话。 ---- */
+ * 捕获期拦下编辑器原生拖选，松开左键或修饰键中途释放、切 model 均结束会话。 ---- */
 
 /** 拖拽列选择会话（左键按下到抬起） */
 interface DragColumnSession {
-  ed: MonacoStandaloneCodeEditor
-  model: MonacoTextModel
+  ed: EditorInstance
+  model: EditorTextModel
   anchorLine: number
   anchorCol: number
 }
@@ -680,7 +653,7 @@ function onDragColumnMove(ev: MouseEvent): void {
   const bottom = Math.max(s.anchorLine, pos.lineNumber)
   const c1 = Math.min(s.anchorCol, pos.column)
   const c2 = Math.max(s.anchorCol, pos.column)
-  const sels: MonacoISelection[] = []
+  const sels: EditorSelectionShape[] = []
   for (let ln = top; ln <= bottom; ln++) {
     const maxCol = s.model.getLineMaxColumn(ln)
     const a = Math.min(c1, maxCol)
@@ -714,7 +687,7 @@ function onDragColumnDown(ev: MouseEvent): void {
   const pos = ed.getTargetAtClientPoint(ev.clientX, ev.clientY)?.position ?? null
   if (pos === null) return // 行号栏/空白区：放行原生行为
   ev.preventDefault()
-  ev.stopImmediatePropagation() // 拦下 Monaco 原生拖选（同元素后置监听仅滚轮会话复位，无副作用）
+  ev.stopImmediatePropagation() // 拦下编辑器原生拖选（同元素后置监听仅滚轮会话复位，无副作用）
   wheelCol = null
   dragCol = { ed, model: tab.model, anchorLine: pos.lineNumber, anchorCol: pos.column }
   ed.setSelections([{ // 锚点落为单光标（选区签名与滚轮列选择会话口径一致）
@@ -738,20 +711,12 @@ watch(
   },
 )
 
-// P3 深浅主题 + 护眼实时切换（视图菜单「主题」/ 设置面板 / settingsLoaded）：Monaco 三值映射
-watch(
-  () => settings.editor.theme,
-  (theme) => {
-    monacoApi?.editor.setTheme(monacoThemeName(theme))
-  },
-)
-
 /* ---- P3 截图粘贴成文件：Markdown 标签内拦截 image/* 剪贴板项 → 宿主落盘 md 目录
  * assets/ → imagePasted 回包后光标处插入 ![截图](相对路径)（预览自动闭环 readImage）。
  * 剪贴板无图片则放行默认文本粘贴；非 Markdown 标签不接管。 ---- */
 
 /** 在途粘贴请求的目标 model 队列（宿主按序回包，FIFO 对应防粘贴后切标签错位插入） */
-const pendingPastes: MonacoTextModel[] = []
+const pendingPastes: EditorTextModel[] = []
 let offHostMessages: (() => void) | null = null
 
 function onPaste(ev: ClipboardEvent): void {
@@ -811,7 +776,7 @@ function onHostMsg(msg: HostMessage): void {
   ])
 }
 
-/** 右键（contextmenu: false 后 Monaco 不再吞）：容器级接管 → ContextMenu.vue 自定义菜单
+/** 右键（contextmenu: false 后编辑器不再吞）：容器级接管 → ContextMenu.vue 自定义菜单
  * （剪切/复制/粘贴/全选 + 格式化 + JSON 压缩/转义/去转义，随界面语言）。
  * 大文件只读标签与空标签不开（无可操作内容）。 */
 function onContextMenu(ev: MouseEvent): void {
@@ -835,7 +800,7 @@ onBeforeUnmount(() => {
   pendingPastes.length = 0
   crosshairMain = null // 装饰集随 editor.dispose 释放，引用置空防悬垂
   crosshairSec = null
-  monacoApi = null
+  editorApi = null
   docs.setEditor(null)
   diffEditor?.dispose()
   diffEditor = null
@@ -861,7 +826,7 @@ onBeforeUnmount(() => {
       v-if="ui.splitView && docs.activeTab?.diffTarget === undefined"
       class="split-sash"
       @pointerdown="onSashDown"
-    ></div>
+    ><span class="split-sash-line"></span></div>
     <div
       v-if="ui.splitView"
       v-show="docs.activeTab?.diffTarget === undefined"

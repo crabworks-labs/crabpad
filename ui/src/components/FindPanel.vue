@@ -5,8 +5,7 @@
  * （放大镜 + 内嵌命中计数 + 「Aa」大小写切换 + ↑↓/高亮笔/关闭图标钮），
  * 附加条件行对齐排列；大小写为行内 Aa 图标切换（IDEA 交互），不再是下拉。
  * 非模态：条件变更 300ms 防抖重算；Enter 下一个 / Shift+Enter 上一个 / Esc 关闭；
- * 全部高亮 = 命中行整行装饰（styles.css .find-line-hit）；Ctrl+F 由 App.vue 捕获期拦截切换
- * （Monaco 内置 Ctrl+F 亦被 EditorHost addCommand 接管，内置部件不弹出）。
+ * 全部高亮 = 命中行整行装饰（styles.css .find-line-hit）；Ctrl+F 由 App.vue 捕获期拦截切换。
  * P3 查找历史：命中导航即记录条件组快照（describe() 摘要去重置顶，≤8 条，
  * localStorage 持久化，应用级共享）；「历史」折叠行点击 chip 回填条件。
  * P4 后台化：大文件查找改宿主后台线程（searchFile 带 seq，宿主活动序号失效旧查询），
@@ -36,6 +35,7 @@ import {
 import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { useDocuments } from '../stores/documents'
+import AppSelect from './AppSelect.vue'
 import { useUi } from '../stores/ui'
 
 const docs = useDocuments()
@@ -168,14 +168,14 @@ function applyHistory(h: HistoryEntry): void {
   conditions[0].connector = null
 }
 
-/* ---- select 显式转类型（v-model 会把 option 值收窄成 string） ---- */
+/* ---- 下拉取值（AppSelect 已把原生 change 归一成值） ---- */
 
-function onConnectorChange(c: FindCondition, ev: Event): void {
-  c.connector = (ev.target as HTMLSelectElement).value as Connector
+function onConnectorChange(c: FindCondition, value: string): void {
+  c.connector = value as Connector
 }
 
-function onRuleChange(c: FindCondition, ev: Event): void {
-  c.rule = (ev.target as HTMLSelectElement).value as Rule
+function onRuleChange(c: FindCondition, value: string): void {
+  c.rule = value as Rule
 }
 
 /** 大小写切换（IDEA 风格「Aa」内嵌图标按钮，替代下拉） */
@@ -352,7 +352,7 @@ watch(conditions, scheduleRecompute, { deep: true })
  * 大文件窗口重建即时重映射高亮 + 消费 pendingLargeReveal 补行内精确选中
  * （只读标签内容变更仅来自换窗：走 300ms 防抖会让跳转落点高亮迟到，
  * 换窗频繁时防抖持续顺延甚至永不触发） */
-let contentSub: MonacoDisposable | null = null
+let contentSub: EditorDisposable | null = null
 
 function onActiveModelContentChange(): void {
   if (docs.activeTab?.large === true) {
@@ -364,7 +364,7 @@ function onActiveModelContentChange(): void {
 }
 
 /** contentSub 订阅同步（watch 回调与 onMounted 补建共用） */
-function syncContentSub(m: MonacoTextModel | null): void {
+function syncContentSub(m: EditorTextModel | null): void {
   contentSub?.dispose()
   contentSub = m === null ? null : m.onDidChangeContent(onActiveModelContentChange)
 }
@@ -385,13 +385,13 @@ watch(
  * 命中行从 model 取行内容经 lineHits 枚举区间（大文件窗口行 = 文件行同文本，
  * 换窗重映射即重算）；旧「整行底色 find-line-hit」由词级替代（更精准不糊满行） ---- */
 
-let decorations: MonacoDecorationsCollection | null = null
-let currentDecorations: MonacoDecorationsCollection | null = null
+let decorations: EditorDecorationsCollection | null = null
+let currentDecorations: EditorDecorationsCollection | null = null
 
 /** 单行词级装饰（lineNumber = model 行）：行内容枚举全部命中区间 → 装饰数组段。
  * 必须用 inlineClassName（行内文本 span）——className 是整行级字段，
  * 无 isWholeLine 时行级路径不渲染，词级高亮会静默失效 */
-function wordDecorations(lineNumber: number, content: string): MonacoDeltaDecoration[] {
+function wordDecorations(lineNumber: number, content: string): EditorDeltaDecoration[] {
   return lineHits(conditions, content).map((h) => ({
     range: {
       startLineNumber: lineNumber,
@@ -432,7 +432,7 @@ function refreshHighlight(): void {
     const ls = tab.largeState
     const end = ls.startLine + ls.windowLines - 1
     const maxLine = model.getLineCount()
-    const out: MonacoDeltaDecoration[] = []
+    const out: EditorDeltaDecoration[] = []
     for (const l0 of matchedLines.value) {
       const fileLine = l0 + 1
       if (fileLine < ls.startLine || fileLine > end) continue
@@ -442,7 +442,7 @@ function refreshHighlight(): void {
       if (out.length >= MAX_WORD_DECORATIONS) break
     }
     decorations.set(out)
-    // 换窗瞬间（setValue 同步链内）set 的装饰可能在 Monaco 视图重建中被丢弃
+    // 换窗瞬间（setValue 同步链内）set 的装饰可能在编辑器视图重建中被丢弃
     // （decorations 应用早于新内容渲染管线）——下一帧幂等重画兜底
     if (out.length > 0) {
       window.requestAnimationFrame(() => {
@@ -454,7 +454,7 @@ function refreshHighlight(): void {
     return
   }
   // 普通文件：命中行逐行枚举行内全部出现处
-  const out: MonacoDeltaDecoration[] = []
+  const out: EditorDeltaDecoration[] = []
   for (const l of matchedLines.value) {
     const ln = l + 1
     if (ln > model.getLineCount()) break
@@ -556,7 +556,7 @@ let revealRetries = 0
 /** 行内首个命中区间（reveal 定位用；无命中返回 null）。
  * 长行折行场景必须 reveal 命中区间而非整行——revealLineInCenter 只保证行首
  * 视觉段进视口，折行/不换行长行中后段的关键字仍落屏外（需手动滚轮找词） */
-function firstHitRange(model: MonacoTextModel, ml: number): MonacoRange | null {
+function firstHitRange(model: EditorTextModel, ml: number): EditorRange | null {
   const hit = firstHit(conditions, model.getLineContent(ml))
   if (hit === null) return null
   return {
@@ -569,7 +569,7 @@ function firstHitRange(model: MonacoTextModel, ml: number): MonacoRange | null {
 
 /** 行内精确选中：model 行号 → 行内首个命中选区（无命中光标落行首）；
  * 返回首个命中区间供 revealRangeInCenter 使用（无命中返回 null） */
-function selectHitInLine(editor: MonacoStandaloneCodeEditor, model: MonacoTextModel, ml: number): MonacoRange | null {
+function selectHitInLine(editor: EditorInstance, model: EditorTextModel, ml: number): EditorRange | null {
   const range = firstHitRange(model, ml)
   if (range !== null) {
     editor.setSelection(range)
@@ -580,7 +580,7 @@ function selectHitInLine(editor: MonacoStandaloneCodeEditor, model: MonacoTextMo
 }
 
 /** 大文件窗口重建后的跳转落点消费：目标行在窗口内 → 词级高亮补画 + 当前行带 +
- * 居中（选区清除——词级高亮已承担标记，Monaco 只读选区蓝底会盖住词色）；
+ * 居中（选区清除——词级高亮已承担标记，编辑器只读选区蓝底会盖住词色）；
  * 不在（初始窗口先到等瞬态）→ 保留标记待跳转窗口落位补选 */
 function consumeLargeReveal(): void {
   if (pendingLargeReveal < 0) return
@@ -891,19 +891,19 @@ onBeforeUnmount(() => {
 <template>
   <div ref="rootEl" class="find-panel" @keydown="onPanelKeydown">
     <div v-for="(c, i) in conditions" :key="c.id" class="find-cond" :class="{ main: i === 0 }">
-      <select
+      <AppSelect
         v-if="i > 0"
         class="find-conn"
         :title="t('find.connTitle')"
-        :value="c.connector ?? 'and'"
+        :model-value="c.connector ?? 'and'"
         @change="onConnectorChange(c, $event)"
       >
         <option v-for="o in CONNECTOR_OPTIONS" :key="o.value" :value="o.value">{{ t(`conn.${o.value}`) }}</option>
-      </select>
+      </AppSelect>
 
-      <select class="find-rule" :value="c.rule" @change="onRuleChange(c, $event)">
+      <AppSelect class="find-rule" :model-value="c.rule" @change="onRuleChange(c, $event)">
         <option v-for="o in RULE_OPTIONS" :key="o.value" :value="o.value">{{ t(`rule.${o.value}`) }}</option>
-      </select>
+      </AppSelect>
 
       <div class="find-field">
         <svg v-if="i === 0" class="find-glass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

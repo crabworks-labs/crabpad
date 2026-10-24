@@ -1,6 +1,6 @@
 /**
- * 文档标签页 store：标签数据（含 Monaco model）+ 激活态 + 打开/关闭/保存流转。
- * model 用 markRaw 存储（避免 Vue 代理包裹 Monaco 内部对象）；
+ * 文档标签页 store：标签数据（含编辑器 model）+ 激活态 + 打开/关闭/保存流转。
+ * model 用 markRaw 存储（避免 Vue 代理包裹编辑器内部对象）；
  * dirty 由各 model 自身的 onDidChangeContent 精确置位（与激活态解耦）。
  * P2 Task 3：path=null 的未保存标签（虚拟 URI 建模）+ 会话快照/恢复/退出。
  * P3 Task 6：大文件只读窗口模式（tab.large + largeState——按需 readLines 分窗加载，
@@ -31,7 +31,7 @@ import type {
   SessionTabPayload,
   SliceSavedMessage,
 } from '../bridge/protocol'
-import { loadMonaco } from '../monaco'
+import { loadEditorApi } from '../editor'
 import { langIdFromPath, pluginLangName, pluginFormatterForLang, sniffViaRegistry, executePluginCommand } from '../plugins/registry'
 import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, transposeWithPrevious } from '../lineOps'
 import { resolveRestoredActiveIndex } from './sessionFocus'
@@ -85,7 +85,7 @@ export interface DocTab {
   dirty: boolean
   /** 内存 BOM 标志（状态栏菜单切换 + 置脏，随下次保存落盘；打开时来自宿主检出） */
   bom: boolean
-  model: MonacoTextModel
+  model: EditorTextModel
   /** 大文件只读窗口模式（P3 Task 6；true 时编辑器 readOnly、永不置脏、不入会话快照） */
   large?: boolean
   /** 大文件窗口状态（large 为 true 时存在） */
@@ -94,10 +94,10 @@ export interface DocTab {
   sliceOf?: SliceInfo | null
   /** 文件对比目标（P4 文件对比；存在 = 该标签处于对比模式，EditorHost 切 DiffEditor：
    * 左侧 original = 此 model（只读），右侧 modified = 标签自身 model） */
-  diffTarget?: { path: string; model: MonacoTextModel }
+  diffTarget?: { path: string; model: EditorTextModel }
   /** 三栏合并状态（P4 迭代 2；存在 = 合并进行中，MergePane 三栏视图。
    * model = 中间合并结果（可编辑）；左=本标签 model、右=diffTarget model 只读） */
-  merge?: { model: MonacoTextModel }
+  merge?: { model: EditorTextModel }
   /** 嗅探防抖定时器 id（未保存标签 plaintext 期内容变更 800ms 后嗅探） */
   sniffTimer?: number
 }
@@ -106,7 +106,7 @@ export interface DocTab {
 let nextTabId = 1
 
 /** 在途插件格式化目标 model（防连点重入占位；finally 释放） */
-let formattingModel: MonacoTextModel | null = null
+let formattingModel: EditorTextModel | null = null
 
 export function basename(path: string | null): string {
   if (path === null) return t('doc.unsaved')
@@ -119,7 +119,7 @@ export const useDocuments = defineStore('documents', {
     tabs: [] as DocTab[],
     activeIndex: -1,
     /** 另存为发起时记录的原 model（fileSaved 回包据此替换标签路径；model 比对不受 null 路径歧义影响） */
-    saveAsModel: null as MonacoTextModel | null,
+    saveAsModel: null as EditorTextModel | null,
     /** 手动保存发起时记录的路径（fileSaveMissing 回包据此区分手动/自动保存：
      * 匹配才弹确认框；自动保存 tick 不设标记 → 静默跳过保持 dirty） */
     missingConfirmPath: null as string | null,
@@ -130,10 +130,10 @@ export const useDocuments = defineStore('documents', {
     /** 最近工作区别名映射（path→别名，仅含已设项；随 recentWorkspacesList 整体替换，
      * 缺省 = 空映射——宿主空映射省略键） */
     workspaceAliases: {} as Record<string, string>,
-    /** Monaco 编辑器实例（EditorHost 挂载时注册；格式化写回时保持光标位置用） */
-    editor: null as MonacoStandaloneCodeEditor | null,
+    /** 编辑器实例（EditorHost 挂载时注册；格式化写回时保持光标位置用） */
+    editor: null as EditorInstance | null,
     /** 在途切片写回请求：目标 model（sliceSaved 回包据此定位标签，防激活切换错位） */
-    sliceModel: null as MonacoTextModel | null,
+    sliceModel: null as EditorTextModel | null,
     /** 内容版本号：任一 model 内容变更即自增（P3 预览防抖重渲染的轻量信号） */
     contentVersion: 0,
     /** 崩溃恢复候选（P3 Task 5）：recoveryCandidates 回包写入，横幅消费 */
@@ -171,7 +171,7 @@ export const useDocuments = defineStore('documents', {
       plainLang = false,
       bom = false,
     ): Promise<DocTab | undefined> {
-      const monaco = await loadMonaco()
+      const editorApi = await loadEditorApi()
       // 异步等待期间可能已打开同路径（快速重复打开/恢复撞车），二次去重防 model URI 冲突
       if (path !== null) {
         const dup = this.tabs.findIndex((t) => t.path === path)
@@ -182,18 +182,18 @@ export const useDocuments = defineStore('documents', {
       }
       const id = nextTabId++
       const uri = path !== null
-        ? monaco.Uri.parse(`file:///${path.replace(/\\/g, '/')}`)
-        : monaco.Uri.parse(`inmemory://unsaved-${id}`)
+        ? editorApi.Uri.parse(`file:///${path.replace(/\\/g, '/')}`)
+        : editorApi.Uri.parse(`inmemory://unsaved-${id}`)
       // plainLang（大文件只读标签）强制 plaintext：500 行窗口高频换窗时
       // 语言 tokenize 是纯开销（Log 高亮价值低且重），换取滚动流畅
       const langId = plainLang ? 'plaintext' : (path !== null ? langIdFromPath(path) : 'plaintext')
-      const model = monaco.editor.createModel(text, langId, uri)
+      const model = editorApi.editor.createModel(text, langId, uri)
       // 未保存标签初始嗅探（会话恢复的未保存内容即此路径）：命中即升级语言（单向）
       let sniffed: string | null = null
       if (path === null && !plainLang) {
         const hit = sniffViaRegistry(text)
         if (hit !== null) {
-          monaco.editor.setModelLanguage(model, hit)
+          editorApi.editor.setModelLanguage(model, hit)
           sniffed = pluginLangName(hit) ?? hit
         }
       }
@@ -233,7 +233,7 @@ export const useDocuments = defineStore('documents', {
       })
       this.tabs.push(tab)
       this.activeIndex = this.tabs.length - 1
-      // P3 Task 5：恢复流程中 backupContent 可能早于标签入列（Monaco 装载等待期）——
+      // P3 Task 5：恢复流程中 backupContent 可能早于标签入列（编辑器装载等待期）——
       // 暂存的备份文本在标签真正建好后回填（setValue 触发 dirty 监听自动置脏）
       const pending = this.pendingBackups[path === null ? '' : path]
       if (path !== null && pending !== undefined) {
@@ -243,7 +243,7 @@ export const useDocuments = defineStore('documents', {
       return tab
     },
 
-    /** fileOpened → 建标签（同路径去重激活）；Monaco 未就绪时先等单例装载 */
+    /** fileOpened → 建标签（同路径去重激活）；编辑器未就绪时先等单例装载 */
     async openFromHost(msg: FileOpenedMessage): Promise<void> {
       // 启动窗口（会话恢复未收尾）内的显式打开：登记焦点路径，恢复收尾时优先激活——
       // 否则 restoreFromSession 末尾回填快照 active 会把它抢回（双击启动文件 +
@@ -298,15 +298,15 @@ export const useDocuments = defineStore('documents', {
         void alertBox(tf('diff.typeMismatch', currentLang, targetLang), { kind: 'warn' })
         return
       }
-      const monaco = await loadMonaco()
-      const uri = monaco.Uri.parse(`inmemory://diff-${nextTabId++}`)
-      const model = markRaw(monaco.editor.createModel(text, targetLang, uri))
+      const editorApi = await loadEditorApi()
+      const uri = editorApi.Uri.parse(`inmemory://diff-${nextTabId++}`)
+      const model = markRaw(editorApi.editor.createModel(text, targetLang, uri))
       if (tab.diffTarget !== undefined) tab.diffTarget.model.dispose()
       tab.diffTarget = { path, model }
     },
 
     /** 退出对比模式：清状态（EditorHost/MergePane 随即卸载并摘除 model 引用），
-     * model 延迟到 nextTick 后 dispose——Monaco 严格模式要求 model dispose 晚于
+     * model 延迟到 nextTick 后 dispose——编辑器严格模式要求 model dispose 晚于
      * DiffEditor 摘除（否则报 "TextModel got disposed before DiffEditorWidget model got reset"） */
     stopDiff(): void {
       const tab = this.activeTab
@@ -326,9 +326,9 @@ export const useDocuments = defineStore('documents', {
     async enterMerge(): Promise<void> {
       const tab = this.activeTab
       if (tab === null || tab.diffTarget === undefined || tab.merge !== undefined) return
-      const monaco = await loadMonaco()
-      const uri = monaco.Uri.parse(`inmemory://merge-${nextTabId++}`)
-      const model = markRaw(monaco.editor.createModel(tab.model.getValue(), tab.model.getLanguageId(), uri))
+      const editorApi = await loadEditorApi()
+      const uri = editorApi.Uri.parse(`inmemory://merge-${nextTabId++}`)
+      const model = markRaw(editorApi.editor.createModel(tab.model.getValue(), tab.model.getLanguageId(), uri))
       tab.merge = { model }
     },
 
@@ -386,7 +386,7 @@ export const useDocuments = defineStore('documents', {
     /** linesRead → 重建大文件标签的窗口内容（滚动驱动自动换窗）。
      * v2：去掉「⋯ 前/后 N 行」占位行——由 EditorHost 监听滚动位置，
      * 接近窗口边界时自动请求相邻窗口（ensureVisibleWindow）；
-     * 换窗后按目标行定位，视觉连续。真像素级虚拟化需 Monaco 自定义
+     * 换窗后按目标行定位，视觉连续。真像素级虚拟化需编辑器自定义
      * content provider，超出本期范围。
      * v3 修复：revealLine 记录的是文件行号——clamp 本窗区间后必须换算成
      * model 行号再传 reveal API。旧实现漏换算直接传文件行（如 100 万），
@@ -424,7 +424,7 @@ export const useDocuments = defineStore('documents', {
         const fileTarget = Math.min(Math.max(target, msg.startLine), msg.startLine + win.length - 1)
         const modelTarget = fileTarget - msg.startLine + 1
         editor.revealLineInCenter(modelTarget)
-        // 折行长行场景：setValue 后 Monaco 下一帧才完成新内容布局测量，同步 reveal
+        // 折行长行场景：setValue 后编辑器下一帧才完成新内容布局测量，同步 reveal
         // 的 scrollTop 基于旧布局 → raf 校正一次（等高文件同帧已准确，raf 幂等）
         window.requestAnimationFrame(() => {
           const ed = this.editor
@@ -602,7 +602,7 @@ export const useDocuments = defineStore('documents', {
       if (formattingModel === tab.model) formattingModel = null
       if (tab.sniffTimer !== undefined) window.clearTimeout(tab.sniffTimer) // 嗅探防抖定时器随标签终止
       // P4 文件对比/合并：diffTarget/merge model 被 DiffEditor 与隐藏引擎引用，
-      // 延迟到视图卸载（post flush）后再 dispose（Monaco 严格模式时序要求）
+      // 延迟到视图卸载（post flush）后再 dispose（编辑器严格模式时序要求）
       const diffModel = tab.diffTarget?.model ?? null
       const mergeModel = tab.merge?.model ?? null
       this.tabs.splice(idx, 1) // 先摘标签（EditorHost 的 sync watcher 随即切走 model）
@@ -837,8 +837,8 @@ export const useDocuments = defineStore('documents', {
       sendFileSave(path, tab.model.getValue(), tab.encoding, true, tab.bom)
     },
 
-    /** EditorHost 挂载/卸载时注册编辑器实例（markRaw 避免 Vue 代理包裹 Monaco 内部对象） */
-    setEditor(editor: MonacoStandaloneCodeEditor | null): void {
+    /** EditorHost 挂载/卸载时注册编辑器实例（markRaw 避免 Vue 代理包裹编辑器内部对象） */
+    setEditor(editor: EditorInstance | null): void {
       this.editor = editor === null ? null : markRaw(editor)
     },
 
@@ -846,15 +846,15 @@ export const useDocuments = defineStore('documents', {
     upgradeSniffLanguage(tab: DocTab, hit: string | null): void {
       if (hit === null || tab.model.getLanguageId() !== 'plaintext') return
       tab.format = pluginLangName(hit) ?? hit
-      void loadMonaco().then((m) => {
+      void loadEditorApi().then((m) => {
         if (tab.model.getLanguageId() === 'plaintext') m.editor.setModelLanguage(tab.model, hit)
       })
     },
 
     /** 统一格式化入口（IDEA 风格）：有非空选区格式化选区，无选区格式化全文；
      * 纯查表分发（内置格式已插件化）——plaintext 先嗅探（未保存标签顺带单向升级语言，
-     * .txt 等有扩展名标签仅本次借用嗅探结果不改语言），再按语言查 formatMonaco
-     * （Monaco worker action）→ formatCommand（插件命令）；无格式化器提示不支持 */
+     * .txt 等有扩展名标签仅本次借用嗅探结果不改语言），再按语言查 formatCommand
+     * 插件命令；无格式化器提示不支持 */
     formatUnified(): void {
       const tab = this.activeTab
       if (!tab || tab.large === true || formattingModel !== null) return
@@ -872,14 +872,7 @@ export const useDocuments = defineStore('documents', {
         langId = hit
       }
       const sel = editor.getSelection()
-      const hasSel = sel !== null && !sel.isEmpty()
       const fmt = pluginFormatterForLang(langId)
-      // formatMonaco：always 全文/选区都走 Monaco 内置 action；selection 仅选区走
-      if (fmt?.monacoMode === 'always' || (fmt?.monacoMode === 'selection' && hasSel)) {
-        const action = editor.getAction(hasSel ? 'editor.action.formatSelection' : 'editor.action.formatDocument')
-        if (action !== null) void action.run() // worker 装载失败 provider 缺失 = 静默不生效（降级路径）
-        return
-      }
       if (fmt?.commandId !== undefined) {
         void this.formatViaPlugin(fmt.commandId, sel)
         return
@@ -891,7 +884,7 @@ export const useDocuments = defineStore('documents', {
      *  （string；非 string 视为未处理）；写回保 undo——选区单步 pushEditOperations
      *  替换（undo 一步回退），全文 setValue 保光标。在途防重入（formattingModel 占位）；
      *  handler 异常/超时弹窗不崩溃 */
-    async formatViaPlugin(commandId: string, sel: MonacoSelection | null): Promise<void> {
+    async formatViaPlugin(commandId: string, sel: EditorSelection | null): Promise<void> {
       const tab = this.activeTab
       if (!tab || tab.large === true || formattingModel !== null) return
       const editor = this.editor
@@ -932,7 +925,7 @@ export const useDocuments = defineStore('documents', {
         const pos = editor.getPosition()
         model.setValue(ret)
         if (pos !== null) {
-          editor.setPosition(pos) // 超界位置由 Monaco 自动收敛；reveal 到实际落点
+          editor.setPosition(pos) // 超界位置由编辑器自动收敛；reveal 到实际落点
           const clamped = editor.getPosition()
           if (clamped !== null) editor.revealLine(clamped.lineNumber)
         }
@@ -980,7 +973,7 @@ export const useDocuments = defineStore('documents', {
       }
     },
 
-    /* ---- P4 编辑菜单：行操作 / Monaco 内置编辑动作 ---- */
+    /* ---- P4 编辑菜单：行操作 / 编辑器内置编辑动作 ---- */
 
     /** 行操作（排序/去重/删空行）：多行选区作用于选中行，无选区/单行选区作用于全文；
      * 变换无变化时不动 model（避免空编辑进 undo 栈）；大文件只读标签禁用 */
@@ -1052,7 +1045,7 @@ export const useDocuments = defineStore('documents', {
       editor.setPosition({ lineNumber: lineNo - 1, column: sel.startColumn })
     },
 
-    /** Monaco 内置编辑动作统一入口（大小写/注释/复制行/移动行/删除行）：
+    /** 编辑器内置编辑动作统一入口（大小写/注释/复制行/移动行/删除行）：
      * 大文件只读标签禁用；动作不存在静默忽略（语言无块注释支持等） */
     runEditorAction(actionId: string): void {
       const editor = this.editor

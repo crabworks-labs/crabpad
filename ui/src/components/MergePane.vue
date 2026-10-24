@@ -2,19 +2,19 @@
 /** P4 迭代 2：三栏合并视图（IDEA 式 Merge）——左=当前文件（只读）、中=合并结果（可编辑）、
  * 右=对比目标（只读）；分隔带每处差异区块画方向箭头（► 左带入中 / ◄ 右带入中）+ 半透明
  * 差异色块（绿增/红删/蓝改），分隔带本身可拖调三栏宽。
- * diff 计算复用 Monaco 引擎：两个隐藏 DiffEditor 实例（setModel({original:侧, modified:中})），
+ * diff 计算复用编辑器引擎：两个隐藏 DiffEditor 实例（setModel({original:侧, modified:中})），
  * 其内部对 model 变更自动重算，onDidUpdateDiff → getLineChanges() 刷新箭头与装饰，
  * 零自研 diff 算法、零手动重算时机管理。 */
 
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { tf } from '../i18n'
-import { loadMonaco } from '../monaco'
+import { loadEditorApi } from '../editor'
 import { cjkFamilyCss, useSettings } from '../stores/settings'
 
 const props = defineProps<{
-  leftModel: MonacoTextModel
-  rightModel: MonacoTextModel
-  mergeModel: MonacoTextModel
+  leftModel: EditorTextModel
+  rightModel: EditorTextModel
+  mergeModel: EditorTextModel
 }>()
 const emit = defineEmits<{ apply: []; exit: [] }>()
 
@@ -25,7 +25,7 @@ function fontCss(family: string): string {
   return `${family}, ${cjkFamilyCss(settings.editor.cjkFontFamily)}, monospace`
 }
 
-function editorOptions(readOnly: boolean): MonacoEditorOptions {
+function editorOptions(readOnly: boolean): EditorOptions {
   return {
     readOnly,
     fontFamily: fontCss(settings.fontFamily),
@@ -49,30 +49,30 @@ function editorOptions(readOnly: boolean): MonacoEditorOptions {
 const leftEl = ref<HTMLElement | null>(null)
 const midEl = ref<HTMLElement | null>(null)
 const rightEl = ref<HTMLElement | null>(null)
-/** 隐藏 diff 引擎容器（Monaco 允许零尺寸容器；diff 计算不依赖布局） */
+/** 隐藏 diff 引擎容器（编辑器允许零尺寸容器；diff 计算不依赖布局） */
 const engineElA = ref<HTMLElement | null>(null)
 const engineElB = ref<HTMLElement | null>(null)
 
-let leftEd: MonacoStandaloneCodeEditor | null = null
-let midEd: MonacoStandaloneCodeEditor | null = null
-let rightEd: MonacoStandaloneCodeEditor | null = null
+let leftEd: EditorInstance | null = null
+let midEd: EditorInstance | null = null
+let rightEd: EditorInstance | null = null
 /** 隐藏 diff 引擎：A = diff(左,中)，B = diff(右,中) */
-let engineA: MonacoDiffEditor | null = null
-let engineB: MonacoDiffEditor | null = null
-let engineSubs: MonacoDisposable[] = []
+let engineA: DiffEditorApi | null = null
+let engineB: DiffEditorApi | null = null
+let engineSubs: EditorDisposable[] = []
 
 /** 差异区块（左右两侧各自相对中间的行级 diff） */
-const leftChanges = ref<MonacoLineChange[]>([])
-const rightChanges = ref<MonacoLineChange[]>([])
+const leftChanges = ref<LineChange[]>([])
+const rightChanges = ref<LineChange[]>([])
 /** 差异装饰集（左/中/右各一，重算时整体替换） */
-let decoLeft: MonacoDecorationsCollection | null = null
-let decoMid: MonacoDecorationsCollection | null = null
-let decoRight: MonacoDecorationsCollection | null = null
+let decoLeft: EditorDecorationsCollection | null = null
+let decoMid: EditorDecorationsCollection | null = null
+let decoRight: EditorDecorationsCollection | null = null
 
 /** 差异装饰构造：行级背景 + 空区间（纯插入/删除的零宽侧）画指示线。
  * 色板对齐 IDEA 语义：改=蓝、增=绿、删=红（深浅主题共用半透明色） */
-function buildDecos(changes: MonacoLineChange[], side: 'original' | 'modified', lineCount: number): MonacoDeltaDecoration[] {
-  const out: MonacoDeltaDecoration[] = []
+function buildDecos(changes: LineChange[], side: 'original' | 'modified', lineCount: number): EditorDeltaDecoration[] {
+  const out: EditorDeltaDecoration[] = []
   for (const c of changes) {
     const [s, e] = side === 'original'
       ? [c.originalStartLineNumber, c.originalEndLineNumber]
@@ -123,7 +123,7 @@ function refreshChanges(): void {
 /* ---- 带入动作：中间 [ms,me] 行区间 ← 源侧 [os,oe] 行内容 ---- */
 
 /** 取 model 行区间内容（s<=e 时 \n 连接；s>e 空区间返回空串） */
-function takeLines(model: MonacoTextModel, s: number, e: number): string {
+function takeLines(model: EditorTextModel, s: number, e: number): string {
   if (s > e) return ''
   const lines: string[] = []
   for (let ln = s; ln <= e; ln++) lines.push(model.getLineContent(ln))
@@ -135,7 +135,7 @@ function takeLines(model: MonacoTextModel, s: number, e: number): string {
 function spliceLines(ms: number, me: number, text: string): void {
   const m = props.mergeModel
   const total = m.getLineCount()
-  let range: MonacoRange
+  let range: EditorRange
   let payload = text
   if (ms > me) {
     // 纯插入：插到 ms-1 行尾（ms-1=0 = 文件头，插到第 1 行首并补换行）
@@ -164,13 +164,13 @@ function spliceLines(ms: number, me: number, text: string): void {
 }
 
 /** 左带入中（change 来自引擎 A：original=左，modified=中） */
-function takeLeft(c: MonacoLineChange): void {
+function takeLeft(c: LineChange): void {
   spliceLines(c.modifiedStartLineNumber, c.modifiedEndLineNumber,
     takeLines(props.leftModel, c.originalStartLineNumber, c.originalEndLineNumber))
 }
 
 /** 右带入中（change 来自引擎 B：original=右，modified=中） */
-function takeRight(c: MonacoLineChange): void {
+function takeRight(c: LineChange): void {
   spliceLines(c.modifiedStartLineNumber, c.modifiedEndLineNumber,
     takeLines(props.rightModel, c.originalStartLineNumber, c.originalEndLineNumber))
 }
@@ -178,7 +178,7 @@ function takeRight(c: MonacoLineChange): void {
 /** 全部采用左侧/右侧 = 中间整文替换（单步 undo） */
 function takeAll(side: 'left' | 'right'): void {
   const m = props.mergeModel
-  const full: MonacoRange = {
+  const full: EditorRange = {
     startLineNumber: 1, startColumn: 1,
     endLineNumber: m.getLineCount(), endColumn: m.getLineMaxColumn(m.getLineCount()),
   }
@@ -188,7 +188,7 @@ function takeAll(side: 'left' | 'right'): void {
 /* ---- 箭头定位（分隔带内绝对定位；top 取中间编辑器该区块 modified 区间首行视口坐标） ---- */
 
 /** 区块箭头的垂直位置（px，相对分隔带容器顶） */
-function arrowTop(c: MonacoLineChange): number {
+function arrowTop(c: LineChange): number {
   if (midEd === null) return -100 // 未就绪藏出视口
   const ln = c.modifiedStartLineNumber <= c.modifiedEndLineNumber
     ? c.modifiedStartLineNumber
@@ -198,7 +198,7 @@ function arrowTop(c: MonacoLineChange): number {
 
 /* ---- 滚动同步（三栏联动；标志位防回环） ---- */
 let scrollSyncing = false
-function syncScroll(from: MonacoStandaloneCodeEditor, scrollTop: number): void {
+function syncScroll(from: EditorInstance, scrollTop: number): void {
   if (scrollSyncing) return
   scrollSyncing = true
   for (const ed of [leftEd, midEd, rightEd]) {
@@ -212,7 +212,7 @@ function syncScroll(from: MonacoStandaloneCodeEditor, scrollTop: number): void {
 /* ---- 差异导航 ↑↓（作用中间编辑器；跨两侧区块按 modified 区间合并排序） ---- */
 let navIndex = -1
 
-function navChanges(): MonacoLineChange[] {
+function navChanges(): LineChange[] {
   return [...leftChanges.value, ...rightChanges.value]
     .sort((a, b) => a.modifiedStartLineNumber - b.modifiedStartLineNumber)
 }
@@ -259,18 +259,18 @@ function onGutterDown(ev: PointerEvent, side: 'left' | 'right'): void {
 }
 
 onMounted(async () => {
-  const monaco = await loadMonaco()
+  const editorApi = await loadEditorApi()
   if (leftEl.value === null || midEl.value === null || rightEl.value === null
     || engineElA.value === null || engineElB.value === null) return
-  leftEd = monaco.editor.create(leftEl.value, { ...editorOptions(true), model: props.leftModel })
-  midEd = monaco.editor.create(midEl.value, { ...editorOptions(false), model: props.mergeModel })
-  rightEd = monaco.editor.create(rightEl.value, { ...editorOptions(true), model: props.rightModel })
+  leftEd = editorApi.editor.create(leftEl.value, { ...editorOptions(true), model: props.leftModel })
+  midEd = editorApi.editor.create(midEl.value, { ...editorOptions(false), model: props.mergeModel })
+  rightEd = editorApi.editor.create(rightEl.value, { ...editorOptions(true), model: props.rightModel })
   decoLeft = leftEd.createDecorationsCollection()
   decoMid = midEd.createDecorationsCollection()
   decoRight = rightEd.createDecorationsCollection()
   // 隐藏 diff 引擎（display:none 容器：diff 计算走 model+worker，与布局无关）
-  engineA = monaco.editor.createDiffEditor(engineElA.value, { originalEditable: false })
-  engineB = monaco.editor.createDiffEditor(engineElB.value, { originalEditable: false })
+  engineA = editorApi.editor.createDiffEditor(engineElA.value, { originalEditable: false })
+  engineB = editorApi.editor.createDiffEditor(engineElB.value, { originalEditable: false })
   engineA.setModel({ original: props.leftModel, modified: props.mergeModel })
   engineB.setModel({ original: props.rightModel, modified: props.mergeModel })
   // 引擎内部对 model 变更自动重算；首算与后续变更统一由 onDidUpdateDiff 驱动刷新
@@ -284,7 +284,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   for (const s of engineSubs) s.dispose()
   engineSubs = []
-  // 先摘 model 再 dispose 引擎（Monaco 严格模式：model 不得先于引用者被销毁）
+  // 先摘 model 再 dispose 引擎（编辑器严格模式：model 不得先于引用者被销毁）
   engineA?.setModel(null)
   engineB?.setModel(null)
   engineA?.dispose()

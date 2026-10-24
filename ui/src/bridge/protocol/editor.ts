@@ -54,11 +54,11 @@ export interface EditorSettings {
   /** JS 堆上限 MB（webhost 启动参数注入 --max-old-space-size；0 = 不限。重启生效） */
   jsHeapMB?: number
   locale?: 'zh' | 'en'
-  /** 列模式（P4：Monaco columnSelection，全局编辑器状态，非 per-tab） */
+  /** 列模式（P4：编辑器 columnSelection，全局编辑器状态，非 per-tab） */
   columnMode?: boolean
   /** 自动换行（P4：列模式期间被强制 off，退出恢复） */
   wordWrap?: boolean
-  /** 彩虹括号（Monaco bracketPairColorization；仅对有括号文法的语言生效——
+  /** 彩虹括号（编辑器 bracketPairColorization；仅对有括号文法的语言生效——
    * json/css/html/js/xml 等，sql/markdown/plaintext 无括号文法不显示） */
   rainbowBrackets?: boolean
   /** 诊断日志（宿主 diag.log 写盘门控；默认关，env CRABPAD_DIAG=1 优先强制开） */

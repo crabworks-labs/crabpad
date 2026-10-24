@@ -17,10 +17,12 @@
 //! padded-copy 9.86ms，超 8ms gate；960×560 = 0.61 + 0.49ms）。
 //!
 //! 子命令：
-//! - `--shot <path.bmp>`：离屏渲染一帧回读落 BMP 后退出（延续主仓 --shot 方法论）
+//! - `--shot <path.png>`：离屏渲染一帧回读落 PNG 后退出（`src/shot.rs`，延续主仓 --shot 方法论）
 //! - `--bench`：无窗口 gate 出数（4K <8ms / 960×560 <1ms / 逐键不随文本量线性）
 //! - `--mem`：M2.0 测量学——照常起窗口渲染，启动稳定 5s 后 3 次采样取中位
-//! - `--shot-m5 <path.bmp> [--file <p>] [--top <from>:<to> `]`：M5 编辑表面离屏出图
+//! - `--write-manifest <dir> --build-id <id> --generated-at <stamp>`：打包期生成
+//!   `assets.manifest.json`（热修 §6.3，`tools/package-app.ps1` 调用；与运行期校验同源）
+//! - `--shot-m5 <path.png> [--file <p>] [--top <from>:<to> `]`：M5 编辑表面离屏出图
 //!   （monarch 高亮 + 选区 + 查找命中 + 光标 + 行号 + 滚动条；不给 --file 用内置样张）
 //! - `--bench-m5 [--file <p>]`：M5 出数（首帧 tokenize 耗时 / 跳转重放耗时 /
 //!   大文档内存增量——20 万行闸 ≤50MB）
@@ -133,12 +135,12 @@ fn main() {
     let mut file_arg: Option<String> = None;
     // 跳转目标行（--shot-m5 用）：demo 里滚动到该行采样
     let mut top_arg: Option<usize> = None;
-    // V 线（E5 议题 2.3）：--shot-vline <bmp> 离屏二帧出图 / --vline 窗口交互
+    // V 线（E5 议题 2.3）：--shot-vline <png 前缀> 离屏二帧出图 / --vline 窗口交互
     let mut shot_vline: Option<String> = None;
     let mut vline_mode = false;
     // --vline-ui <component>：真实组件交互窗口（MessageBox/RecoveryBanner/FileIcon/AboutDialog）
     let mut vline_ui_component: Option<String> = None;
-    // 真实组件适配：--shot-mbox <bmp>（MessageBox 单场景）/ --shot-ui <bmp>（全场景表）
+    // 真实组件适配：--shot-mbox <png 前缀>（MessageBox 单场景）/ --shot-ui <png 前缀>（全场景表）
     let mut shot_mbox: Option<String> = None;
     let mut shot_ui: Option<String> = None;
     // App 骨架批次：--app 进新架构 app（chrome×Vue + EditorSurface + 宿主服务）/
@@ -149,6 +151,11 @@ fn main() {
     let mut diag_frame = false;
     // chrome 档位：0=占位（基线）1=真实三件套 2=真实 App.vue 整壳
     let mut chrome_mode = 0u8;
+    // 打包期资产清单（热修 §6.3）：--write-manifest <dir> --build-id <id>
+    // --generated-at <stamp>，由 tools/package-app.ps1 调用，起窗之前就走掉
+    let mut write_manifest: Option<String> = None;
+    let mut build_id_arg: Option<String> = None;
+    let mut generated_at_arg: Option<String> = None;
     // 热修 §6.1：双击形状 = 零参数，或只有裸路径（文件关联 `crabpad.exe <路径>`）。
     // 这种形状下没有任何模式旗标，旧行为是落进 M1 演示窗口（故包内必须带 run.bat
     // 传 `--app-full`）；现在缺省即真实 App.vue 整壳。显式旗标一律维持原语义。
@@ -220,6 +227,12 @@ fn main() {
                 }
             }
             vline_mode = true;
+        } else if a == "--write-manifest" {
+            write_manifest = args.next();
+        } else if a == "--build-id" {
+            build_id_arg = args.next();
+        } else if a == "--generated-at" {
+            generated_at_arg = args.next();
         } else if !a.starts_with('-') {
             // 裸位置参数 = OS 双击/文件关联的启动形式 `crabpad.exe <路径>`。
             // 缺这条兜底时该路径被静默丢弃（台账 §1.2b：双击关联文件开窗但不开文件）。
@@ -227,6 +240,33 @@ fn main() {
                 file_arg = Some(a);
             }
         }
+    }
+    if let Some(dir) = write_manifest {
+        // 打包链路（tools/package-app.ps1）：这里就是清单的唯一生成端，与运行期校验
+        // 同一个 `sha256_hex`。两个入参都要显式给——buildId 取 build-ui.cjs 落在
+        // build-id.txt 的值，本程序不猜仓库布局（产物目录会被 CARGO_TARGET_DIR 挪走）；
+        // 缺任一个都非零退出，不写一份「时间戳为空、buildId 为空」的看起来成功的清单。
+        let need = |name: &str, v: Option<String>| match v {
+            Some(v) => v,
+            None => {
+                eprintln!("--write-manifest 需要同时给 {name}");
+                std::process::exit(2);
+            }
+        };
+        let build_id = need("--build-id <id>", build_id_arg);
+        let generated_at = need("--generated-at <stamp>", generated_at_arg);
+        match gui_poc::asset_manifest::write_manifest(
+            std::path::Path::new(&dir),
+            &build_id,
+            &generated_at,
+        ) {
+            Ok(path) => println!("manifest: saved {path}"),
+            Err(e) => {
+                eprintln!("manifest: 生成失败：{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if !app_mode && bare_launch {
         app_mode = true;
@@ -792,7 +832,7 @@ fn set_caret(g: &mut GuiState, pos: Pos, extend: bool) {
         g.anchor = Some(g.caret);
     }
     g.caret = pos;
-    // 重置闪烁相位：光标移动/点击后立即显示（Monaco 同款），
+    // 重置闪烁相位：光标移动/点击后立即显示（编辑器同款），
     // 否则点击后要等 blink off 半周期（最多 500ms）才见光标
     g.blink_epoch = std::time::Instant::now();
 }
@@ -871,40 +911,6 @@ fn hit_at(g: &mut GuiState, x: f32, y: f32, gutter_w: f32, split: &Split) -> Pos
     }
 }
 
-fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
-    use std::io::Write;
-    if let Some(parent) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).expect("create screenshot directory");
-    }
-    let mut out = Vec::with_capacity(54 + px.len());
-    let row = w * 4;
-    let data_size = row * h;
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&(54 + data_size).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&54u32.to_le_bytes());
-    out.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER
-    out.extend_from_slice(&(w as i32).to_le_bytes());
-    out.extend_from_slice(&(h as i32).to_le_bytes()); // 正高 = bottom-up
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&32u16.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out.extend_from_slice(&data_size.to_le_bytes());
-    out.extend_from_slice(&2835u32.to_le_bytes()); // 72dpi
-    out.extend_from_slice(&2835u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    // RGBA(top-down) → BGR 行（bottom-up）
-    for yy in (0..h).rev() {
-        for xx in 0..w as usize {
-            let i = (yy as usize * w as usize + xx) * 4;
-            out.extend_from_slice(&[px[i + 2], px[i + 1], px[i], 255]);
-        }
-    }
-    std::fs::File::create(path)
-        .and_then(|mut f| f.write_all(&out))
-        .expect("write bmp");
-}
 
 /// 样张文档：第 i 行 = 行号 + 样张轮转（模拟真实文档文本量）
 fn sample_doc(n: usize) -> Vec<String> {
@@ -1239,7 +1245,7 @@ impl ApplicationHandler for App {
                         };
                         if mx >= gutter_x && mx < gutter_x + gw {
                             // 点击行号 = 光标跳到该行行首（Shift 扩选支持；
-                            // Monaco 是选中整行——留 M5 控件期）
+                            // 编辑器是选中整行——留 M5 控件期）
                             set_caret(
                                 g,
                                 Pos { line: hit_line0 + 1, col: 1 },
@@ -1306,7 +1312,7 @@ impl ApplicationHandler for App {
                 let (w, h) = g.renderer.size();
                 let split = split_layout(w as f32, h as f32, g.dpi);
                 // 注意：此处**不得**每帧 clamp_scroll_to_caret——用户滚动有权离开
-                // 光标（Monaco 同款行为），滚跟只属光标移动/编辑路径（key_nav/
+                // 光标（编辑器同款行为），滚跟只属光标移动/编辑路径（key_nav/
                 // after_edit）；每帧强制回拉会让滚轮/滚动条拖动立即弹回光标行。
                 // 可见行窗口：specs 只装视口内行（M2.2 内存有界的前提）。
                 let lh = g.dpi.line_h();
@@ -1418,8 +1424,8 @@ impl ApplicationHandler for App {
                     let view = g.renderer.offscreen_view();
                     g.renderer.draw(view);
                     let (rw, rh, data) = g.renderer.read_offscreen();
-                    write_bmp(&path, rw, rh, &data);
-                    println!("shot: saved {path}");
+                    let saved = gui_poc::shot::write(&path, rw, rh, &data);
+                    println!("shot: saved {saved}");
                     el.exit();
                 }
             }
@@ -1781,7 +1787,7 @@ fn m5_monarch(path: &str) -> Option<&'static str> {
         )),
         _ => include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/ui/public/plugins/crabpad-lang-code/lang/rust.monarch.json"
+            "/ui/public/plugins/crabpad-lang-rust/lang/rust.monarch.json"
         )),
     })
 }
@@ -1852,7 +1858,7 @@ fn shot_m5_run(shot_path: &str, file: Option<&str>, top: Option<usize>, scale: f
     let view = r.offscreen_view().clone();
     r.draw(&view);
     let (rw, rh, data) = r.read_offscreen();
-    write_bmp(shot_path, rw, rh, &data);
+    gui_poc::shot::write(shot_path, rw, rh, &data);
 
     // 出图自证：几何/计数摘要（冒烟脚本按行解析）
     let sel_n = plan.bg.iter().filter(|q| q.color == Theme::dark().selection).count();
@@ -1972,11 +1978,11 @@ fn bench_m5_run(file: Option<&str>) {
 // V 线控件工具包入口（E5 议题 2.3）：离屏出图 + 窗口交互
 // ─────────────────────────────────────────────────────────
 
-/// V 线离屏出图（--shot-vline <bmp>）：
+/// V 线离屏出图（--shot-vline <png 前缀>）：
 /// 帧 0：mount 首帧 → render → BMP0
 /// 帧 1：tap(btn_id) → render → BMP1
 /// 断言：BMP1 数字段 RGB 明显不同于 BMP0（点击后数字变了）
-fn shot_vline_run(bmp_prefix: &str) {
+fn shot_vline_run(out_prefix: &str) {
     let w = 960u32;
     let h = 560u32;
     let mut r = Renderer::new_offscreen(w, h);
@@ -1995,15 +2001,15 @@ fn shot_vline_run(bmp_prefix: &str) {
     let btn_id = app.tree().first_clickable().unwrap_or(4);
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (rw, rh, px0) = r.read_offscreen();
-    let shot0 = format!("{bmp_prefix}-0.bmp");
-    write_bmp(&shot0, rw, rh, &px0);
+    let shot0 = format!("{out_prefix}-0.png");
+    gui_poc::shot::write(&shot0, rw, rh, &px0);
 
     // 帧 1：点击按钮
     app.tap_press(btn_id, 0.0, 0.0);
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (rw2, rh2, px1) = r.read_offscreen();
-    let shot1 = format!("{bmp_prefix}-1.bmp");
-    write_bmp(&shot1, rw2, rh2, &px1);
+    let shot1 = format!("{out_prefix}-1.png");
+    gui_poc::shot::write(&shot1, rw2, rh2, &px1);
 
     // 断言：两帧像素应有差异（数字 0→1 / 0→2）
     let (diff_px, max_delta) = frame_diff(&px0, &px1);
@@ -2049,34 +2055,34 @@ fn shot_vline_run(bmp_prefix: &str) {
 /// 组件场景编排（--shot-ui 全场景表 / --shot-mbox 单场景回归）：
 /// `only` = Some("mbox") 只跑 MessageBox 场景；None = 全场景。
 /// 全场景任一 FAIL → 整体退出码 1（CI/冒烟脚本口径）。
-fn shot_ui_run(bmp_prefix: &str, only: Option<&str>) {
+fn shot_ui_run(out_prefix: &str, only: Option<&str>) {
     let mut pass = true;
     let mut ran: Vec<&str> = Vec::new();
     let mut failed: Vec<&str> = Vec::new();
     if only.is_none() || only == Some("mbox") {
         ran.push("mbox");
-        if !scene_mbox(bmp_prefix) {
+        if !scene_mbox(out_prefix) {
             pass = false;
             failed.push("mbox");
         }
     }
     if only.is_none() || only == Some("banner") {
         ran.push("banner");
-        if !scene_banner(bmp_prefix) {
+        if !scene_banner(out_prefix) {
             pass = false;
             failed.push("banner");
         }
     }
     if only.is_none() || only == Some("fileicon") {
         ran.push("fileicon");
-        if !scene_fileicon(bmp_prefix) {
+        if !scene_fileicon(out_prefix) {
             pass = false;
             failed.push("fileicon");
         }
     }
     if only.is_none() || only == Some("about") {
         ran.push("about");
-        if !scene_about(bmp_prefix) {
+        if !scene_about(out_prefix) {
             pass = false;
             failed.push("about");
         }
@@ -2099,7 +2105,7 @@ fn shot_ui_run(bmp_prefix: &str, only: Option<&str>) {
 /// 帧 2：tap(确定) → settleMsgBox(true) → 子树移除
 /// 断言：三帧两两像素有差异 + 可达文本 0→4(警告/消息/取消/确定)→0 + 确定按钮
 /// 可点位 + diag 状态 open true→false + 渲染期零错误。返回是否 PASS。
-fn scene_mbox(bmp_prefix: &str) -> bool {
+fn scene_mbox(out_prefix: &str) -> bool {
     let w = 960u32;
     let h = 560u32;
     let mut r = Renderer::new_offscreen(w, h);
@@ -2115,16 +2121,21 @@ fn scene_mbox(bmp_prefix: &str) -> bool {
     // 帧 0：未开弹窗
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
-    let shot0 = format!("{bmp_prefix}-0.bmp");
-    write_bmp(&shot0, _rw, _rh, &px0);
+    let shot0 = format!("{out_prefix}-0.png");
+    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
     let (nodes0, texts0) = app.tree().reachable();
+    // 帧 0 结构闸（第十五批 D：原 `check-ui.cjs`「未开弹窗不应有确定按钮」的唯一
+    // 未覆盖判据在此收口）：只比 `nodes0 < nodes1` 会放过「首帧就把弹窗建好、
+    // 开弹窗只改样式」的实现——那在像素上看不出差别，但 `v-if` 语义已经塌了。
+    let frame0_no_dialog = app.tree().clickable_by_text("确定").is_none()
+        && app.tree().clickable_by_text("取消").is_none();
 
     // 帧 1：打开确认弹窗（danger 双按钮）
     let open_ops = app.call_void("openConfirm");
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
-    let shot1 = format!("{bmp_prefix}-1.bmp");
-    write_bmp(&shot1, _rw, _rh, &px1);
+    let shot1 = format!("{out_prefix}-1.png");
+    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
     let (nodes1, texts1) = app.tree().reachable();
     let ok_id = app.tree().clickable_by_text("确定");
     let cancel_id = app.tree().clickable_by_text("取消");
@@ -2137,8 +2148,8 @@ fn scene_mbox(bmp_prefix: &str) -> bool {
     };
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px2) = r.read_offscreen();
-    let shot2 = format!("{bmp_prefix}-2.bmp");
-    write_bmp(&shot2, _rw, _rh, &px2);
+    let shot2 = format!("{out_prefix}-2.png");
+    gui_poc::shot::write(&shot2, _rw, _rh, &px2);
     let (nodes2, texts2) = app.tree().reachable();
     let diag_close = app.diag();
 
@@ -2174,9 +2185,9 @@ fn scene_mbox(bmp_prefix: &str) -> bool {
     println!(
         "shot-mbox: px overlay_bytes={overlay_pixels} card_bytes={card_pixels} danger_px={danger_pixels}"
     );
-    let fail = !(ok1 && ok2 && ok3 && ok4 && diag_ok);
+    let fail = !(frame0_no_dialog && ok1 && ok2 && ok3 && ok4 && diag_ok);
     println!(
-        "shot-mbox: node_assert={ok1}{ok2}{ok3} pixel={ok4} diag={diag_ok} {}",
+        "shot-mbox: node_assert={ok1}{ok2}{ok3} pixel={ok4} diag={diag_ok} frame0_no_dialog={frame0_no_dialog} {}",
         if fail { "FAIL" } else { "PASS(MessageBox 闭环)" }
     );
     !fail
@@ -2189,7 +2200,7 @@ fn scene_mbox(bmp_prefix: &str) -> bool {
 /// 帧 0：mount（候选 3 条）→ 横幅（检测到异常退出备份：3 个文件。/逐个恢复/忽略并清除）
 /// 帧 1：tap(忽略并清除) → 文案变 0 个文件（组件不销毁）
 /// 断言：两按钮可点位 + 文案 3→0 + 像素差异 + diag 无渲染错误 + 组件名对账。
-fn scene_banner(bmp_prefix: &str) -> bool {
+fn scene_banner(out_prefix: &str) -> bool {
     let w = 960u32;
     let h = 560u32;
     let mut r = Renderer::new_offscreen(w, h);
@@ -2200,14 +2211,14 @@ fn scene_banner(bmp_prefix: &str) -> bool {
     let mut swash = SwashCache::new();
 
     let bundle = find_ui_bundle();
-    // 场景独立 QuickJS runtime（组件名与 ui-entry.js COMPONENTS 注册表镜像）
+    // 场景独立 QuickJS runtime（组件名与 `ui/native/entries/ui.js` 的 COMPONENTS 注册表镜像）
     let mut app = VlineApp::new_scene(&bundle, Some("RecoveryBanner"), None);
 
     // 帧 0：候选 3 条
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
-    let shot0 = format!("{bmp_prefix}-banner-0.bmp");
-    write_bmp(&shot0, _rw, _rh, &px0);
+    let shot0 = format!("{out_prefix}-banner-0.png");
+    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
     let (_nodes0, texts0) = app.tree().reachable();
     let recover_id = app.tree().clickable_by_text("逐个恢复");
     let dismiss_id = app.tree().clickable_by_text("忽略并清除");
@@ -2219,8 +2230,8 @@ fn scene_banner(bmp_prefix: &str) -> bool {
     };
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
-    let shot1 = format!("{bmp_prefix}-banner-1.bmp");
-    write_bmp(&shot1, _rw, _rh, &px1);
+    let shot1 = format!("{out_prefix}-banner-1.png");
+    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
     let (_nodes1, texts1) = app.tree().reachable();
     let diag = app.diag();
     app.unmount();
@@ -2264,7 +2275,7 @@ fn scene_banner(bmp_prefix: &str) -> bool {
 /// 帧 1：setProps(name=README) → 同一 svg 节点被 patch 成默认 file glyph
 ///       （innerHTML 覆盖：含 M14 2v5 且不含 M10 12.5）+ color=#6d8086，像素随之变化。
 /// 两帧同时做树属性、非均匀像素和颜色差异断言。
-fn scene_fileicon(bmp_prefix: &str) -> bool {
+fn scene_fileicon(out_prefix: &str) -> bool {
     let w = 960u32;
     let h = 560u32;
     let mut r = Renderer::new_offscreen(w, h);
@@ -2284,8 +2295,8 @@ fn scene_fileicon(bmp_prefix: &str) -> bool {
     // 帧 0：main.ts（fileCode glyph + 蓝 #61afef）
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
-    let shot0 = format!("{bmp_prefix}-fileicon-0.bmp");
-    write_bmp(&shot0, _rw, _rh, &px0);
+    let shot0 = format!("{out_prefix}-fileicon-0.png");
+    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
     let svg_id = app.tree().find_by_tag("svg");
     let svg0 = svg_id.and_then(|id| app.tree().get(id).cloned());
     let ok_ts = match &svg0 {
@@ -2303,8 +2314,8 @@ fn scene_fileicon(bmp_prefix: &str) -> bool {
     let prop_ops = app.call_str("setProps", r#"{"name":"README"}"#);
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
-    let shot1 = format!("{bmp_prefix}-fileicon-1.bmp");
-    write_bmp(&shot1, _rw, _rh, &px1);
+    let shot1 = format!("{out_prefix}-fileicon-1.png");
+    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
     let svg1 = app.tree().find_by_tag("svg").and_then(|id| app.tree().get(id).cloned());
     let ok_fallback = match &svg1 {
         Some(n) => {
@@ -2366,7 +2377,7 @@ fn scene_fileicon(bmp_prefix: &str) -> bool {
 /// 帧 3：memReleaseDone（模拟 memReleaseResult）→ 新数字 94.2 MB + 按钮解禁
 /// 收尾：tap(关闭) → ui.aboutOpen=false（可见性归父级 v-if，场景直接挂载故树不变）；
 ///       unmount → clearInterval=1（onBeforeUnmount 生效验证）
-fn scene_about(bmp_prefix: &str) -> bool {
+fn scene_about(out_prefix: &str) -> bool {
     let w = 960u32;
     let h = 560u32;
     let mut r = Renderer::new_offscreen(w, h);
@@ -2382,8 +2393,8 @@ fn scene_about(bmp_prefix: &str) -> bool {
     // 帧 0：读取中（memState.current === null）
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
-    let shot0 = format!("{bmp_prefix}-about-0.bmp");
-    write_bmp(&shot0, _rw, _rh, &px0);
+    let shot0 = format!("{out_prefix}-about-0.png");
+    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
     let (_n0, texts0) = app.tree().reachable();
     let diag0 = app.diag();
     let release_id = app.tree().clickable_by_text("释放内存");
@@ -2395,8 +2406,8 @@ fn scene_about(bmp_prefix: &str) -> bool {
     };
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
-    let shot1 = format!("{bmp_prefix}-about-1.bmp");
-    write_bmp(&shot1, _rw, _rh, &px1);
+    let shot1 = format!("{out_prefix}-about-1.png");
+    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
     let diag1 = app.diag();
     let btn_disabled_busy = app
         .tree()
@@ -2408,16 +2419,16 @@ fn scene_about(bmp_prefix: &str) -> bool {
     let tick_ops = app.call_void("memTick");
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px2) = r.read_offscreen();
-    let shot2 = format!("{bmp_prefix}-about-2.bmp");
-    write_bmp(&shot2, _rw, _rh, &px2);
+    let shot2 = format!("{out_prefix}-about-2.png");
+    gui_poc::shot::write(&shot2, _rw, _rh, &px2);
     let (_n2, texts2) = app.tree().reachable();
 
     // 帧 3：memReleaseDone（版本回包 → 在途标记复位 + 新数字）
     let done_ops = app.call_void("memReleaseDone");
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px3) = r.read_offscreen();
-    let shot3 = format!("{bmp_prefix}-about-3.bmp");
-    write_bmp(&shot3, _rw, _rh, &px3);
+    let shot3 = format!("{out_prefix}-about-3.png");
+    gui_poc::shot::write(&shot3, _rw, _rh, &px3);
     let (_n3, texts3) = app.tree().reachable();
     let diag3 = app.diag();
 
@@ -2586,27 +2597,12 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
     r.poll_wait();
 }
 
-/// 找 vue-bundle.cjs（exe 同目录优先 → CARGO_MANIFEST_DIR）
+/// 找 vue-bundle.cjs（候选序由 `appshell::bundle_candidates` 统一给出：
+/// `CRABPAD_BUNDLE_DIR` → exe 同目录 → 仓库 `target/bundles`）
 fn find_vline_bundle() -> std::path::PathBuf {
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vue-bundle.cjs");
-    let candidates = [
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("vue-bundle.cjs"))),
-        Some(manifest.clone()),
-    ];
-    for p in candidates.iter().flatten() {
-        if p.exists() {
-            return p.clone();
-        }
-    }
-    panic!(
-        "vue-bundle.cjs 缺失（先跑 esbuild 打包）：\n  exe dir 候选与 cargo 候选均不存在\n  cargo 路径: {}",
-        manifest.display()
-    );
+    find_bundle("vue-bundle.cjs")
 }
 
-/// 找 ui-bundle.cjs（真实组件适配产物，build-ui.cjs 生成；候选序同 vline bundle）
 fn normalize_vline_component(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "about" | "aboutdialog" => Some("AboutDialog"),
@@ -2617,22 +2613,23 @@ fn normalize_vline_component(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// 找 ui-bundle.cjs（真实组件适配产物，build-ui.cjs 生成；候选序同上）
 fn find_ui_bundle() -> std::path::PathBuf {
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui-bundle.cjs");
-    let candidates = [
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("ui-bundle.cjs"))),
-        Some(manifest.clone()),
-    ];
-    for p in candidates.iter().flatten() {
+    find_bundle("ui-bundle.cjs")
+}
+
+/// 候选链只有一份：与宿主共用 `appshell::bundle_candidates`，别在这里另抄一份。
+fn find_bundle(file: &str) -> std::path::PathBuf {
+    let candidates = gui_poc::appshell::bundle_candidates(file);
+    for p in &candidates {
         if p.exists() {
             return p.clone();
         }
     }
+    let tried: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
     panic!(
-        "ui-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）：\n  cargo 路径: {}",
-        manifest.display()
+        "{file} 缺失（先跑 node tools/build-ui.cjs）：已尝试 {}",
+        tried.join(" | ")
     );
 }
 

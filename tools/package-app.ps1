@@ -2,10 +2,11 @@
 # 产物 = target/dist-app/crabpad-vline/：
 #   crabpad.exe          新架构主程序（gui-poc release 构建更名；零 WebView2 依赖）
 #   app-full-bundle.cjs  真实 App.vue 整壳（MenuBar/TabBar/StatusBar + 真 stores
-#                        + monaco shim + 内核桥）——默认 chrome
+#                        + editor shim + 内核桥）——默认 chrome
 #   chrome-bundle.cjs    真实三件套（R1-C 中间态，`--chrome-real` 用）
 #   app-bundle.cjs       App 骨架期占位三件套（回归基线，`--app` 用）
-#   lang\*.monarch.json  K4 高亮语言（16 内置语言）
+#   plugins\<id>\         系统插件树（plugin.json + main.js + lang\*.monarch.json；
+#                         16 个内置语言插件，见 src/plugins.rs + appstore::SYSTEM_PLUGIN_IDS）
 #   fonts\               随包 Noto Sans SC 子集 + OFL 许可
 #   assets.manifest.json 热修 §6.3 资产对账清单（每文件 sha256 + size + buildId）
 #   Data\portable.marker **便携隔离开关**：V 线非便携根是独立目录
@@ -20,6 +21,9 @@ param([string]$OutDir = (Join-Path $PSScriptRoot '..\target\dist-app'))
 # 构建产物目录可能有 CARGO_TARGET_DIR 覆盖，优先用它（否则仍按仓库根 target）。
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot 'target' }
+# bundle 是 build-ui.cjs 的产物，固定落仓库 target\bundles（与 CARGO_TARGET_DIR 无关：
+# 运行期解析器按 CARGO_MANIFEST_DIR\target\bundles 找它，exe 自身可被重定向）。
+$bundleDir = Join-Path $repoRoot 'target\bundles'
 
 $ErrorActionPreference = 'Stop'
 # 必须 GetFullPath 归一：缺省 $OutDir 里带 `..\`，未归一时它比 Get-ChildItem 的
@@ -40,7 +44,7 @@ $bundles = @(
 
 if (-not (Test-Path $exe)) { throw "release exe 缺失：先 cargo build --release --bin gui-poc" }
 foreach ($b in $bundles) {
-    $p = Join-Path $PSScriptRoot "..\$($b.Src)"
+    $p = Join-Path $bundleDir $($b.Src)
     if ($b.Required -and -not (Test-Path $p)) {
         throw "$($b.Src) 缺失：先 node tools/build-ui.cjs"
     }
@@ -52,7 +56,7 @@ New-Item -ItemType Directory -Force -Path $root | Out-Null
 Copy-Item $exe (Join-Path $root 'crabpad.exe')
 $copied = @()
 foreach ($b in $bundles) {
-    $p = Join-Path $PSScriptRoot "..\$($b.Src)"
+    $p = Join-Path $bundleDir $($b.Src)
     if (Test-Path $p) {
         Copy-Item $p $root
         $copied += $b.Src
@@ -60,22 +64,37 @@ foreach ($b in $bundles) {
 }
 
 # 字体（随包兜底；目录缺失静默跳过 = 运行时同语义）
-if (Test-Path $fontsSrc) {
-    Copy-Item $fontsSrc (Join-Path $root 'fonts') -Recurse
-}
+# 随包字体：先对账（缺文件或 sha256 不符即中止），再整目录拷进包。
+# 旧口径 `if (Test-Path $fontsSrc)` 静默跳过 ⇒ 「包里没有 CJK 兜底字体」这件事永不报错，
+# 而它正是 prepare-fonts.ps1 被融合提交 e647f32 连带删掉后静默降级好几轮的原因。
+# 2026-10-23 第十五批 C：对账器由 tools\prepare-fonts.ps1 改为 crabpad-tools.exe prepare-fonts
+# （哈希与主程序 src/sha256.rs 同源，不再有两套实现漂移的空间；缺 exe 直接中止，不回退旧脚本）。
+$toolsExe = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'release\crabpad-tools.exe' } else { Join-Path $repoRoot 'target\release\crabpad-tools.exe' }
+if (-not (Test-Path $toolsExe)) { throw "工具壳缺失：$toolsExe（先 cargo build --release --bin crabpad-tools）——字体对账不能跳过" }
+& $toolsExe prepare-fonts
+if ($LASTEXITCODE -ne 0) { throw "prepare-fonts 失败（exit=$LASTEXITCODE）：随包字体不合规，打包中止" }
+Copy-Item $fontsSrc (Join-Path $root 'fonts') -Recurse
 
-# monarch 语言（exe 同目录 lang\ 优先加载）
-$langDir = Join-Path $root 'lang'
-New-Item -ItemType Directory -Force -Path $langDir | Out-Null
-Get-ChildItem -Path $pluginsSrc -Filter 'crabpad-lang-*' -Directory | ForEach-Object {
-    $langSub = Join-Path $_.FullName 'lang'
-    if (Test-Path $langSub) {
-        Get-ChildItem -Path $langSub -Filter '*.monarch.json' | ForEach-Object {
-            Copy-Item $_.FullName $langDir
-        }
-    }
+# 系统插件树（P-A 原生线）：<exe>\plugins\<id>\ 整目录拷入。
+# 旧口径把 lang\*.monarch.json 摊平到包根 lang\——新架构按插件目录解析
+# （src/plugins.rs::system_root_at → PluginRegistry::load_at），摊平布局会让
+# 随包语言全部失配，且开发机 ui/public/plugins 回退会让本机永远看不出问题。
+# 判据：源目录缺失/无插件/任一插件缺 plugin.json 或 id 与目录名不符 = 中止。
+$pluginsDst = Join-Path $root 'plugins'
+if (-not (Test-Path $pluginsSrc)) { throw "系统插件源缺失：$pluginsSrc" }
+$pluginDirs = @(Get-ChildItem -Path $pluginsSrc -Directory)
+if ($pluginDirs.Count -eq 0) { throw "系统插件源为空：$pluginsSrc" }
+foreach ($p in $pluginDirs) {
+    $manifestPath = Join-Path $p.FullName 'plugin.json'
+    if (-not (Test-Path $manifestPath)) { throw "插件清单缺失：$manifestPath" }
+    # 清单是 UTF-8 无 BOM：PS 5.1 的 Get-Content 缺省按 ANSI 解码，中文会解坏后
+    # ConvertFrom-Json 抛 ArgumentException（实测 crabpad-lang-config）。
+    $m = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($m.id -ne $p.Name) { throw "插件 id 与目录名不一致：$manifestPath（id=$($m.id)）" }
 }
-$langCount = (Get-ChildItem $langDir -Filter '*.monarch.json').Count
+Copy-Item $pluginsSrc $pluginsDst -Recurse
+$pluginCount = (Get-ChildItem $pluginsDst -Directory).Count
+$langCount = (Get-ChildItem $pluginsDst -Recurse -Filter '*.monarch.json').Count
 
 # 便携隔离标记（R4）：数据根 = <包>\Data（settings.json / session.json / backup\）。
 # 热修 §6.2 改判后，无 marker 也只落独立的 %APPDATA%\CrabPadVline（不再与老版同名共根，
@@ -89,7 +108,7 @@ Set-Content -Path (Join-Path $dataDir 'portable.marker') -Value 'CrabPad portabl
 
 新架构 CrabPad——Rust 宿主 + QuickJS×Vue3 真实前端 + 自研编辑内核
 （rope 事务撤销 / Monarch 高亮 / 大文件窗口调度）+ wgpu 渲染。
-**零 WebView2 依赖、零 Chromium 分发**。Monaco 已按设计丢弃，文本编辑全自研。
+**零 WebView2 依赖、零 Chromium 分发**。第三方编辑器引擎已按设计丢弃，文本编辑全自研。
 
 ## 运行
 
@@ -115,7 +134,7 @@ Set-Content -Path (Join-Path $dataDir 'portable.marker') -Value 'CrabPad portabl
 - **桥通道**：真实 `bridge/client.ts` 零改动经 shim 收发；ready/fileOpen/fileSave/
   fileSaveAs/settingsGet/settingsPut/recentFiles/sessionSave/工作区域/恢复域全部落地
 - **文档模型**：真实 `documents` store（1003 行零改动），ITextModel 由 **Rust rope
-  内核**承载（monaco shim ↔ KernelBridge 同步通道）
+  内核**承载（editor shim ↔ KernelBridge 同步通道）
 - **编辑内核**：rope + 撤销/重做事务 + Monarch 16 语言高亮 + 大文件窗口调度
 - **单一 rope（A.17）**：宿主编辑面与前端 model 共用一份文本（双向可见）
 - **大文件窗口（A.18）**：> 32MB 走宿主流式窗口（fileLarge + readLines/writeSlice）
@@ -129,6 +148,10 @@ Set-Content -Path (Join-Path $dataDir 'portable.marker') -Value 'CrabPad portabl
   portableSet（迁移 settings/session/backup/plugins + portable.marker）
 - **插件管理（A.10/A.20）**：pluginList 即时应答、pluginSetEnabled、pluginUninstall
   （系统内置插件可禁用不可卸载）
+- **原生插件体系（P-A）**：系统插件树 `plugins\<id>\`（清单校验 + 语言/图标/命令/预览器/
+  主题贡献），16 个内置语言插件按语言拆分（C/C++、Java、Python、Rust、Go、C#、PHP、Lua、
+  Web、Config、Shell、SQL、XML、SVG、Markdown、JSON）；`main.js` 经 QuickJS `<script>`
+  通道执行（`window.CrabPadPlugin.activate(ctx)`），预览库 UMD 与主题 JSON 走同一资源通道
 - **内存监控（A.20）**：memInfo（宿主 WS/私有，新架构零 WebView2 → web* 恒 0）、
   memRelease（修剪本进程工作集）
 - **会议工作台骨架（A.21）**：会议模式开关、建草稿会（三级存储树
@@ -152,7 +175,7 @@ Set-Content -Path (Join-Path $dataDir 'portable.marker') -Value 'CrabPad portabl
     `meetingRetrySeg`）：守卫链与前置半段逐字移植（总结的笔记/标题/参会人**已真实落盘**），
     末段回老架构自身「LLM 未配置」/「ASR 未配置」文案 —— 与老版**未配置状态**行为一致
 - **Vue RendererOptions 全量对齐**（11 必需 + 3 可选 nodeOp）：含 `insertStaticContent`
-  的 HTML 片段真解析（`dom-ops.js`）——查找面板首挂即炸的根因
+  的 HTML 片段真解析（`renderer-ops.js`，原 `dom-ops.js` 已折入）——查找面板首挂即炸的根因
 - **设置面板（R2）**：真实 SettingsDialog 渲染 + 主题切换 + 键位表；settings.json 真实落盘
 - **查找面板（R3）**：真实 FindPanel 浮层（多条件/连接词/大小写），sheet.rs 样式逐条对齐
 - **工作区侧栏（R4）**：打开文件夹 / 懒加载目录树 / 最近工作区 + 别名 / 重启自动恢复
@@ -171,8 +194,8 @@ Set-Content -Path (Join-Path $dataDir 'portable.marker') -Value 'CrabPad portabl
 **表单输入与滚动（M3.3/M3.4）**：`input`/`textarea` 已可点击置焦，但键盘打字、Tab 焦点序、
 IME 组合路由与 `:focus-visible` 焦点环未接；容器滚动（`overflow:auto` 记 `scroll_y` +
 滚轮按命中容器路由）未做，选项长列表超视口时只换展开方向、不滚动。
-另：Markdown/SVG 预览（`PreviewPane` 当前为桩）、大文件标签的 UI 交互（换窗/查找面板入口
-待 EditorHost 桩替换）、插件 main.js **执行**面（装载编排待决策）、i18n 全量。
+另：Markdown/SVG 预览（`PreviewPane` 当前为桩；插件预览器渲染函数已注册）、大文件标签的
+UI 交互（换窗/查找面板入口待 EditorHost 桩替换）、i18n 全量。
 桥命令面：**75/75 = 100%（A.24 收口，见台账）**；其中录音/转写/总结/翻译类
 （`meetingSummarize`/`meetingTranslateSeg`/`meetingRetrySeg` + 采集域）**命令面已接线、
 功能面依赖本包不含的音频采集与 ASR/LLM 组件**，按老架构「未配置」路径如实回包，不静默丢包。
@@ -184,7 +207,7 @@ IME 组合路由与 `:focus-visible` 焦点环未接；容器滚动（`overflow:
 - **打开文件后标签栏会出现该文件标签**（A.16 起 `fileOpened` 已贯通；`--shot-app-full`
   的 `startup_tab` 断言与打包版实测均通过）。空文档时显示空态遮罩（「暂无打开的文件」
   + 打开文件/新建文件按钮），与老架构一致。
-- **编辑区底色是否铺满视口**仍待观感复核（老架构 Monaco 会铺满；列 R5 候选）。
+- **编辑区底色是否铺满视口**仍待观感复核（老架构编辑器会铺满；列 R5 候选）。
 - 大文件标签、Markdown 预览暂无 UI 入口（见上「尚未对齐」）。
 
 ## 目录
@@ -193,7 +216,7 @@ IME 组合路由与 `:focus-visible` 焦点环未接；容器滚动（`overflow:
 - `app-full-bundle.cjs`    真实 App.vue 整壳（默认）
 - `chrome-bundle.cjs`      真实三件套（`--chrome-real` 中间态对照）
 - `app-bundle.cjs`         App 骨架期占位三件套（`--app` 回归基线）
-- `lang\`                  Monarch 高亮语言（16 内置）
+- `plugins\`               系统插件树（16 个内置语言插件：清单/脚本/Monarch 资源）
 - `fonts\`                 随包 Noto Sans SC（OFL，系统无 CJK 时兜底）
 - `Data\`                  便携数据根（settings/session/backup）
 
@@ -205,33 +228,22 @@ whisper/sherpa 不在本包内（无 ASR 组件）。
 # sha256 不符即一次性弹窗拒绝加载。清单缺席 = 源码树布局（cargo run / --shot），
 # exe 会跳过校验，所以开发链路不受任何影响。
 $buildId = 'unknown'
-$idFile = Join-Path $repoRoot 'build-id.txt'
+$idFile = Join-Path $bundleDir 'build-id.txt'
 if (Test-Path $idFile) { $buildId = (Get-Content -LiteralPath $idFile -Raw).Trim() }
-$assets = @(
-    Get-ChildItem -Path $root -Recurse -File |
-        Where-Object { $_.Name -ne 'assets.manifest.json' } |
-        Sort-Object FullName |
-        ForEach-Object {
-            $rel = $_.FullName.Substring($root.Length + 1).Replace('\', '/')
-            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
-            [pscustomobject]@{ path = $rel; sha256 = $sha; size = $_.Length }
-        }
-)
-# 手写 JSON（PS 5.1 的 ConvertTo-Json 会把单元素数组摊平成对象，Rust 侧 Vec 解析必炸）
-# 字面花括号必须写成 {{ }}：-f 走 .NET 复合格式，裸 { 会被当占位符起始而报「格式无效」
-$rows = $assets | ForEach-Object {
-    '    {{"path": "{0}", "sha256": "{1}", "size": {2}}}' -f $_.path, $_.sha256, $_.size
+# 清单交给**刚组好的包内 exe** 自己算：生成端与判定端从此共用 `src/sha256.rs` 一份实现。
+# 旧口径在这里用 Get-FileHash 逐文件算哈希、再手写 JSON 拼接，与运行期 `sha256_hex`
+# 是两套实现——换机器/换 PowerShell 版本就可能「清单说自己是对的、程序读不懂」，
+# 而这正是 §6.3 要拦的那类错位；目录遍历、排序、跳过清单自身都挪进了 Rust（含单测）。
+# 必须 Start-Process -Wait：crabpad.exe 是 windows 子系统（无控制台）程序，`& exe` 在
+# PowerShell 里**不等退出**就返回，$LASTEXITCODE 还是 $null ⇒ 门控假报失败，
+# 而清单其实已经写出来了（实测：抛错之后 stdout 才刷出「manifest: saved」）。
+$manifestProc = Start-Process -FilePath (Join-Path $root 'crabpad.exe') `
+    -ArgumentList @('--write-manifest', $root, '--build-id', $buildId,
+                   '--generated-at', ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))) `
+    -NoNewWindow -Wait -PassThru
+if ($manifestProc.ExitCode -ne 0) {
+    throw "资产清单生成失败（exit=$($manifestProc.ExitCode)）——半套产物比没有产物更危险"
 }
-$manifestText = @(
-    '{'
-    ('  "buildId": "{0}",' -f $buildId)
-    ('  "generatedAt": "{0}",' -f ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')))
-    '  "assets": ['
-    ($rows -join ",`n")
-    '  ]'
-    '}'
-) -join "`n"
-Set-Content -LiteralPath (Join-Path $root 'assets.manifest.json') -Value $manifestText -Encoding ascii
 
 # zip
 $zip = Join-Path $OutDir 'crabpad-vline.zip'
@@ -239,4 +251,4 @@ if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $root -DestinationPath $zip
 
 $size = (Get-ChildItem $root -Recurse | Measure-Object Length -Sum).Sum
-Write-Output "package: $root ($([math]::Round($size/1MB,1)) MB, lang=$langCount, bundles=$($copied -join ',')) + zip → $zip"
+Write-Output "package: $root ($([math]::Round($size/1MB,1)) MB, plugins=$pluginCount, monarch=$langCount, bundles=$($copied -join ',')) + zip → $zip"

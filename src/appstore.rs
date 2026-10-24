@@ -507,12 +507,19 @@ pub fn is_valid_plugin_id(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// 9 个系统内置插件 id（P6：可禁用不可卸载）
+/// 16 个系统内置插件 id（P6：可禁用不可卸载）
 pub const SYSTEM_PLUGIN_IDS: &[&str] = &[
-    "crabpad-lang-code",
     "crabpad-lang-config",
+    "crabpad-lang-cpp",
+    "crabpad-lang-csharp",
+    "crabpad-lang-go",
+    "crabpad-lang-java",
     "crabpad-lang-json",
+    "crabpad-lang-lua",
     "crabpad-lang-markdown",
+    "crabpad-lang-php",
+    "crabpad-lang-python",
+    "crabpad-lang-rust",
     "crabpad-lang-shell",
     "crabpad-lang-sql",
     "crabpad-lang-svg",

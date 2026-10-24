@@ -8,7 +8,7 @@
  */
 
 import { reactive } from 'vue'
-import { registerPluginLanguage } from '../monaco'
+import { registerPluginLanguage } from '../editor'
 import { t } from '../i18n'
 import { matchesBinding } from '../keys'
 import type { PluginManifest, PluginCommandContribution } from './types'
@@ -21,8 +21,8 @@ const langName = new Map<string, string>()
 const monarchRegistered = new Set<string>()
 /** 扩展名（含点、小写）→ 插件图标贡献 */
 const extIcon = new Map<string, { glyph: string; color: string; svgUrl?: string }>()
-/** 语言 id → 格式化能力（commandId 插件命令 / monacoMode Monaco worker 模式） */
-const formatters = new Map<string, { commandId?: string; monacoMode?: 'always' | 'selection' }>()
+/** 语言 id → 格式化能力（commandId = 插件格式化命令） */
+const formatters = new Map<string, { commandId?: string }>()
 /** 内容嗅探注册表（保序 Map；装载序 = 遍历序，先命中先得） */
 const sniffers = new Map<string, (text: string) => boolean>()
 /** 命令 id → handler（main.js activate 注册） */
@@ -66,7 +66,7 @@ export function pluginIconByExt(ext: string): { glyph: string; color: string; sv
 }
 
 /** 语言 id → 插件格式化能力（P-B formatUnified 分发用） */
-export function pluginFormatterForLang(langId: string): { commandId?: string; monacoMode?: 'always' | 'selection' } | undefined {
+export function pluginFormatterForLang(langId: string): { commandId?: string } | undefined {
   return formatters.get(langId)
 }
 
@@ -218,8 +218,7 @@ export function mergeStaticContributions(pluginId: string, manifest: PluginManif
     }
     const cur = formatters.get(lang.id) ?? {}
     if (lang.formatCommand !== undefined) cur.commandId = lang.formatCommand
-    if (lang.formatMonaco !== undefined) cur.monacoMode = lang.formatMonaco
-    if (cur.commandId !== undefined || cur.monacoMode !== undefined) formatters.set(lang.id, cur)
+    if (cur.commandId !== undefined) formatters.set(lang.id, cur)
   }
   for (const ic of manifest.contributes?.fileIcons ?? []) {
     const e = normExt(ic.extension)
