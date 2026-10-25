@@ -1,5 +1,5 @@
 ﻿# V 线安装包构建（热修 §6.3/§6.4 第 ⑤ 步）：ISCC 打 setup.exe。
-# 前置：cargo build --release --bin gui-poc + node tools/build-ui.cjs + tools/package-app.ps1
+# 前置：cargo build --release --bin crabpad + node tools/build-ui.cjs + tools/package-app.ps1
 # （日常请直接用 `tools/build-all.ps1 -Installer`，它按序跑完 ①–⑤）
 # 产物：target/installer/CrabPad-VLine-Setup-<version>.exe
 param([string]$OutDir = (Join-Path $PSScriptRoot '..\target\dist-app'))

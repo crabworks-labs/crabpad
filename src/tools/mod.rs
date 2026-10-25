@@ -19,6 +19,7 @@
 //!
 //! 零新增依赖：只用 crate 已有的 `regex` / `serde` / `serde_json` / 自研 `sha256`。
 
+pub mod asr;
 pub mod assets;
 pub mod check;
 pub mod coverage;
@@ -75,7 +76,7 @@ impl Repo {
                 .join("docs")
                 .join("superpowers")
                 .join("specs")
-                .join("2026-10-14-gui-poc-parity-ledger.md"),
+                .join("2026-10-14-crabpad-parity-ledger.md"),
             root,
         })
     }
@@ -181,6 +182,8 @@ pub fn main<I: IntoIterator<Item = String>>(argv: I) -> i32 {
         "check-bridge" | "check-app" | "check-chrome" | "check-kernel" | "check-stores" => {
             check::run(&repo, sub)
         }
+        "asr-assets" => asr::assets_check(&repo, &tool_args),
+        "check-asr" => asr::check_run(&repo, &tool_args),
         "archive-evidence" => evidence::archive(&repo, &tool_args),
         other => {
             println!("✗ 未知子命令 {other}");
@@ -205,6 +208,8 @@ fn usage() {
     println!("  check-kernel                 内核桥退化路径 + 真内核 rope 链路（原 check-kernel.cjs）");
     println!("  check-stores                 documents store 装载与驱动（原 check-stores.cjs）");
     println!("                               装载预检五档跑真实 bundle，缺 bundle 先跑 node tools/build-ui.cjs");
+    println!("  asr-assets [--package <id>] [--asr-root <dir>]  ASR 随包资产校验（清单/哈希/版本配对）");
+    println!("  check-asr [--package <id>] [--asr-root <dir>] [--wav <file>] [--lang zh|en|auto] [--expect <substr>]");
     println!("  archive-evidence <批次标签>   把 target/verify 证据搬到 docs/test-evidence/<批次>/ 并自列哈希");
 }
 
@@ -260,7 +265,7 @@ mod tests {
     fn discover_accepts_an_explicit_root_with_cargo_toml() {
         let r = Repo::discover(Some(env!("CARGO_MANIFEST_DIR"))).unwrap();
         assert!(r.appshell.ends_with("src/appshell.rs"));
-        assert!(r.ledger.ends_with("2026-10-14-gui-poc-parity-ledger.md"));
+        assert!(r.ledger.ends_with("2026-10-14-crabpad-parity-ledger.md"));
         assert!(Repo::discover(Some(&(env!("CARGO_MANIFEST_DIR").to_string() + "\\无此目录"))).is_err());
     }
 }

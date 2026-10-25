@@ -70,8 +70,8 @@ function Resolve-TargetDir {
 function Resolve-ReleaseExe {
     param([string]$Exe)
     if ($Exe) { return (Resolve-Path $Exe).Path }
-    $p = Join-Path (Resolve-TargetDir) 'release\gui-poc.exe'
-    if (-not (Test-Path $p)) { throw "release exe 缺失：先 cargo build --release --bin gui-poc（$p）" }
+    $p = Join-Path (Resolve-TargetDir) 'release\crabpad.exe'
+    if (-not (Test-Path $p)) { throw "release exe 缺失：先 cargo build --release --bin crabpad（$p）" }
     return (Resolve-Path $p).Path
 }
 

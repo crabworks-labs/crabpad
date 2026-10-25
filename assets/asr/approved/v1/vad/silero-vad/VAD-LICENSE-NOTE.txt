@@ -1,0 +1,9 @@
+Silero VAD 模型许可说明
+========================
+
+本目录 silero_vad.onnx 取自 sherpa-onnx 官方发布资产
+（https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx，
+sha256=9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6）。
+
+上游 silero-vad 仓库（snakers4/silero-vad）以 MIT 许可发布模型权重。
+本文件为指针性说明而非完整许可文本；发布前请核对上游 LICENSE 原文并随包附全本。

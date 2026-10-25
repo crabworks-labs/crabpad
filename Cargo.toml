@@ -1,5 +1,5 @@
 [package]
-name = "gui-poc"
+name = "crabpad"
 version = "0.1.0"
 edition = "2024"
 
@@ -51,6 +51,10 @@ wgpu = { version = "30.0.1", default-features = false, features = [
 windows-sys = { version = "0.60.2", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    # 期二会议实时录音（WASAPI 共享模式采集线程）：WAVEFORMATEX 类型；
+    # IID/CLSID/vtable 槽位为手写声明（src/meeting/asr/capture.rs，老架构
+    # meeting_audio.rs 同模式移植）。2026-10-24 用户授权按设计自主实施期二
+    "Win32_Media_Audio",
     # App 骨架：comdlg32 文件对话框 / Win32 剪贴板 / 全局内存
     "Win32_UI_Controls_Dialogs",
     # 热修 §6.3：资产对账失败时的一次性可读错误（MessageBoxW；release 是 GUI 子系统，stderr 不可见）

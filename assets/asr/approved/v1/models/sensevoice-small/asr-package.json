@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "sensevoice-small",
+  "kind": "offline",
+  "displayName": "SenseVoice 中文·粤语·英日韩",
+  "modelFamily": "sense-voice",
+  "exportContract": "sherpa-sense-voice-ctc-v2",
+  "runtimeAbi": "sherpa-onnx-1.13.8",
+  "sampleRate": 16000,
+  "opset": 13,
+  "quantization": "dynamic-MatMul-QUInt8",
+  "languages": ["zh", "yue", "en", "ja", "ko"],
+  "inferenceLanguage": "auto",
+  "useItn": true,
+  "model": "model.int8.onnx",
+  "tokens": "tokens.txt",
+  "checksums": "checksums.json",
+  "source": "https://www.modelscope.cn/models/iic/SenseVoiceSmall",
+  "licenseFile": "licenses/SENSEVOICE_MODEL_LICENSE.txt",
+  "provenance": {
+    "origin": "本地旧缓存 assets/asr/sherpa/model.int8.onnx（原 prepare-asr 下载产物）",
+    "upstreamHashVerified": false,
+    "note": "本目录 sha256 为本机实测值（2026-10-24），作为完整性基线；上游官方发布归档哈希未核对，发布前如需可追溯请以 ModelScope 官方包重取"
+  },
+  "version": "2024.07.17-1"
+}

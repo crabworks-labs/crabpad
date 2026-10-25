@@ -166,7 +166,20 @@ pub fn save_dialog(default_name: &str) -> Option<std::path::PathBuf> {
     file_dialog(true, Some(default_name))
 }
 
+/// WAV 录音选择对话框（会议域「导入录音」；带类型过滤器，收 16k/单声道/PCM16）
+pub fn open_wav_dialog() -> Option<std::path::PathBuf> {
+    file_dialog_filtered(false, None, "WAV 录音（16kHz 单声道 PCM）\0*.wav\0所有文件\0*.*\0")
+}
+
 fn file_dialog(save: bool, default_name: Option<&str>) -> Option<std::path::PathBuf> {
+    file_dialog_filtered(save, default_name, "")
+}
+
+fn file_dialog_filtered(
+    save: bool,
+    default_name: Option<&str>,
+    filter: &str,
+) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
     };
@@ -177,11 +190,23 @@ fn file_dialog(save: bool, default_name: Option<&str>) -> Option<std::path::Path
         let n = wide.len().min(buf.len());
         buf[..n].copy_from_slice(&wide[..n]);
     }
+    // 过滤器转为宽字符双 NUL 结尾（"desc\0pattern\0" × n + 终止 NUL）
+    let filter_wide: Vec<u16> = if filter.is_empty() {
+        Vec::new()
+    } else {
+        OsStr::new(filter)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = std::ptr::null_mut();
     ofn.lpstrFile = buf.as_mut_ptr();
     ofn.nMaxFile = buf.len() as u32;
+    if !filter_wide.is_empty() {
+        ofn.lpstrFilter = filter_wide.as_ptr();
+    }
     ofn.Flags = OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { 0 };
     let ok = if save {
         unsafe { GetSaveFileNameW(&mut ofn) }

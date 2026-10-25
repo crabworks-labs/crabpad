@@ -102,6 +102,7 @@ function resultKey(item: MeetingSearchItem): string {
       <button class="btn mh-quiet" type="button" @click="participantsOpen = true">{{ t('meeting.participantManage') }}</button>
       <button class="btn mh-quiet mh-settings" type="button" @click="settingsOpen = true">{{ t('ms.title') }}</button>
       <button class="btn mh-quiet" type="button" @click="emit('close')">{{ t('meeting.homeExit') }}</button>
+      <button class="btn primary mh-import" type="button" :disabled="meeting.importBusy" @click="meeting.importAudio()">{{ meeting.importBusy ? t('meeting.importBusy') : t('meeting.importAudio') }}</button>
       <button class="btn primary mh-new" type="button" @click="meeting.openCreateDialog()">＋ {{ t('meeting.homeNew') }}</button>
     </header>
 
@@ -240,6 +241,7 @@ function resultKey(item: MeetingSearchItem): string {
 .mh-live { color: #d5474a; }
 .mh-flex { flex: 1; }
 .mh-new { white-space: nowrap; }
+.mh-import { white-space: nowrap; }
 .mh-quiet { background: transparent; }
 .mh-error-bar {
   display: flex;

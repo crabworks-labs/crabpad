@@ -381,6 +381,32 @@ export function sendMeetingRetrySeg(meetingId: string, seq: number): void {
   send({ t: 'meetingRetrySeg', meetingId, seq })
 }
 
+/** 导入录音（宿主开 WAV 选择器 → 建草稿 → 内嵌引擎转写）；resume=true 只续跑既有作业 */
+export function sendMeetingImportAudio(resume = false): void {
+  send({ t: 'meetingImportAudio', resume })
+}
+
+/** 取消转写作业（jobId 空 = 当前作业；不改会议阶段、不删录音） */
+export function sendMeetingTranscriptionCancel(jobId = ''): void {
+  send({ t: 'meetingTranscriptionCancel', jobId })
+}
+
+/** 原生回放会话音频（切片/合并产物；一次一个，新播先停旧）。
+ * seekSample：同文件跳转（在播时不重播）；未在播从该位置起播 */
+export function sendMeetingPlayAudio(name: string, seekSample?: number): void {
+  send({ t: 'meetingPlayAudio', name, ...(seekSample !== undefined ? { seekSample } : {}) })
+}
+
+/** 在播文件内跳转（进度条拖动；幂等） */
+export function sendMeetingSeekAudio(sample: number): void {
+  send({ t: 'meetingSeekAudio', sample })
+}
+
+/** 停止回放（幂等） */
+export function sendMeetingStopAudio(): void {
+  send({ t: 'meetingStopAudio' })
+}
+
 /** 会议历史列表（全阶段；宿主回 meetingListResult） */
 export function sendMeetingList(): void {
   send({ t: 'meetingList' })

@@ -113,7 +113,7 @@ test('status result carries translation and llmConfigured; settings defaults tol
   })
   assert.equal(noLlm?.llmConfigured, undefined, '旧宿主缺省容忍')
   const settings = parseHostMessage({ t: 'meetingSettingsResult', settings: {} })
-  assert.equal(settings?.settings.asrLang, 'auto')
+  assert.equal(settings?.settings.asrLang, 'zh')
   assert.equal(settings?.settings.translateLang, 'off')
   assert.equal(settings?.settings.minutesNormalize, true)
   assert.equal(settings?.settings.local.itn, true)

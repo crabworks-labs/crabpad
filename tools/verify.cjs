@@ -3,7 +3,7 @@
 //   node tools/verify.cjs
 //
 // 为什么需要它：基线是 5 条装载预检 + 4 条覆盖率/台账闸门 + 1 个 Python 口径锁
-// + 工具自测 + 三套截图回归，十四个入口各有自己的调用姿势。
+// + 工具自测 + 三套截图回归 + ASR 链路探针，十五个入口各有自己的调用姿势。
 // 漏跑一个、或把「退出码 0」当成「这轮为真」，
 // 都是「说不清的红」的另一种形态。
 //
@@ -31,7 +31,7 @@ const REPO = path.resolve(__dirname, '..')
 const TARGET = process.env.CARGO_TARGET_DIR
   ? path.resolve(process.env.CARGO_TARGET_DIR)
   : path.join(REPO, 'target')
-const EXE = path.join(TARGET, 'release', 'gui-poc.exe')
+const EXE = path.join(TARGET, 'release', 'crabpad.exe')
 const TOOLS_EXE = path.join(TARGET, 'release', 'crabpad-tools.exe')
 const SHOT_DIR = path.join(TARGET, 'verify')
 // 第十五批 E：每步原始输出留底 + 一张结论表。`crabpad-tools archive-evidence <批次>`
@@ -132,6 +132,18 @@ const steps = [
   TOOL('coverage-reach 分母对账', TOOLS_EXE, ['coverage-reach'], exitOnly, true),
   TOOL('check-ledger-complete 台账', TOOLS_EXE, ['ledger-complete'], exitOnly, true),
   TOOL('coverage-sheet 样式覆盖', TOOLS_EXE, ['coverage-sheet'], exitOnly, true),
+  // ASR 行为探针（2026-10-24）：真加载 sherpa 运行库 + 真跑 VAD/解码。
+  // 合成正弦只覆盖装载/布局/符号面——内容级判据要真语音，见 AGENTS「会议语音验收」。
+  // 资产缺失时工具自己 exit 2（降级），闸门按非零记 FAIL：缺件不能是静默绿。
+  TOOL('check-asr 语音链路', TOOLS_EXE, ['check-asr'], exitOnly, true),
+  // 内容级：真中文语料必须解出中文（中文被识别成英文是用户实测缺陷，锁在这一条）。
+  // 语料入库在 assets/asr/fixtures/ —— target/ 每次编译前清空，不能当固定输入。
+  TOOL('check-asr 中文内容', TOOLS_EXE, [
+    'check-asr',
+    '--wav', path.join(REPO, 'assets', 'asr', 'fixtures', 'zh-verify-16k.wav'),
+    '--lang', 'zh',
+    '--expect', '乡村振兴',
+  ], exitOnly, true),
   TOOL('check-coverage-tools 口径锁', 'python', [path.join('tools', 'check-coverage-tools.py')]),
   TOOL('node --test tools/tests', 'node', ['--test', 'tools/tests/*.test.cjs']),
   // 三套截图档缺 exe 也**照记一条 FAIL**：缺件不能是静默绿。

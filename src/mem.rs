@@ -3,8 +3,9 @@
 //! 口径与主仓严格同源，保证 M2.2 内存对撞表跨工具可比：
 //! - 本模块：PSAPI `GetProcessMemoryInfo(PROCESS_MEMORY_COUNTERS_EX)` →
 //!   WorkingSetSize（工作集）+ PrivateUsage（私有已申请字节）——同 `src/meminfo.rs`；
-//! - 对照侧：`ui/tests/smoke-webview2/smoke-mem.mjs` 用 PowerShell WorkingSet64/PrivateMemorySize64
-//!   逐进程采样再求和（WebView2 底盘 = browser+GPU+renderer+utility 多进程总和）。
+//! - 对照侧：WebView2 时代的 `ui/smoke-mem.mjs`（留底在分支 release/webview2）用
+//!   PowerShell WorkingSet64/PrivateMemorySize64 逐进程采样再求和（WebView2 底盘 =
+//!   browser+GPU+renderer+utility 多进程总和）。
 //! 设计文档 §2.1 列 sysinfo 为备选轮子，留给后续多进程树枚举；单进程自采样
 //! 走 PSAPI 零中间层。
 //!

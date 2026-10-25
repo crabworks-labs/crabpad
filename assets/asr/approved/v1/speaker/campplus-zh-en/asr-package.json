@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "campplus-zh-en",
+  "kind": "speaker",
+  "displayName": "CAM++ 中英声纹（说话人区分）",
+  "runtimeAbi": "sherpa-onnx-1.13.8",
+  "model": "campplus.onnx",
+  "checksums": "checksums.json",
+  "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+  "licenseFile": "SPEAKER-LICENSE-NOTE.txt",
+  "version": "3dspeaker-common-advanced"
+}

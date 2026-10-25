@@ -18,6 +18,19 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+pub mod asr;
+pub mod llm;
+
+/// 续录坐标以真实 WAV 尾片长度为准，不能用「片数 × 15 秒」虚增静音。
+pub fn recorded_samples(dir: &Path, chunk_seq: u32) -> u64 {
+    if chunk_seq == 0 { return 0; }
+    let tail = dir.join(chunk_name(chunk_seq));
+    std::fs::File::open(tail).ok()
+        .and_then(|mut f| asr::wav::parse(&mut f).ok())
+        .map(|info| (chunk_seq as u64 - 1) * asr::wav::CHUNK_SAMPLES + info.total_samples())
+        .unwrap_or(chunk_seq as u64 * asr::wav::CHUNK_SAMPLES)
+}
+
 /// 空/非法项目名回退值（老 `meeting::DEFAULT_PROJECT`）
 pub const DEFAULT_PROJECT: &str = "默认会议";
 
@@ -282,6 +295,14 @@ pub struct TranscriptPara {
     pub t1: i64,
     pub ok: bool,
     pub translation: Option<String>,
+    /// 精确音频定位（样本索引；ASR 段落携带，人工段缺省 None）
+    pub start_sample: Option<u64>,
+    pub end_sample: Option<u64>,
+    /// 声纹标签（引擎自动「说话人N」；与 speaker 显示名分离——用户备注改名
+    /// 时记录 tag→名映射，同标签后续/既有段落统一显示自定义名）
+    pub speaker_tag: Option<String>,
+    /// 识别器报告的原文语言，与 LLM 译文严格分开。
+    pub source_lang: Option<String>,
 }
 
 impl TranscriptPara {
@@ -293,6 +314,18 @@ impl TranscriptPara {
         });
         if let Some(t) = self.translation.as_deref() {
             v["translation"] = Value::String(t.to_string());
+        }
+        if let Some(s) = self.start_sample {
+            v["startSample"] = json!(s);
+        }
+        if let Some(e) = self.end_sample {
+            v["endSample"] = json!(e);
+        }
+        if let Some(t) = self.speaker_tag.as_deref() {
+            v["speakerTag"] = json!(t);
+        }
+        if let Some(t) = self.source_lang.as_deref() {
+            v["sourceLang"] = json!(t);
         }
         v
     }
@@ -323,6 +356,12 @@ pub struct MeetingSession {
     pub chunk_seq: u32,
     pub transcripts: Vec<TranscriptPara>,
     pub last_transcript: Option<String>,
+    /// 声纹标签 → 用户备注名映射（同标签既有/后续段落统一显示；会话级权威）
+    pub speaker_names: Vec<(String, String)>,
+    /// 导入音频来源账目（asr::AudioSource；录音导入的会议才有，旧数据 None）
+    pub audio_source: Option<asr::AudioSource>,
+    /// ASR 作业账目（asr::AsrJobMeta；stage 终态判定见 is_terminal_stage）
+    pub asr_job: Option<asr::AsrJobMeta>,
 }
 
 impl MeetingSession {
@@ -358,6 +397,9 @@ impl MeetingSession {
             chunk_seq: 0,
             transcripts: Vec::new(),
             last_transcript: None,
+            speaker_names: Vec::new(),
+            audio_source: None,
+            asr_job: None,
         }
     }
 
@@ -411,6 +453,10 @@ impl MeetingSession {
             "chunkSeq": self.chunk_seq,
             "transcripts": self.transcripts.iter().map(TranscriptPara::to_json).collect::<Vec<_>>(),
             "lastTranscript": self.last_transcript,
+            "speakerNames": self.speaker_names.iter()
+                .map(|(t, n)| json!({"tag": t, "name": n})).collect::<Vec<_>>(),
+            "audioSource": self.audio_source.as_ref().map(asr::AudioSource::to_json),
+            "asr": self.asr_job.as_ref().map(asr::AsrJobMeta::to_json),
         })
     }
 
@@ -458,12 +504,48 @@ impl MeetingSession {
                                     .get("translation")
                                     .and_then(Value::as_str)
                                     .map(str::to_string),
+                                start_sample: p
+                                    .get("startSample")
+                                    .and_then(Value::as_u64),
+                                end_sample: p
+                                    .get("endSample")
+                                    .and_then(Value::as_u64),
+                                speaker_tag: p
+                                    .get("speakerTag")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                source_lang: p
+                                    .get("sourceLang")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
                             })
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
             last_transcript: str_at("lastTranscript"),
+            speaker_names: v
+                .get("speakerNames")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| {
+                            Some((
+                                e.get("tag")?.as_str()?.to_string(),
+                                e.get("name")?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            audio_source: v
+                .get("audioSource")
+                .filter(|x| !x.is_null())
+                .and_then(asr::AudioSource::from_json),
+            asr_job: v
+                .get("asr")
+                .filter(|x| !x.is_null())
+                .and_then(asr::AsrJobMeta::from_json),
         })
     }
 }
@@ -523,7 +605,7 @@ pub fn allocate_session_dir(
     Err("无法分配唯一会议目录".into())
 }
 
-/// 会话目录重命名目标（主题 → 文件夹名）：空标题/同名 → None（幂等）；
+/// 目录名重命名目标（主题 → 文件夹名）：空标题/同名 → None（幂等）；
 /// 同层冲突追加 -2/-3… 直到空闲（exists 回调注入便于测试）
 pub fn rename_target(
     current_name: &str,
@@ -593,6 +675,12 @@ pub fn load_notes(dir: &Path) -> String {
 
 pub fn load_minutes(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("minutes.md")).ok()
+}
+
+/// 纪要落盘（minutes.md；与 notes.md 同为自包含可独立打开的文件）
+pub fn save_minutes(dir: &Path, text: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
+    atomic_write(&dir.join("minutes.md"), text.as_bytes())
 }
 
 /* ---------- 切片账目 / 查询 ---------- */
@@ -866,7 +954,7 @@ pub fn meeting_settings_doc(editor: &Value) -> Value {
         "llmModel": m.get("llmModel").and_then(Value::as_str).unwrap_or(""),
         "speaker": m.get("speaker").and_then(Value::as_bool).unwrap_or(false),
         "storageDir": storage_dir,
-        "asrLang": m.get("asrLang").and_then(Value::as_str).unwrap_or("auto"),
+        "asrLang": m.get("asrLang").and_then(Value::as_str).unwrap_or("zh"),
         "translateLang": m.get("translateLang").and_then(Value::as_str).unwrap_or("off"),
         "minutesNormalize": m.get("minutesNormalize").and_then(Value::as_bool).unwrap_or(true),
         "local": {
@@ -874,10 +962,15 @@ pub fn meeting_settings_doc(editor: &Value) -> Value {
             "exe": local.get("exe").and_then(Value::as_str).unwrap_or(""),
             "model": local.get("model").and_then(Value::as_str).unwrap_or(""),
             "port": local.get("port").and_then(Value::as_u64).unwrap_or(18930),
-            "engine": local.get("engine").and_then(Value::as_str).unwrap_or("whisper"),
+            "engine": local.get("engine").and_then(Value::as_str).unwrap_or("sherpa"),
             "modelType": local.get("modelType").and_then(Value::as_str).unwrap_or("sense-voice"),
             "hotwords": local.get("hotwords").and_then(Value::as_str).unwrap_or(""),
             "itn": local.get("itn").and_then(Value::as_bool).unwrap_or(true),
+            "modelPackageId": local
+                .get("modelPackageId")
+                .and_then(Value::as_str)
+                .unwrap_or(asr::assets::DEFAULT_PACKAGE_ID),
+            "schemaVersion": 2,
         },
     })
 }
@@ -953,6 +1046,12 @@ pub fn merge_meeting_settings(current: &Value, patch: &Value) -> Value {
         if let Some(v) = local.get("itn").and_then(Value::as_bool) {
             entry["itn"] = Value::Bool(v);
         }
+        if let Some(v) = local.get("modelPackageId").and_then(Value::as_str) {
+            let t = v.trim();
+            if asr::assets::valid_package_id(t) {
+                entry["modelPackageId"] = Value::String(t.to_string());
+            } // 非法包 id 保持现值（对齐 engine/modelType 白名单语义）
+        }
         if let Some(v) = local.get("port").and_then(Value::as_u64) {
             if (1..=65535).contains(&v) {
                 entry["port"] = Value::Number(v.into());
@@ -960,6 +1059,63 @@ pub fn merge_meeting_settings(current: &Value, patch: &Value) -> Value {
         }
     }
     next
+}
+
+/// 本地 ASR 引擎模式判定（设计 §5.1 迁移规则；读**原始** JSON 而非 doc 投影——
+/// 「用户显式选了 whisper」与「旧投影函数填出的缺省值」必须区分）：
+/// - 无 local 子树 / 未显式配置 engine → 内嵌 sherpa（新用户缺省，延迟装载）；
+/// - 显式 engine="sherpa" → 按配置包 id；
+/// - 显式 engine="whisper" / modelType≠sense-voice / enabled=false → 如实不可用
+///   （旧后端未在此构建启用；不静默切包、不开子进程、不回退云端）。
+pub enum LocalAsrMode {
+    Sherpa { package_id: String, use_itn: bool },
+    Unavailable(&'static str),
+}
+
+/// 本地识别语言：中文会议默认可钉住 zh，混合语种再选 auto。
+pub fn local_asr_language(editor: &Value) -> String {
+    editor.get("meeting")
+        .and_then(|m| m.get("asrLang"))
+        .and_then(Value::as_str)
+        .filter(|lang| matches!(*lang, "zh" | "en" | "auto"))
+        .unwrap_or("zh")
+        .to_string()
+}
+
+pub fn local_asr_mode(editor: &Value) -> LocalAsrMode {
+    let empty = json!({});
+    let m = editor.get("meeting").unwrap_or(&empty);
+    let Some(local) = m.get("local").filter(|v| v.is_object()) else {
+        return LocalAsrMode::Sherpa {
+            package_id: asr::assets::DEFAULT_PACKAGE_ID.to_string(),
+            use_itn: true,
+        };
+    };
+    if local.get("enabled").and_then(Value::as_bool).unwrap_or(true) == false {
+        return LocalAsrMode::Unavailable("本地语音识别已在会议设置中关闭");
+    }
+    match local.get("engine").and_then(Value::as_str) {
+        None | Some("sherpa") => {}
+        Some("whisper") => {
+            return LocalAsrMode::Unavailable("旧 whisper 后端未在此构建启用（本地转写使用内嵌 sherpa-onnx 引擎）")
+        }
+        Some(_) => return LocalAsrMode::Unavailable("本地引擎配置无法识别"),
+    }
+    match local.get("modelType").and_then(Value::as_str) {
+        None | Some("sense-voice") => {}
+        Some(_) => return LocalAsrMode::Unavailable("当前构建仅支持 sense-voice 模型档"),
+    }
+    let package_id = local
+        .get("modelPackageId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| asr::assets::valid_package_id(s))
+        .unwrap_or(asr::assets::DEFAULT_PACKAGE_ID)
+        .to_string();
+    LocalAsrMode::Sherpa {
+        package_id,
+        use_itn: local.get("itn").and_then(Value::as_bool).unwrap_or(true),
+    }
 }
 
 /// 参会人档案字段清洗（老 `sanitize_profile_fields` 移植）：trim + 长度上限
@@ -1979,6 +2135,10 @@ mod tests {
             t1: 9,
             ok: true,
             translation: Some("hello".into()),
+            start_sample: None,
+            end_sample: None,
+            speaker_tag: None,
+            source_lang: None,
         });
         let back = MeetingSession::from_json(&s.to_json()).unwrap();
         assert_eq!(back.title, "周会");
@@ -2154,6 +2314,10 @@ mod tests {
             t1: 3,
             ok: false,
             translation: Some("old-en".into()),
+            start_sample: None,
+            end_sample: None,
+            speaker_tag: None,
+            source_lang: None,
         });
         assert!(update_transcript(&mut s, 2, "张三", "新文"), "命中即改写");
         let p = &s.transcripts[0];
@@ -2238,6 +2402,10 @@ mod tests {
             t1: 70,
             ok: true,
             translation: None,
+            start_sample: None,
+            end_sample: None,
+            speaker_tag: None,
+            source_lang: None,
         });
         save_session_atomic(&dir_a, &a).unwrap();
         save_notes(&dir_a, "[01:05] ● 缓存命中率需提升\n无关行").unwrap();
@@ -2355,12 +2523,12 @@ mod tests {
         let doc = meeting_settings_doc(&json!({}));
         assert_eq!(doc["asrFormat"], "openai-audio");
         assert_eq!(doc["asrModel"], "whisper-1");
-        assert_eq!(doc["asrLang"], "auto");
+        assert_eq!(doc["asrLang"], "zh");
         assert_eq!(doc["translateLang"], "off");
         assert_eq!(doc["minutesNormalize"], true);
         assert_eq!(doc["local"]["enabled"], true);
         assert_eq!(doc["local"]["port"], 18930);
-        assert_eq!(doc["local"]["engine"], "whisper");
+        assert_eq!(doc["local"]["engine"], "sherpa");
         assert_eq!(doc["local"]["modelType"], "sense-voice");
         assert_eq!(doc["local"]["itn"], true);
         assert_eq!(doc["storageDir"], "");
@@ -2372,7 +2540,7 @@ mod tests {
         assert_eq!(doc["storageDir"], "D:\\会议");
         assert_eq!(doc["asrModel"], "custom");
         assert_eq!(doc["local"]["port"], 19000);
-        assert_eq!(doc["local"]["engine"], "whisper", "local 缺键回缺省");
+        assert_eq!(doc["local"]["engine"], "sherpa", "local 缺键回缺省（本构建只有内嵌 sherpa）");
         // 镜像键空白 → 回落 meeting.storageDir
         let doc = meeting_settings_doc(&json!({
             "meetingStorageDir": "   ",
@@ -2381,7 +2549,97 @@ mod tests {
         assert_eq!(doc["storageDir"], "C:\\旧");
     }
 
+    /* ---------- ASR 设置迁移 / 引擎模式判定（设计 §5.1，2026-10-24） ---------- */
+
     #[test]
+    fn asr_model_package_id_doc_default_and_merge_whitelist() {
+        // doc 缺省 = 默认包 + schemaVersion 2
+        let doc = meeting_settings_doc(&json!({}));
+        assert_eq!(doc["local"]["modelPackageId"], "sensevoice-small");
+        assert_eq!(doc["local"]["schemaVersion"], 2);
+        // 合法包 id 写入
+        let next = merge_meeting_settings(&doc, &json!({
+            "local": { "modelPackageId": "asr-dialect-wu-01" },
+        }));
+        assert_eq!(next["local"]["modelPackageId"], "asr-dialect-wu-01");
+        // 非法包 id（大写/超长/空）保持现值
+        let keep = merge_meeting_settings(&next, &json!({
+            "local": { "modelPackageId": "Bad_ID" },
+        }));
+        assert_eq!(keep["local"]["modelPackageId"], "asr-dialect-wu-01");
+        let long = merge_meeting_settings(&next, &json!({
+            "local": { "modelPackageId": "a".repeat(65) },
+        }));
+        assert_eq!(long["local"]["modelPackageId"], "asr-dialect-wu-01");
+    }
+
+    #[test]
+    fn asr_local_asr_mode_engine_choice_migration_rules() {
+        // 无 local 子树（新用户）→ 内嵌 sherpa + 默认包
+        let m = local_asr_mode(&json!({}));
+        assert!(matches!(m, LocalAsrMode::Sherpa { ref package_id, use_itn: true } if package_id == "sensevoice-small"));
+        // 有 local 但未显式 engine → sherpa（旧投影缺省不算显式 whisper）
+        let m = local_asr_mode(&json!({ "meeting": { "local": { "itn": false } } }));
+        assert!(matches!(m, LocalAsrMode::Sherpa { use_itn: false, .. }));
+        // 显式 sherpa + 自定义包
+        let m = local_asr_mode(&json!({
+            "meeting": { "local": { "engine": "sherpa", "modelPackageId": "asr-dialect-wu" } },
+        }));
+        assert!(matches!(m, LocalAsrMode::Sherpa { ref package_id, .. } if package_id == "asr-dialect-wu"));
+        // 显式 whisper → 旧后端不可用（不静默切包）
+        let m = local_asr_mode(&json!({ "meeting": { "local": { "engine": "whisper" } } }));
+        assert!(matches!(m, LocalAsrMode::Unavailable(r) if r.contains("whisper")));
+        // 显式 fire-red/qwen 档 → 不可用
+        let m = local_asr_mode(&json!({
+            "meeting": { "local": { "engine": "sherpa", "modelType": "qwen3-asr" } },
+        }));
+        assert!(matches!(m, LocalAsrMode::Unavailable(_)));
+        // enabled=false → 关闭
+        let m = local_asr_mode(&json!({ "meeting": { "local": { "enabled": false } } }));
+        assert!(matches!(m, LocalAsrMode::Unavailable(_)));
+        // 非法包 id 回缺省
+        let m = local_asr_mode(&json!({
+            "meeting": { "local": { "engine": "sherpa", "modelPackageId": "BAD" } },
+        }));
+        assert!(matches!(m, LocalAsrMode::Sherpa { ref package_id, .. } if package_id == "sensevoice-small"));
+    }
+
+    #[test]
+    fn asr_session_json_tolerates_new_and_legacy_fields() {
+        // 新字段 round-trip
+        let mut s = MeetingSession::create_draft("m".into(), "p".into(), "t".into(), vec![], 1);
+        s.audio_source = Some(asr::AudioSource {
+            format: "wav-pcm16-16k-mono".into(),
+            sample_rate: 16000,
+            total_samples: 480_000,
+            sha256: "abc".into(),
+            chunk_seconds: 15,
+            chunk_count: 2,
+            chunks: vec![(1, 0, 240_000), (2, 240_000, 240_000)],
+        });
+        s.asr_job = Some(asr::AsrJobMeta {
+            id: "asr-1-1".into(),
+            kind: "import".into(),
+            attempt: 1,
+            package_id: "sensevoice-small".into(),
+            model_sha: "c71f".into(),
+            stage: "transcribing".into(),
+            processed: 1,
+            total: 2,
+            succeeded: 1,
+            failed: 0,
+            no_speech: 0,
+            error: None,
+        });
+        let back = MeetingSession::from_json(&s.to_json()).unwrap();
+        assert_eq!(back.audio_source.as_ref().unwrap().chunk_count, 2);
+        assert_eq!(back.asr_job.as_ref().unwrap().stage, "transcribing");
+        // 旧数据（无新键）兼容读取
+        let legacy = MeetingSession::from_json(&json!({ "id": "old", "startedUnix": 5 })).unwrap();
+        assert!(legacy.audio_source.is_none());
+        assert!(legacy.asr_job.is_none());
+    }
+
     fn a23_merge_settings_whitelist_caps_and_invalid_keeps_current() {
         let current = meeting_settings_doc(&json!({}));
         // 合法 patch：字符串 trim、白名单值、布尔、local 子树

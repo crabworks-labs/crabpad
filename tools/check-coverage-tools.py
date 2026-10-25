@@ -79,7 +79,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 TOOLS_DIR = os.path.join(ROOT, "tools")
 LEDGER = os.path.join(ROOT, "docs", "superpowers", "specs",
-                      "2026-10-14-gui-poc-parity-ledger.md")
+                      "2026-10-14-crabpad-parity-ledger.md")
 # 守卫只看意图不苛求引号风格（本目录剩余的 python 工具单/双引号并用）
 GUARD_MARKERS = ("reconfigure(", "utf-8")
 

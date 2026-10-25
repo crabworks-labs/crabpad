@@ -297,6 +297,7 @@ export function createDomOps(opts) {
     el.options = []
     el.selectedIndex = -1
     el.value = ''
+    el.valueAsNumber = 0
     el.checked = false
     el.disabled = false
     el.textContent = ''

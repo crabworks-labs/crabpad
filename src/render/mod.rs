@@ -215,7 +215,7 @@ impl Renderer {
 
     fn device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) {
         pollster::block_on(adapter.request_device(&DeviceDescriptor {
-            label: Some("gui-poc-v2"),
+            label: Some("crabpad-v2"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             experimental_features: wgpu::ExperimentalFeatures::default(),

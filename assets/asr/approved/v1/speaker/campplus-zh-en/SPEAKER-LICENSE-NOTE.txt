@@ -1,0 +1,8 @@
+声纹模型许可说明
+==================
+
+campplus.onnx = 3D-Speaker `speech_campplus_sv_zh_en_16k-common_advanced.onnx`
+（Alibaba 3D-Speaker 项目 CAM++ 中英声纹嵌入，sherpa-onnx 官方发布资产
+speaker-recongition-models tag 转换版）。3D-Speaker 以 Apache-2.0 发布；
+本文件为指针性说明，发布前请核对上游 LICENSE 全文并随包附本。
+用途：会议实时转写的句级说话人区分（嵌入提取 + 阈值 0.55 最近邻归类）。

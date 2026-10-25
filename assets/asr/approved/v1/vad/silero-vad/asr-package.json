@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "silero-vad",
+  "kind": "vad",
+  "displayName": "Silero VAD",
+  "runtimeAbi": "sherpa-onnx-1.13.8",
+  "model": "silero_vad.onnx",
+  "checksums": "checksums.json",
+  "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+  "licenseFile": "VAD-LICENSE-NOTE.txt",
+  "version": "2024-07-17"
+}

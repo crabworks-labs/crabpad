@@ -140,6 +140,13 @@ impl VlineApp {
     /// **必须 &mut self 并 sync**：探针的用途是驱动 store 变更后立刻看图，
     /// 不 sync 则变更停在 JS 的 ops 队列里，Rust 侧树不变（实证：openSettings
     /// 返回 ok、JS ops 有 19298 条含 modal，但出图仍是旧画面）。
+    /// 可选带返回值调用（入口未暴露该方法 → None）：见 host::try_call_str_ret
+    pub fn try_call_str_ret(&mut self, name: &str) -> Option<String> {
+        let s = self.host.try_call_str_ret(name);
+        let _ = self.sync();
+        s
+    }
+
     pub fn call_str_ret_arg(&mut self, name: &str, arg: &str) -> String {
         let s = self.host.call_str_ret(name, arg);
         let _ = self.sync();

@@ -267,6 +267,31 @@ impl VlineHost {
         let _ = drain_jobs(&self.rt);
     }
 
+    /// 可选带返回值的动作调用：入口没暴露该方法或返回非字符串时返回 `None`，
+    /// **不 panic**（不是每个入口都实现 tick 这类可选面；用 call_str_ret 会在
+    /// `--app`/`--vline` 入口直接打死消息循环）。
+    pub fn try_call_str_ret(&self, name: &str) -> Option<String> {
+        let out = self.ctx.with(|ctx| {
+            let vline: Object = ctx.globals().get("VLINE").ok()?;
+            let f: Function = vline.get(name).ok()?;
+            let v: rquickjs::Value = f.call::<(), rquickjs::Value>(()).ok()?;
+            if let Some(s) = v.as_string() {
+                return s.to_string().ok();
+            }
+            // tick 返回的是到期定时器条数（number）；按 String 取会 FromJs 报错，
+            // 这里统一数字转十进制串，调用方照 `"0"` / 非零判断。
+            if let Some(i) = v.as_int() {
+                return Some(i.to_string());
+            }
+            if let Some(b) = v.as_bool() {
+                return Some(if b { "1".into() } else { "0".into() });
+            }
+            None
+        });
+        let _ = drain_jobs(&self.rt);
+        out
+    }
+
     /// 泛化无参动作调用（组件适配面：openConfirm 等 entry 暴露的 void 方法）——
     /// 与 tap 相同节奏：JS 调用（with 外）+ 微任务泵 + 调用方随后 take/sync。
     pub fn call_void(&self, name: &str) {

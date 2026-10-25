@@ -59,6 +59,26 @@ const engineText = computed(() => {
   return t('st.localAsrMissing')
 })
 
+/** 转写作业在途（进度条/取消按钮显示判定）：终态后保留到下一次作业开始 */
+const transcribeActive = computed(() => {
+  const job = meeting.transcribeJob
+  if (job === null) return false
+  return ['importing', 'validating', 'loading', 'transcribing', 'cancelling'].includes(job.stage)
+})
+
+/** 转写进度文本：X/Y 片（含失败/静音计数）；无总数 = 阶段名 */
+const transcribeText = computed(() => {
+  const job = meeting.transcribeJob
+  if (job === null) return ''
+  const stageText = t(`meeting.asrStage.${job.stage}`)
+  if (job.total > 0) {
+    return `${stageText} ${job.processed}/${job.total}` +
+      (job.failed > 0 ? ` · ${tf('meeting.asrFailedN', job.failed)}` : '') +
+      (job.noSpeech > 0 ? ` · ${tf('meeting.asrNoSpeechN', job.noSpeech)}` : '')
+  }
+  return stageText
+})
+
 /** 纪要 Markdown 结构化渲染（先转义再转换，安全渲染器） */
 const renderedMinutes = computed(() =>
   meeting.summaryResult === null ? '' : renderMinutesMarkdown(meeting.summaryResult.markdown),
@@ -360,8 +380,15 @@ onBeforeUnmount(() => {
         <span
           class="mm-engine"
           :class="{ ok: meeting.localEngine?.running, warn: meeting.localEngine !== null && !meeting.localEngine.running && !meeting.localEngine.bundled }"
-          :title="t('st.localAsrStatus')"
+          :title="meeting.localEngine?.missing ?? t('st.localAsrStatus')"
         >● {{ engineText }}</span>
+        <span v-if="transcribeActive" class="mm-transcribing">
+          {{ transcribeText }}
+          <button type="button" class="mm-btn" @click="meeting.cancelTranscription()">{{ t('meeting.cancelTranscribe') }}</button>
+        </span>
+        <span v-else-if="meeting.transcribeJob !== null && meeting.transcribeJob.error !== null" class="mm-error">
+          {{ meeting.transcribeJob.error }}
+        </span>
         <span class="mm-spacer"></span>
         <button type="button" class="mm-btn" @click="settingsOpen = true">⚙ {{ t('ms.title') }}</button>
         <span v-if="meeting.lastError !== null" class="mm-error">
@@ -583,6 +610,7 @@ onBeforeUnmount(() => {
   background: var(--chrome);
   flex-wrap: wrap;
 }
+.mm-transcribing { display: inline-flex; align-items: center; gap: 6px; }
 .mm-spacer { flex: 1; }
 .mm-engine { font-size: var(--fs-s); color: var(--text2); white-space: nowrap; }
 .mm-engine.ok { color: #4f9d58; }

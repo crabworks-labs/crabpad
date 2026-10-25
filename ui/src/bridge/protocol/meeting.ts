@@ -64,6 +64,17 @@ export interface MeetingUpdateTranscriptMessage { t: 'meetingUpdateTranscript'; 
 export interface MeetingTranslateSegMessage { t: 'meetingTranslateSeg'; meetingId: string; seq: number }
 /** 单段重转（失败占位段重入 ASR 队列，宿主按 seq upsert 替换） */
 export interface MeetingRetrySegMessage { t: 'meetingRetrySeg'; meetingId: string; seq: number }
+/** 导入录音 → 建草稿会 → 内嵌引擎转写（resume=true 只续跑既有未完成作业，不选文件） */
+export interface MeetingImportAudioMessage { t: 'meetingImportAudio'; resume?: boolean }
+/** 取消转写作业（不改会议 phase/endedUnix、不删录音与已保存文字；jobId 空 = 当前作业） */
+export interface MeetingTranscriptionCancelMessage { t: 'meetingTranscriptionCancel'; jobId?: string }
+/** 原生回放会话目录内音频（chunk-NNN.wav / recording-full.wav；一次一个，新播先停旧）。
+ * seekSample 在场 = 同文件跳转（在播时不重播）；未在播则从该位置起播 */
+export interface MeetingPlayAudioMessage { t: 'meetingPlayAudio'; name: string; seekSample?: number }
+/** 停止回放（幂等） */
+export interface MeetingStopAudioMessage { t: 'meetingStopAudio' }
+/** 在播文件内跳转（进度条拖动；幂等，未在播忽略） */
+export interface MeetingSeekAudioMessage { t: 'meetingSeekAudio'; sample: number }
 export interface MeetingSummaryResultMessage {
   t: 'meetingSummaryResult'
   meetingId: string
@@ -132,6 +143,8 @@ export interface MeetingSettingsPayload {
     engine: 'whisper' | 'sherpa'
     /** sherpa 识别模型档位（sense-voice 轻量 / fire-red-ctc 精度 / qwen3-asr 最高+热词） */
     modelType: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr'
+    /** 方言/模型包 id（本地引擎实际装载目录 = models/<id>；缺省 sensevoice-small） */
+    modelPackageId: string
     /** qwen3-asr 热词（逗号分隔，空 = 不启用） */
     hotwords: string
     /** SenseVoice 数字规范 ITN（缺省开） */
@@ -248,8 +261,15 @@ export interface MeetingTranscriptPayload {
   text: string
   t0: number
   ok: boolean
+  /** 段终点秒（内嵌 ASR 段携带；旧宿主/人工段缺省缺位） */
+  t1?: number
+  /** 精确音频定位（样本索引；内嵌 ASR 段携带） */
+  startSample?: number
+  endSample?: number
   /** LLM 译文（旧宿主/未翻译缺省缺位） */
   translation?: string
+  /** ASR 识别出的源语言（zh/en/…；独立于译文，供界面标注「原文语言」） */
+  sourceLang?: string
 }
 
 export type MeetingClientMessage =
@@ -259,6 +279,8 @@ export type MeetingClientMessage =
   | MeetingRecordOnMessage | MeetingRecordOffMessage
   | MeetingSummarizeMessage | MeetingUpdateTranscriptMessage
   | MeetingTranslateSegMessage | MeetingRetrySegMessage
+  | MeetingImportAudioMessage | MeetingTranscriptionCancelMessage
+  | MeetingPlayAudioMessage | MeetingStopAudioMessage | MeetingSeekAudioMessage
   | MeetingListMessage | MeetingOpenMessage | MeetingRenameMessage
   | MeetingModeOnMessage | MeetingModeOffMessage
   | MeetingArchiveMessage | MeetingStorageMigrateMessage | MeetingRevealMessage
@@ -287,6 +309,11 @@ export interface MeetingActionResultMessage {
   state: MeetingPhase
   seconds: number
   error?: string
+  /** 播放受理时返回的文件与代次；非播放命令缺省 */
+  name?: string
+  playbackId?: number
+  /** 该文件在会议全局音频里的起始样本（切片偏移由宿主给出，前端不自行推算） */
+  meetingStartSample?: number
 }
 /** 状态查询回包：state/seconds/切片进度/最近转写（null = 尚无转写） */
 /** 转写段（M3 镜像 meeting.json transcripts） */
@@ -300,6 +327,14 @@ export interface LocalAsrEngineStatus {
   kind?: 'whisper' | 'sherpa'
   /** sherpa 档位（旧宿主缺省 = sense-voice） */
   modelType?: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr'
+  /** 引擎/作业阶段（loading/transcribing/idle…；内嵌引擎新增，旧宿主缺位） */
+  stage?: string
+  /** 当前模型包 id（内嵌引擎新增，旧宿主缺位） */
+  packageId?: string
+  /** bundled=false 时的人话缺件清单（内嵌引擎新增，旧宿主缺位） */
+  missing?: string
+  /** 实时录音进行中（内嵌引擎新增；前端据此同步录音按钮态） */
+  recording?: boolean
 }
 export interface MeetingStatusResultMessage {
   t: 'meetingStatusResult'
@@ -349,7 +384,11 @@ export function isMeetingTranscript(v: unknown): v is MeetingTranscriptPayload {
   return isObject(v) && isNonnegativeNumber(v.seq) && Number.isSafeInteger(v.seq)
     && typeof v.speaker === 'string' && typeof v.text === 'string'
     && isNonnegativeNumber(v.t0) && typeof v.ok === 'boolean'
+    && (v.t1 === undefined || isNonnegativeNumber(v.t1))
+    && (v.startSample === undefined || isNonnegativeNumber(v.startSample))
+    && (v.endSample === undefined || isNonnegativeNumber(v.endSample))
     && (v.translation === undefined || typeof v.translation === 'string')
+    && (v.sourceLang === undefined || typeof v.sourceLang === 'string')
 }
 
 function isParticipant(v: unknown): v is Participant {
@@ -395,6 +434,9 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
         ? {
             t: 'meetingActionResult', action: o.action, ok: o.ok,
             state: o.state as MeetingPhase, seconds: o.seconds, error: o.error,
+            ...(typeof o.name === 'string' ? { name: o.name } : {}),
+            ...(typeof o.playbackId === 'number' && Number.isSafeInteger(o.playbackId) && o.playbackId >= 1 ? { playbackId: o.playbackId } : {}),
+            ...(isNonnegativeNumber(o.meetingStartSample) ? { meetingStartSample: o.meetingStartSample } : {}),
           }
         : null
     case 'meetingStatusResult': {
@@ -428,6 +470,11 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
         } else if (o.localEngine.modelType === 'sense-voice') {
           localEngine.modelType = 'sense-voice'
         }
+        // 内嵌引擎新增字段（旧宿主缺位合法）
+        if (typeof o.localEngine.stage === 'string') localEngine.stage = o.localEngine.stage
+        if (typeof o.localEngine.packageId === 'string') localEngine.packageId = o.localEngine.packageId
+        if (typeof o.localEngine.missing === 'string') localEngine.missing = o.localEngine.missing
+        if (typeof o.localEngine.recording === 'boolean') localEngine.recording = o.localEngine.recording
       }
       return {
         t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
@@ -568,16 +615,17 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
         llmKey: str(s.llmKey, ''),
         llmModel: str(s.llmModel, ''),
         speaker: bool(s.speaker, false),
-        asrLang: s.asrLang === 'zh' || s.asrLang === 'en' ? s.asrLang : 'auto',
+        asrLang: s.asrLang === 'zh' || s.asrLang === 'en' ? s.asrLang : 'zh',
         translateLang: s.translateLang === 'zh' || s.translateLang === 'en' ? s.translateLang : 'off',
         minutesNormalize: bool(s.minutesNormalize, true),
         storageDir: str(s.storageDir, ''),
         local: {
           enabled: bool(localRaw.enabled, true),
-          engine: localRaw.engine === 'sherpa' ? 'sherpa' : 'whisper',
+          engine: localRaw.engine === 'whisper' ? 'whisper' : 'sherpa',
           modelType: localRaw.modelType === 'fire-red-ctc' || localRaw.modelType === 'qwen3-asr'
             ? localRaw.modelType
             : 'sense-voice',
+          modelPackageId: str(localRaw.modelPackageId, 'sensevoice-small'),
           hotwords: str(localRaw.hotwords, ''),
           itn: bool(localRaw.itn, true),
           exe: str(localRaw.exe, ''),

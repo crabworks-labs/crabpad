@@ -39,7 +39,7 @@ JS 桥：ui/native/** → *.cjs bundle（esbuild 产物，落 target/bundles）
 ## 功能总览
 
 > **口径说明（融合后）**：下面列的是**产品功能面**（旧 WebView2 版本已全量实现，原生版正在按
-> 台账 `docs/superpowers/specs/2026-10-14-gui-poc-parity-ledger.md` 逐项对齐）。
+> 台账 `docs/superpowers/specs/2026-10-14-crabpad-parity-ledger.md` 逐项对齐）。
 > 原生侧**桥命令面已 75/75 全分派**，会议域命令面全对齐；但**组件面仍有两处桩**：
 > 宿主原生大文件窗口入口（`fileLarge` 已发出、前端窗口 UI 未接线，故「大文件模式」当前
 > 不可用）与 `EditorHost` / `PreviewPane` 两个桩（编辑器宿主、预览管线未接线，
@@ -136,7 +136,7 @@ JS 桥：ui/native/** → *.cjs bundle（esbuild 产物，落 target/bundles）
 # 需要 rustup stable-x86_64-pc-windows-msvc + Node 22+（仅用于重打 JS bundle）
 rustup default stable-x86_64-pc-windows-msvc
 cargo build --release --offline   # 生产构建（依赖已缓存可 --offline）
-target\release\gui-poc.exe [file...]
+target\release\crabpad.exe [file...]
 ```
 
 JS bundle 的产出与入库口径：五档 bundle 全是构建产物，**一律落 `target/bundles/`、不入库**
@@ -244,7 +244,7 @@ cd ui && node --test                    # 前端单测（当前 83 passed / 0 fa
 cd ui && node --test "tests/*.test.mjs" # 同上（显式 glob，等价）
 ```
 
-截图/窗口回归：`<target>\release\gui-poc.exe --shot-app-full <out.png>`；
+截图/窗口回归：`<target>\release\crabpad.exe --shot-app-full <out.png>`；
 `tools\smoke-window.ps1 -Suite all`（活窗冒烟六例一条命令）；
 `tools\probe-window.ps1 -What styles`（活窗样式/无边框判据）/ `-What content`（PrintWindow 取像，
 只能判「在不在画」，UI 保真看 `--shot*`）；

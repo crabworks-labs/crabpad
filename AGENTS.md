@@ -78,7 +78,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 
 ## 当前工程约定（融合后）
 
-- 根 `Cargo.toml` = 原生工程（package `gui-poc`），产物 `target\release\gui-poc.exe`
+- 根 `Cargo.toml` = 原生工程（package `crabpad`），产物 `target\release\crabpad.exe`
 - `ui/` 保留**组件与协议真源**（`ui/src/**`，含协议镜像 `ui/src/bridge/protocol/`）与插件资源
   （`ui/public/plugins/`）；Vite 开发壳（`index.html`/`vite.config.ts`/`src/main.ts`/`logo.svg`）
   已随 WebView2 遗老清理删除（2026-10-23），源文件只经 esbuild 打包进 `target/bundles/`。
@@ -91,7 +91,9 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `node tools/build-ui.cjs` 重打；未重打时宿主按「bundle 缺失」可读地 fatal，不回退旧副本
 - **闸门一条命令（2026-10-23 起）**：`node tools/verify.cjs` = 5 个装载预检 +
   4 个覆盖率/台账工具（均 `target\release\crabpad-tools.exe <子命令>`）+ `check-coverage-tools.py`
-  口径锁 + `node --test "tools/tests/*.test.cjs"` + 三套 `--shot*`，共 **14 项**，
+  口径锁 + `node --test "tools/tests/*.test.cjs"` + 三套 `--shot*`
+  + **2 条 ASR 探针**（`check-asr` 装载链路 / `check-asr --wav … --lang zh --expect 乡村振兴`
+  真中文内容断言），共 **16 项**，
   逐条打印退出码/verdict，任一红即 exit 1；`tools/build-all.ps1 -Checks` 在 Rust release
   之后、组包之前跑它（红了别组包——30+ MB 的红产物会以上一代目录包的形态活到下一轮骗目检）。
   三套截图档**退出码不对称**：`--shot-ui` 失败 `exit(1)`，`--shot-app-full`（打完终态行走
@@ -118,7 +120,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `src/tools/check.rs`，跑的是**产品真正使用的 QuickJS + 同一份 `VlineHost` 装载代码**，
   「预检绿、真机红」的环境差就此消失；`check-ui.cjs` 随之删除（四条场景判据被 `--shot-ui`
   逐条覆盖且更强）。下面 A.26–A.28 各条里出现的 `*.py` / `*.cjs` 名字请按「当时的实现」理解
-- 台账：`docs/superpowers/specs/2026-10-14-gui-poc-parity-ledger.md`（`docs/` 被忽略，改动用 `git add -f`）
+- 台账：`docs/superpowers/specs/2026-10-14-crabpad-parity-ledger.md`（`docs/` 被忽略，改动用 `git add -f`）
 - **闸门诚实性四条（A.26/A.26b/A.27/A.28，判据层规则；逐条红样与断言全文见台账
   `### A.26`–`### A.28`，由 `tools/check-coverage-tools.py` 的 C 族断言锁住）**：
   ① **降级态必须自曝**——工具拿不到输入时打印「不可用（未校验）」并跳过该面，
@@ -146,6 +148,25 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `smoke-window.ps1 -Suite all -WaitSec 12`（六例；原 `smoke-app-window.ps1` /
   `smoke-vline-window.ps1` 已于 2026-10-22 合并）PASS；`package-app.ps1` 产出 36.6 MB 目录 +
   18.7 MB zip；收口证据已归档 `docs/test-evidence/2026-10-23-批次15/`（见下条）
+- 已验证基线（2026-10-25 会议语音整改批次）：`cargo test --offline --release --lib`
+  **586 passed / 0 failed / 1 ignored**；`node tools/verify.cjs` **16 项 / 失败 0**
+  （`--shot-app-full` **46 帧 fails=0**、`--shot-vline` 2/2、`--shot-ui` 四场景 ALL PASS、
+  `check-asr` 两条含真中文内容断言）；`ui` 侧 `vue-tsc --noEmit` 干净 + `npm test` **90 passed**；
+  `smoke-window.ps1 -Suite all -WaitSec 12` **六例 PASS**；`package-app.ps1` 产出
+  **313.8 MB 目录 + 210 MB zip**（含 `asr\` 277 MB + `fonts\` 21 MB），包内 `crabpad.exe`
+  独立跑 `--shot-app-full`（fails=0）与 `--shot-ui`（ALL PASS）均通过；证据归档
+  `docs/test-evidence/2026-10-25-批次20/`（266 文件，搬动后按 `checksums.txt` 逐字节复核 0 mismatch）
+  - 本批实证要点：同一份真实会议录音在 `lang=auto` 下解出英文（`Yes.Thank.Thank.Yeah.Yeah.`）、
+    在 `lang=zh` 下解出中文（`没有。确人。谢谢。嗯。去。`）⇒ 「中文被识别成英文」的根因是
+    语种设置未透传到引擎，不是前端翻译；干净中文语料（`assets/asr/fixtures/zh-verify-16k.wav`）
+    在 16.5s 上解出完整句子（RTF≈0.04）
+  - 该录音的输入电平实测峰值 0.134 / RMS 0.0029（绝大多数语音帧低于 0.02），
+    `check-asr --wav` 现在会打印 `level:` 行并在 <0.02 时自曝「先修采集」——
+    低电平会议内容识别质量仍受麦克风增益限制，不能归因成模型不准
+  - **仍未实机验证**（如实登记，勿当已完成）：真实 LLM 服务（本机无外网；已用 loopback
+    HTTP 服务验证请求体/Authorization 头/200 解析/401 归因）、两台不同人的真实多说话人会议
+    （声纹合并逻辑有单测，真机分人效果待现场）、活窗口内真实拖动进度条（几何/映射有单测
+    与 `paint_range` 像素单测，鼠标链路待目检）
 - **agent 沙箱里新构建的 exe 只能写 `target/`**：对 `docs/` 与 `src/` 建目录/写文件一律
   `os error 5 拒绝访问`（同一文件 git-bash 的 `cp` 写得进去，`target/` 也写得进——是**进程**级
   写过滤，不是文件属性）。故 `archive-evidence` 直跑必然红（它会逐条打「拒绝访问」并以 exit=1
@@ -349,11 +370,11 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 rustup default stable-x86_64-pc-windows-msvc
 $env:TEMP = "$PWD\target\tmp"; $env:TMP = $env:TEMP    # 否则约 94 个单测 PermissionDenied
 
-cargo build  --offline --release      # 产物 target\release\{gui-poc,crabpad-tools,k0}.exe
+cargo build  --offline --release      # 产物 target\release\{crabpad,crabpad-tools,k0}.exe
 cargo test   --offline --release --lib
 node tools\build-ui.cjs               # 改过 crabpad.js / ui/native/** 后重打五档 bundle
 target\release\crabpad-tools.exe styles        # 改过 ui/src/styles.css 后重编规则表
-node tools\verify.cjs                          # 一条命令 14 项闸门（含三套 --shot*）
+node tools\verify.cjs                          # 一条命令 16 项闸门（含三套 --shot* + 2 条 ASR 探针）
 tools\build-all.ps1 -Checks                    # 从零：清空 target → bundle → 规则表 → release → 闸门 → 组包
 tools\smoke-window.ps1 -Suite all -WaitSec 12  # 活窗口六例（BitBlt 桌面真值）
 target\release\crabpad-tools.exe archive-evidence <YYYY-MM-DD-批次N>   # 收口证据搬出 target/
@@ -385,7 +406,7 @@ target\release\crabpad-tools.exe archive-evidence <YYYY-MM-DD-批次N>   # 收�
 |---|---|
 | 批次叙事与血训全文（M1/M2/M3 + 热修四至十一批） | `docs/superpowers/specs/2026-10-23-agents-md-appendix-history.md` 第二部分 |
 | 旧 WebView2 宿主的 P0–P7 分期记录 | 同一文件第一部分（其**代码**在分支 `release/webview2`） |
-| 逐条 parity 台账与 A.x 判据 | `docs/superpowers/specs/2026-10-14-gui-poc-parity-ledger.md` |
+| 逐条 parity 台账与 A.x 判据 | `docs/superpowers/specs/2026-10-14-crabpad-parity-ledger.md` |
 | 保真/打包设计与各批终态数字 | `docs/superpowers/specs/2026-10-21-native-fidelity-hotfix-and-packaging-design.md`（§2–§26） |
 | 原生线里程碑执行记录 | `docs/superpowers/specs/2026-10-20-native-plan-v2.md`（§6.x） |
 | 某一轮的真实日志/截图/单测输出 | `docs/test-evidence/<批次>/` |

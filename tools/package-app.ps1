@@ -1,6 +1,6 @@
 ﻿# App 打包（R4 更新）：新架构 CrabPad（V 线）自包含发行包。
 # 产物 = target/dist-app/crabpad-vline/：
-#   crabpad.exe          新架构主程序（gui-poc release 构建更名；零 WebView2 依赖）
+#   crabpad.exe          新架构主程序（crabpad release 构建更名；零 WebView2 依赖）
 #   app-full-bundle.cjs  真实 App.vue 整壳（MenuBar/TabBar/StatusBar + 真 stores
 #                        + editor shim + 内核桥）——默认 chrome
 #   chrome-bundle.cjs    真实三件套（R1-C 中间态，`--chrome-real` 用）
@@ -15,7 +15,7 @@
 #                        带 marker 时整包自包含，拷走/删掉都不留 residue
 #   README.md
 # （热修 §6.1：run.bat 已删除 —— exe 无参启动即 --app-full，双击 exe 就能用）
-# 并打 zip。构建前置：cargo build --release --bin gui-poc + node tools/build-ui.cjs
+# 并打 zip。构建前置：cargo build --release --bin crabpad + node tools/build-ui.cjs
 param([string]$OutDir = (Join-Path $PSScriptRoot '..\target\dist-app'))
 # 融合后（2026-10-19）本脚本就在仓库根的 tools\ 下：仓库根 = 上一级；
 # 构建产物目录可能有 CARGO_TARGET_DIR 覆盖，优先用它（否则仍按仓库根 target）。
@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 # ——清单里全是 "xe"/"ndle.cjs" 这种残尾，exe 侧按相对路径查 sha 永远查不到。
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 $root = Join-Path $OutDir 'crabpad-vline'
-$exe = Join-Path $targetDir 'release\gui-poc.exe'
+$exe = Join-Path $targetDir 'release\crabpad.exe'
 $fontsSrc = Join-Path $PSScriptRoot '..\assets\fonts'
 $pluginsSrc = Join-Path $PSScriptRoot '..\ui\public\plugins'
 
@@ -42,7 +42,7 @@ $bundles = @(
     @{ Src = 'app-bundle.cjs';      Required = $false }
 )
 
-if (-not (Test-Path $exe)) { throw "release exe 缺失：先 cargo build --release --bin gui-poc" }
+if (-not (Test-Path $exe)) { throw "release exe 缺失：先 cargo build --release --bin crabpad" }
 foreach ($b in $bundles) {
     $p = Join-Path $bundleDir $($b.Src)
     if ($b.Required -and -not (Test-Path $p)) {
@@ -74,6 +74,22 @@ if (-not (Test-Path $toolsExe)) { throw "工具壳缺失：$toolsExe（先 cargo
 & $toolsExe prepare-fonts
 if ($LASTEXITCODE -ne 0) { throw "prepare-fonts 失败（exit=$LASTEXITCODE）：随包字体不合规，打包中止" }
 Copy-Item $fontsSrc (Join-Path $root 'fonts') -Recurse
+
+# ASR 随包资产（2026-10-24 D1 放行，设计 2026-10-23-local-asr-sensevoice-design.md §6）：
+# 先对账（asr-assets：运行库/模型/VAD 包哈希+版本配对），后整目录拷贝。
+# 缺资产即中止——「缺了就跳过」= 随机项，「缺了就 throw」才是闸（第十二批口径）；
+# 运行期缺件走 asr::assets::resolve_root 候选链的可读 fatal，不静默降级。
+$asrSrc = Join-Path $PSScriptRoot '..\assets\asr\approved\v1'
+if (-not (Test-Path $asrSrc)) { throw "ASR 随包资产缺失：$asrSrc（分片重组见 tools/asr/model_parts.py assemble）" }
+& $toolsExe asr-assets --asr-root $asrSrc
+if ($LASTEXITCODE -ne 0) { throw "asr-assets 校验失败（exit=$LASTEXITCODE）：随包 ASR 资产不合规，打包中止" }
+Copy-Item $asrSrc (Join-Path $root 'asr') -Recurse
+# 分片（.parts/）是 git 入库正本，运行期只认 plain 单文件——包里排除，免得 228MiB 翻倍；
+# 诊断钩子状态目录（.mimosa 等）同理不入包
+$partsDir = Join-Path $root 'asr\models\sensevoice-small\model.int8.onnx.parts'
+if (Test-Path $partsDir) { Remove-Item $partsDir -Recurse -Force }
+Get-ChildItem (Join-Path $root 'asr') -Recurse -Force -Directory -Filter '.mimosa' |
+    Remove-Item -Recurse -Force
 
 # 系统插件树（P-A 原生线）：<exe>\plugins\<id>\ 整目录拷入。
 # 旧口径把 lang\*.monarch.json 摊平到包根 lang\——新架构按插件目录解析
@@ -221,7 +237,8 @@ UI 交互（换窗/查找面板入口待 EditorHost 桩替换）、i18n 全量�
 - `Data\`                  便携数据根（settings/session/backup）
 
 许可：本包代码随主仓许可；Noto Sans SC 见 fonts\OFL.txt（OFL）。
-whisper/sherpa 不在本包内（无 ASR 组件）。
+本地语音转写（内嵌 sherpa-onnx × SenseVoice）随包：许可见 asruntime\…\LICENSE 与
+asr\models\sensevoice-small\licenses\SENSEVOICE_MODEL_LICENSE.txt（FunASR 模型协议）。
 '@ | Out-File -FilePath (Join-Path $root 'README.md') -Encoding utf8
 
 # 热修 §6.3 资产对账清单：exe 启动时按「当前加载的 bundle」在**同目录**查这份清单，

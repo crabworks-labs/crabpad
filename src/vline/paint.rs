@@ -353,7 +353,11 @@ fn walk(
     // M3.3-lite：input/textarea 的值面（原生控件不产生文本子节点）。
     // 值经 JS `__inputValue` 同步；焦点框另画 caret / IME 组合段。
     if node.tag == "input" || node.tag == "textarea" {
-        paint_input(id, node, *rect, stroke, alpha, clip, font, form, out);
+        if node.tag == "input" && node.prop("type") == Some("range") {
+            paint_range(node, *rect, stroke, out);
+        } else {
+            paint_input(id, node, *rect, stroke, alpha, clip, font, form, out);
+        }
     }
 
     // M3.2：select 右侧下拉箭头（原生控件由 UA 画，本渲染器无伪元素可用，
@@ -476,6 +480,28 @@ fn walk(
     if clipped {
         out.order.push(PaintOp::Clip(clip));
     }
+}
+
+/// range 是原生数值控件，不走文本输入框：轨道 + 当前位置滑块。
+fn paint_range(node: &Node, rect: AbsRect, stroke: f32, out: &mut Painted) {
+    let value = node.prop("__inputValue").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let min = node.prop("min").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let max = node.prop("max").and_then(|v| v.parse::<f64>().ok()).unwrap_or(100.0);
+    let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 } as f32;
+    let track_h = 4.0f32.min(rect.h / 2.0).max(1.0);
+    let x = rect.x + stroke;
+    let width = (rect.w - stroke * 2.0).max(0.0);
+    let y = rect.y + (rect.h - track_h) / 2.0;
+    let track = node.style.color.unwrap_or([0.55, 0.58, 0.64, 1.0]);
+    let accent = [0.18, 0.44, 0.85, 1.0];
+    out.order.push(PaintOp::Quad(out.quads.len()));
+    out.quads.push(QuadInstance::solid(x, y, width, track_h, track));
+    out.order.push(PaintOp::Quad(out.quads.len()));
+    out.quads.push(QuadInstance::solid(x, y, width * fraction, track_h, accent));
+    let thumb = 12.0f32.min(rect.h).max(4.0);
+    let tx = x + fraction * (width - thumb).max(0.0);
+    out.order.push(PaintOp::Quad(out.quads.len()));
+    out.quads.push(QuadInstance::rounded(tx, rect.y + (rect.h - thumb) / 2.0, thumb, thumb, thumb / 2.0, accent));
 }
 
 /// input/textarea 的单行值面绘制（M3.3-lite）。
@@ -935,6 +961,52 @@ mod tests {
         let off = FormPaint { id: 2, text: "abc中", caret: 4, preedit: "", caret_on: false };
         let p = paint_with_form(&tree, &layout, &mut font, Some(&off));
         assert!(p.quads.iter().all(|q| q.rect[2] != 2.0));
+    }
+
+    /// range 是原生数值控件：轨道 + 已播放段 + 滑块，位置随 `__inputValue`
+    /// 相对 min/max 变化。锁两点：不再走文本输入框绘制（否则播放条显示成一行字），
+    /// 且进度 0/50/100% 的滑块 x 单调右移。
+    #[test]
+    fn range_paints_track_progress_and_movable_thumb() {
+        let build = |value: &str| {
+            let raw = [
+                "c1ROOT",
+                "y1width400px",
+                "y1height40px",
+                "i21-",
+                "c2input",
+                "p2typerange",
+                "p2min0",
+                "p2max100",
+                format!("p2__inputValue{value}").as_str(),
+                "y2width300px",
+                "y2height24px",
+            ]
+            .join("");
+            let mut tree = Tree::new();
+            tree.replay(&parse_ops(&raw));
+            let layout = VLayout::build(&tree, 400.0, 40.0).expect("layout");
+            let mut font = FontSystem::new();
+            paint(&tree, &layout, &mut font)
+        };
+        let at0 = build("0");
+        // 没有文本：range 不是输入框
+        assert!(at0.texts.is_empty(), "range 不应绘制文本值");
+        // 至少 3 个 quad：轨道 + 进度 + 滑块
+        assert!(at0.quads.len() >= 3, "轨道/进度/滑块三件套: {}", at0.quads.len());
+        let thumb_x = |p: &Painted| {
+            // 滑块是正方形（等比），轨道是扁条
+            p.quads
+                .iter()
+                .filter(|q| q.rect[3] >= 4.0 && (q.rect[2] - q.rect[3]).abs() < 0.01)
+                .map(|q| q.rect[0])
+                .fold(f32::MIN, f32::max)
+        };
+        let x0 = thumb_x(&at0);
+        let x50 = thumb_x(&build("50"));
+        let x100 = thumb_x(&build("100"));
+        assert!(x0 < x50, "滑块随值右移：0%={x0} 50%={x50}");
+        assert!(x50 < x100, "滑块随值右移：50%={x50} 100%={x100}");
     }
 
     #[test]

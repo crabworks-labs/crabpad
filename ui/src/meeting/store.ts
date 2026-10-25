@@ -31,7 +31,12 @@ import {
   sendMeetingStartDraft,
   sendMeetingStorageMigrate,
   sendMeetingStatus,
+  sendMeetingImportAudio,
+  sendMeetingPlayAudio,
+  sendMeetingSeekAudio,
+  sendMeetingStopAudio,
   sendMeetingRetrySeg,
+  sendMeetingTranscriptionCancel,
   sendMeetingStop,
   sendMeetingSummarize,
   sendMeetingTranslateSeg,
@@ -124,20 +129,34 @@ export function filterSpeakerCandidates(candidates: SpeakerCandidate[], query: s
   return candidates.filter((c) => c.name.toLocaleLowerCase().includes(needle))
 }
 
-/** 优先以 transcript seq 匹配宿主返回的真实 chunk 文件；旧数据才回退 30 秒估算。 */
+/** 段 → 切片文件映射（回放定位）：
+ * ① 句级段（2026-10-24 实时模式）带 startSample：按 15s 窗口算所属切片，
+ *    录音列表在场时精确验证，不在场（极端情况）回退计算值；
+ * ② 旧 15s 片段（无样本坐标）：seq 即切片号，精确匹配；
+ * ③ 无录音列表的旧数据：30 秒节奏估算（历史会话兜底）。 */
 export function recordingForTranscript(
-  segment: Pick<TranscriptSegment, 'seq' | 't0'>,
+  segment: Pick<TranscriptSegment, 'seq' | 't0' | 'startSample'>,
   recordings: string[],
   chunksTotal: number,
 ): string | null {
-  const seqPattern = new RegExp(`^chunk-${String(segment.seq).padStart(3, '0')}\\.wav$`, 'i')
+  const chunkAt = (index: number): string => `chunk-${String(index).padStart(3, '0')}.wav`
+  const byIndex = (index: number): string | null => {
+    const want = chunkAt(index)
+    const hit = recordings.find((name) => name.toLowerCase() === want.toLowerCase())
+    if (hit !== undefined) return hit
+    return recordings.length === 0 && index >= 1 ? want : null
+  }
+  if (segment.startSample !== undefined) {
+    return byIndex(Math.floor(segment.startSample / 240000) + 1)
+  }
+  const seqPattern = new RegExp(`^chunk-${String(segment.seq).padStart(3, '0')}\.wav$`, 'i')
   const exact = recordings.find((name) => seqPattern.test(name))
   if (exact !== undefined) return exact
   if (recordings.length > 0) return null
   if (chunksTotal === 0) return null
-  // 30s = 旧切片节奏（本数据只服务无 seq 映射的老会话，新会话走 seq 精确匹配）
+  // 30s = 旧切片节奏（只服务无映射的老会话）
   const index = Math.min(chunksTotal, Math.max(1, Math.floor(segment.t0 / 30) + 1))
-  return `chunk-${String(index).padStart(3, '0')}.wav`
+  return chunkAt(index)
 }
 
 /** 转写段（M1 占位：M2 由 transcript 事件填充；形状与 meeting.json 段落数组镜像） */
@@ -147,9 +166,16 @@ export interface TranscriptSegment {
   text: string
   /** 段起始秒（会议计时） */
   t0: number
+  /** 段终点秒（内嵌 ASR 段携带；旧宿主/人工段缺省缺位） */
+  t1?: number
+  /** 精确音频定位（样本索引；内嵌 ASR 段携带） */
+  startSample?: number
+  endSample?: number
   ok: boolean
   /** LLM 译文（段级「翻译」产物；undefined = 未翻译） */
   translation?: string
+  /** ASR 识别源语言（zh/en/…）；原文是 text，译文是 translation，两者不混用 */
+  sourceLang?: string
   /** true = chunkDone 占位段（切片已入队，transcript 事件未回；准流式反馈） */
   pending?: boolean
 }
@@ -312,7 +338,20 @@ export const useMeeting = defineStore('meeting', {
     fullAudioState: 'none' as 'none' | 'merging' | 'ready',
     createdAt: 0,
     /** 本地转写引擎状态（meetingStatusResult.localEngine 对账；null = 宿主未上报旧版） */
-    localEngine: null as { bundled: boolean; running: boolean; kind?: 'whisper' | 'sherpa'; modelType?: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr' } | null,
+    localEngine: null as { bundled: boolean; running: boolean; kind?: 'whisper' | 'sherpa'; modelType?: 'sense-voice' | 'fire-red-ctc' | 'qwen3-asr'; stage?: string; packageId?: string; missing?: string } | null,
+    /** 转写作业进度（transcriptionState 事件对账；null = 无在途/最近作业） */
+    transcribeJob: null as { jobId: string; stage: string; processed: number; total: number; succeeded: number; failed: number; noSpeech: number; error: string | null } | null,
+    /** 导入录音受理在途（actionResult 收口） */
+    importBusy: false,
+    /** 原生回放在播文件名（null = 未在播；playbackFinished 事件复位） */
+    playingFile: null as string | null,
+    playingMeetingStart: 0,
+    /** 原生回放实例代次（迟到事件只能命中同一实例） */
+    playbackId: null as number | null,
+    /** 拖动期间本地预览位置；松开 Seek 后由宿主对账 */
+    playbackPreview: null as number | null,
+    /** 回放进度（样本；playbackPosition 事件 1Hz 对账；null = 未在播） */
+    playbackPos: null as { positionSample: number; totalSamples: number } | null,
     /** 麦克风音量（0~1；audioLevel 事件 250ms 对账；录音中断流 = 归零平线） */
     level: 0,
     /** LLM 已配置（meetingStatusResult.llmConfigured 对账；段级翻译按钮可用性） */
@@ -546,6 +585,9 @@ export const useMeeting = defineStore('meeting', {
       state: MeetingPhase
       seconds: number
       error?: string
+      name?: string
+      playbackId?: number
+      meetingStartSample?: number
     }): void {
       this.applyState(msg.action, msg.state, msg.seconds, msg.ok ? undefined : msg.error)
       // 成功动作清陈旧错误（此前 lastError 一旦产生永不清除，旧错误永久误导）
@@ -566,6 +608,36 @@ export const useMeeting = defineStore('meeting', {
       if (msg.action === 'retrySeg' && !msg.ok) {
         this.retryBusySeq = null
         this.lastError = msg.error ?? '重转失败'
+      }
+      if (msg.action === 'playAudio') {
+        if (msg.ok && typeof msg.name === 'string' && typeof msg.playbackId === 'number') {
+          this.playingFile = msg.name
+          this.playbackId = msg.playbackId
+          // 片内偏移以宿主回报为准（切片长度可变：续录尾片不再按 15s 推算）
+          this.playingMeetingStart =
+            typeof msg.meetingStartSample === 'number'
+              ? msg.meetingStartSample
+              : msg.name === FULL_RECORDING_FILE
+                ? 0
+                : (Number(msg.name.slice(6, 9)) - 1) * 240000
+          this.playbackPos = null
+          this.playbackPreview = null
+        } else if (!msg.ok) {
+          this.playingFile = null
+          this.playbackId = null
+          this.playbackPos = null
+          this.lastError = msg.error ?? '录音播放失败'
+        }
+      }
+      if (msg.action === 'seekAudio' && !msg.ok) this.lastError = msg.error ?? '跳转失败'
+      if (msg.action === 'importAudio') {
+        this.importBusy = false
+        if (!msg.ok && msg.error !== undefined && msg.error !== '已取消选择录音文件') {
+          this.lastError = msg.error
+        }
+      }
+      if (msg.action === 'transcriptionCancel' && !msg.ok) {
+        this.lastError = msg.error ?? '取消失败'
       }
       if (msg.action === 'start' && msg.ok) {
         this.phase = msg.state
@@ -604,6 +676,8 @@ export const useMeeting = defineStore('meeting', {
       if (msg.recordings !== undefined) this.recordings = [...msg.recordings]
       // 本地转写引擎状态对账（宿主未上报 = 旧版缺位，保持现值）
       if (msg.localEngine !== undefined) this.localEngine = { ...msg.localEngine }
+      // 实时录音态跟随宿主权威（开始会议自动开录音；5s 轮询 + 状态查询即时对账）
+      if (msg.localEngine?.recording !== undefined) this.recordOn = msg.localEngine.recording
       // LLM 配置状态对账（旧宿主缺位 = 保持现值）
       if (msg.llmConfigured !== undefined) this.llmConfigured = msg.llmConfigured
       // M4：transcripts 全量对账（恢复/重连后以宿主为权威；在途编辑草稿保留）。
@@ -612,7 +686,11 @@ export const useMeeting = defineStore('meeting', {
       if (msg.transcripts !== undefined) {
         const host = msg.transcripts.map((p) => ({
           seq: p.seq, speaker: p.speaker, text: p.text, t0: p.t0, ok: p.ok,
+          ...(p.t1 !== undefined ? { t1: p.t1 } : {}),
+          ...(p.startSample !== undefined ? { startSample: p.startSample } : {}),
+          ...(p.endSample !== undefined ? { endSample: p.endSample } : {}),
           ...(p.translation !== undefined ? { translation: p.translation } : {}),
+          ...(p.sourceLang !== undefined ? { sourceLang: p.sourceLang } : {}),
           pending: false,
         }))
         const pendingOnly = this.transcripts.filter(
@@ -640,6 +718,7 @@ export const useMeeting = defineStore('meeting', {
      * 活跃会话最小化例外（P0 修复）：录音/计时宿主自治继续，此时杀 whisper
      * 子进程/清 sherpa 激活位会让后续切片全部转写失败——引擎保留到真正退出 */
     closeMode(): void {
+      this.stopAudio()
       if (!this.isActive) sendMeetingModeOff()
     },
 
@@ -758,6 +837,9 @@ export const useMeeting = defineStore('meeting', {
       this.minutes = msg.minutes ?? null
       this.transcripts = (msg.transcripts ?? []).map((p) => ({
         seq: p.seq, speaker: p.speaker, text: p.text, t0: p.t0, ok: p.ok,
+        ...(p.t1 !== undefined ? { t1: p.t1 } : {}),
+        ...(p.startSample !== undefined ? { startSample: p.startSample } : {}),
+        ...(p.endSample !== undefined ? { endSample: p.endSample } : {}),
         ...(p.translation !== undefined ? { translation: p.translation } : {}),
       }))
       this.summaryResult =
@@ -778,6 +860,66 @@ export const useMeeting = defineStore('meeting', {
     /** 归档未完结会话（列表页/工作台横幅均可；回包 ok 后刷新列表） */
     archive(id: string): void {
       sendMeetingArchive(id)
+    },
+
+    /** 导入录音（首页入口）：宿主开 WAV 选择器 → 建草稿 → 内嵌引擎转写。
+     * 受理回包经 actionResult(importAudio) 收口；进度经 transcriptionState 事件。 */
+    importAudio(): boolean {
+      if (this.importBusy || this.isActive) return false
+      this.importBusy = true
+      sendMeetingImportAudio(false)
+      return true
+    },
+
+    /** 续跑当前会话的未完成转写作业（Interrupted 恢复路径；不选文件） */
+    resumeTranscription(): void {
+      if (this.importBusy || this.meetingId === null) return
+      this.importBusy = true
+      sendMeetingImportAudio(true)
+    },
+
+    /** 取消转写作业（jobId 空 = 当前作业；宿主不改会议阶段、不删录音） */
+    cancelTranscription(): void {
+      if (this.transcribeJob === null) return
+      sendMeetingTranscriptionCancel(this.transcribeJob.jobId)
+    },
+
+    /** 原生回放（宿主 WASAPI；一次一个，新播先停旧）。name = chunk-NNN.wav
+     * 或 recording-full.wav；seekSample 在播时跳转不重播（转写卡片点击跳转）。
+     * 播完/失败由 playbackFinished 事件复位 playingFile */
+    playAudio(name: string, seekSample?: number): boolean {
+      if (name === '') return false
+      sendMeetingPlayAudio(name, seekSample)
+      return true
+    },
+
+    /** 点文跳转与播放条共用同一坐标换算，避免组件各自推算片内偏移。 */
+    jumpToTranscript(seq: number): boolean {
+      const seg = this.transcripts.find((item) => item.seq === seq)
+      if (seg === undefined || seg.pending) return false
+      const name = recordingForTranscript(seg, this.recordings, this.chunksTotal)
+      if (name === null) return false
+      const seek = seg.startSample ?? seg.t0 * 16000
+      if (this.playingFile === name) this.seekAudio(seek)
+      else return this.playAudio(name, seek)
+      return true
+    },
+
+    /** 在播文件内跳转（进度条拖动；幂等，未在播忽略） */
+    seekAudio(sample: number): void {
+      if (this.playingFile === null || !Number.isFinite(sample)) return
+      this.playbackPreview = null
+      sendMeetingSeekAudio(Math.max(0, Math.floor(sample)))
+    },
+
+    /** 停止回放（幂等） */
+    stopAudio(): void {
+      if (this.playingFile === null) return
+      sendMeetingStopAudio()
+      this.playingFile = null
+      this.playbackId = null
+      this.playbackPos = null
+      this.playbackPreview = null
     },
 
     /** 主题改会话目录名（打开会话即可用；宿主消毒+去重） */
@@ -873,7 +1015,46 @@ export const useMeeting = defineStore('meeting', {
     handleEvent(msg: MeetingEventMessage): void {
       if (msg.seq <= this.seqLast) return
       this.seqLast = msg.seq
-      if (msg.kind === 'stateChanged') {
+      if (msg.kind === 'elapsed') {
+        // 宿主权威秒针（1Hz elapsed 事件；原生 setInterval 是计数桩不可用）
+        const p = msg.payload as { seconds?: unknown }
+        if (typeof p?.seconds === 'number') {
+          this.seconds = p.seconds
+          this.localTick = 0
+        }
+      } else if (msg.kind === 'transcriptionState') {
+        // 转写作业进度（内嵌 ASR）：payload 含 meetingId/jobId 围栏
+        const p = msg.payload as { meetingId?: unknown; jobId?: unknown; stage?: unknown; processed?: unknown; total?: unknown; succeeded?: unknown; failed?: unknown; noSpeech?: unknown; error?: unknown }
+        if (typeof p?.meetingId === 'string' && this.meetingId !== p.meetingId) {
+          // 导入流程：首个状态事件即确立当前会话（宿主已建草稿并开始导入）
+          this.meetingId = p.meetingId
+          this.view = 'workbench'
+          this.transcripts = []
+          this.lastTranscript = null
+          this.refreshHistory()
+        }
+        this.transcribeJob = {
+          jobId: typeof p?.jobId === 'string' ? p.jobId : '',
+          stage: typeof p?.stage === 'string' ? p.stage : 'unknown',
+          processed: typeof p?.processed === 'number' ? p.processed : 0,
+          total: typeof p?.total === 'number' ? p.total : 0,
+          succeeded: typeof p?.succeeded === 'number' ? p.succeeded : 0,
+          failed: typeof p?.failed === 'number' ? p.failed : 0,
+          noSpeech: typeof p?.noSpeech === 'number' ? p.noSpeech : 0,
+          error: typeof p?.error === 'string' ? p.error : null,
+        }
+        if (this.transcribeJob.stage === 'transcribing') {
+          this.chunksDone = this.transcribeJob.processed
+          this.chunksTotal = Math.max(this.transcribeJob.total, this.transcribeJob.processed)
+        }
+        return
+      }
+      if (msg.kind === 'captureStarted') {
+        this.recordOn = true
+      } else if (msg.kind === 'captureEnded') {
+        this.recordOn = false
+        this.level = 0
+      } else if (msg.kind === 'stateChanged') {
         const payload = msg.payload as { state?: unknown }
         if (typeof payload?.state === 'string') {
           this.phase = payload.state as MeetingPhase
@@ -890,7 +1071,11 @@ export const useMeeting = defineStore('meeting', {
             text: p.text,
             t0: p.t0 ?? 0,
             ok: p.ok ?? true,
+            ...(p.t1 !== undefined ? { t1: p.t1 } : {}),
+            ...(p.startSample !== undefined ? { startSample: p.startSample } : {}),
+            ...(p.endSample !== undefined ? { endSample: p.endSample } : {}),
             ...(p.translation !== undefined ? { translation: p.translation } : {}),
+            ...(p.sourceLang !== undefined ? { sourceLang: p.sourceLang } : {}),
           }
           const idx = this.transcripts.findIndex((s) => s.seq === seg.seq)
           if (idx >= 0) this.transcripts.splice(idx, 1, seg)
@@ -921,6 +1106,21 @@ export const useMeeting = defineStore('meeting', {
       } else if (msg.kind === 'audioLevel') {
         const p = msg.payload as { level?: unknown }
         if (typeof p?.level === 'number') this.level = Math.min(1, Math.max(0, p.level))
+      } else if (msg.kind === 'playbackPosition') {
+        const p = msg.payload as { playbackId?: unknown; positionSample?: unknown; totalSamples?: unknown }
+        if (this.playbackId !== null && typeof p?.playbackId === 'number' && p.playbackId !== this.playbackId) return
+        if (typeof p?.positionSample === 'number' && typeof p?.totalSamples === 'number') {
+          this.playbackPos = { positionSample: p.positionSample, totalSamples: p.totalSamples }
+        }
+      } else if (msg.kind === 'playbackFinished') {
+        const p = msg.payload as { playbackId?: unknown; name?: unknown; error?: unknown }
+        if (this.playbackId !== null && typeof p?.playbackId === 'number' && p.playbackId !== this.playbackId) return
+        // 播放失败必须可见：静默无声是用户报告的主要症状，不能只复位按钮
+        if (typeof p?.error === 'string' && p.error !== '') this.lastError = p.error
+        this.playingFile = null
+        this.playbackId = null
+        this.playbackPos = null
+        this.playbackPreview = null
       } else if (msg.kind === 'error') {
         const payload = msg.payload as { error?: unknown }
         if (typeof payload?.error === 'string') this.lastError = payload.error

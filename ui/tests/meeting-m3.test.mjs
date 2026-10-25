@@ -332,6 +332,28 @@ test('Task 5 opens and starts a draft and uses real recording metadata for playb
   assert.equal(recordingForTranscript({ seq: 8, t0: 61 }, [], 4), 'chunk-003.wav')
 })
 
+test('playback uses the meeting timeline and survives completed meetings', () => {
+  const store = meeting()
+  store.recordings = ['chunk-003.wav']
+  store.handleEvent({ t: 'meetingEvent', seq: 2, kind: 'transcript', payload: {
+    ...segment, seq: 3, startSample: 512_000, endSample: 528_000, t0: 32,
+  } })
+  store.jumpToTranscript(3)
+  assert.deepEqual(sent.at(-1), { t: 'meetingPlayAudio', name: 'chunk-003.wav', seekSample: 512_000 })
+  assert.equal(store.playingFile, null, 'wait for the host to accept playback')
+  store.handleActionResult({ t: 'meetingActionResult', action: 'playAudio', ok: true, state: 'done', seconds: 4, name: 'chunk-003.wav', playbackId: 7 })
+  assert.equal(store.playingFile, 'chunk-003.wav')
+  store.handleEvent({ t: 'meetingEvent', seq: 3, kind: 'playbackPosition', payload: {
+    playbackId: 7, positionSample: 32_320, totalSamples: 240_000,
+  } })
+  assert.deepEqual(store.playbackPos, { positionSample: 32_320, totalSamples: 240_000 })
+  store.handleEvent({ t: 'meetingEvent', seq: 4, kind: 'playbackFinished', payload: { playbackId: 6, name: 'chunk-002.wav' } })
+  assert.equal(store.playingFile, 'chunk-003.wav', 'an old player must not stop the new one')
+  store.handleEvent({ t: 'meetingEvent', seq: 5, kind: 'playbackFinished', payload: { playbackId: 7, name: 'chunk-003.wav' } })
+  assert.equal(store.playingFile, null)
+  assert.equal(store.playbackPos, null)
+})
+
 test('meeting storage migration protocol validates, sends, and stores retry state', () => {
   const result = {
     t: 'meetingStorageMigrateResult', ok: false, retryable: true,

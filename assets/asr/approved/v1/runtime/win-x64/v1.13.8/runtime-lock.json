@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "platform": "win-x64",
+  "sherpaOnnxVersion": "1.13.8",
+  "cApiHeaderGitBlob": "5fe0813c603dac768bce00fadd2e15b0a23b7b73",
+  "sourceArchive": {
+    "name": "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts-lib.tar.bz2",
+    "size": 7536080,
+    "sha256": "a1253e665c4f236119c443c8932a8acfca32a546c78c05962d483c9a0eae21b7",
+    "hashProvenance": "github-release-api（本机下载后复核一致）"
+  },
+  "files": [
+    { "path": "sherpa-onnx-c-api.dll", "sha256": "86c7807d12982aa31c5cae57c686f30df9e5d5db4309b314d1efd5c873a8333c", "size": 3249664, "license": "Apache-2.0" },
+    { "path": "onnxruntime.dll", "sha256": "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25", "size": 17799168, "license": "MIT" },
+    { "path": "onnxruntime_providers_shared.dll", "sha256": "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d", "size": 104960, "license": "MIT" }
+  ],
+  "dependencyNotes": "sherpa-onnx-c-api.dll 依赖同目录 onnxruntime.dll（LoadLibraryExW 按 DLL 所在目录解析）；MT 运行时，未发现额外 CRT 重分发件缺失症状，装载失败以 check-asr 真加载为准",
+  "minOs": "Windows 10 x64（随主程序口径）"
+}

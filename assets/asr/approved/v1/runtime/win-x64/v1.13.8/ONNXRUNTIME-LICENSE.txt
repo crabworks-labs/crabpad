@@ -1,0 +1,10 @@
+随包运行库许可
+==============
+
+- sherpa-onnx（sherpa-onnx-c-api.dll / sherpa-onnx-cxx-api.dll）：Apache-2.0，
+  全文见同目录 LICENSE-sherpa-onnx.txt（取自上游仓库）。
+- ONNX Runtime（onnxruntime.dll / onnxruntime_providers_shared.dll）：MIT。
+  原文见 https://github.com/microsoft/onnxruntime/blob/main/LICENSE ；
+  发布包分发前请把该 LICENSE 全本落在本目录（本开发树以指针代替，避免转抄漂移）。
+
+来源与哈希对账见 runtime-lock.json。

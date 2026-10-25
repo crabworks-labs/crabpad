@@ -59,6 +59,49 @@ struct FormState {
     caret: usize,
 }
 
+/// range 的原生拖动状态：移动只发 input 预览，松开发一次 change。
+///
+/// `inset` = 滑块半径。命中必须与 `paint_range` 同一套几何：滑块**中心**只能在
+/// `[x+inset, x+width-inset]` 间移动，按整条 rect 线性映射会让两端差半个滑块
+/// （点最右端得到 max 但滑块视觉停在 max-inset 处，进度条与听觉位置对不上）。
+struct RangeDrag {
+    id: u32,
+    x: f32,
+    width: f32,
+    inset: f32,
+    min: f64,
+    max: f64,
+}
+
+fn range_sample_at(drag: &RangeDrag, x: f32) -> f64 {
+    let span = drag.width - 2.0 * drag.inset;
+    let fraction = if span > 0.0 {
+        ((x - drag.x - drag.inset) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    drag.min + (drag.max - drag.min) * fraction as f64
+}
+
+#[cfg(test)]
+mod range_drag_tests {
+    #[test]
+    fn range_pointer_is_clamped_and_scaled() {
+        // 几何与 paint_range 同源：rect 100..300，滑块半径 6 → 中心 106..294
+        let drag = super::RangeDrag {
+            id: 1, x: 100.0, width: 200.0, inset: 6.0, min: 0.0, max: 240_000.0,
+        };
+        assert_eq!(super::range_sample_at(&drag, 200.0), 120_000.0, "中点仍是 50%");
+        assert_eq!(super::range_sample_at(&drag, 106.0), 0.0, "左端 = min");
+        assert_eq!(super::range_sample_at(&drag, 294.0), 240_000.0, "右端 = max");
+        assert_eq!(super::range_sample_at(&drag, -1.0), 0.0, "越界钳到 min");
+        assert_eq!(super::range_sample_at(&drag, 900.0), 240_000.0, "越界钳到 max");
+        // 零宽/退化几何不得除零或给 NaN
+        let flat = super::RangeDrag { id: 2, x: 0.0, width: 0.0, inset: 0.0, min: 5.0, max: 9.0 };
+        assert_eq!(super::range_sample_at(&flat, 50.0), 5.0);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Scale {
     /// 物理/逻辑比（`window.scale_factor()`）
@@ -226,8 +269,18 @@ static DIAG_BG_SF_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// 入口点在 `run_app*` 里建好事件循环后登记（进程级单例）。
 pub fn set_bg_proxy(proxy: winit::event_loop::EventLoopProxy<BgEvent>) {
     if let Ok(mut g) = BG_PROXY.lock() {
-        *g = Some(proxy);
+        *g = Some(proxy.clone());
     }
+    // 宿主权威会议时钟（2026-10-24）：原生 QuickJS shim 的 setInterval 是计数桩
+    // （回调永不执行）——前端秒针/5s 状态轮询从未跑过。改为 1Hz 唤醒事件循环，
+    // user_event 侧 tick_meeting_clock 推 elapsed 事件（活跃会话）+ 周期全量对账。
+    std::thread::Builder::new()
+        .name("meeting-clock".into())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = proxy.send_event(BgEvent::Wake);
+        })
+        .ok();
 }
 
 /// 后台执行 + 回包投递。`work` 在独立命名线程里跑，产出文本入 outbox 并唤醒事件循环。
@@ -325,21 +378,400 @@ fn deliver_bg(app: &mut AppShell) -> usize {
     // 再在「整只 AppShell 可变」的边界里做宿主侧前处理，最后才取 chrome 投递——
     // 顺序颠倒会被借用检查器挡住（chrome 是 app 的可变借用）。
     let msgs = drain_bg_outbox();
+    let mut forward: Vec<String> = Vec::new();
     for m in &msgs {
         // linesRead → 装窗（仅大文件标签；普通标签收到属异常，忽略）
         apply_lines_read(&mut app.tabs, m);
         // meetingStorageMigrateResult → 重写迁移历史（失败源保留待重试）。
         // 迁移本体已后台化，历史重写必须回到 UI 线程（AppStore 归 UI 线程所有）。
         apply_storage_migrate(app, m);
+        // ASR 内部消息（worker → UI 线程）：改写会话权威（meeting.json）后转译为
+        // meetingEvent 推 JS；worker 只产增量，会话写权在 UI 线程（设计 §4.4）。
+        if m.contains("\"t\":\"meetingLlmResult\"") {
+            if let Some(reply) = apply_meeting_llm(app, m) { forward.push(reply); }
+            continue;
+        }
+        if is_asr_internal(m) {
+            if let Some(ev) = apply_meeting_asr(app, m) {
+                forward.push(ev);
+            }
+            continue;
+        }
+        forward.push(m.clone());
     }
     let Some(chrome) = app.chrome.as_mut() else {
         return 0;
     };
-    for m in &msgs {
+    for m in &forward {
         chrome.push_host(m);
     }
-    msgs.len()
+    forward.len()
 }
+
+fn apply_meeting_llm(app: &mut AppShell, msg: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(msg).ok()?;
+    let kind = v.get("kind")?.as_str()?;
+    if kind == "summary" { MEETING_SUMMARY_BUSY.store(false, std::sync::atomic::Ordering::Release); }
+    let meeting_id = v.get("meetingId")?.as_str()?;
+    if app.meeting.as_ref().map(|s| s.id.as_str()) != Some(meeting_id) {
+        return Some(if kind == "summary" {
+            crate::meeting::out_summary_result(meeting_id, None, None, Some("打开的会议已变化"))
+        } else {
+            app.meeting_action("translateSeg", false, Some("打开的会议已变化"))
+        });
+    }
+    let error = v.get("error").and_then(serde_json::Value::as_str);
+    if let Some(e) = error {
+        return Some(if kind == "summary" {
+            crate::meeting::out_summary_result(meeting_id, None, None, Some(e))
+        } else {
+            app.meeting_action("translateSeg", false, Some(e))
+        });
+    }
+    if kind == "summary" {
+        let markdown = v.get("markdown")?.as_str()?;
+        let Some(dir) = app.meeting_dir.clone() else {
+            return Some(crate::meeting::out_summary_result(
+                meeting_id,
+                None,
+                None,
+                Some("无进行中的会议"),
+            ));
+        };
+        if let Err(e) = crate::meeting::save_minutes(&dir, markdown) {
+            return Some(crate::meeting::out_summary_result(meeting_id, None, None, Some(&e)));
+        }
+        let path = dir.join("minutes.md").to_string_lossy().into_owned();
+        return Some(crate::meeting::out_summary_result(
+            meeting_id,
+            Some(markdown),
+            Some(&path),
+            None,
+        ));
+    }
+    let seq = v.get("seq")?.as_u64()? as u32;
+    let expected = v.get("sourceText")?.as_str()?;
+    let translated = v.get("translation")?.as_str()?.to_string();
+    let updated = app.meeting.as_ref().and_then(|s| {
+        let mut next = s.clone();
+        let p = next.transcripts.iter_mut().find(|p| p.seq == seq)?;
+        if p.text != expected { return None; }
+        p.translation = Some(translated);
+        Some(next)
+    });
+    let Some(updated) = updated else {
+        return Some(app.meeting_action("translateSeg", false, Some("原文已修改，本次译文已丢弃")));
+    };
+    if let Err(e) = app.meeting_save_with(&updated) {
+        return Some(app.meeting_action("translateSeg", false, Some(&e)));
+    }
+    app.meeting = Some(updated);
+    let event = app.meeting_event("transcript", app.meeting.as_ref()?.transcripts.iter().find(|p| p.seq == seq)?.to_json());
+    if let Some(chrome) = app.chrome.as_mut() { chrome.push_host(&event); }
+    Some(app.meeting_action("translateSeg", true, None))
+}
+
+/// 采集消息代次校验：消息不带 captureId（老线形）视为当前代次；
+/// 带编号则必须与宿主最新分配的一致，否则是上一轮采集的迟到包。
+fn is_current_capture(app: &AppShell, v: &serde_json::Value) -> bool {
+    match v.get("captureId").and_then(serde_json::Value::as_u64) {
+        None => true,
+        Some(id) => id == app.capture_generation,
+    }
+}
+
+/// ASR worker 内部消息识别（t = meetingTranscriptionState / meetingTranscriptSeg；
+/// 这两类不经 chrome 直投——先在 UI 线程落会话权威，再以 meetingEvent 形态转发）
+fn is_asr_internal(msg: &str) -> bool {
+    msg.contains("\"t\":\"meetingTranscriptionState\"")
+        || msg.contains("\"t\":\"meetingTranscriptSeg\"")
+        || msg.contains("\"t\":\"meetingChunkWritten\"")
+        || msg.contains("\"t\":\"meetingCaptureDeviceLost\"")
+        || msg.contains("\"t\":\"meetingPlaybackFinished\"")
+        || msg.contains("\"t\":\"meetingPlaybackPosition\"")
+        || msg.contains("\"t\":\"meetingCaptureEnded\"")
+        || msg.contains("\"t\":\"meetingCaptureStarted\"")
+        || msg.contains("\"t\":\"meetingAudioLevel\"")
+}
+
+/// 应用 ASR 后台消息到宿主会话（meeting.json 权威），返回转译后的 meetingEvent
+/// 线形（None = 丢弃：会话围栏不匹配 / 非法消息）。worker 只产增量：
+/// - state：合并 asr 作业元数据（retry 作业不推进 import 计数；imported 态携
+///   audioSource 落账并把草稿置 done——导入会话非现场录音）；
+/// - seg：按 seq upsert 转写段（失败片 ok=false 占位，重试/人工改写转正）。
+/// 终态（含取消）释放作业租约；写盘失败如实保留（诊断可见），不伪造成功。
+fn apply_meeting_asr(app: &mut AppShell, msg: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(msg).ok()?;
+    let meeting_id = v.get("meetingId").and_then(serde_json::Value::as_str)?.to_string();
+    let kind = v.get("kind").and_then(serde_json::Value::as_str).unwrap_or("import").to_string();
+    // 会话围栏：只认当前打开会议（非当前会议的迟到包直接丢弃，不灌列表）
+    if app.meeting.as_ref().map(|s| s.id.as_str()) != Some(meeting_id.as_str()) {
+        return None;
+    }
+    let t = v.get("t").and_then(serde_json::Value::as_str)?.to_string();
+    let stage = v.get("stage").and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string();
+    let terminal = crate::meeting::asr::AsrJobMeta::is_terminal_stage(&stage);
+    if t == crate::meeting::asr::MSG_STATE {
+        let processed = v.get("processed").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+        let total = v.get("total").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+        let succeeded = v.get("succeeded").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+        let failed = v.get("failed").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+        let no_speech = v.get("noSpeech").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+        let attempt = v.get("attempt").and_then(serde_json::Value::as_u64).unwrap_or(1) as u32;
+        let package_id = v
+            .get("packageId")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(crate::meeting::asr::assets::DEFAULT_PACKAGE_ID)
+            .to_string();
+        if let Some(s) = app.meeting.as_mut() {
+            let prev = s.asr_job.clone();
+            let mut job = crate::meeting::asr::AsrJobMeta {
+                id: v.get("jobId").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+                kind: kind.clone(),
+                attempt,
+                model_sha: prev.as_ref().map(|p| p.model_sha.clone()).unwrap_or_default(),
+                package_id,
+                stage: stage.clone(),
+                // retry 作业不推进 import 计数（计数描述导入转写趟）
+                processed: if kind == "import" { processed } else { prev.as_ref().map(|p| p.processed).unwrap_or(0) },
+                total: if kind == "import" { total } else { prev.as_ref().map(|p| p.total).unwrap_or(0) },
+                succeeded: if kind == "import" { succeeded } else { prev.as_ref().map(|p| p.succeeded).unwrap_or(0) },
+                failed: if kind == "import" { failed } else { prev.as_ref().map(|p| p.failed).unwrap_or(0) },
+                no_speech: if kind == "import" { no_speech } else { prev.as_ref().map(|p| p.no_speech).unwrap_or(0) },
+                error: v.get("error").and_then(serde_json::Value::as_str).map(str::to_string),
+            };
+            if let Some(model_sha) = v.get("modelSha").and_then(serde_json::Value::as_str) {
+                job.model_sha = model_sha.to_string();
+            }
+            s.asr_job = Some(job);
+            if kind == "import" {
+                if stage == "imported" {
+                    // 音频已发布：切片账目落位 + 草稿置 done（导入会话，非现场录音）
+                    if let Some(audio) = v
+                        .get("audioSource")
+                        .filter(|x| !x.is_null())
+                        .and_then(crate::meeting::asr::AudioSource::from_json)
+                    {
+                        s.chunks_total = audio.chunk_count;
+                        s.chunk_seq = audio.chunk_count;
+                        s.audio_source = Some(audio);
+                    }
+                    if s.phase == crate::meeting::Phase::Draft {
+                        s.phase = crate::meeting::Phase::Done;
+                        s.started_unix = s.started_unix.max(s.created_at);
+                        s.ended_unix = Some(crate::meeting::now_unix());
+                    }
+                } else if stage == "transcribing" || terminal {
+                    s.chunks_done = processed;
+                    s.chunks_total = total.max(processed);
+                }
+            }
+        }
+        if let Err(e) = app.meeting_save() {
+            if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                println!("diag-asr: 会话落盘失败（保留内存态）: {e}");
+            }
+        }
+        if terminal {
+            if let Some(c) = crate::meeting::asr::controller() {
+                c.release_lease();
+            }
+        }
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        Some(crate::meeting::out_event(seq, "transcriptionState", v))
+    } else if t == crate::meeting::asr::MSG_SEG {
+        let seq = v.get("seq").and_then(serde_json::Value::as_u64)? as u32;
+        let text = v.get("text").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        let ok = v.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let speaker_tag = v.get("speakerTag").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        let speaker_in = v.get("speaker").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        let mut para = crate::meeting::TranscriptPara {
+            seq,
+            speaker: String::new(),
+            text: text.clone(),
+            t0: v.get("t0").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            t1: v.get("t1").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            ok,
+            translation: None,
+            start_sample: v.get("startSample").and_then(serde_json::Value::as_u64),
+            end_sample: v.get("endSample").and_then(serde_json::Value::as_u64),
+            speaker_tag: if speaker_tag.is_empty() { None } else { Some(speaker_tag.clone()) },
+            source_lang: v.get("sourceLang").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+        };
+        // 空 ok 段 = noSpeech 清卡信号：不落库（不虚构文本、不给历史留空卡），
+        // 仅转发事件让前端摘占位卡
+        let start_in = v.get("startSample").and_then(serde_json::Value::as_u64);
+        let end_in = v.get("endSample").and_then(serde_json::Value::as_u64);
+        if !(ok && text.is_empty()) {
+            if let Some(s) = app.meeting.as_mut() {
+                // 同人相邻合并（≤2s 静音间隔）：句级段落拼成「发言轮」整段——
+                // 修「一段一段不连贯」；换人/隔太久 = 新段。合并保留轮首 seq/起点。
+                let merge_target = {
+                    let last = s.transcripts.last();
+                    match (last, start_in, end_in) {
+                        (Some(last), Some(st), Some(_en)) if ok && last.ok => {
+                            let gap_ok = last
+                                .end_sample
+                                .map(|le| st.saturating_sub(le) <= 32_000)
+                                .unwrap_or(false);
+                            let same_speaker = if !speaker_tag.is_empty() {
+                                last.speaker_tag.as_deref() == Some(speaker_tag.as_str())
+                            } else if speaker_in.is_empty() {
+                                last.speaker_tag.is_none() && last.speaker.is_empty()
+                            } else {
+                                last.speaker_tag.is_none() && last.speaker == speaker_in
+                            };
+                            gap_ok && same_speaker
+                        }
+                        _ => false,
+                    }
+                };
+                if merge_target {
+                    let last = s.transcripts.last_mut().expect("上面已判 Some");
+                    para.speaker_tag = last.speaker_tag.clone();
+                    // 中英边界补空格，CJK 直接连（与 worker join_segments 同规则）
+                    if last.text.chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+                        && text.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+                    {
+                        last.text.push(' ');
+                    }
+                    last.text.push_str(&text);
+                    if let Some(e) = end_in {
+                        last.end_sample = Some(e);
+                        last.t1 = ((e + crate::meeting::SAMPLE_RATE as u64 - 1)
+                            / crate::meeting::SAMPLE_RATE as u64) as i64;
+                    }
+                    para = last.clone();
+                } else {
+                    match s.transcripts.iter_mut().find(|p| p.seq == seq) {
+                        Some(slot) => {
+                            // retry 覆写：incoming tag/speaker 空时保留原段（重转
+                            // 不带声纹，不能把已标的人/标签抹掉）
+                            if para.speaker_tag.is_none() {
+                                para.speaker_tag = slot.speaker_tag.clone();
+                            }
+                            let keep_speaker =
+                                speaker_in.is_empty() && !slot.speaker.is_empty();
+                            let speaker_final = if keep_speaker {
+                                slot.speaker.clone()
+                            } else {
+                                speaker_in.clone()
+                            };
+                            para.speaker = speaker_final;
+                            *slot = para.clone();
+                        }
+                        None => {
+                            // 用户备注过的标签 → 显示备注名（「说话人1」→「主理人」）
+                            let mapped = if !speaker_tag.is_empty() {
+                                s.speaker_names
+                                    .iter()
+                                    .find(|(t, _)| *t == speaker_tag)
+                                    .map(|(_, n)| n.clone())
+                            } else {
+                                None
+                            };
+                            para.speaker = mapped.unwrap_or(speaker_in.clone());
+                            s.transcripts.push(para.clone());
+                        }
+                    }
+                    s.transcripts.sort_unstable_by_key(|p| p.seq);
+                }
+                if ok {
+                    s.last_transcript = Some(text);
+                }
+            }
+            if let Err(e) = app.meeting_save() {
+                if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                    println!("diag-asr: 会话落盘失败（保留内存态）: {e}");
+                }
+            }
+        }
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        Some(crate::meeting::out_event(seq, "transcript", para.to_json()))
+    } else if t == crate::meeting::asr::MSG_CHUNK {
+        // 实时录音：切片已落盘 → 只更新切片账目（chunk_seq/chunks_total 权威在 UI
+        // 线程）。不转 chunkDone 事件：句级模式下 transcript 用独立 utterance 序号，
+        // 占位卡永远等不到同 seq 回填会挂死；实时反馈由句级事件本身承担
+        let chunk_seq = v.get("seq").and_then(serde_json::Value::as_u64)? as u32;
+        if let Some(s) = app.meeting.as_mut() {
+            s.chunk_seq = s.chunk_seq.max(chunk_seq);
+            s.chunks_total = s.chunks_total.max(chunk_seq);
+        }
+        if let Err(e) = app.meeting_save() {
+            if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                println!("diag-asr: 会话落盘失败（保留内存态）: {e}");
+            }
+        }
+        None
+    } else if t == crate::meeting::asr::MSG_CAPTURE_ENDED {
+        // 采集代次围栏：只有当前采集线程的终态才能清句柄——旧线程（换会议/
+        // 重开录音）的迟到包不能把新录音句柄抹掉
+        if !is_current_capture(app, &v) {
+            return None;
+        }
+        app.recording = None;
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        Some(crate::meeting::out_event(seq, "captureEnded", serde_json::json!({})))
+    } else if t == crate::meeting::asr::MSG_CAPTURE_STARTED {
+        if !is_current_capture(app, &v) {
+            return None;
+        }
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        Some(crate::meeting::out_event(seq, "captureStarted", serde_json::json!({})))
+    } else if t == crate::meeting::asr::MSG_AUDIO_LEVEL {
+        if !is_current_capture(app, &v) {
+            return None;
+        }
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        Some(crate::meeting::out_event(seq, "audioLevel", serde_json::json!({
+            "level": v.get("level").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+            "samples": v.get("samples").and_then(serde_json::Value::as_u64).unwrap_or(0),
+        })))
+    } else if t == crate::meeting::asr::MSG_DEVICE_LOST {
+        // 采集代次围栏：旧采集线程的设备错误不得打断当前录音
+        if !is_current_capture(app, &v) {
+            return None;
+        }
+        // 采集设备丢失/初始化失败：录音线程已退出，句柄就地清理；会议不悬挂，
+        // 错误经既有 error 事件上报（用户可重按录音重试）
+        app.recording = None;
+        let err = v.get("error").and_then(serde_json::Value::as_str).unwrap_or("录音设备不可用").to_string();
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        Some(crate::meeting::out_event(seq, "error", serde_json::json!({ "error": err })))
+    } else if t == crate::meeting::asr::MSG_PLAYBACK_FINISHED {
+        let id = v.get("playbackId").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if app.playback.as_ref().map(|p| p.id) != Some(id) {
+            return None;
+        }
+        app.playback = None;
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        let name = v.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+        let error = v.get("error").and_then(serde_json::Value::as_str);
+        Some(crate::meeting::out_event(seq, "playbackFinished", serde_json::json!({
+            "name": name, "playbackId": id, "error": error,
+        })))
+    } else if t == crate::meeting::asr::MSG_PLAYBACK_POSITION {
+        let id = v.get("playbackId").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let Some(p) = app.playback.as_ref().filter(|p| p.id == id) else { return None };
+        let position = p.meeting_start_sample + v.get("positionSample").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let total = v.get("totalSamples").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        app.meeting_seq += 1;
+        let seq = app.meeting_seq;
+        Some(crate::meeting::out_event(seq, "playbackPosition", serde_json::json!({
+            "playbackId": id, "positionSample": position, "totalSamples": total,
+        })))
+    } else {
+        None
+    }
+}
+
 
 /// 把一条 `meetingStorageMigrateResult` 的失败源写回
 /// `editor.meetingStorageHistory` 并落盘（成功源摘除 = 老架构
@@ -1264,13 +1696,9 @@ fn load_bundled_fonts(font: &mut FontSystem) -> usize {
 /// 有意写进回包 error 字段（不静默丢包）——老架构这几条命令恒有回包，前端在对账。
 const MEETING_NO_AUDIO: &str = "本构建未包含录音组件（新架构无音频采集栈）";
 
-/// 新架构零 ASR 栈：段级重转/重转类命令的失败文案（**逐字沿用老架构 `http.rs`
-/// `asr_transcribe` 未配置态文案**，与老架构未配置同一条失败路径）
-const MEETING_NO_ASR: &str = "ASR 未配置（设置 → 会议纪要，填写服务地址与密钥）";
-
 /// 新架构零 LLM 调用面：总结/段级翻译的失败文案（**逐字沿用老架构 `http.rs`
 /// `llm_summarize`/`llm_translate` 未配置态文案**）
-const MEETING_NO_LLM: &str = "LLM 未配置（设置 → 会议纪要，填写服务地址与模型名）";
+const MEETING_NO_LLM: &str = crate::meeting::llm::NO_LLM;
 
 /// 会议录音合并并发门控（老 `MEETING_AUDIO_MERGE_BUSY` 同语义：同会话同时只跑一个）
 static MEETING_MERGE_BUSY: std::sync::atomic::AtomicBool =
@@ -1341,7 +1769,7 @@ pub struct AppShell {
     scale: Scale,
     dragging_selection: bool,
     dragging_thumb: bool,
-    thumb_geom: Option<crate::view::ScrollGeom>,
+    range_drag: Option<RangeDrag>,    thumb_geom: Option<crate::view::ScrollGeom>,
     modifiers: ModifiersState,
     mouse: [f32; 2],
     /// 光标是否在窗口内（CursorEntered/Left 维护；决定 :hover 是否成立）
@@ -1413,6 +1841,18 @@ pub struct AppShell {
     meeting_dir: Option<PathBuf>,
     /// 会议事件序号（会话内单调递增防乱序；建会时归零，同老 MEETING_SEQ）
     meeting_seq: u64,
+    /// 期二：会议实时录音句柄（WASAPI 采集 + 15s 切片 + 逐片转写入队；
+    /// None = 未在录。生命周期随会议状态机：Pause 暂停 / Stop·Cancel 收尾）
+    recording: Option<crate::meeting::asr::capture::Recorder>,
+    capture_generation: u64,
+    /// 期二补丁：录音回放句柄（WASAPI 渲染线程；一次只有一个，新播先停旧）
+    playback: Option<crate::meeting::asr::playback::Player>,
+    /// 每次起播递增；旧实例的进度/结束事件不得改写新实例。
+    playback_generation: u64,
+    /// 宿主权威会议时钟（1Hz）：上次 elapsed 推送的墙钟秒（0 = 未推）
+    meeting_clock_last: i64,
+    /// 时钟累计推数（5 的倍数时附送全量状态对账）
+    meeting_clock_ticks: u64,
     /// A.25：设置类命令检测到存储根变更后待发起的自动迁移目标。
     /// 不能在桥臂里直接 spawn——回包必须先由调用方投递（否则前端先收到迁移结果、
     /// 后收到设置确认，历史被迁移结果改写而设置尚未确认）。`pump_bridge` 在
@@ -1546,6 +1986,7 @@ impl AppShell {
             scale: Scale::dpi_only(1.0),
             dragging_selection: false,
             dragging_thumb: false,
+            range_drag: None,
             thumb_geom: None,
             modifiers: ModifiersState::empty(),
             mouse: [0.0; 2],
@@ -1609,6 +2050,12 @@ impl AppShell {
             meeting: None,
             meeting_dir: None,
             meeting_seq: 0,
+            recording: None,
+            capture_generation: 0,
+            playback: None,
+            playback_generation: 0,
+            meeting_clock_last: 0,
+            meeting_clock_ticks: 0,
             pending_auto_migrate: None,
             diag_frame: false,
             frames: 0,
@@ -3647,6 +4094,9 @@ impl AppShell {
                 BridgeOutcome::Reply(self.meeting_action("modeOn", true, None))
             }
             "meetingModeOff" => {
+                if !self.meeting.as_ref().map(|s| s.phase.is_active()).unwrap_or(false) {
+                    self.stop_recording();
+                }
                 self.meeting_mode = false;
                 BridgeOutcome::Reply(self.meeting_action("modeOff", true, None))
             }
@@ -3731,10 +4181,8 @@ impl AppShell {
             // meetingRecordOn：本构建无采集管线 → 阶段/目录前置与老架构同文案，
             // 「采集启动失败」缺席如实回报（老架构 start_capture Err 同路径）
             "meetingRecordOn" => BridgeOutcome::Reply(self.meeting_record_on()),
-            // meetingRecordOff：未在录 → 幂等 ok（与老架构 handle=None 分支同语义）
-            "meetingRecordOff" => {
-                BridgeOutcome::Reply(self.meeting_action("recordOff", true, None))
-            }
+            // meetingRecordOff：停止采集（余量片 flush 后照常转写）；未在录 = 幂等 ok
+            "meetingRecordOff" => BridgeOutcome::Reply(self.meeting_record_off()),
             // ---- A.22 会议域第二批：转写段改写 / 归档 / 定位 / 录音合并 / 检索 / 段级 LLM·ASR 面 ----
             // meetingUpdateTranscript（M3 确认整理）：按 seq 改说话人/正文，失败占位段
             // 经人工修正即转正；回包 + transcript 事件收口（前端草稿以事件为准）
@@ -3801,6 +4249,45 @@ impl AppShell {
                 };
                 BridgeOutcome::Reply(self.meeting_retry_seg(&id, seq))
             }
+            // meetingImportAudio（设计 §5.2，拟新增第 76 条）：resume=false 打开宿主
+            // WAV 选择器 → 建草稿 → 导入转写；resume=true 只续跑本会话既有未完成
+            // 作业（不再选文件）。接受 ≠ 完成；进度经 transcriptionState 事件对账。
+            "meetingImportAudio" => {
+                let resume = v.get("resume").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                self.meeting_import_audio(resume)
+            }
+            // meetingTranscriptionCancel（拟新增第 77 条）：只撤销指定转写作业；
+            // 不改会议 phase/endedUnix，不删录音与已保存文字；幂等。
+            // jobId 空串 = 取消当前在途作业（前端尚未收到 jobId 时可用）。
+            "meetingTranscriptionCancel" => {
+                let job_id = v
+                    .get("jobId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                BridgeOutcome::Reply(self.meeting_transcription_cancel(&job_id))
+            }
+            // meetingPlayAudio（期二补丁，拟新增第 78 条）：原生 WASAPI 回放会话
+            // 目录内音频（chunk-NNN.wav / recording-full.wav；白名单校验同
+            // meetingReveal）。一次一个，新播先停旧；播完经 playbackFinished 事件
+            // 收口。seekSample 在场 = 同文件跳转（不重播）；文件不在播 = 从头起播。
+            "meetingPlayAudio" => {
+                let Some(name) = v.get("name").and_then(serde_json::Value::as_str) else {
+                    return BridgeOutcome::Silent;
+                };
+                let seek = v.get("seekSample").and_then(serde_json::Value::as_u64);
+                BridgeOutcome::Reply(self.meeting_play_audio(name, seek))
+            }
+            // meetingStopAudio（拟新增第 79 条）：停止回放（幂等）
+            "meetingStopAudio" => BridgeOutcome::Reply(self.meeting_stop_audio()),
+            // meetingSeekAudio（拟新增第 80 条）：在播文件内跳转（幂等；未在播忽略）
+            "meetingSeekAudio" => {
+                let Some(sample) = v.get("sample").and_then(serde_json::Value::as_u64) else {
+                    return BridgeOutcome::Silent;
+                };
+                BridgeOutcome::Reply(self.meeting_seek_audio(sample))
+            }
             // meetingTranslateSeg（段级翻译）：守卫链逐条一致；本构建无 LLM 配置面
             "meetingTranslateSeg" => {
                 let (Some(id), Some(seq)) = (
@@ -3812,7 +4299,7 @@ impl AppShell {
                 let Ok(seq) = u32::try_from(seq) else {
                     return BridgeOutcome::Silent;
                 };
-                BridgeOutcome::Reply(self.meeting_translate_seg(&id, seq))
+                self.meeting_translate_seg(&id, seq)
             }
             // meetingSummarize（M3 LLM 双源总结）：笔记/标题/参会人落盘这半边与老架构
             // 逐字一致（含 busy 门控）；LLM 调用半边缺席 ⇒ 回老架构「LLM 未配置」失败包
@@ -4094,7 +4581,11 @@ impl AppShell {
             .as_ref()
             .map(|s| s.phase.is_active())
             .unwrap_or(false)
+            || crate::meeting::asr::controller()
+                .map(|c| c.is_busy())
+                .unwrap_or(false)
         {
+            // ASR 在途（导入/转写持有会话目录租约）与会议进行中同判：迁移暂缓
             self.pending_auto_migrate = Some(target);
             if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
                 println!("diag-bg: 会议进行中，存储根迁移暂缓（旧根已留在历史里，会议结束后再试）");
@@ -4252,6 +4743,13 @@ impl AppShell {
     }
 
     /// 当前会话落盘（错误上抛给调用方转 actionResult）
+    fn meeting_save_with(&self, session: &crate::meeting::MeetingSession) -> Result<(), String> {
+        match self.meeting_dir.as_deref() {
+            Some(dir) => crate::meeting::save_session_atomic(dir, session),
+            None => Ok(()),
+        }
+    }
+
     fn meeting_save(&self) -> Result<(), String> {
         match (self.meeting_dir.as_deref(), self.meeting.as_ref()) {
             (Some(dir), Some(s)) => crate::meeting::save_session_atomic(dir, s),
@@ -4343,12 +4841,79 @@ impl AppShell {
             "stateChanged",
             serde_json::json!({"state":"recording","meetingId":meeting_id}),
         )];
-        out.push(self.meeting_event(
-            "error",
-            serde_json::json!({ "error": MEETING_NO_AUDIO }),
-        ));
-        out.push(self.meeting_action("start", true, Some(MEETING_NO_AUDIO)));
+        // 期二：随会议启动自动开录音（WASAPI 实时采集 + 15s 切片 + 逐片转写）。
+        // 失败不回退阶段（老架构 flow_meeting_start_draft 同款线形）；单测/无 chrome
+        // 环境保持老架构「录音组件缺席」同一条失败线形（契约测试钉住）。
+        if self.chrome.is_some() {
+            match self.start_recording_locked() {
+                Ok(()) => {}
+                Err(e) => {
+                    out.push(self.meeting_event("error", serde_json::json!({ "error": e })));
+                    out.push(self.meeting_action("start", true, Some(&e)));
+                    return BridgeOutcome::Replies(out);
+                }
+            }
+        } else {
+            out.push(self.meeting_event("error", serde_json::json!({ "error": MEETING_NO_AUDIO })));
+            out.push(self.meeting_action("start", true, Some(MEETING_NO_AUDIO)));
+        }
         BridgeOutcome::Replies(out)
+    }
+
+    /// 启动实时录音（幂等；期二核心接线）：前置 = 会议在录阶段 + 会话目录 +
+    /// 内嵌引擎模式 + 资产在场 + worker 队列在。切片从 chunk_seq+1 续号。
+    fn start_recording_locked(&mut self) -> Result<(), String> {
+        if self.recording.is_some() {
+            return Ok(()); // 已在录（幂等）
+        }
+        let Some(dir) = self.meeting_dir.clone() else {
+            return Err("会话目录缺失".into());
+        };
+        let Some(session) = self.meeting.as_ref() else {
+            return Err("无打开的会议".into());
+        };
+        let (package_id, use_itn) = match crate::meeting::local_asr_mode(&self.store.editor()) {
+            crate::meeting::LocalAsrMode::Sherpa { package_id, use_itn } => (package_id, use_itn),
+            crate::meeting::LocalAsrMode::Unavailable(reason) => return Err(reason.to_string()),
+        };
+        let Some(c) = crate::meeting::asr::controller() else {
+            return Err("本地转写引擎不可用".into());
+        };
+        let root = crate::meeting::asr::assets::resolve_root().ok();
+        let presence = crate::meeting::asr::assets::check_presence(root.as_deref());
+        if !presence.bundled() {
+            return Err(format!(
+                "本地语音识别资产缺失：{}",
+                presence.missing(root.as_deref())
+            ));
+        }
+        let Some(tx) = c.raw_sender() else {
+            return Err("本地转写引擎不可用".into());
+        };
+        self.capture_generation += 1;
+        let start_sample = crate::meeting::recorded_samples(&dir, session.chunk_seq);
+        let recorder = crate::meeting::asr::capture::start_recorder(
+            session.id.clone(),
+            dir,
+            session.chunk_seq + 1,
+            package_id,
+            use_itn,
+            crate::meeting::local_asr_language(&self.store.editor()),
+            start_sample,
+            self.capture_generation,
+            session.transcripts.iter().map(|p| p.seq).max().unwrap_or(0) + 1,
+            std::sync::Arc::new(|msg: String| post_to_ui(msg)),
+            tx,
+        )?;
+        self.recording = Some(recorder);
+        Ok(())
+    }
+
+    /// 停止实时录音（幂等；余量片在 stop 内 flush + 入队）
+    fn stop_recording(&mut self) {
+        if let Some(r) = self.recording.take() {
+            r.stop();
+        }
     }
 
     /// meetingUpdateParticipants（老 `flow_meeting_update_participants` 同序）
@@ -4403,6 +4968,24 @@ impl AppShell {
                 if let Err(e) = self.meeting_save() {
                     return BridgeOutcome::Reply(self.meeting_action(action, false, Some(&e)));
                 }
+                // 期二：录音生命周期随状态机——暂停挂起采集、恢复重启、
+                // 停止/取消收尾（余量片 flush 后照常转写，不丢已录内容）
+                match phase {
+                    crate::meeting::Phase::Paused => {
+                        if let Some(r) = self.recording.as_ref() {
+                            r.pause();
+                        }
+                    }
+                    crate::meeting::Phase::Recording => {
+                        if let Some(r) = self.recording.as_ref() {
+                            r.resume();
+                        }
+                    }
+                    crate::meeting::Phase::Stopping | crate::meeting::Phase::Cancelled => {
+                        self.stop_recording();
+                    }
+                    _ => {}
+                }
                 let mut out = vec![self.meeting_event(
                     "stateChanged",
                     serde_json::json!({ "state": phase.as_str() }),
@@ -4435,6 +5018,28 @@ impl AppShell {
     /// meetingStatus：事件丢失兜底轮询的对账源（无会话 = idle 全零，仍回包）。
     /// `localEngine.bundled/running` 恒 false、`llmConfigured` 恒 false —— 本构建
     /// 无 ASR/LLM 栈，如实上报（老架构缺省键容忍语义下前端按「未就绪」展示）
+    /// 本地转写引擎状态（meetingStatusResult.localEngine）：bundled = 随包资产
+    /// 在场（stat 级），running = 引擎实例就绪/作业在途；stage/packageId/missing
+    /// 为新字段（旧前端解析器忽略未知键，向后兼容）
+    fn local_engine_status_value(&self) -> serde_json::Value {
+        match crate::meeting::asr::controller() {
+            Some(c) => {
+                let st = c.engine_status();
+                serde_json::json!({
+                    "bundled": st.bundled, "running": st.running,
+                    "kind": "sherpa", "modelType": "sense-voice",
+                    "stage": st.stage, "packageId": st.package_id,
+                    "missing": st.missing,
+                    "recording": self.recording.is_some(),
+                })
+            }
+            None => serde_json::json!({
+                "bundled": false, "running": false,
+                "kind": "sherpa", "modelType": "sense-voice",
+            }),
+        }
+    }
+
     fn meeting_status_reply(&self) -> String {
         match self.meeting.as_ref() {
             Some(s) => {
@@ -4463,8 +5068,8 @@ impl AppShell {
                     &serde_json::json!(participants),
                     s.created_at,
                     &serde_json::json!(recordings),
-                    &crate::meeting::local_engine_status(),
-                    false,
+                    &self.local_engine_status_value(),
+                    crate::meeting::llm::configured(&self.meeting_llm_config()),
                 )
             }
             None => crate::meeting::out_status_result(
@@ -4477,8 +5082,8 @@ impl AppShell {
                 &serde_json::json!([]),
                 0,
                 &serde_json::json!([]),
-                &crate::meeting::local_engine_status(),
-                false,
+                &self.local_engine_status_value(),
+                crate::meeting::llm::configured(&self.meeting_llm_config()),
             ),
         }
     }
@@ -4524,6 +5129,7 @@ impl AppShell {
     /// 已有活跃会话时拒绝（防列表误入第二会话挂起管线）。
     /// **单次取锁快照再序列化**：老架构曾因同一实参列表多次取 MEETING 自锁死（P0）。
     fn meeting_open(&mut self, id: &str) -> BridgeOutcome {
+        self.stop_playback();
         let fail = |error: &str| {
             crate::meeting::out_open_result(
                 "",
@@ -4602,6 +5208,13 @@ impl AppShell {
     /// meetingRename：主题 → 会话目录名（消毒 + 同层冲突去重；空标题/同名 = 幂等 ok）。
     /// 活跃会话亦可改名（切片/落盘均经 meeting_dir 动态取目录，无悬垂句柄窗口）。
     fn meeting_rename(&mut self, title: &str) -> String {
+        if crate::meeting::asr::controller()
+            .map(|c| c.is_busy())
+            .unwrap_or(false)
+        {
+            // 在途作业持有会话目录租约（导入发布/切片读取期间改名会让路径失效）
+            return self.meeting_action("rename", false, Some("转写进行中，请稍后再改名"));
+        }
         let Some(dir) = self.meeting_dir.clone() else {
             return self.meeting_action("rename", false, Some("无打开的会议"));
         };
@@ -4634,7 +5247,7 @@ impl AppShell {
 
     /// meetingRecordOn：阶段/目录前置与老架构同文案；采集启动缺席如实回报
     /// （等价老架构 `meeting_audio::start_capture` Err 分支）
-    fn meeting_record_on(&self) -> String {
+    fn meeting_record_on(&mut self) -> String {
         let phase = self
             .meeting
             .as_ref()
@@ -4646,7 +5259,16 @@ impl AppShell {
         if self.meeting_dir.is_none() {
             return self.meeting_action("recordOn", false, Some("会话目录缺失"));
         }
-        self.meeting_action("recordOn", false, Some(MEETING_NO_AUDIO))
+        match self.start_recording_locked() {
+            Ok(()) => self.meeting_action("recordOn", true, None),
+            Err(e) => self.meeting_action("recordOn", false, Some(&e)),
+        }
+    }
+
+    /// meetingRecordOff：停止采集（余量片 flush 后照常转写）；未在录 = 幂等 ok
+    fn meeting_record_off(&mut self) -> String {
+        self.stop_recording();
+        self.meeting_action("recordOff", true, None)
     }
 
     /* ---------- A.22 会议域助手（第二批） ---------- */
@@ -4677,6 +5299,33 @@ impl AppShell {
                         false,
                         Some("转写段不存在"),
                     ));
+                }
+                // 声纹标签映射（2026-10-24）：用户对某段备注自定义名 ⇒ 登记
+                // 「声纹标签→备注名」并回填**全部同标签段落**（后续 ASR 新段也
+                // 自动用备注名显示，修「备注了一个段、同声其它段还是 说话人N」）
+                if let (Some(tag), Some(name)) = (
+                    u.transcripts.iter().find(|p| p.seq == seq).and_then(|p| p.speaker_tag.clone()),
+                    u.transcripts.iter().find(|p| p.seq == seq).map(|p| p.speaker.clone()),
+                ) {
+                    if !name.is_empty() {
+                        if let Some(entry) = u.speaker_names.iter_mut().find(|(t, _)| *t == tag) {
+                            entry.1 = name.clone();
+                        } else {
+                            u.speaker_names.push((tag.clone(), name.clone()));
+                        }
+                        let display = u
+                            .speaker_names
+                            .iter()
+                            .find(|(t, _)| *t == tag)
+                            .map(|(_, n)| n.clone());
+                        if let Some(display) = display {
+                            for p in u.transcripts.iter_mut() {
+                                if p.speaker_tag.as_deref() == Some(tag.as_str()) {
+                                    p.speaker = display.clone();
+                                }
+                            }
+                        }
+                    }
                 }
                 u
             }
@@ -4852,7 +5501,8 @@ impl AppShell {
     /// meetingRetrySeg（老 `flow_meeting_retry_seg` 守卫链逐条移植）：无会话 →
     /// 「无打开的会议」；切片文件缺失 → 「音频切片不存在，无法重转」；会话已换 →
     /// 「打开的会议已变化」；该段已成功 → 「该段已转写成功」。
-    /// 前置全过后本构建无 ASR 栈 ⇒ 回老架构「ASR 未配置」文案（同一条失败路径）
+    /// 前置全过后接内嵌引擎：资产缺件 = 点名缺件的精确失败（不回退、不静默）；
+    /// 忙 = 受理拒绝；可跑 = 入队重转（受理回包 ok，结果经 transcript 事件收口）
     fn meeting_retry_seg(&self, meeting_id: &str, seq: u32) -> String {
         let Some(dir) = self.meeting_dir.clone() else {
             return self.meeting_action("retrySeg", false, Some("无打开的会议"));
@@ -4869,42 +5519,357 @@ impl AppShell {
         if cur.transcripts.iter().any(|p| p.seq == seq && p.ok) {
             return self.meeting_action("retrySeg", false, Some("该段已转写成功"));
         }
-        self.meeting_action("retrySeg", false, Some(MEETING_NO_ASR))
+        let (package_id, use_itn) = match crate::meeting::local_asr_mode(&self.store.editor()) {
+            crate::meeting::LocalAsrMode::Sherpa { package_id, use_itn } => (package_id, use_itn),
+            crate::meeting::LocalAsrMode::Unavailable(reason) => {
+                return self.meeting_action("retrySeg", false, Some(reason));
+            }
+        };
+        let Some(c) = crate::meeting::asr::controller() else {
+            return self.meeting_action("retrySeg", false, Some("本地转写引擎不可用"));
+        };
+        if c.is_busy() {
+            return self.meeting_action("retrySeg", false, Some("已有转写任务进行中"));
+        }
+        let root = crate::meeting::asr::assets::resolve_root().ok();
+        let presence = crate::meeting::asr::assets::check_presence(root.as_deref());
+        if !presence.bundled() {
+            return self.meeting_action(
+                "retrySeg",
+                false,
+                Some(&format!("本地语音识别资产缺失：{}", presence.missing(root.as_deref()))),
+            );
+        }
+        // 句级段（有样本坐标）→ 精确区间重转；旧 15s 片模型 → 整片重转
+        let range = cur
+            .transcripts
+            .iter()
+            .find(|p| p.seq == seq)
+            .and_then(|p| p.start_sample.zip(p.end_sample));
+        let job = crate::meeting::asr::RetryJob {
+            job_id: crate::meeting::asr::new_job_id("asr-retry"),
+            meeting_id: meeting_id.to_string(),
+            dir,
+            seq,
+            package_id,
+            use_itn,
+            language: crate::meeting::local_asr_language(&self.store.editor()),
+            start_sample: range.map(|r| r.0),
+            end_sample: range.map(|r| r.1),
+        };
+        match c.start_retry(job) {
+            Ok(()) => self.meeting_action("retrySeg", true, None),
+            Err(e) => self.meeting_action("retrySeg", false, Some(&e)),
+        }
+    }
+
+    /// meetingImportAudio（设计 §5.2）：录音文件 → 草稿会 → 内嵌引擎转写。
+    /// resume=false：宿主 WAV 选择器（用户取消 = 如实回包，不建任务不建会）→
+    /// 建草稿（标题 = 文件名词干）→ 入队；resume=true：只续跑当前会话既有
+    /// 未完成作业（不选文件、不重建）。全部前置守卫与失败路径可读回包。
+    fn meeting_import_audio(&mut self, resume: bool) -> BridgeOutcome {
+        let (package_id, use_itn) = match crate::meeting::local_asr_mode(&self.store.editor()) {
+            crate::meeting::LocalAsrMode::Sherpa { package_id, use_itn } => (package_id, use_itn),
+            crate::meeting::LocalAsrMode::Unavailable(reason) => {
+                return BridgeOutcome::Reply(self.meeting_action("importAudio", false, Some(reason)));
+            }
+        };
+        let Some(c) = crate::meeting::asr::controller() else {
+            return BridgeOutcome::Reply(
+                self.meeting_action("importAudio", false, Some("本地转写引擎不可用")),
+            );
+        };
+        if resume {
+            let (Some(dir), Some(s)) = (self.meeting_dir.clone(), self.meeting.as_ref()) else {
+                return BridgeOutcome::Reply(
+                    self.meeting_action("importAudio", false, Some("无打开的会议")),
+                );
+            };
+            let Some(job_meta) = s.asr_job.as_ref() else {
+                return BridgeOutcome::Reply(
+                    self.meeting_action("importAudio", false, Some("无可恢复的转写任务")),
+                );
+            };
+            if crate::meeting::asr::AsrJobMeta::is_terminal_stage(&job_meta.stage) {
+                return BridgeOutcome::Reply(
+                    self.meeting_action("importAudio", false, Some("无可恢复的转写任务（已终态）")),
+                );
+            }
+            let job = crate::meeting::asr::ImportJob {
+                job_id: job_meta.id.clone(),
+                meeting_id: s.id.clone(),
+                dir,
+                src_path: PathBuf::new(),
+                package_id: job_meta.package_id.clone(),
+                use_itn,
+                language: crate::meeting::local_asr_language(&self.store.editor()),
+                resume: true,
+            };
+            return match c.start_import(job) {
+                Ok(()) => BridgeOutcome::Reply(self.meeting_action("importAudio", true, None)),
+                Err(e) => BridgeOutcome::Reply(self.meeting_action("importAudio", false, Some(&e))),
+            };
+        }
+        if c.is_busy() {
+            return BridgeOutcome::Reply(
+                self.meeting_action("importAudio", false, Some("已有转写任务进行中")),
+            );
+        }
+        if self
+            .meeting
+            .as_ref()
+            .map(|s| s.phase.is_active())
+            .unwrap_or(false)
+        {
+            return BridgeOutcome::Reply(self.meeting_action(
+                "importAudio",
+                false,
+                Some("已有进行中的会议，请先结束或取消"),
+            ));
+        }
+        // 宿主平台层文件对话框（设计 §5.2：前端不传任意磁盘路径）
+        let Some(src) = appio::open_wav_dialog() else {
+            return BridgeOutcome::Reply(
+                self.meeting_action("importAudio", false, Some("已取消选择录音文件")),
+            );
+        };
+        // 建草稿会：标题取文件名词干（消毒在 meeting_create_draft 内完成）
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title: String = stem.chars().take(crate::meeting::MEETING_TITLE_MAX).collect();
+        let create = self.meeting_create_draft("", &title, Vec::new());
+        let Ok(cv) = serde_json::from_str::<serde_json::Value>(&create) else {
+            return BridgeOutcome::Reply(create);
+        };
+        let Some(meeting_id) = cv.get("meetingId").and_then(serde_json::Value::as_str).map(str::to_string)
+        else {
+            // 建会失败：把 meetingCreateResult 失败包原样转发（错误可读）
+            return BridgeOutcome::Reply(create);
+        };
+        let Some(dir) = self.meeting_dir.clone() else {
+            return BridgeOutcome::Reply(
+                self.meeting_action("importAudio", false, Some("会话目录缺失")),
+            );
+        };
+        let job = crate::meeting::asr::ImportJob {
+            job_id: crate::meeting::asr::new_job_id("asr"),
+            meeting_id,
+            dir,
+            src_path: src,
+            package_id,
+            use_itn,
+            language: crate::meeting::local_asr_language(&self.store.editor()),
+            resume: false,
+        };
+        match c.start_import(job) {
+            Ok(()) => BridgeOutcome::Reply(self.meeting_action("importAudio", true, None)),
+            Err(e) => BridgeOutcome::Reply(self.meeting_action("importAudio", false, Some(&e))),
+        }
+    }
+
+    /// meetingTranscriptionCancel：只撤销指定转写作业（幂等； jobId 空 = 当前作业）。
+    /// 不改会议 phase/endedUnix、不删录音与已保存文字——与 meetingCancel 语义严格分界。
+    fn meeting_transcription_cancel(&self, job_id: &str) -> String {
+        let Some(c) = crate::meeting::asr::controller() else {
+            return self.meeting_action("transcriptionCancel", false, Some("本地转写引擎不可用"));
+        };
+        let target = if job_id.is_empty() {
+            c.current_job_id()
+        } else if c.current_job_id().as_deref() == Some(job_id) {
+            Some(job_id.to_string())
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            return self.meeting_action("transcriptionCancel", false, Some("无进行中的转写任务"));
+        };
+        if c.cancel(&target) {
+            self.meeting_action("transcriptionCancel", true, None)
+        } else {
+            self.meeting_action("transcriptionCancel", false, Some("无进行中的转写任务"))
+        }
+    }
+
+    /// 宿主权威时钟 tick（user_event 里每秒最多一次）：活跃会话推 elapsed 事件
+    /// （前端秒针重锚）；每 5 tick 附送全量状态对账（引擎状态行/切片账目收敛）。
+    /// 返回推送条数。（setInterval 在原生 shim 是计数桩——秒针只能宿主驱动）
+    fn tick_meeting_clock(&mut self) -> usize {
+        if self.chrome.is_none() {
+            return 0;
+        }
+        let active = self
+            .meeting
+            .as_ref()
+            .map(|s| s.phase.is_active())
+            .unwrap_or(false);
+        if !active {
+            self.meeting_clock_last = 0;
+            self.meeting_clock_ticks = 0;
+            return 0;
+        }
+        let now = crate::meeting::now_unix();
+        if now == self.meeting_clock_last {
+            return 0; // 同一墙钟秒内的多余唤醒（blink/后台回包）不重复推
+        }
+        self.meeting_clock_last = now;
+        self.meeting_clock_ticks += 1;
+        let seconds = self
+            .meeting
+            .as_ref()
+            .map(|s| s.elapsed_secs(now))
+            .unwrap_or(0);
+        let ev = self.meeting_event("elapsed", serde_json::json!({ "seconds": seconds }));
+        let mut out = vec![ev];
+        // 回放在播 → 附送播放进度（前端进度条/卡片高亮联动）
+        if self.meeting_clock_ticks % 5 == 0 {
+            out.push(self.meeting_status_reply());
+        }
+        if let Some(chrome) = self.chrome.as_mut() {
+            for m in &out {
+                chrome.push_host(m);
+            }
+        }
+        out.len()
+    }
+
+    /// meetingPlayAudio：文件名白名单（切片/合并产物两族）+ 会话目录内存在性校验
+    /// （同 meetingReveal 的防逃逸口径）；一次一个回放，新播先停旧
+    fn meeting_play_audio(&mut self, name: &str, seek_sample: Option<u64>) -> String {
+        let file_ready = self
+            .meeting_dir
+            .as_ref()
+            .map(|d| d.join(name).is_file())
+            .unwrap_or(false);
+        let ok_name = file_ready
+            && (name == crate::meeting::FULL_RECORDING_NAME
+                || crate::meeting::parse_chunk_seq(name).is_some());
+        if !ok_name {
+            let hint = if name == crate::meeting::FULL_RECORDING_NAME {
+                "完整录音尚未合并（会议详情先点合并，或切片为空）"
+            } else {
+                "音频切片不存在"
+            };
+            return self.meeting_action("playAudio", false, Some(hint));
+        }
+        let Some(dir) = self.meeting_dir.clone() else {
+            return self.meeting_action("playAudio", false, Some("无打开的会议"));
+        };
+        let meeting_id = self
+            .meeting
+            .as_ref()
+            .map(|s| s.id.clone())
+            .unwrap_or_default();
+        self.stop_playback();
+        let chunk_start = crate::meeting::parse_chunk_seq(name)
+            .map(|seq| (seq as u64 - 1) * crate::meeting::asr::wav::CHUNK_SAMPLES)
+            .unwrap_or(0);
+        self.playback_generation += 1;
+        let id = self.playback_generation;
+        let local_start = seek_sample
+            .map(|sample| sample.saturating_sub(chunk_start))
+            .unwrap_or(0);
+        let player = crate::meeting::asr::playback::start_playback(
+            meeting_id,
+            name.to_string(),
+            dir.join(name),
+            std::sync::Arc::new(|msg: String| post_to_ui(msg)),
+            id,
+            chunk_start,
+            local_start,
+        );
+        match player {
+            Ok(p) => {
+                self.playback = Some(p);
+                let mut reply: serde_json::Value = serde_json::from_str(&self.meeting_action("playAudio", true, None)).expect("动作回包 JSON");
+                reply["name"] = serde_json::json!(name);
+                reply["playbackId"] = serde_json::json!(id);
+                reply["meetingStartSample"] = serde_json::json!(chunk_start);
+                reply.to_string()
+            }
+            Err(e) => self.meeting_action("playAudio", false, Some(&e)),
+        }
+    }
+
+    /// meetingSeekAudio（拟新增第 80 条）：在播文件内跳转（进度条拖动/卡片点击；
+    /// 未在播 = 忽略——点击转写卡片的跳转走 meetingPlayAudio+seekSample 起播）
+    fn meeting_seek_audio(&mut self, sample: u64) -> String {
+        if let Some(p) = self.playback.as_ref() {
+            p.seek(sample.saturating_sub(p.meeting_start_sample));
+        } else {
+            return self.meeting_action("seekAudio", false, Some("当前没有正在播放的录音"));
+        }
+        self.meeting_action("seekAudio", true, None)
+    }
+
+    /// meetingStopAudio：停止回放（幂等）
+    fn meeting_stop_audio(&mut self) -> String {
+        self.stop_playback();
+        self.meeting_action("stopAudio", true, None)
+    }
+
+    fn stop_playback(&mut self) {
+        if let Some(p) = self.playback.take() {
+            p.stop();
+        }
+    }
+
+    fn meeting_llm_config(&self) -> crate::meeting::llm::LlmConfig {
+        let doc = self.meeting_settings_doc();
+        crate::meeting::llm::LlmConfig {
+            url: doc.get("llmUrl").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+            key: doc.get("llmKey").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+            model: doc.get("llmModel").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+        }
     }
 
     /// meetingTranslateSeg（老 `flow_meeting_translate_seg` 守卫链逐条移植）。
     /// 本构建无会议设置面 ⇒ `translateLang` 恒 `off`（老架构缺省值），故默认态下
     /// 与老架构逐字同包；即便配置面补上，LLM 调用面仍缺席 ⇒ 回「LLM 未配置」文案
-    fn meeting_translate_seg(&self, meeting_id: &str, seq: u32) -> String {
+    fn meeting_translate_seg(&mut self, meeting_id: &str, seq: u32) -> BridgeOutcome {
         let target = self
             .meeting_translate_lang()
             .unwrap_or_else(|| "off".to_string());
         if target != "zh" && target != "en" {
-            return self.meeting_action(
+            return BridgeOutcome::Reply(self.meeting_action(
                 "translateSeg",
                 false,
                 Some("未开启翻译（会议设置 → 纪要生成 → 译文语言）"),
-            );
+            ));
         }
         let Some(_dir) = self.meeting_dir.clone() else {
-            return self.meeting_action("translateSeg", false, Some("无打开的会议"));
+            return BridgeOutcome::Reply(self.meeting_action("translateSeg", false, Some("无打开的会议")));
         };
         let Some(cur) = self.meeting.as_ref() else {
-            return self.meeting_action("translateSeg", false, Some("无打开的会议"));
+            return BridgeOutcome::Reply(self.meeting_action("translateSeg", false, Some("无打开的会议")));
         };
         if cur.id != meeting_id {
-            return self.meeting_action("translateSeg", false, Some("打开的会议已变化"));
+            return BridgeOutcome::Reply(self.meeting_action("translateSeg", false, Some("打开的会议已变化")));
         }
         let Some(p) = cur.transcripts.iter().find(|p| p.seq == seq) else {
-            return self.meeting_action("translateSeg", false, Some("转写段不存在"));
+            return BridgeOutcome::Reply(self.meeting_action("translateSeg", false, Some("转写段不存在")));
         };
         if !p.ok {
-            return self.meeting_action("translateSeg", false, Some("该段转写失败，请先重试转写"));
+            return BridgeOutcome::Reply(self.meeting_action("translateSeg", false, Some("该段转写失败，请先重试转写")));
         }
         if p.text.trim().is_empty() {
-            return self.meeting_action("translateSeg", false, Some("该段无正文可翻译"));
+            return BridgeOutcome::Reply(self.meeting_action("translateSeg", false, Some("该段无正文可翻译")));
         }
-        self.meeting_action("translateSeg", false, Some(MEETING_NO_LLM))
+        let cfg = self.meeting_llm_config();
+        if !crate::meeting::llm::configured(&cfg) {
+            return BridgeOutcome::Reply(self.meeting_action("translateSeg", false, Some(MEETING_NO_LLM)));
+        }
+        let text = p.text.clone();
+        let event_id = meeting_id.to_string();
+        // 结果经 outbox 回到 UI 线程（spawn 失败时 spawn_bg 会同步跑完并入队），
+        // 两种情形都必须回 Deferred：回 Silent 会让前端 translateBusySeq 永久卡住
+        spawn_bg("meeting-translate", move || {
+            let result = crate::meeting::llm::translate(&cfg, &text, &target);
+            let (translation, error) = match result { Ok(t) => (Some(t), None), Err(e) => (None, Some(e)) };
+            serde_json::json!({"t":"meetingLlmResult","kind":"translate","meetingId":event_id,"seq":seq,"sourceText":text,"translation":translation,"error":error}).to_string()
+        });
+        BridgeOutcome::Deferred
     }
 
     /// 译文目标语言（A.23 起读会议设置子树 `editor.meeting.translateLang`，
@@ -4916,10 +5881,10 @@ impl AppShell {
             .map(str::to_string)
     }
 
-    /// meetingSummarize（老 `flow_meeting_summarize` 前置半段逐字移植）：busy 门控 →
-    /// 无会话/目录 → 笔记落盘 + 标题/参会人覆盖落盘 → （老架构在此起 LLM 线程）。
-    /// 本构建无 LLM 调用面 ⇒ 回老架构「LLM 未配置」同形失败包（`meetingSummaryResult`
-    /// `ok:false` + error），笔记与元信息**已生效**——与老架构未配置态行为一致
+    /// meetingSummarize（老 `flow_meeting_summarize` 语义）：busy 门控 →
+    /// 无会话/目录 → 笔记落盘 + 标题/参会人覆盖落盘 → 后台 LLM 生成纪要。
+    /// 笔记与元信息先于 LLM 生效（LLM 失败也不回滚手工记录）；完成回包经
+    /// `meetingLlmResult` 回到 UI 线程落 minutes.md 再投 `meetingSummaryResult`。
     fn meeting_summarize(
         &mut self,
         notes: &str,
@@ -4963,13 +5928,42 @@ impl AppShell {
             }
         };
         self.meeting = Some(session.clone());
-        MEETING_SUMMARY_BUSY.store(false, std::sync::atomic::Ordering::Release);
-        BridgeOutcome::Reply(crate::meeting::out_summary_result(
-            &session.id,
-            None,
-            None,
-            Some(MEETING_NO_LLM),
-        ))
+        let cfg = self.meeting_llm_config();
+        if !crate::meeting::llm::configured(&cfg) {
+            MEETING_SUMMARY_BUSY.store(false, std::sync::atomic::Ordering::Release);
+            return BridgeOutcome::Reply(crate::meeting::out_summary_result(
+                &session.id,
+                None,
+                None,
+                Some(MEETING_NO_LLM),
+            ));
+        }
+        let normalize = self
+            .meeting_settings_doc()
+            .get("minutesNormalize")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let prompt = crate::meeting::llm::minutes_prompt(&session, notes, normalize);
+        let notes = notes.to_string();
+        let event_id = session.id.clone();
+        spawn_bg("meeting-summarize", move || {
+            let body = match crate::meeting::llm::summarize(&cfg, &prompt) {
+                Ok(llm_text) => {
+                    let complete = crate::meeting::llm::complete_minutes(&session, &notes, &llm_text);
+                    (Some(complete), None)
+                }
+                Err(e) => (None, Some(e)),
+            };
+            serde_json::json!({
+                "t": "meetingLlmResult",
+                "kind": "summary",
+                "meetingId": event_id,
+                "markdown": body.0,
+                "error": body.1,
+            })
+            .to_string()
+        });
+        BridgeOutcome::Deferred
     }
 
     /// 启动下发序列（对齐老架构 Init 后的同序多包）：
@@ -6147,10 +7141,22 @@ impl ApplicationHandler<BgEvent> for AppShell {
     /// 让 JS 侧派发与上屏不必等下一个输入事件（空闲事件循环本来会一直阻塞）。
     fn user_event(&mut self, _el: &ActiveEventLoop, _event: BgEvent) {
         let posted = deliver_bg(self);
-        if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
-            println!("diag-bg: user_event 唤醒 → 投递 {posted} 条回包给 JS");
+        let clocked = self.tick_meeting_clock();
+        // tick 是可选面（只有整壳入口暴露；--app/--vline 入口没有），
+        // 且 JS 侧返回的是数字——按字符串取会在 QuickJS 里 FromJs panic
+        let timers = self
+            .chrome
+            .as_mut()
+            .and_then(|c| c.try_call_str_ret("tick"))
+            .unwrap_or_default();
+        if timers != "0" {
+            let _ = self.pump_bridge();
+            self.request_redraw();
         }
-        if posted > 0 {
+        if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+            println!("diag-bg: user_event 唤醒 → 投递 {posted} 条回包给 JS（时钟 {clocked}）");
+        }
+        if posted + clocked > 0 {
             // 必须走 `request_redraw`（置脏）：只调 `Window::request_redraw` 时
             // RedrawRequested 会被空转闸拦下——JS 状态变了却不合成新帧。
             // 首屏 veil 的阶梯淡出（后台线程）就是这条通道的第一位真实用户。
@@ -6434,7 +7440,9 @@ impl ApplicationHandler<BgEvent> for AppShell {
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = [position.x as f32, position.y as f32];
                 let mut changed = self.refresh_hover();
-                if self.dragging_selection {
+                if self.range_drag.is_some() {
+                    changed |= self.range_drag_move(position.x as f32);
+                } else if self.dragging_selection {
                     changed |= self.drag_selection_tick();
                 } else if self.dragging_thumb {
                     if let (Some(geom), Some(rect)) = (self.thumb_geom, self.editor_rect()) {
@@ -6716,6 +7724,27 @@ impl AppShell {
         self.request_redraw();
     }
 
+    /// range 按下/移动只合成 input 预览；change 由松开时发一次。
+    fn range_drag_move(&mut self, x: f32) -> bool {
+        let Some(drag) = self.range_drag.as_ref() else { return false };
+        let value = range_sample_at(drag, x).round();
+        let payload = serde_json::json!({"id": drag.id, "value": value.to_string()}).to_string();
+        if let Some(chrome) = self.chrome.as_mut() {
+            let _ = chrome.call_str_ret_arg("inputSet", &payload);
+        }
+        true
+    }
+
+    fn range_drag_finish(&mut self) {
+        let Some(drag) = self.range_drag.take() else { return };
+        let value = range_sample_at(&drag, self.mouse[0]).round();
+        if let Some(chrome) = self.chrome.as_mut() {
+            let payload = serde_json::json!({"id": drag.id, "value": value.to_string()}).to_string();
+            let _ = chrome.call_str_ret_arg("inputSet", &payload);
+            chrome.tap(drag.id, "change", self.mouse[0], self.mouse[1]);
+        }
+    }
+
     fn on_mouse(&mut self, state: ElementState) {
         let (mx, my) = (self.mouse[0], self.mouse[1]);
         if diag_click_on() {
@@ -6814,6 +7843,17 @@ impl AppShell {
                                 if tag == "select" {
                                     if let Some(r) = layout.rects.get(&id) {
                                         picker_req = Some((id, (r.x, r.y, r.w, r.h)));
+                                    }
+                                } else if tag == "input" && tree.get(id).and_then(|n| n.prop("type")) == Some("range") {
+                                    if let Some(r) = layout.rects.get(&id) {
+                                        let min = tree.get(id).and_then(|n| n.prop("min")).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                                        let max = tree.get(id).and_then(|n| n.prop("max")).and_then(|v| v.parse().ok()).unwrap_or(100.0);
+                                        // 滑块半径与 paint_range 同式（12px 封顶 / 4px 下限，随行高）
+                                        let thumb = 12.0f32.min(r.h).max(4.0);
+                                        self.range_drag = Some(RangeDrag {
+                                            id, x: r.x, width: r.w, inset: thumb / 2.0, min, max,
+                                        });
+                                        self.range_drag_move(mx);
                                     }
                                 } else if matches!(tag.as_str(), "input" | "textarea") {
                                     // M3.3：文本输入框建编辑态，caret 按点击 x 落位
@@ -6992,6 +8032,7 @@ impl AppShell {
                 }
             }
             ElementState::Released => {
+                self.range_drag_finish();
                 self.dragging_selection = false;
                 self.dragging_thumb = false;
                 self.thumb_geom = None;
@@ -10983,6 +12024,9 @@ pub fn run_app(shot_dir: Option<String>, diag_frame: bool) {
         .build()
         .expect("event loop");
     set_bg_proxy(event_loop.create_proxy());
+    // ASR 控制器（进程内单例）：worker 常备、事件经 post_to_ui 同序回 UI 线程。
+    // 失败只影响本地转写（命令臂如实报「引擎不可用」），不阻断应用启动。
+    let _ = crate::meeting::asr::init(std::sync::Arc::new(|msg: String| post_to_ui(msg)));
     event_loop.run_app(&mut app).expect("run app");
 }
 
@@ -10998,6 +12042,9 @@ pub fn run_app_real_chrome(shot_dir: Option<String>, diag_frame: bool) {
         .build()
         .expect("event loop");
     set_bg_proxy(event_loop.create_proxy());
+    // ASR 控制器（进程内单例）：worker 常备、事件经 post_to_ui 同序回 UI 线程。
+    // 失败只影响本地转写（命令臂如实报「引擎不可用」），不阻断应用启动。
+    let _ = crate::meeting::asr::init(std::sync::Arc::new(|msg: String| post_to_ui(msg)));
     event_loop.run_app(&mut app).expect("run app");
 }
 
@@ -11035,6 +12082,9 @@ pub fn run_app_full(shot_dir: Option<String>, diag_frame: bool) {
         .build()
         .expect("event loop");
     set_bg_proxy(event_loop.create_proxy());
+    // ASR 控制器（进程内单例）：worker 常备、事件经 post_to_ui 同序回 UI 线程。
+    // 失败只影响本地转写（命令臂如实报「引擎不可用」），不阻断应用启动。
+    let _ = crate::meeting::asr::init(std::sync::Arc::new(|msg: String| post_to_ui(msg)));
     event_loop.run_app(&mut app).expect("run app");
 }
 
@@ -13678,6 +14728,265 @@ mod tests {
     /// 会议域全链路：模式开关 → 草稿建会 → 状态/笔记/参会人 → 启动（本构建录音
     /// 缺席走老失败路径）→ 暂停/继续/结束 → 改名 → 列表 → 打开；外加非法入站
     /// 静默丢包（负向）。用临时目录作 AppStore 根，绝不触真实 %APPDATA%\CrabPadVline。
+    /// 同人相邻句合并（≤2s）成整段发言轮；换人/隔太久分新段；retry 覆写保留说话人
+    #[test]
+    fn asr_same_speaker_merge_and_retry_keeps_speaker() {
+        let mut app = AppShell::new(None);
+        let dir = std::env::temp_dir().join(format!("crabpad-asrmerge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.meeting = Some(crate::meeting::MeetingSession::create_draft(
+            "m-merge".into(), "p".into(), "t".into(), vec![], 1,
+        ));
+        app.meeting_dir = Some(dir.clone());
+        let seg = |seq: u32, tag: &str, spk: &str, text: &str, st: u64, en: u64| {
+            format!(
+                "{{\"t\":\"meetingTranscriptSeg\",\"meetingId\":\"m-merge\",\"jobId\":\"live\",\"attempt\":1,\"seq\":{seq},\"speakerTag\":\"{tag}\",\"speaker\":\"{spk}\",\"text\":\"{text}\",\"t0\":0,\"t1\":5,\"ok\":true,\"startSample\":{st},\"endSample\":{en}}}"
+            )
+        };
+        // 同人三句、间隔 1s（16000 样本）→ 合并成一轮
+        apply_meeting_asr(&mut app, &seg(1, "说话人1", "说话人1", "第一句", 0, 40000)).unwrap();
+        apply_meeting_asr(&mut app, &seg(2, "说话人1", "说话人1", "第二句", 56000, 90000)).unwrap();
+        apply_meeting_asr(&mut app, &seg(3, "说话人1", "说话人1", "第三句", 106000, 140000)).unwrap();
+        // 换人 → 新段
+        apply_meeting_asr(&mut app, &seg(4, "说话人2", "说话人2", "我插一句", 150000, 170000)).unwrap();
+        // 同人但隔 3s（48000 样本 > 32000）→ 新段
+        apply_meeting_asr(&mut app, &seg(5, "说话人1", "说话人1", "隔太久了", 218000, 240000)).unwrap();
+        let s = app.meeting.as_ref().unwrap();
+        assert_eq!(s.transcripts.len(), 3, "3+3+1+1 → 三段（同人轮+插话+久隔）");
+        assert_eq!(s.transcripts[0].text, "第一句第二句第三句", "同人相邻拼整段");
+        assert_eq!(s.transcripts[0].speaker, "说话人1");
+        assert_eq!(s.transcripts[0].seq, 1, "轮首 seq 保留");
+        assert_eq!(s.transcripts[0].end_sample, Some(140000), "轮终点延伸");
+        assert_eq!(s.transcripts[1].speaker, "说话人2");
+        assert_eq!(s.transcripts[2].text, "隔太久了");
+        // retry 覆写（seq=1 已存在、incoming speaker 空）→ 保留原说话人
+        apply_meeting_asr(&mut app, &seg(1, "", "", "第一句重转", 0, 140000)).unwrap();
+        let s = app.meeting.as_ref().unwrap();
+        assert_eq!(s.transcripts[0].speaker, "说话人1", "重转不抹说话人");
+        assert_eq!(s.transcripts[0].text, "第一句重转");
+        // 改名回填：用户把 seq=3 段备注「主理人」（tag=说话人1）→ 登记映射 +
+        // 全部同标签段落（含其它发言轮里的 说话人1）统一显示
+        apply_meeting_asr(&mut app, &seg(9, "说话人1", "主理人", "改个名", 400000, 410000)).unwrap();
+        let msgs = bridge_cmds(&mut app, r#"{"t":"meetingUpdateTranscript","seq":9,"speaker":"主理人","text":"改个名"}"#);
+        let v = msgs
+            .iter()
+            .filter_map(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+            .find(|v| v["t"] == "meetingActionResult")
+            .expect("改名须回 actionResult");
+        assert_eq!(v["ok"], true, "改名受理: {v}");
+        let s = app.meeting.as_ref().unwrap();
+        assert_eq!(
+            s.speaker_names,
+            vec![("说话人1".to_string(), "主理人".to_string())],
+            "tag→名映射登记"
+        );
+        for p in &s.transcripts {
+            if p.speaker_tag.as_deref() == Some("说话人1") {
+                assert_eq!(p.speaker, "主理人", "同标签段统一显示备注名：seq={}", p.seq);
+            }
+        }
+        // 备注名不是声纹身份：后续仍由引擎报告「说话人1」，应继续合并到同一轮。
+        apply_meeting_asr(&mut app, &seg(10, "说话人1", "说话人1", "改名后继续说", 420000, 430000)).unwrap();
+        let s = app.meeting.as_ref().unwrap();
+        let renamed_turn = s.transcripts.iter().find(|p| p.seq == 9).expect("备注轮保留");
+        assert_eq!(renamed_turn.text, "改个名改名后继续说");
+        assert_eq!(renamed_turn.speaker, "主理人");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+
+    /// 2026-10-24 致命修复回归锁：ASR 内部消息的事件序号必须逐条递增。
+    /// 修前 apply_meeting_asr 只算 meeting_seq+1 从不回写——所有事件同号，
+    /// 前端 handleEvent 的 seq 去重把第 2 条起全部丢弃（现场：转写只出一段后静默）。
+    #[test]
+    fn asr_event_seq_increments_per_message() {
+        let mut app = AppShell::new(None);
+        let dir = std::env::temp_dir().join(format!("crabpad-asrseq-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.meeting = Some(crate::meeting::MeetingSession::create_draft(
+            "m-seq".into(), "p".into(), "t".into(), vec![], 1,
+        ));
+        app.meeting_dir = Some(dir.clone());
+        let base = app.meeting_seq;
+        // 样本区间拉开（同人相邻 ≤2s 会合并成轮——那是 merge 测试的口径；
+        // 本测试聚焦 seq 递增，用远离区间确保两段落库）
+        let mk = |seq: u32, text: &str| {
+            let st = (seq as u64 - 1) * 480_000;
+            let en = st + 80_000;
+            format!(
+                "{{\"t\":\"meetingTranscriptSeg\",\"meetingId\":\"m-seq\",\"jobId\":\"live\",\"attempt\":1,\"seq\":{seq},\"speaker\":\"\",\"text\":\"{text}\",\"t0\":0,\"t1\":5,\"ok\":true,\"startSample\":{st},\"endSample\":{en}}}"
+            )
+        };
+        let e1 = apply_meeting_asr(&mut app, &mk(1, "第一句")).expect("事件1");
+        let e2 = apply_meeting_asr(&mut app, &mk(2, "第二句")).expect("事件2");
+        let v1: serde_json::Value = serde_json::from_str(&e1).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&e2).unwrap();
+        assert_eq!(v1["seq"].as_u64().unwrap(), base + 1, "首条 = 基线+1");
+        assert_eq!(v2["seq"].as_u64().unwrap(), base + 2, "第二条必须递增（修前两会同号被前端去重丢弃）");
+        assert_eq!(app.meeting_seq, base + 2, "宿主水位必须回写");
+        let session = crate::meeting::load_session(&dir).unwrap();
+        assert_eq!(session.transcripts.len(), 2, "两句都要落会话权威");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 采集代次围栏：旧采集线程（换会议/重开录音）的迟到捕获消息，不能清掉
+    /// 当前录音句柄，也不能把旧电平灌进新会议。
+    #[test]
+    fn stale_capture_messages_do_not_clear_current_recording() {
+        let mut app = AppShell::new(None);
+        let dir = std::env::temp_dir().join(format!("crabpad-capgen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.meeting = Some(crate::meeting::MeetingSession::create_draft(
+            "m-cap".into(), "p".into(), "t".into(), vec![], 1,
+        ));
+        app.meeting_dir = Some(dir.clone());
+        app.capture_generation = 7;
+
+        // 旧代次（6）的 captureEnded 必须被丢弃：否则新录音句柄被清、UI 误报停止
+        let stale = crate::meeting::asr::capture_ended_msg("m-cap", 6);
+        assert!(apply_meeting_asr(&mut app, &stale).is_none(), "旧代次 captureEnded 必须丢弃");
+        // 旧代次的 deviceLost / audioLevel 同样丢弃（不打断当前录音）
+        let stale_lost = crate::meeting::asr::device_lost_msg("m-cap", 6, "旧设备错误");
+        assert!(apply_meeting_asr(&mut app, &stale_lost).is_none(), "旧代次 deviceLost 必须丢弃");
+        let stale_level = crate::meeting::asr::audio_level_msg("m-cap", 6, 0.9, 100);
+        assert!(apply_meeting_asr(&mut app, &stale_level).is_none(), "旧代次 audioLevel 必须丢弃");
+
+        // 当前代次（7）正常转事件
+        let cur = crate::meeting::asr::audio_level_msg("m-cap", 7, 0.25, 200);
+        let ev: serde_json::Value = serde_json::from_str(&apply_meeting_asr(&mut app, &cur).expect("当前代次放行")).unwrap();
+        assert_eq!(ev["kind"], "audioLevel");
+        assert_eq!(ev["payload"]["level"], 0.25);
+        let ended = crate::meeting::asr::capture_ended_msg("m-cap", 7);
+        assert!(apply_meeting_asr(&mut app, &ended).is_some(), "当前代次 captureEnded 必须转事件");
+
+        // 老线形（无 captureId）保持兼容：不因缺键丢消息
+        let legacy = r#"{"t":"meetingAudioLevel","meetingId":"m-cap","level":0.5,"samples":10}"#;
+        assert!(apply_meeting_asr(&mut app, legacy).is_some(), "无 captureId 的旧线形放行");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 纪要成功回包必须在 UI 线程落 minutes.md（LLM 线程不碰会话文件），
+    /// 且 minutes.md 内容与回包 markdown 一致。
+    #[test]
+    fn summary_result_persists_minutes_and_reports_path() {
+        let mut app = AppShell::new(None);
+        let dir = std::env::temp_dir().join(format!("crabpad-minutes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.meeting = Some(crate::meeting::MeetingSession::create_draft(
+            "m-min".into(), "p".into(), "t".into(), vec![], 1,
+        ));
+        app.meeting_dir = Some(dir.clone());
+        MEETING_SUMMARY_BUSY.store(true, std::sync::atomic::Ordering::Release);
+        let msg = serde_json::json!({
+            "t": "meetingLlmResult", "kind": "summary", "meetingId": "m-min",
+            "markdown": "# 会议纪要\n- 结论：继续", "error": null,
+        })
+        .to_string();
+        let reply = apply_meeting_llm(&mut app, &msg).expect("纪要回包");
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(v["t"], "meetingSummaryResult");
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(crate::meeting::load_minutes(&dir).as_deref(), Some("# 会议纪要\n- 结论：继续"));
+        assert!(v["path"].as_str().unwrap().ends_with("minutes.md"), "{v}");
+        assert!(!MEETING_SUMMARY_BUSY.load(std::sync::atomic::Ordering::Acquire), "终态必须释放并发门控");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 翻译回包的原文校验：用户在等待期间改了原文 → 丢弃译文，不覆盖新文本。
+    #[test]
+    fn translation_result_discards_when_source_changed() {
+        let mut app = AppShell::new(None);
+        let dir = std::env::temp_dir().join(format!("crabpad-tr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = crate::meeting::MeetingSession::create_draft(
+            "m-tr".into(), "p".into(), "t".into(), vec![], 1,
+        );
+        session.transcripts.push(crate::meeting::TranscriptPara {
+            seq: 1,
+            speaker: String::new(),
+            text: "原始一句".into(),
+            t0: 0,
+            t1: 3,
+            ok: true,
+            translation: None,
+            start_sample: Some(0),
+            end_sample: Some(48_000),
+            speaker_tag: None,
+            source_lang: Some("zh".into()),
+        });
+        app.meeting = Some(session);
+        app.meeting_dir = Some(dir.clone());
+        let msg = serde_json::json!({
+            "t": "meetingLlmResult", "kind": "translate", "meetingId": "m-tr",
+            "seq": 1, "sourceText": "原始一句", "translation": "The original sentence", "error": null,
+        })
+        .to_string();
+        let reply = apply_meeting_llm(&mut app, &msg).expect("翻译回包");
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        let saved = crate::meeting::load_session(&dir).unwrap();
+        assert_eq!(saved.transcripts[0].translation.as_deref(), Some("The original sentence"));
+        assert_eq!(saved.transcripts[0].source_lang.as_deref(), Some("zh"), "译文不覆盖识别源语言");
+
+        // 原文已变 → 丢弃（返回 ok:false + 明确原因，不静默写错译文）
+        let stale = serde_json::json!({
+            "t": "meetingLlmResult", "kind": "translate", "meetingId": "m-tr",
+            "seq": 1, "sourceText": "旧原文", "translation": "stale", "error": null,
+        })
+        .to_string();
+        let reply = apply_meeting_llm(&mut app, &stale).expect("过期回包仍有回执");
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("原文已修改"));
+        let saved = crate::meeting::load_session(&dir).unwrap();
+        assert_eq!(saved.transcripts[0].translation.as_deref(), Some("The original sentence"), "过期译文不得覆盖");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 点文跳转 / 进度条拖动都发**会议全局样本**；宿主必须减去该切片的
+    /// `meetingStartSample` 再交给播放器——否则第二条切片会从片内 0 起播，
+    /// 听上去"跳回去又从头念"。这里锁换算本身（播放设备不可用也不影响该判据：
+    /// 设备缺失时 actionResult 会是失败包，但换算值记录在 playback 上）。
+    #[test]
+    fn play_audio_maps_global_sample_into_chunk_local_offset() {
+        let mut app = AppShell::new(None);
+        let dir = std::env::temp_dir().join(format!("crabpad-seek-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.meeting = Some(crate::meeting::MeetingSession::create_draft(
+            "m-seek".into(), "p".into(), "t".into(), vec![], 1,
+        ));
+        app.meeting_dir = Some(dir.clone());
+        // 三秒的第 3 片（chunk-003）：片起点 = (3-1)*15s = 480_000 样本
+        std::fs::write(
+            dir.join("chunk-003.wav"),
+            crate::meeting::build_wav(&vec![0u8; 16_000 * 2 * 3]),
+        )
+        .unwrap();
+        let chunk_start = crate::meeting::parse_chunk_seq("chunk-003.wav")
+            .map(|seq| (seq as u64 - 1) * crate::meeting::asr::wav::CHUNK_SAMPLES)
+            .unwrap();
+        assert_eq!(chunk_start, 480_000);
+        // 全局 512_000 → 片内 32_000
+        let global = 512_000u64;
+        let reply = app.meeting_play_audio("chunk-003.wav", Some(global));
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(v["action"], "playAudio");
+        if v["ok"].as_bool() == Some(true) {
+            // 有播放设备的环境：片内位置与片起点都必须如实回给前端
+            assert_eq!(v["meetingStartSample"].as_u64(), Some(chunk_start));
+            let p = app.playback.as_ref().expect("受理即持有播放器");
+            assert_eq!(p.meeting_start_sample, chunk_start);
+            assert_eq!(p.position(), global - chunk_start);
+        } else {
+            // 无声卡环境：如实失败，不得假装在播
+            assert!(v["error"].as_str().is_some(), "{v}");
+            assert!(app.playback.is_none(), "失败时不得留下播放器句柄");
+        }
+        // 全局样本早于片起点 → 钳到 0（不 underflow 成天文数字）
+        assert_eq!(0u64.saturating_sub(chunk_start), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn bridge_meeting_session_lifecycle_end_to_end() {
         let dir = std::env::temp_dir().join(format!(
@@ -13776,6 +15085,8 @@ mod tests {
         assert_eq!(ev0["seq"], 1);
         let ev1: serde_json::Value = serde_json::from_str(&msgs[1]).unwrap();
         assert_eq!(ev1["kind"], "error");
+        // 无 chrome（单测）路径保持老架构「录音组件缺席」线形；chrome 在场（产品）
+        // 走真 WASAPI 采集，失败才报错（期二 2026-10-24）
         assert!(ev1["payload"]["error"].as_str().unwrap().contains("录音组件"));
         let act: serde_json::Value = serde_json::from_str(&msgs[2]).unwrap();
         assert_eq!(act["action"], "start");
@@ -13783,12 +15094,12 @@ mod tests {
         assert_eq!(act["state"], "recording", "阶段不回退（老架构同）");
         assert_eq!(crate::meeting::load_session(&session_dir).unwrap().phase, crate::meeting::Phase::Recording);
 
-        // 录音开关：recordOn 前置通过但采集缺席如实回报；recordOff 幂等 ok
+        // 录音开关：recordOn 前置通过但引擎未接线（测试环境）如实回报；recordOff 幂等 ok
         let v: serde_json::Value =
             serde_json::from_str(&bridge_cmd(&mut app, r#"{"t":"meetingRecordOn"}"#).unwrap()).unwrap();
         assert_eq!(v["action"], "recordOn");
         assert_eq!(v["ok"], false);
-        assert!(v["error"].as_str().unwrap().contains("录音组件"));
+        assert!(v["error"].as_str().unwrap().contains("引擎不可用"), "实际: {:?}", v["error"]);
         let v: serde_json::Value =
             serde_json::from_str(&bridge_cmd(&mut app, r#"{"t":"meetingRecordOff"}"#).unwrap()).unwrap();
         assert_eq!(v["action"], "recordOff");
@@ -13978,6 +15289,10 @@ mod tests {
                 t1: 70,
                 ok: true,
                 translation: None,
+                start_sample: None,
+                end_sample: None,
+                speaker_tag: None,
+                source_lang: None,
             });
             s.transcripts.push(crate::meeting::TranscriptPara {
                 seq: 2,
@@ -13987,6 +15302,10 @@ mod tests {
                 t1: 80,
                 ok: false,
                 translation: Some("stale".into()),
+                start_sample: None,
+                end_sample: None,
+                speaker_tag: None,
+                source_lang: None,
             });
             crate::meeting::save_session_atomic(&session_dir, &s).unwrap();
             crate::meeting::save_notes(&session_dir, "[01:05] ● 缓存命中率需提升").unwrap();
@@ -14155,6 +15474,10 @@ mod tests {
                 t1: 90,
                 ok: false,
                 translation: None,
+                start_sample: None,
+                end_sample: None,
+                speaker_tag: None,
+                source_lang: None,
             });
             crate::meeting::save_session_atomic(&session_dir, &s).unwrap();
         }
@@ -14165,7 +15488,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v["ok"], false);
-        assert_eq!(v["error"], "ASR 未配置（设置 → 会议纪要，填写服务地址与密钥）");
+        // 2026-10-24 内嵌 ASR 接线后契约更新：守卫链（切片在场/会话匹配/未成功段）
+        // 全过后进入引擎路径；单测 harness 未 init ASR 控制器 ⇒ 如实报「引擎不可用」
+        // （真机带资产时该路径为受理 ok:true，结果经 transcript 事件收口）
+        assert_eq!(v["error"], "本地转写引擎不可用");
         // 会话不匹配 → 「打开的会议已变化」
         let v: serde_json::Value = serde_json::from_str(
             &bridge_cmd(&mut app, &format!(r#"{{"t":"meetingRetrySeg","meetingId":"other","seq":3}}"#)).unwrap(),

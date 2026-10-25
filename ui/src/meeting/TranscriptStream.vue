@@ -21,11 +21,12 @@ import { t } from '../i18n'
 const meeting = useMeeting()
 const listEl = ref<HTMLElement | null>(null)
 
-/* ---- 录音回放（M4 后迭代，用户需求：结束的会议可回放录音） ----
- * 段 t0 落在哪片切片的时间窗内就播哪片（app.local/meeting-audio/chunk-NNN.wav，
- * 宿主资源拦截按当前打开会话目录出文件）。全程一段一音源，切段即换。 */
+/* ---- 录音回放（2026-10-24 期二补丁：迁移到原生桥） ----
+ * 旧实现走 WebView2 的 app.local/meeting-audio 虚拟通道，原生宿主从未实现：
+ * 点播放静默失败。现在经 meetingPlayAudio/meetingStopAudio 桥命令由宿主 WASAPI
+ * 渲染线程出声；播完/停止/失败由宿主 playbackFinished 事件复位按钮态。
+ * 段 t0 落在哪片切片的时间窗内就播哪片。全程一段一音源，切段即换。 */
 const playingSeq = ref<number | null>(null)
-const audioEl = ref<HTMLAudioElement | null>(null)
 /** 瞬时提示（回放失败/无切片源；1.8s 自动消退，不打进持久 lastError） */
 const notice = ref('')
 let noticeTimer: number | undefined
@@ -43,45 +44,78 @@ function chunkNameFor(seg: { seq: number; t0: number }): string | null {
   return recordingForTranscript(seg, meeting.recordings, meeting.chunksTotal)
 }
 
-function togglePlay(seg: { seq: number; t0: number }): void {
-  if (playingSeq.value === seg.seq) {
-    stopPlay()
+/** 2026-10-24 重设计：卡片 ▶ 与「点击转写文字」统一到**单一播放器条**——
+ * 任何来源的播放（分段/完整）都显示同一条进度条（可拖），点击卡片文字 =
+ * 跳到该句在录音里的起点（同文件 seek 不重播；不同文件先切源再 seek）。 */
+
+/** 播放条与卡片统一消费当前文件的片内位置；宿主上报与拖动预览共用。 */
+const playerPosition = computed(() =>
+  Math.max(0, (meeting.playbackPreview ?? meeting.playbackPos?.positionSample ?? 0) - meeting.playingMeetingStart),
+)
+
+/** 当前在播文件对应的「焦点段」：播放位置落在其样本区间内则高亮 */
+const activeSeq = computed(() => {
+  const pos = meeting.playbackPos
+  if (pos === null) return playingSeq.value
+  const hit = meeting.transcripts.find(
+    (seg) =>
+      seg.startSample !== undefined &&
+      seg.endSample !== undefined &&
+      pos.positionSample >= seg.startSample &&
+      pos.positionSample < seg.endSample,
+  )
+  return hit !== undefined ? hit.seq : null
+})
+
+/** 点击转写卡片（文字/时间）：跳到该句起点播放。同文件 seek 不重播。 */
+function jumpToSeg(seg: { seq: number; t0: number; startSample?: number }): void {
+  wantFull.value = false
+  if (!meeting.jumpToTranscript(seg.seq)) {
+    flashNotice(chunkNameFor(seg) === null ? t('meeting.segmentMissing') : t('meeting.audioPlayError'))
     return
   }
-  const name = chunkNameFor(seg)
-  if (name === null) {
-    flashNotice(t('meeting.segmentMissing'))
-    return
-  }
-  stopPlay()
-  stopFull() // 整段回放与分段回放互斥
-  const audio = new Audio(`https://app.local/meeting-audio/${name}`)
-  audioEl.value = audio
   playingSeq.value = seg.seq
-  audio.onended = () => stopPlay()
-  audio.onerror = () => {
+}
+
+function previewSeek(sample: number): void {
+  if (meeting.playbackPos !== null) meeting.playbackPreview = sample + meeting.playingMeetingStart
+}
+
+function onSeek(sample: number): void {
+  meeting.seekAudio(sample + meeting.playingMeetingStart)
+}
+
+function togglePlay(seg: { seq: number; t0: number; startSample?: number }): void {
+  if (playingSeq.value === seg.seq && meeting.playingFile !== null) {
     stopPlay()
-    flashNotice(t('meeting.audioPlayError'))
+    return
   }
-  void audio.play().catch(() => {
-    stopPlay()
-    flashNotice(t('meeting.audioPlayError'))
-  })
+  jumpToSeg(seg)
 }
 
 function stopPlay(): void {
-  if (audioEl.value !== null) {
-    audioEl.value.pause()
-    audioEl.value.src = ''
-    audioEl.value = null
-  }
+  meeting.stopAudio()
   playingSeq.value = null
 }
+
+function stopAllPlayback(): void {
+  stopPlay()
+  stopFull()
+}
+
+// 宿主收口（播完/停止/失败）→ 复位分段播放按钮态
+watch(
+  () => meeting.playingFile,
+  (f) => {
+    if (f === null) playingSeq.value = null
+  },
+)
 
 /* ---- 完整录音回放（总录音按钮）：宿主后台把全部切片合并为 recording-full.wav
  * （meetingAudioMerge → meetingAudioMergeResult），经同一回放通道出文件；
  * 原生 audio 控件可拖进度/暂停。与分段回放互斥；切片集合变化时 store 失效重建。 ---- */
-const fullUrl = ref<string | null>(null)
+/** 完整回放在播 = store.playingFile 指向合并产物（宿主 WASAPI 单音源权威） */
+const fullUrl = computed(() => (meeting.playingFile === FULL_RECORDING_FILE ? FULL_RECORDING_FILE : null))
 /** 用户点了「完整录音回放」但宿主还在合并：ready 回包一到即起播 */
 const wantFull = ref(false)
 
@@ -103,11 +137,12 @@ function startFull(): void {
 }
 
 function playFull(): void {
-  fullUrl.value = `https://app.local/meeting-audio/${FULL_RECORDING_FILE}`
+  playingSeq.value = null
+  meeting.playAudio(FULL_RECORDING_FILE)
 }
 
 function stopFull(): void {
-  fullUrl.value = null
+  if (fullUrl.value !== null) meeting.stopAudio()
   wantFull.value = false
 }
 
@@ -291,25 +326,15 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
     <div class="ts-head">
       <span class="ts-title">{{ t('meeting.transcriptTitle') }}</span>
       <span class="ts-head-actions">
-        <!-- 完整录音回放（总录音按钮）：合并完成后原生控件可拖进度 -->
-        <template v-if="canFullPlay">
-          <audio
-            v-if="fullUrl !== null"
-            class="ts-full-audio"
-            :src="fullUrl"
-            controls
-            autoplay
-            @error="stopFull"
-            @ended="stopFull"
-          ></audio>
-          <button
-            type="button"
-            class="ts-btn ts-full-btn"
-            :title="fullUrl !== null ? t('meeting.playStop') : t('meeting.playAllHint')"
-            :disabled="fullPreparing"
-            @click="toggleFull"
-          >{{ fullUrl !== null ? `⏹ ${t('meeting.playStop')}` : fullPreparing ? t('meeting.playAllPreparing') : `▶ ${t('meeting.playAll')}` }}</button>
-        </template>
+        <!-- 完整录音回放（总录音按钮） -->
+        <button
+          v-if="canFullPlay"
+          type="button"
+          class="ts-btn ts-full-btn"
+          :title="fullUrl !== null ? t('meeting.playStop') : t('meeting.playAllHint')"
+          :disabled="fullPreparing"
+          @click="toggleFull"
+        >{{ fullUrl !== null ? `⏹` : fullPreparing ? t('meeting.playAllPreparing') : `▶ ${t('meeting.playAll')}` }}</button>
         <label class="ts-follow" :title="t('meeting.followHint')">
           <input
             type="checkbox"
@@ -321,6 +346,23 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
       </span>
     </div>
     <div v-if="notice !== ''" class="ts-notice">{{ notice }}</div>
+    <!-- 播放器条：任何来源的回放统一在这里出进度条（可拖）+ 时间 + 停止 -->
+    <div v-if="meeting.playingFile !== null" class="ts-player">
+      <button type="button" class="ts-player-stop" :title="t('meeting.playStop')" @click="stopAllPlayback">⏹</button>
+      <input
+        class="ts-player-range"
+        type="range"
+        min="0"
+        :max="meeting.playbackPos?.totalSamples ?? 1"
+        :value="playerPosition"
+        @input="previewSeek(($event.target as HTMLInputElement).valueAsNumber)"
+        @change="onSeek(($event.target as HTMLInputElement).valueAsNumber)"
+      />
+      <span class="ts-player-time">
+        {{ formatMMSS(Math.floor(playerPosition / 16000)) }}
+        / {{ formatMMSS(Math.floor((meeting.playbackPos?.totalSamples ?? 0) / 16000)) }}
+      </span>
+    </div>
     <div
       ref="listEl"
       class="ts-list"
@@ -335,7 +377,9 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
         v-for="seg in meeting.transcripts"
         :key="seg.seq"
         class="ts-seg"
-        :class="{ pending: seg.pending }"
+        :class="{ pending: seg.pending, active: activeSeq === seg.seq }"
+        :title="seg.pending ? '' : t('meeting.jumpHint')"
+        @click="seg.pending || editing(seg.seq) ? undefined : jumpToSeg(seg)"
       >
         <!-- 准流式占位段（P7-M6）：切片已入队、转写未回——shimmer 占位卡 -->
         <div v-if="seg.pending" class="ts-pending-row">
@@ -515,14 +559,6 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   min-width: 0;
 }
 .ts-full-btn { white-space: nowrap; }
-.ts-full-audio {
-  /* Chromium 媒体控件在窄容器下优先保播放键/时间文字，进度条被压到不可拖——
-     宽度须给足让 timeline 区有可用拖动带，且禁止被 flex 邻项挤压 */
-  width: 420px;
-  max-width: 100%;
-  flex-shrink: 0;
-  height: 30px;
-}
 .ts-follow {
   display: flex;
   align-items: center;
@@ -532,6 +568,54 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   font-size: var(--fs-s);
   user-select: none;
 }
+/* 播放器条：单一音源权威（宿主 WASAPI），进度条可拖；苹果范：细轨 + 圆钮 */
+.ts-player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  background: var(--surface, #f5f5f5);
+  border-radius: 12px;
+}
+.ts-player-stop {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: var(--text, #222);
+  color: var(--bg, #fff);
+  font-size: 11px;
+  cursor: pointer;
+  flex: none;
+}
+.ts-player-range {
+  flex: 1;
+  height: 4px;
+  accent-color: var(--accent, #2f6fed);
+  cursor: pointer;
+}
+.ts-player-time {
+  font-size: 11px;
+  color: var(--text-2, #666);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+/* 播放中的段：左缘点标 + 底色微亮（聚焦当前句） */
+.ts-seg.active {
+  background: color-mix(in srgb, var(--accent, #2f6fed) 8%, transparent);
+}
+.ts-seg.active .ts-time {
+  color: var(--accent, #2f6fed);
+  font-weight: 600;
+}
+/* 卡片可点击跳转的手型（文字区；编辑态内部元素照常） */
+.ts-seg { cursor: pointer; }
+.ts-seg .ts-actions, .ts-seg .ts-edit, .ts-seg input, .ts-seg select {
+  cursor: default;
+}
+
 .ts-list {
   flex: 1;
   min-height: 0;
@@ -576,16 +660,11 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 .ts-pending-text {
   color: var(--text2);
   font-size: var(--fs-s);
-  background: linear-gradient(90deg, var(--text2) 0%, var(--text) 50%, var(--text2) 100%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: ts-shimmer 1.6s linear infinite;
+  animation: ts-pulse 1.6s ease-in-out infinite;
 }
-@keyframes ts-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+@keyframes ts-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 .ts-pulse {
   width: 8px;

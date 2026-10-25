@@ -4,6 +4,30 @@
 
 ## [未发布] - 2026-10-19
 
+### 会议语音整改（2026-10-25）
+
+- **语种透传**：`asrLang` 默认改 `zh` 并一路传到引擎实例；引擎复用键加入 language
+  （此前换语种仍复用语种不符的旧 recognizer）。同一份真实会议录音：`auto` 解出英文、
+  `zh` 解出中文 ⇒「中文被识别成英文」根因是设置未透传，不是翻译覆盖
+- **句级时间轴**：VAD 段起点改为 `timeline_origin + 段局部起点`，不再用识别完成时游标估算；
+  强制 flush 后正确推进周期；实时输入不再以「开场白可丢」为由丢弃
+- **采集会话**：新增 `captureId` 代次，宿主按代次丢弃旧采集线程的
+  started/ended/deviceLost/audioLevel；续录起点按真实尾片 WAV 长度计算（不再按片数 ×15s
+  虚增静音）；启动握手改为等待真实 `IAudioClient::Start` 结果
+- **回放**：Seek 走 stop/reset/start 清设备缓冲；起播位置按样本预置（不再先放开头几十毫秒）；
+  播放进度由播放线程约 100ms 上报并扣除设备排队量；新增 `meetingStartSample` 回包字段，
+  点文跳转/进度条统一用会议全局样本由宿主换算片内偏移；旧 `playbackId` 事件不再误停新播放器
+- **range 控件**：原生绘制轨道/已播段/滑块；按下拖动发 `input` 预览、松开发一次 `change`；
+  命中几何与 `paint_range` 同一套滑块半径（此前按整条 rect 线性映射，两端差半个滑块）；
+  `inputSet` 支持 range 的 `value` 通道（此前只读 `text`，拖动完全不生效）
+- **说话人**：合并判据由显示名改为稳定 `speakerTag`（改备注名后同一人不再被拆成新段）；
+  `sourceLang` 独立于 `translation` 落库与下发
+- **LLM**：新增 `src/meeting/llm.rs`（WinHTTP，零新增 crate）：翻译/纪要后台线程 + UI 线程
+  校验落盘；纪要写 `minutes.md`；原文在等待期间被修改则丢弃译文；`llmConfigured` 按真实配置上报；
+  生产端点强制 https，明文仅测试 loopback 放行
+- **闸门**：`check-asr` 支持 `--lang` / `--expect` 并打印输入电平；`verify.cjs` 增至 16 项
+  （新增 ASR 装载链路 + 真中文内容断言两条）；真语音语料入库 `assets/asr/fixtures/`
+
 **原生渲染架构融合**：`gui/` 原生方案（Rust + wgpu + QuickJS 承载 Vue 3）定为最终形态，融合为
 仓库根工程；旧 WebView2 宿主退出主干（冻结前 HEAD `e19fb49`，仅存于 Git 历史，仓库外副本已于
 2026-10-20 删除）。Cargo package 版本仍为 `gui-poc 0.1.0`

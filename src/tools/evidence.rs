@@ -47,7 +47,7 @@ impl Src {
         let dist = repo.target.join("dist-app");
         Src {
             verify: repo.target.join("verify"),
-            release_exe: repo.target.join("release").join("gui-poc.exe"),
+            release_exe: repo.target.join("release").join("crabpad.exe"),
             pkg_dir: dist.join("crabpad-vline"),
             pkg_zip: dist.join("crabpad-vline.zip"),
         }
@@ -246,11 +246,11 @@ fn package_rows(src: &Src, rows: &mut Vec<String>) -> Result<String, String> {
     let same = bytes_equal(&src.release_exe, &pkg_exe);
     match &same {
         Ok(true) => {}
-        Ok(false) => rows.push("  ✗ 打包 exe 与 target/release/gui-poc.exe 不相同——「验的是 A、发的是 B」".to_string()),
+        Ok(false) => rows.push("  ✗ 打包 exe 与 target/release/crabpad.exe 不相同——「验的是 A、发的是 B」".to_string()),
         Err(e) => rows.push(format!("  ✗ 逐字节比对失败：{e}")),
     }
     Ok(format!(
-        "gui-poc.exe            sha256={rel_hex} size={rel_size}\n\
+        "crabpad.exe            sha256={rel_hex} size={rel_size}\n\
          crabpad-vline/crabpad.exe sha256={exe_hex} size={exe_size} 与 release 逐字节相同={}\n\
          crabpad-vline.zip      sha256={zip_hex} size={zip_size}\n\
          assets.manifest.json   sha256={man_hex} size={man_size}\n",
@@ -330,7 +330,7 @@ mod tests {
         for n in 1..=3 {
             std::fs::write(logs.join(format!("{n}-step.txt")), format!("raw output {n}\n")).unwrap();
         }
-        std::fs::write(root.join("target/release/gui-poc.exe"), b"IDENTICAL-BYTES").unwrap();
+        std::fs::write(root.join("target/release/crabpad.exe"), b"IDENTICAL-BYTES").unwrap();
         std::fs::write(root.join("target").join("dist-app").join("crabpad-vline").join("crabpad.exe"), b"IDENTICAL-BYTES").unwrap();
         std::fs::write(root.join("target").join("dist-app").join("crabpad-vline").join("assets.manifest.json"), b"{\"files\":[]}").unwrap();
         // zip 落在目录**同级**——与 package-app.ps1 的真实布局一致（fixture 摆错位置，

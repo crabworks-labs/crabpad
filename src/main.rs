@@ -31,17 +31,17 @@
 //!   FileIcon / AboutDialog（挂真实 Vue 组件，可点击交互，--shot-ui 的窗口版）
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, Weight};
-use gui_poc::edit::nav::{self, Nav};
-use gui_poc::edit::{EditorKernelDoc, Pos, RopeTxn};
-use gui_poc::render::{
+use crabpad::edit::nav::{self, Nav};
+use crabpad::edit::{EditorKernelDoc, Pos, RopeTxn};
+use crabpad::render::{
     GlyphAtlas, ImageSpec, LineSpec, QuadInstance, Renderer, Scene, SceneDraw, Theme,
 };
-use gui_poc::surface::{EditorSurface, Viewport};
-use gui_poc::view::{self, ScrollGeom};
-use gui_poc::vline::layout::VLayout;
-use gui_poc::vline::paint::{paint as vpaint, PaintOp};
-use gui_poc::vline::sheet::ThemeKind;
-use gui_poc::vline::VlineApp;
+use crabpad::surface::{EditorSurface, Viewport};
+use crabpad::view::{self, ScrollGeom};
+use crabpad::vline::layout::VLayout;
+use crabpad::vline::paint::{paint as vpaint, PaintOp};
+use crabpad::vline::sheet::ThemeKind;
+use crabpad::vline::VlineApp;
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -255,7 +255,7 @@ fn main() {
         };
         let build_id = need("--build-id <id>", build_id_arg);
         let generated_at = need("--generated-at <stamp>", generated_at_arg);
-        match gui_poc::asset_manifest::write_manifest(
+        match crabpad::asset_manifest::write_manifest(
             std::path::Path::new(&dir),
             &build_id,
             &generated_at,
@@ -286,12 +286,12 @@ fn main() {
         // 启动文件（若有）交给 app 档：见台账 §1.2b——此前该值只给 bench_m5/shot_m5，
         // app 档三个入口的签名 `fn(Option<String>, bool)` 里没有它的位置。
         if let Some(f) = file_arg.as_ref() {
-            gui_poc::appshell::set_startup_file(f.clone());
+            crabpad::appshell::set_startup_file(f.clone());
         }
         let entry: fn(Option<String>, bool) = match chrome_mode {
-            2 => gui_poc::appshell::run_app_full,
-            1 => gui_poc::appshell::run_app_real_chrome,
-            _ => gui_poc::appshell::run_app,
+            2 => crabpad::appshell::run_app_full,
+            1 => crabpad::appshell::run_app_real_chrome,
+            _ => crabpad::appshell::run_app,
         };
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
@@ -397,14 +397,14 @@ fn main() {
             let mut ws = [0u64; 3];
             let mut pv = [0u64; 3];
             for i in 0..3 {
-                let m = gui_poc::mem::sample_self().expect("psapi sample");
+                let m = crabpad::mem::sample_self().expect("psapi sample");
                 ws[i] = m.ws;
                 pv[i] = m.priv_bytes;
                 if i < 2 {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }
-            println!("{}", gui_poc::mem::report_line(ws, pv));
+            println!("{}", crabpad::mem::report_line(ws, pv));
             std::process::exit(0);
         });
     }
@@ -1424,7 +1424,7 @@ impl ApplicationHandler for App {
                     let view = g.renderer.offscreen_view();
                     g.renderer.draw(view);
                     let (rw, rh, data) = g.renderer.read_offscreen();
-                    let saved = gui_poc::shot::write(&path, rw, rh, &data);
+                    let saved = crabpad::shot::write(&path, rw, rh, &data);
                     println!("shot: saved {saved}");
                     el.exit();
                 }
@@ -1812,9 +1812,9 @@ fn shot_m5_run(shot_path: &str, file: Option<&str>, top: Option<usize>, scale: f
     // 演示装饰：选区覆盖 3 行 + 查找命中 "TOFU" + 光标（选区在最后设，
     // 因 set_caret 会清 anchor；此处光标与选区分开演示——选区存在时 caret 不画）
     surface.set_caret(Pos { line: 6, col: 5 });
-    surface.set_find(vec![gui_poc::edit::find::Condition {
+    surface.set_find(vec![crabpad::edit::find::Condition {
         connector: None,
-        rule: gui_poc::edit::find::Rule::Contains,
+        rule: crabpad::edit::find::Rule::Contains,
         text: "TOFU".to_string(),
         case_sensitive: true,
     }]);
@@ -1858,7 +1858,7 @@ fn shot_m5_run(shot_path: &str, file: Option<&str>, top: Option<usize>, scale: f
     let view = r.offscreen_view().clone();
     r.draw(&view);
     let (rw, rh, data) = r.read_offscreen();
-    gui_poc::shot::write(shot_path, rw, rh, &data);
+    crabpad::shot::write(shot_path, rw, rh, &data);
 
     // 出图自证：几何/计数摘要（冒烟脚本按行解析）
     let sel_n = plan.bg.iter().filter(|q| q.color == Theme::dark().selection).count();
@@ -1902,12 +1902,12 @@ fn bench_m5_run(file: Option<&str>) {
     println!("bench-m5: src={label} lines={total} monarch={}", monarch.is_some());
 
     // 基线内存（构建前后差 = 编辑模型驻留）
-    let base = gui_poc::mem::sample_self().expect("psapi");
+    let base = crabpad::mem::sample_self().expect("psapi");
     let t0 = std::time::Instant::now();
     let mut surface = EditorSurface::new(&text, monarch, Theme::dark(), 500)
         .expect("M5 surface 初始化");
     let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let after_build = gui_poc::mem::sample_self().expect("psapi");
+    let after_build = crabpad::mem::sample_self().expect("psapi");
 
     let mut font = FontSystem::new();
     load_bundled_fonts(&mut font);
@@ -1949,7 +1949,7 @@ fn bench_m5_run(file: Option<&str>) {
             if jump2_ms > 0.0 { jump_ms / jump2_ms } else { 0.0 },
         );
         // 20 万行内存闸：编辑模型 + token 缓存增量
-        let after_jump = gui_poc::mem::sample_self().expect("psapi");
+        let after_jump = crabpad::mem::sample_self().expect("psapi");
         let delta_mb = (after_jump.ws.saturating_sub(base.ws)) as f64 / (1024.0 * 1024.0);
         let delta_build = (after_build.ws.saturating_sub(base.ws)) as f64 / (1024.0 * 1024.0);
         let gate = if total >= 200_000 { "（20 万行闸）" } else { "" };
@@ -1965,7 +1965,7 @@ fn bench_m5_run(file: Option<&str>) {
     } else {
         println!(
             "bench-m5: 小文档（< {} 行）不触发窗调度；用 --file 大文件跑内存闸",
-            gui_poc::surface::LARGE_THRESHOLD
+            crabpad::surface::LARGE_THRESHOLD
         );
     }
     println!(
@@ -2002,14 +2002,14 @@ fn shot_vline_run(out_prefix: &str) {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (rw, rh, px0) = r.read_offscreen();
     let shot0 = format!("{out_prefix}-0.png");
-    gui_poc::shot::write(&shot0, rw, rh, &px0);
+    crabpad::shot::write(&shot0, rw, rh, &px0);
 
     // 帧 1：点击按钮
     app.tap_press(btn_id, 0.0, 0.0);
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (rw2, rh2, px1) = r.read_offscreen();
     let shot1 = format!("{out_prefix}-1.png");
-    gui_poc::shot::write(&shot1, rw2, rh2, &px1);
+    crabpad::shot::write(&shot1, rw2, rh2, &px1);
 
     // 断言：两帧像素应有差异（数字 0→1 / 0→2）
     let (diff_px, max_delta) = frame_diff(&px0, &px1);
@@ -2122,7 +2122,7 @@ fn scene_mbox(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
     let shot0 = format!("{out_prefix}-0.png");
-    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
+    crabpad::shot::write(&shot0, _rw, _rh, &px0);
     let (nodes0, texts0) = app.tree().reachable();
     // 帧 0 结构闸（第十五批 D：原 `check-ui.cjs`「未开弹窗不应有确定按钮」的唯一
     // 未覆盖判据在此收口）：只比 `nodes0 < nodes1` 会放过「首帧就把弹窗建好、
@@ -2135,7 +2135,7 @@ fn scene_mbox(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
     let shot1 = format!("{out_prefix}-1.png");
-    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
+    crabpad::shot::write(&shot1, _rw, _rh, &px1);
     let (nodes1, texts1) = app.tree().reachable();
     let ok_id = app.tree().clickable_by_text("确定");
     let cancel_id = app.tree().clickable_by_text("取消");
@@ -2149,7 +2149,7 @@ fn scene_mbox(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px2) = r.read_offscreen();
     let shot2 = format!("{out_prefix}-2.png");
-    gui_poc::shot::write(&shot2, _rw, _rh, &px2);
+    crabpad::shot::write(&shot2, _rw, _rh, &px2);
     let (nodes2, texts2) = app.tree().reachable();
     let diag_close = app.diag();
 
@@ -2218,7 +2218,7 @@ fn scene_banner(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
     let shot0 = format!("{out_prefix}-banner-0.png");
-    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
+    crabpad::shot::write(&shot0, _rw, _rh, &px0);
     let (_nodes0, texts0) = app.tree().reachable();
     let recover_id = app.tree().clickable_by_text("逐个恢复");
     let dismiss_id = app.tree().clickable_by_text("忽略并清除");
@@ -2231,7 +2231,7 @@ fn scene_banner(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
     let shot1 = format!("{out_prefix}-banner-1.png");
-    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
+    crabpad::shot::write(&shot1, _rw, _rh, &px1);
     let (_nodes1, texts1) = app.tree().reachable();
     let diag = app.diag();
     app.unmount();
@@ -2296,7 +2296,7 @@ fn scene_fileicon(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
     let shot0 = format!("{out_prefix}-fileicon-0.png");
-    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
+    crabpad::shot::write(&shot0, _rw, _rh, &px0);
     let svg_id = app.tree().find_by_tag("svg");
     let svg0 = svg_id.and_then(|id| app.tree().get(id).cloned());
     let ok_ts = match &svg0 {
@@ -2305,7 +2305,7 @@ fn scene_fileicon(out_prefix: &str) -> bool {
                 && n.prop("stroke-width") == Some("2")
                 && n.prop("class") == Some("file-icon")
                 && n.prop("innerHTML").map(|s| s.contains("M10 12.5")).unwrap_or(false)
-                && n.style.color == gui_poc::vline::style::parse_color("#61afef")
+                && n.style.color == crabpad::vline::style::parse_color("#61afef")
         }
         None => false,
     };
@@ -2315,14 +2315,14 @@ fn scene_fileicon(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
     let shot1 = format!("{out_prefix}-fileicon-1.png");
-    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
+    crabpad::shot::write(&shot1, _rw, _rh, &px1);
     let svg1 = app.tree().find_by_tag("svg").and_then(|id| app.tree().get(id).cloned());
     let ok_fallback = match &svg1 {
         Some(n) => {
             n.prop("innerHTML")
                 .map(|s| s.contains("M14 2v5") && !s.contains("M10 12.5"))
                 .unwrap_or(false)
-                && n.style.color == gui_poc::vline::style::parse_color("#6d8086")
+                && n.style.color == crabpad::vline::style::parse_color("#6d8086")
         }
         None => false,
     };
@@ -2394,7 +2394,7 @@ fn scene_about(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px0) = r.read_offscreen();
     let shot0 = format!("{out_prefix}-about-0.png");
-    gui_poc::shot::write(&shot0, _rw, _rh, &px0);
+    crabpad::shot::write(&shot0, _rw, _rh, &px0);
     let (_n0, texts0) = app.tree().reachable();
     let diag0 = app.diag();
     let release_id = app.tree().clickable_by_text("释放内存");
@@ -2407,7 +2407,7 @@ fn scene_about(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px1) = r.read_offscreen();
     let shot1 = format!("{out_prefix}-about-1.png");
-    gui_poc::shot::write(&shot1, _rw, _rh, &px1);
+    crabpad::shot::write(&shot1, _rw, _rh, &px1);
     let diag1 = app.diag();
     let btn_disabled_busy = app
         .tree()
@@ -2420,7 +2420,7 @@ fn scene_about(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px2) = r.read_offscreen();
     let shot2 = format!("{out_prefix}-about-2.png");
-    gui_poc::shot::write(&shot2, _rw, _rh, &px2);
+    crabpad::shot::write(&shot2, _rw, _rh, &px2);
     let (_n2, texts2) = app.tree().reachable();
 
     // 帧 3：memReleaseDone（版本回包 → 在途标记复位 + 新数字）
@@ -2428,7 +2428,7 @@ fn scene_about(out_prefix: &str) -> bool {
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
     let (_rw, _rh, px3) = r.read_offscreen();
     let shot3 = format!("{out_prefix}-about-3.png");
-    gui_poc::shot::write(&shot3, _rw, _rh, &px3);
+    crabpad::shot::write(&shot3, _rw, _rh, &px3);
     let (_n3, texts3) = app.tree().reachable();
     let diag3 = app.diag();
 
@@ -2539,8 +2539,8 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
 
     // 图像（第十一批）：离屏单帧没有装载线程，也不允许「下一帧才到货」（帧序即断言
     // 序列），故同帧同步解完再入图集。窗口态走的是 ImageLoader 线程，见 appshell。
-    let reqs = gui_poc::render::take_requests();
-    gui_poc::render::image::load_sync_all(&reqs);
+    let reqs = crabpad::render::take_requests();
+    crabpad::render::image::load_sync_all(&reqs);
 
     // 背景（全部背景 quad 逐节点收集）
     let mut bg_quads: Vec<QuadInstance> = Vec::with_capacity(painted.quads.len());
@@ -2566,10 +2566,10 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
         .collect();
     scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
 
-    let slots: Vec<Option<std::sync::Arc<gui_poc::render::Asset>>> = painted
+    let slots: Vec<Option<std::sync::Arc<crabpad::render::Asset>>> = painted
         .images
         .iter()
-        .map(|im| gui_poc::render::asset_of(&im.src))
+        .map(|im| crabpad::render::asset_of(&im.src))
         .collect();
     let ispecs: Vec<ImageSpec> = painted
         .images
@@ -2620,7 +2620,7 @@ fn find_ui_bundle() -> std::path::PathBuf {
 
 /// 候选链只有一份：与宿主共用 `appshell::bundle_candidates`，别在这里另抄一份。
 fn find_bundle(file: &str) -> std::path::PathBuf {
-    let candidates = gui_poc::appshell::bundle_candidates(file);
+    let candidates = crabpad::appshell::bundle_candidates(file);
     for p in &candidates {
         if p.exists() {
             return p.clone();
@@ -2667,7 +2667,7 @@ struct VlineWindowApp {
     last_mouse: [f32; 2],
     /// 图像装载（第十一批）：解码在装载线程，到货标志驱动重铺场景。
     img_due: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    img_loader: Option<gui_poc::render::ImageLoader>,
+    img_loader: Option<crabpad::render::ImageLoader>,
 }
 
 impl VlineWindowApp {
@@ -2732,7 +2732,7 @@ impl VlineWindowApp {
         let painted = vpaint(&tree, layout, font);
 
         // 装载请求登记在解析期（tree 里见到 src 即登记）；此处只投递与取结果。
-        let reqs = gui_poc::render::take_requests();
+        let reqs = crabpad::render::take_requests();
         if !reqs.is_empty() {
             if let Some(loader) = &self.img_loader {
                 loader.submit(&reqs);
@@ -2758,10 +2758,10 @@ impl VlineWindowApp {
         scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
         // 图像层（第十一批）：须在 set_lines 之后——那里会重置 stats。
         if !painted.images.is_empty() {
-            let slots: Vec<Option<std::sync::Arc<gui_poc::render::Asset>>> = painted
+            let slots: Vec<Option<std::sync::Arc<crabpad::render::Asset>>> = painted
                 .images
                 .iter()
-                .map(|im| gui_poc::render::asset_of(&im.src))
+                .map(|im| crabpad::render::asset_of(&im.src))
                 .collect();
             let ispecs: Vec<ImageSpec> = painted
                 .images
@@ -2809,7 +2809,7 @@ impl ApplicationHandler for VlineWindowApp {
         self.font = Some(font);
         self.swash = Some(SwashCache::new());
         // 图像装载线程（第十一批）：本窗口是活窗口，UI 线程只渲染 → 解码不归这里。
-        self.img_loader = Some(gui_poc::render::ImageLoader::spawn_with(
+        self.img_loader = Some(crabpad::render::ImageLoader::spawn_with(
             window.clone(),
             self.img_due.clone(),
         ));

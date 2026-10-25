@@ -500,6 +500,7 @@ const VLINE = {
       el.selectedIndex = idx
       const v = optionValueOf(opts[idx])
       el.value = v == null ? '' : String(v)
+      el.valueAsNumber = Number(el.value)
       el.dispatchEvent({ type: 'input' })
       el.dispatchEvent({ type: 'change' })
       return 'ok'
@@ -515,9 +516,12 @@ const VLINE = {
       const o = JSON.parse(String(json || '{}'))
       const el = byId.get(Number(o.id))
       if (!el || (el.__tag !== 'input' && el.__tag !== 'textarea')) return 'ERR: 非 input 节点'
-      const v = String(o.text == null ? '' : o.text)
+      // range 走 value 通道（无 text 字段）；文本输入仍只认 text，避免误写空串
+      const raw = o.text == null ? (o.value == null ? '' : o.value) : o.text
+      const v = String(raw)
       el.value = v
       el._value = v
+      el.valueAsNumber = Number(v)
       el.dispatchEvent({ type: 'input' })
       return 'ok'
     } catch (e) {

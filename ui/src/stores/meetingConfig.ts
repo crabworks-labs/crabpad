@@ -61,11 +61,11 @@ export const MEETING_SETTINGS_DEFAULTS: MeetingSettingsPayload = {
   llmKey: '',
   llmModel: '',
   speaker: false,
-  asrLang: 'auto',
+  asrLang: 'zh',
   translateLang: 'off',
   minutesNormalize: true,
   storageDir: '',
-  local: { enabled: true, engine: 'whisper', modelType: 'sense-voice', hotwords: '', itn: true, exe: '', model: '', port: 18930 },
+  local: { enabled: true, engine: 'sherpa', modelType: 'sense-voice', modelPackageId: 'sensevoice-small', hotwords: '', itn: true, exe: '', model: '', port: 18930 },
 }
 
 export const useMeetingConfig = defineStore('meetingConfig', {

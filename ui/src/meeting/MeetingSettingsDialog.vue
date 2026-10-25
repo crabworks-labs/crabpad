@@ -55,13 +55,18 @@ function setLocalPort(v: string): void {
   draft.local.port = Number.isFinite(n) && n > 0 && n < 65536 ? n : 18930
 }
 
-/** 引擎状态行：whisper = 子进程运行中；sherpa = 按片调 CLI 无常驻进程，
- * 随包文件在位（bundled）即视为可用（转写时按需拉起） */
+/** 引擎状态行（2026-10-24 内嵌引擎语义）：running = 实例就绪/作业在途；
+ * bundled 仅表示随包资产在场（stat 级），不等于哈希校验通过或已装载 */
 const isLocalEngineUp = computed(() => {
   const st = meeting.localEngine
-  if (!st) return false
-  const kind = st.kind ?? (draft.local.engine as 'whisper' | 'sherpa')
-  return kind === 'sherpa' ? st.bundled : st.running
+  return st !== null && st.running
+})
+
+/** 当前包 id 展示（localEngine 上报优先，其次草稿配置） */
+const enginePackageText = computed(() => {
+  const st = meeting.localEngine
+  const id = st?.packageId ?? draft.local.modelPackageId
+  return id === '' ? '' : ` · ${id}`
 })
 
 /* ---- 存储目录选择（pickFolder 原生对话框；广播回包按在途标记认领） ---- */
@@ -292,13 +297,15 @@ onBeforeUnmount(() => {
               ><span class="toggle-knob"></span></button>
             </div>
             <p class="ms-hint">{{ t('st.localAsrEnableHint') }}</p>
+            <p v-if="draft.local.engine === 'whisper'" class="ms-hint">{{ t('st.localEngineWhisperUnsupported') }}</p>
             <div class="ms-row">
               <span class="ms-label">{{ t('st.localAsrStatus') }}</span>
               <span
                 class="ms-engine"
                 :class="{ ok: isLocalEngineUp, warn: !isLocalEngineUp }"
-              >{{ isLocalEngineUp ? t('st.localAsrRunning') : meeting.localEngine?.bundled ? t('st.localAsrBundled') : t('st.localAsrMissing') }}</span>
+              >{{ isLocalEngineUp ? t('st.localAsrRunning') : meeting.localEngine?.bundled ? t('st.localAsrBundled') : t('st.localAsrMissing') }}{{ enginePackageText }}</span>
             </div>
+            <p v-if="!isLocalEngineUp && meeting.localEngine?.missing" class="ms-hint">{{ meeting.localEngine.missing }}</p>
             <label class="ms-row">
               <span class="ms-label">{{ t('st.localAsrExe') }}</span>
               <AppInput v-model="draft.local.exe" class="ai-grow" />

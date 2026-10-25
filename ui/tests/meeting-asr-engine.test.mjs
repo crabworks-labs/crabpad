@@ -27,16 +27,16 @@ function settingsResult(local) {
   }
 }
 
-test('meeting settings local.engine: sherpa accepted, legacy/invalid normalized to whisper', () => {
+test('meeting settings local.engine: sherpa is default; explicit whisper kept; invalid normalized to sherpa', () => {
   // 显式 sherpa
   const sherpa = parseHostMessage(settingsResult({ enabled: true, engine: 'sherpa', exe: '', model: '', port: 18930 }))
   assert.equal(sherpa?.settings?.local?.engine, 'sherpa')
-  // 旧宿主无 engine 键（缺省归一 whisper，不整条拒绝）
+  // 旧宿主无 engine 键（本构建只有内嵌 sherpa，缺省归一 sherpa）
   const legacy = parseHostMessage(settingsResult({ enabled: true, exe: '', model: '', port: 18930 }))
-  assert.equal(legacy?.settings?.local?.engine, 'whisper')
-  // 非法值归一 whisper
+  assert.equal(legacy?.settings?.local?.engine, 'sherpa')
+  // 非法值归一 sherpa（不回退到本构建不支持的后端）
   const bogus = parseHostMessage(settingsResult({ enabled: true, engine: 'bogus', exe: '', model: '', port: 18930 }))
-  assert.equal(bogus?.settings?.local?.engine, 'whisper')
+  assert.equal(bogus?.settings?.local?.engine, 'sherpa')
 })
 
 test('meetingStatusResult.localEngine: kind optional (legacy host), valid kinds kept, invalid dropped', () => {

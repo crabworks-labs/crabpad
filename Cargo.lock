@@ -388,6 +388,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabpad"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "encoding_rs",
+ "etagere",
+ "fancy-regex",
+ "gif",
+ "image-webp",
+ "imara-diff",
+ "png",
+ "pollster",
+ "regex",
+ "ropey",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "similar",
+ "taffy",
+ "wgpu",
+ "windows-sys 0.60.2",
+ "winit",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -703,32 +729,6 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gui-poc"
-version = "0.1.0"
-dependencies = [
- "cosmic-text",
- "encoding_rs",
- "etagere",
- "fancy-regex",
- "gif",
- "image-webp",
- "imara-diff",
- "png",
- "pollster",
- "regex",
- "ropey",
- "rquickjs",
- "serde",
- "serde_json",
- "similar",
- "taffy",
- "wgpu",
- "windows-sys 0.60.2",
- "winit",
- "zune-jpeg",
 ]
 
 [[package]]
