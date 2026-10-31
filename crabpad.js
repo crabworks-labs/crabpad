@@ -19,6 +19,9 @@ import { createRenderer, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 // 机制壳（假 DOM + prop 通道 + 事件派发）：第十五批 B 起五个入口共用一份
 import { SEP_F, createShell, createTransport, createTap } from './ui/native/components/ops-core.js'
+// 两条事件注册通道（v-model 的 addEventListener 与模板 `@event` 的 handlers 表，
+// 后者还可能是 Vue fallthrough 合并出的**数组**）一起叫醒——见 dispatchDomEvent 注释
+import { dispatchDomEvent } from './ui/native/components/renderer-ops.js'
 
 // —— 真实整壳（源码零改动）——
 import App from 'D:/cache/code_agent/workspace/te/ui/src/App.vue'
@@ -212,6 +215,77 @@ const VLINE = {
   ...transport,
   tick() {
     return typeof globalThis.__editorShimTick === 'function' ? globalThis.__editorShimTick() : 0
+  },
+  /** 宿主每帧泵：执行到期的**一次性**定时器（组件内延时——naive 子菜单的
+   *  `useDeferredTrue`、菜单宽限期收起、过渡收束）。与 `tick()` 同一实现，单列
+   *  命名是给宿主的探测面：`has_fn('pumpTimers')` 为假 ⇒ 该 entry 没装定时通道，
+   *  宿主逐帧泵与「到点唤醒」整段跳过，行为与旧 entry 逐字节一致。 */
+  pumpTimers() {
+    return VLINE.tick()
+  },
+  /** 距下一个待执行定时器还有多少**真实**毫秒；-1 = 无待办。宿主只在 ≥0 时建
+   *  唤醒等待，零待办零帧（与光标闪烁同一条空转闸）。一律回**串**：宿主的
+   *  `call_str_ret` 按 String 取出参，回数字会类型不符拿到空串。 */
+  timerWaitMs() {
+    return String(
+      typeof globalThis.__vlineTimerWaitMs === 'function'
+        ? globalThis.__vlineTimerWaitMs()
+        : -1,
+    )
+  },
+  /** 截图档：虚拟时钟前跳 + 排空到期链（不走墙钟，帧序确定可复现）。 */
+  advanceTimers(ms) {
+    return String(
+      typeof globalThis.__vlineAdvanceTimers === 'function'
+        ? globalThis.__vlineAdvanceTimers(ms)
+        : -1,
+    )
+  },
+  /** 闸门/单测探针：排一个 `ms` 毫秒后自增计数的一次性定时器——证明通道真的会跑，
+   *  而不是只把回调存进表里。配对读回见 `probeTimerCount`。 */
+  armProbeTimer(ms) {
+    globalThis.__vlineProbeTimer = 0
+    globalThis.setTimeout(() => {
+      globalThis.__vlineProbeTimer = (globalThis.__vlineProbeTimer || 0) + 1
+    }, Number(ms) || 0)
+    return 'ok'
+  },
+  probeTimerCount() {
+    return String(globalThis.__vlineProbeTimer || 0)
+  },
+  /** 浮层收敛（vueuc Follower / Teleport）：Rust 把本帧 layout 的 rect 表回传
+   *  `{w,h,rects:{id:[x,y,w,h]}}`（**逻辑 CSS px**，与 `transform: translate(…px)`
+   *  同口径——宿主下一轮 resolve 还会按 DPI 放大），按 id 落回假 DOM，随后合成
+   *  一次 `window` resize（Follower 在其上 syncPosition）+ flush ResizeObserver。
+   *  返回 void：Rust 以之后 sync 取到的 ops 数判收敛（0 = 浮层已落位）。 */
+  setRects(json) {
+    let data = {}
+    try {
+      data = JSON.parse(String(json || '{}')) || {}
+    } catch (e) {
+      shell.errs.error = String(e)
+    }
+    globalThis.__vlineViewport = { w: Number(data.w) || 0, h: Number(data.h) || 0 }
+    const rects = data.rects || {}
+    for (const id in rects) {
+      const el = byId.get(Number(id))
+      const r = rects[id]
+      if (!el || !Array.isArray(r) || r.length !== 4) continue
+      const x = Number(r[0]) || 0
+      const y = Number(r[1]) || 0
+      const w = Number(r[2]) || 0
+      const h = Number(r[3]) || 0
+      // 同值不写：Follower 每帧重写同一 rect，写满会导致「重渲染→布局」永不收敛
+      const prev = el.__rect
+      if (prev && prev[0] === x && prev[1] === y && prev[2] === w && prev[3] === h) continue
+      el.__rect = [x, y, w, h]
+    }
+    if (typeof globalThis.__vlineDispatchWindow === 'function') {
+      globalThis.__vlineDispatchWindow('resize')
+    }
+    if (typeof globalThis.__vlineFlushResizeObservers === 'function') {
+      globalThis.__vlineFlushResizeObservers()
+    }
   },
   probeStore(what) {
     try {
@@ -553,21 +627,18 @@ const VLINE = {
         stopPropagation() { stopped = true },
         stopImmediatePropagation() { stopped = true },
       }
-      // target → 根：每节点至多一个合并后的 onKeydown（Vue 合并处理器）
+      // target → 根：每节点的 onKeydown 可能是**数组**（naive 组件根自带同名
+      // handler，Vue mergeProps 收成 [内部, 外部]），且指令注册的 keydown 在
+      // `__listeners` 里——两条通道都要叫醒，一律经 dispatchDomEvent。
       while (cur) {
         ev.currentTarget = cur
-        const hs = HANDLERS.get(cur.__id)
-        const fn = hs && hs.onKeydown
-        if (typeof fn === 'function') {
-          try {
-            fn(ev)
-          } catch (e) {
-            shell.errs.error = String((e && e.stack) || e)
-          }
-        }
+        dispatchDomEvent(cur, ev, HANDLERS)
         const parent = cur.__parent
         if (stopped) break
         cur = parent && parent.__tag !== 'ROOT' ? parent : null
+      }
+      if (ev.__vlineErrors) {
+        shell.errs.error = ev.__vlineErrors.join(' ;; ') + ' | in-keydown key=' + String(o.key)
       }
       return prevented ? '1' : '0'
     } catch (e) {

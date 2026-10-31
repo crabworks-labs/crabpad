@@ -85,11 +85,26 @@ impl VlineApp {
         self.sync()
     }
 
-    /// 左键按下回流（热修 §13）：按该节点实际挂着的事件名派发**一个** handler
-    /// （mousedown 优先于 click）。非按下目标 → None（调用方据此继续向下路由）。
+    /// 左键按下回流（热修 §13 + 边界 8）：按浏览器顺序派发该节点挂着的**全部**
+    /// 按压事件（mousedown→mouseup→click，见 `Tree::press_chain`），末尾只 sync
+    /// 一次。非按下目标 → None（调用方据此继续向下路由）。
     pub fn tap_press(&mut self, id: u32, x: f32, y: f32) -> Option<usize> {
-        let ev = self.tree.press_event(id)?;
-        Some(self.tap(id, ev, x, y))
+        let chain = self.tree.press_chain(id);
+        if chain.is_empty() {
+            return None;
+        }
+        for ev in chain {
+            self.host.tap(id, ev, x, y);
+        }
+        Some(self.sync())
+    }
+
+    /// 拖拽链的一步（`Tree::drag_capable` 的节点）：`mousedown`/`mousemove`/
+    /// `mouseup` + 宿主算好的 `ratio`（0..1）。与 `tap_press` 的区别是宿主按
+    /// 指针生命周期逐次调用，而不是在按下时一次派完整条按压链。
+    pub fn tap_drag(&mut self, id: u32, ev: &str, x: f32, y: f32, ratio: f32) -> usize {
+        self.host.tap_drag(id, ev, x, y, ratio);
+        self.sync()
     }
 
     /// 指针进入/离开链的批量派发（§17）：hover 链迁移时一次派发多个
@@ -129,6 +144,38 @@ impl VlineApp {
     pub fn call_str(&mut self, name: &str, arg: &str) -> usize {
         self.host.call_str(name, arg);
         self.sync()
+    }
+
+    /// entry 是否支持浮层收敛（`VLINE.setRects`）。老 entry（app-full 等）没有，
+    /// 调用方据此走原单趟渲染路径。
+    pub fn has_set_rects(&self) -> bool {
+        self.host.has_fn("setRects")
+    }
+
+    /// 浮层收敛：把本帧 layout 的 rect 表回传 JS（`{w,h,rects:{id:[x,y,w,h]}}`），
+    /// Teleport 浮层（vueuc Follower）据此重算定位并写样式；随后 sync 取回新增
+    /// ops。返回本次 ops 数（0 = 已收敛）。调用方在 `has_set_rects()` 为真时
+    /// 循环「布局 → set_rects」直到 0 或轮数用尽。
+    pub fn set_rects(&mut self, json: &str) -> usize {
+        self.call_str("setRects", json)
+    }
+
+    /// entry 是否装了 JS 定时器 pump 面（`VLINE.pumpTimers`）。老 entry 没装 →
+    /// 宿主整条通道跳过，行为逐字节不变（同 [`Self::has_set_rects`] 的探测式接线）。
+    pub fn has_pump_timers(&self) -> bool {
+        self.host.has_fn("pumpTimers")
+    }
+
+    /// 每帧泵一次 JS 一次性定时器：执行到期回调（组件内延时——naive 子菜单的
+    /// 300ms 展开、vueuc 过渡收束），回调引起的变更经 sync 落树。返回 ops 数。
+    pub fn pump_timers(&mut self) -> usize {
+        self.call_void("pumpTimers")
+    }
+
+    /// 距下一个**待执行**一次性定时器还有多少真实毫秒（`-1` = 无待办）。
+    /// 只读探针：不改 JS 状态，故不必 sync。
+    pub fn timer_wait_ms(&self) -> String {
+        self.host.call_str_ret("timerWaitMs", "")
     }
 
     /// 带返回值动作（drainActs 等 JS → 宿主数据通道；不产 ops，调用方不必 sync）

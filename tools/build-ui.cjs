@@ -22,6 +22,24 @@ const ROOT = path.join(__dirname, '..')
 const BUNDLE_DIR = path.join(ROOT, 'target', 'bundles')
 fs.mkdirSync(BUNDLE_DIR, { recursive: true })
 const OUT = path.join(BUNDLE_DIR, 'ui-bundle.cjs')
+const NATIVE_VUE = path.join(ROOT, 'platform', 'vue-native.js')
+const CSSR_NATIVE = path.join(ROOT, 'platform', 'cssr-native.js')
+
+/** 原生 bundle 的 Vue 运行时闸门：`vue` 一律解析到 platform/vue-native.js
+ *  （runtime-core + 原生指令）。任何依赖直接 import '@vue/runtime-dom' 都在
+ *  构建期失败——runtime-dom 会把 document/window 的真实 DOM 实现拖回包内。 */
+const nativeVuePlugin = {
+  name: 'native-vue-guard',
+  setup(build) {
+    build.onResolve({ filter: /^@vue\/runtime-dom($|\/)/ }, (args) => ({
+      errors: [
+        {
+          text: `禁止 ${args.path} 进入原生 bundle：Vue 必须走 platform/vue-native.js（runtime-core + 原生指令）`,
+        },
+      ],
+    }))
+  },
+}
 
 /**
  * 构建标识（热修 §6.4）：git 短 sha + UTC 时间戳。写进每个 bundle 的首部注释，
@@ -136,6 +154,30 @@ const vueSfcPlugin = {
   },
 }
 
+/**
+ * naive-ui 组件级 ESM 解析：包内 main 是 CJS（lib/index.js），在 conditions
+ * ['require','default'] 下会把全套组件（含 highlight.js/date-fns）拖进包；
+ * 包根 es/index.mjs 又会拉进 discrete（依赖 runtime-dom 的 createApp）。
+ * 故只允许 `naive-ui/es/**` 深路径，映射到 .mjs 文件后按 named export 做
+ * tree-shaking（naive-ui package.json sideEffects:false）。
+ *
+ * 解析顺序：`<p>.mjs`（单文件模块，如 es/themes/dark）→ `<p>/index.mjs`；
+ * 目录与同名文件都存在时（如 es/theme 目录 + 无同名文件）以 index 为准——
+ * 先试文件再试目录，两者都不存在则报错让 esbuild 显式失败。
+ */
+const NAIVE_ES_DIR = path.join(UI_ROOT, 'node_modules', 'naive-ui', 'es')
+const naiveEsmPlugin = {
+  name: 'naive-esm',
+  setup(build) {
+    build.onResolve({ filter: /^naive-ui\/es\/[a-z][a-z/-]*$/ }, (args) => {
+      const rel = args.path.slice('naive-ui/es/'.length)
+      const base = path.join(NAIVE_ES_DIR, rel)
+      if (fs.existsSync(base + '.mjs')) return { path: base + '.mjs' }
+      return { path: path.join(base, 'index.mjs') }
+    })
+  },
+}
+
 const buildOnce = (entry, outfile, label, extraPlugins) =>
   esbuild
     .build({
@@ -148,6 +190,9 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
       // 'require' 强制 CJS 分支（index.js → dist/vue.cjs.js 自包含生产版，feature
       // flags 已烘焙），避免 esm-bundler 版在无 define 注入时行为退化
       conditions: ['require', 'default'],
+      // platform neutral 缺省不读 main/module（naive 的传递依赖 vooks/seemly/
+      // evtd/lodash-es 都没有 exports 映射）——显式声明并优先 ESM。
+      mainFields: ['module', 'main'],
       // 双保险：esm-bundler 版若被其它依赖间接引入（pinia 等），flags 显式注入。
       // process.env.NODE_ENV 血训：vue 的 exports require→index.js 入口在
       // import 期读 process.env.NODE_ENV 分派 dev/prod（QuickJS 无 process →
@@ -160,16 +205,36 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
       },
       target: 'es2020',
       minify: true,
+      metafile: true,
+      alias: { vue: NATIVE_VUE, '@css-render/vue3-ssr': CSSR_NATIVE },
       nodePaths: [path.join(UI_ROOT, 'node_modules')],
-      plugins: [...(extraPlugins || []), vueSfcPlugin],
+      plugins: [naiveEsmPlugin, nativeVuePlugin, ...(extraPlugins || []), vueSfcPlugin],
       logLevel: 'info',
     })
-    .then(() => {
+    .then((result) => {
+      const inputs = Object.keys(result.metafile.inputs)
+      const runtimeDom = inputs.filter((p) => p.includes('@vue/runtime-dom'))
+      if (runtimeDom.length) {
+        throw new Error(`${label} 仍引入 runtime-dom：${runtimeDom.join(', ')}`)
+      }
+      // naive-ui 样式挂载的 DOM 闸门：引了 naive 就必须走平台适配层，
+      // 官方 useSsrAdapter 在「有 document」时返回 undefined → css-render
+      // mount 会 document.head 插 <style>（QuickJS 无 DOM，首挂即崩）。
+      const usesNaive = inputs.some((p) => p.replace(/\\/g, '/').includes('node_modules/naive-ui/'))
+      if (usesNaive) {
+        const realSsr = inputs.filter((p) => p.replace(/\\/g, '/').includes('@css-render/vue3-ssr/'))
+        if (realSsr.length) {
+          throw new Error(`${label} 绕过了 cssr 适配层：${realSsr.join(', ')}`)
+        }
+        if (!inputs.some((p) => p.replace(/\\/g, '/').endsWith('platform/cssr-native.js'))) {
+          throw new Error(`${label} 引用了 naive-ui 但未走 platform/cssr-native.js`)
+        }
+      }
       // 首部戳 buildId（esbuild minify 会吞注释，故在产物落盘后再拼）
       const body = fs.readFileSync(outfile, 'utf8')
       fs.writeFileSync(outfile, `/*! crabpad-build-id: ${BUILD_ID} */\n${body}`)
       const kb = (fs.statSync(outfile).size / 1024).toFixed(1)
-      console.log(`${label} 就绪：${kb} KB → ${outfile}`)
+      console.log(`${label} 就绪：${kb} KB → ${outfile}（runtime-core 无 runtime-dom）`)
     })
     .catch((err) => {
       console.error(`${label} 编译失败：`, err)

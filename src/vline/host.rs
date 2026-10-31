@@ -213,6 +213,20 @@ impl VlineHost {
         drain_jobs(&self.rt)
     }
 
+    /// VLINE 是否暴露了某个方法（`call_str` 对缺失方法会 panic——浮层收敛
+    /// 这类「entry 可选能力」必须先探测；app-full 等老 entry 不装 setRects）。
+    pub fn has_fn(&self, name: &str) -> bool {
+        self.ctx.with(|ctx| {
+            let Ok(vline) = ctx.globals().get::<_, Object>("VLINE") else {
+                return false;
+            };
+            let Ok(v) = vline.get::<_, rquickjs::Value>(name) else {
+                return false;
+            };
+            v.is_function()
+        })
+    }
+
     /// A.17：内核桥句柄（宿主把 `EditorSurface` 的 rope 按路径登记进来 → 前端 model
     /// 与编辑视口共用**同一份** rope，杜绝「两份文本权威」）
     pub fn kernel(&self) -> std::rc::Rc<std::cell::RefCell<crate::edit::KernelBridge>> {
@@ -254,7 +268,22 @@ impl VlineHost {
     /// 热修 §13：坐标必须随事件下发——`ui.openContextMenu(ev.clientX, ev.clientY)`
     /// 之类依赖它，旧实现给的是 `target:null` 且无 clientX/Y，浮层一律开在 (0,0)。
     pub fn tap(&self, id: u32, ev: &str, x: f32, y: f32) {
-        let arg = format!(r#"{{"type":"{ev}","x":{x},"y":{y}}}"#);
+        self.tap_arg(id, ev, x, y, None);
+    }
+
+    /// 拖拽事件回流：与 `tap` 同节奏，额外带宿主算好的 `ratio`（0..1，按命中
+    /// 节点矩形）。滑杆类组件靠它换算时间/位置——JS 侧 `getBoundingClientRect`
+    /// 恒零，自己算不出比例。
+    pub fn tap_drag(&self, id: u32, ev: &str, x: f32, y: f32, ratio: f32) {
+        self.tap_arg(id, ev, x, y, Some(ratio));
+    }
+
+    fn tap_arg(&self, id: u32, ev: &str, x: f32, y: f32, ratio: Option<f32>) {
+        let mut arg = format!(r#"{{"type":"{ev}","x":{x},"y":{y}"#);
+        if let Some(r) = ratio {
+            arg.push_str(&format!(r#","ratio":{r}"#));
+        }
+        arg.push('}');
         self.ctx.with(|ctx| {
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline.get("tap").expect("tap");
@@ -294,26 +323,33 @@ impl VlineHost {
 
     /// 泛化无参动作调用（组件适配面：openConfirm 等 entry 暴露的 void 方法）——
     /// 与 tap 相同节奏：JS 调用（with 外）+ 微任务泵 + 调用方随后 take/sync。
+    ///
+    /// 返回值按 `Value` 收，**不是** `Undefined`：本函数的语义是「发起动作、
+    /// 不消费结果」。按 `Undefined` 强转等于要求 JS 侧真的返回 undefined，而
+    /// `pumpTimers` 返回到期计数——真机症状 = 活窗口每帧泵定时器当场 panic
+    /// （`--shot*` 走 `advanceTimers` 前跳，碰不到这条路径，故截图档全绿）。
     pub fn call_void(&self, name: &str) {
         self.ctx.with(|ctx| {
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline
                 .get(name)
                 .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（`ui/native/entries/ui.js` 未暴露）"));
-            f.call::<(), rquickjs::Undefined>(()).expect("VLINE 调用");
+            let _: rquickjs::Value = f.call(()).expect("VLINE 调用");
         });
         let _ = drain_jobs(&self.rt);
     }
 
     /// 泛化带参动作调用（setProps(json) 等）——与 call_void 同节奏：
-    /// JS 调用（with 外）+ 微任务泵 + 调用方随后 take/sync。
+    /// JS 调用（with 外）+ 微任务泵 + 调用方随后 take/sync。返回值同 call_void
+    /// 按 `Value` 丢弃（要结果请走 [`Self::call_str_ret`]）。
     pub fn call_str(&self, name: &str, arg: &str) {
         self.ctx.with(|ctx| {
             let vline: Object = ctx.globals().get("VLINE").expect("VLINE 全局缺失");
             let f: Function = vline
                 .get(name)
                 .unwrap_or_else(|_| panic!("VLINE.{name} 缺失（`ui/native/entries/ui.js` 未暴露）"));
-            f.call::<(String,), rquickjs::Undefined>((arg.to_string(),))
+            let _: rquickjs::Value = f
+                .call((arg.to_string(),))
                 .expect("VLINE 调用");
         });
         let _ = drain_jobs(&self.rt);

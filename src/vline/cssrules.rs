@@ -77,6 +77,10 @@ struct Rule {
 
 pub struct StyleSheet {
     rules: Vec<Rule>,
+    /// 是否有**非纯 `:root` 规则**里的自定义属性声明。没有（应用表就是这种：
+    /// 50 条 `--x` 全在 `:root` 块）则元素级变量级联对非根节点恒无贡献，
+    /// `vars_for_path` 可整段跳过——那是每个节点一次全表扫描，不能白花。
+    scoped_vars: bool,
 }
 
 impl StyleSheet {
@@ -84,6 +88,16 @@ impl StyleSheet {
     pub fn embedded() -> &'static StyleSheet {
         static S: OnceLock<StyleSheet> = OnceLock::new();
         S.get_or_init(|| StyleSheet::parse(include_str!("native-styles.tbl")))
+    }
+
+    /// naive-ui 规则表（`native-naive.tbl`）：构建期经 css-render 的 SSR 通道
+    /// 提取，与 `embedded()` 同口径。分表的原因有两个：应用 CSS 对**全树**每个
+    /// 节点匹配，naive 规则只对 `n-*` 子树有意义，合表会让每个 chrome 节点
+    /// 多扫 560 条；且两张表的来源/更新节奏不同（前者随 ui/src 样式，后者随
+    /// naive-ui 版本），分开才能各自对账。
+    pub fn naive() -> &'static StyleSheet {
+        static S: OnceLock<StyleSheet> = OnceLock::new();
+        S.get_or_init(|| StyleSheet::parse(include_str!("native-naive.tbl")))
     }
 
     /// 解析 TSV 规则表（见文件头注释与 `src/tools/styles.rs` 的行格式）
@@ -120,7 +134,11 @@ impl StyleSheet {
                 rules.push(Rule { spec, chain, decls });
             }
         }
-        Self { rules }
+        let is_root_only = |r: &Rule| r.chain.iter().all(|c| c.pseudos.iter().any(|p| p == ":root"));
+        let scoped_vars = rules
+            .iter()
+            .any(|r| !is_root_only(r) && r.decls.iter().any(|(p, _)| p.starts_with("--")));
+        Self { rules, scoped_vars }
     }
 
     pub fn len(&self) -> usize {
@@ -186,6 +204,48 @@ impl StyleSheet {
         vp: Viewport,
     ) -> usize {
         self.apply_path_inner(vars, path, style, Some(vp))
+    }
+
+    /// 元素级自定义属性级联：本元素命中规则里的 `--x` 声明按层叠序求值，
+    /// 结果写入 `base` 的副本返回；无变量声明时返回 `None`（调用方沿用祖先
+    /// 环境引用，不为每个节点复制整张表）。
+    ///
+    /// 为什么需要：naive-ui 把**每个实例**的主题值经 cssVars 写成组件根元素的
+    /// inline `--n-*`（useTheme → `style: this.cssVars`），子树规则再以
+    /// `var(--n-*)` 消费。CSS 自定义属性是**继承**的，且先于普通声明求值，
+    /// 所以必须在应用本节点普通声明之前把祖先环境 + 本节点声明合成完。
+    ///
+    /// 变量值不做 `%` 的视口近似（`axis = None`）：自定义属性无类型，`50%` 的
+    /// 参照物取决于**消费处**（`translateY(-50%)` 是自身高度），提前按视口
+    /// 定值会把位移算到屏幕外。
+    pub fn vars_for_path(
+        &self,
+        base: &HashMap<String, String>,
+        path: &[Key],
+        vp: Option<Viewport>,
+    ) -> Option<HashMap<String, String>> {
+        if path.is_empty() || !self.scoped_vars {
+            return None;
+        }
+        let mut hits: Vec<(u32, usize)> = Vec::new();
+        for (i, r) in self.rules.iter().enumerate() {
+            if r.decls.iter().any(|(p, _)| p.starts_with("--")) && matches_chain(&r.chain, path) {
+                hits.push((r.spec, i));
+            }
+        }
+        if hits.is_empty() {
+            return None;
+        }
+        hits.sort_by_key(|&(s, i)| (s, i));
+        let mut env = base.clone();
+        for (_, i) in hits {
+            for (prop, value) in &self.rules[i].decls {
+                let Some(name) = prop.strip_prefix("--") else { continue };
+                let v = resolve_value_vp(&env, value, vp, None).unwrap_or_else(|| value.clone());
+                env.insert(format!("--{name}"), v);
+            }
+        }
+        Some(env)
     }
 
     fn apply_path_inner(
@@ -483,9 +543,33 @@ fn negation_target_matches(arg: &str, k: &Key) -> bool {
     }
     if let Some(attr) = a.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         let want = attr.replace("%2C", ",");
-        return k.attrs.iter().any(|x| *x == want);
+        return k.attrs.iter().any(|x| attr_matches(&want, x));
     }
     !a.is_empty() && a.eq_ignore_ascii_case(&k.tag)
+}
+
+/// 属性选择器匹配（单/双引号归一 + 布尔属性 presence）。
+///
+/// 两份规则表的书写形态不同：app 表来自 `ui/src/styles.css`（`[type='text']`），
+/// naive 表来自 css-in-js（`[v-placement="bottom-start"]`、`[v-overlap]`）。
+/// 匹配键统一以 `name="value"` 生成，故比较前把 want 的引号剥掉再拼回。
+fn attr_matches(want_raw: &str, have: &str) -> bool {
+    fn normalize(raw: &str) -> String {
+        let s = raw.trim();
+        match s.split_once('=') {
+            Some((name, value)) => {
+                let v = value.trim();
+                let v = v
+                    .strip_prefix('"')
+                    .and_then(|x| x.strip_suffix('"'))
+                    .or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+                    .unwrap_or(v);
+                format!("{}={}", name.trim().to_ascii_lowercase(), v)
+            }
+            None => s.to_ascii_lowercase(),
+        }
+    }
+    normalize(want_raw) == normalize(have)
 }
 
 fn compound_matches(c: &Compound, k: &Key) -> bool {
@@ -507,7 +591,7 @@ fn compound_matches(c: &Compound, k: &Key) -> bool {
     }
     for a in &c.attrs {
         let want = a.replace("%2C", ",");
-        if !k.attrs.iter().any(|x| *x == want) {
+        if !k.attrs.iter().any(|x| attr_matches(&want, x)) {
             return false;
         }
     }
@@ -556,37 +640,51 @@ pub fn resolve_value_vp(
     vp: Option<Viewport>,
     axis: Option<Axis>,
 ) -> Option<String> {
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    // var() 代换（嵌套 var 由外层循环兜住）
-    while let Some(pos) = rest.find("var(") {
-        out.push_str(&rest[..pos]);
-        let tail = &rest[pos + 4..];
-        // A.31：括号配对扫描，不能取第一个 ')' —— fallback 里可能有
-        // `var(--a, var(--b, x))` 这种嵌套，取首个 ')' 会把内层截断成半个
-        // 表达式（截断后求值失败，整条声明被丢）。
-        let end = matching_paren(tail)?;
-        let inner = &tail[..end];
-        let mut parts = split_args(inner).into_iter();
-        let name = parts.next().unwrap_or("").trim();
-        match vars.get(name) {
-            Some(v) => out.push_str(v),
-            None => {
-                // A.31：CSS `var()` 的 fallback 语义 —— 变量缺失时用逗号后的
-                // 回退值。此前缺此支持，`var(--ui-font, 'Microsoft YaHei',
-                // sans-serif)` 在 `--ui-font` 未定义时整条 font-family 被丢弃，
-                // body 于是无族可继承 ⇒ 字体族设置永远不生效。
-                let fb: Vec<String> = parts.map(|s| s.trim().to_string()).collect();
-                if fb.is_empty() {
-                    return None;
-                }
-                out.push_str(&fb.join(", "));
-            }
+    // var() 代换：**多轮**。变量值本身可以是另一条 `var(--x)` 声明——naive 的
+    // `--n-merged-th-color: var(--n-th-color)` 就是（`--n-th-color` 由组件根
+    // inline 声明）。单轮代换会把内层 `var(...)` 原样留在结果里，之后按颜色/
+    // 长度解析失败、整条声明被静默丢弃（现场：NDataTable 表头/表体无底色）。
+    // 上限 8 轮兜住环（A↔B 时结果不再变化即退出）。
+    let mut cur: String = value.to_string();
+    for _ in 0..8 {
+        if !cur.contains("var(") {
+            break;
         }
-        rest = &tail[end + 1..];
+        let mut out = String::with_capacity(cur.len());
+        let mut rest: &str = &cur;
+        while let Some(pos) = rest.find("var(") {
+            out.push_str(&rest[..pos]);
+            let tail = &rest[pos + 4..];
+            // A.31：括号配对扫描，不能取第一个 ')' —— fallback 里可能有
+            // `var(--a, var(--b, x))` 这种嵌套，取首个 ')' 会把内层截断成半个
+            // 表达式（截断后求值失败，整条声明被丢）。
+            let end = matching_paren(tail)?;
+            let inner = &tail[..end];
+            let mut parts = split_args(inner).into_iter();
+            let name = parts.next().unwrap_or("").trim();
+            match vars.get(name) {
+                Some(v) => out.push_str(v),
+                None => {
+                    // A.31：CSS `var()` 的 fallback 语义 —— 变量缺失时用逗号后的
+                    // 回退值。此前缺此支持，`var(--ui-font, 'Microsoft YaHei',
+                    // sans-serif)` 在 `--ui-font` 未定义时整条 font-family 被丢弃，
+                    // body 于是无族可继承 ⇒ 字体族设置永远不生效。
+                    let fb: Vec<String> = parts.map(|s| s.trim().to_string()).collect();
+                    if fb.is_empty() {
+                        return None;
+                    }
+                    out.push_str(&fb.join(", "));
+                }
+            }
+            rest = &tail[end + 1..];
+        }
+        out.push_str(rest);
+        if out == cur {
+            break; // 环：值不再变化
+        }
+        cur = out;
     }
-    out.push_str(rest);
-    let out = out.trim().to_string();
+    let out = cur.trim().to_string();
 
     // A.4：长度表达式统一入口——calc / clamp / min / max，支持 vw/vh/%
     if ["calc", "clamp", "min", "max"]
@@ -599,10 +697,16 @@ pub fn resolve_value_vp(
     if vp.is_some() && (out.ends_with("vw") || out.ends_with("vh")) {
         return Some(fmt_px(eval_length_expr(&out, vp, axis)?));
     }
-    // 未求值的表达式（含 var 未解析/未知函数）→ 不可用
-    if ["var(", "calc(", "clamp(", "min(", "max("]
-        .iter()
-        .any(|f| out.contains(f))
+    // 未求值的表达式（含 var 未解析/未知函数）→ 不可用。
+    // 例外：`minmax(`/`repeat(` 是网格模板语法——`minmax(0, 1fr)` 里含有子串
+    // `max(`，按残留函数拒收会把整条 `grid-template-columns` 静默丢掉（NForm
+    // 的 `auto minmax(0, 1fr)` 正踩此坑）。这类值原样交给 `Style::apply`，
+    // 由网格解析器自行求值内部长度。
+    let grid_template = out.contains("minmax(") || out.contains("repeat(");
+    if !grid_template
+        && ["var(", "calc(", "clamp(", "min(", "max("]
+            .iter()
+            .any(|f| out.contains(f))
     {
         return None;
     }
@@ -923,6 +1027,75 @@ mod tests {
         assert_eq!(st.height, None, "变量缺失的声明必须整条跳过");
     }
 
+    // —— 元素级自定义属性级联（naive-ui 的 cssVars 消费路径） ——
+
+    const VAR_TBL: &str = "\
+1000\t,,,n-card,,,\t--n-color\t#ff0000
+1000\t,,,n-card,,,\t--n-ink\t#123456
+1000\t,,,n-card,,,\t--n-pad\tcalc(var(--n-base) * 2)
+2000\t,,,n-card n-card--bordered,,,\t--n-color\t#00ff00
+1000\t,,,n-card,,,\tbackground-color\tvar(--n-color)
+1000\t,,,n-card,,,\tpadding\tvar(--n-pad)
+1000\t,,,n-card,,,|d,,,n-card__content,,,\tcolor\tvar(--n-ink)
+1000\t,,,:root,,\t--n-color\t#0000ff
+";
+
+    #[test]
+    fn element_vars_merge_rules_over_ancestor_env() {
+        let s = StyleSheet::parse(VAR_TBL);
+        let mut base = HashMap::new();
+        base.insert("--n-color".to_string(), "#0000ff".to_string());
+        base.insert("--n-base".to_string(), "4px".to_string());
+        let path = [Key::new("div", &["n-card", "n-card--bordered"])];
+        let env = s.vars_for_path(&base, &path, None).expect("规则里有变量声明");
+        assert_eq!(
+            env.get("--n-color").map(String::as_str),
+            Some("#00ff00"),
+            "更高 specific 的元素声明压过基环境"
+        );
+        assert_eq!(
+            env.get("--n-pad").map(String::as_str),
+            Some("8px"),
+            "派生变量按基环境求值"
+        );
+        let mut st = Style::default();
+        s.apply_path(&env, &path, &mut st);
+        assert_eq!(st.background, Some([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(st.padding.top, 8.0);
+    }
+
+    #[test]
+    fn descendant_rules_consume_ancestor_element_vars() {
+        let s = StyleSheet::parse(VAR_TBL);
+        let card = [Key::new("div", &["n-card"])];
+        let card_env = s.vars_for_path(&HashMap::new(), &card, None).expect("根声明变量");
+        let content = [
+            Key::new("div", &["n-card"]),
+            Key::new("div", &["n-card__content"]),
+        ];
+        // 子节点自身无变量声明 → 返回 None，调用方沿用祖先表引用（不复制）
+        assert!(s.vars_for_path(&card_env, &content, None).is_none());
+        let mut st = Style::default();
+        s.apply_path(&card_env, &content, &mut st);
+        assert_eq!(st.color, Some([0x12 as f32 / 255.0, 0x34 as f32 / 255.0, 0x56 as f32 / 255.0, 1.0]));
+    }
+
+    #[test]
+    fn root_only_var_table_skips_per_node_scan() {
+        let s = StyleSheet::parse(VAR_TBL);
+        assert!(
+            s.vars_for_path(&HashMap::new(), &[Key::new("i", &["n-card"])], None).is_some(),
+            "非 :root 规则有变量 → 可级联"
+        );
+        let root_only = StyleSheet::parse("1000\t,,,:root,,\t--x\t1px\n");
+        assert!(
+            root_only
+                .vars_for_path(&HashMap::new(), &[Key::new("i", &["n-card"])], None)
+                .is_none(),
+            "变量全在 :root → 非根节点不扫描"
+        );
+    }
+
     #[test]
     fn state_pseudo_matches_only_with_injected_marker() {
         let s = StyleSheet::parse("1000\t,,,btn,:hover,\tcolor\t#ff0000\n");
@@ -1006,7 +1179,7 @@ mod tests {
             "tab",
             "tabbar-actions",
             "preview-toggle",
-            "toggle",
+            "mm-capsule",
             "stepper",
             "keycap",
             "print-root",
@@ -1015,7 +1188,7 @@ mod tests {
             assert!(n > 0, "class `{cls}` 在规则表里应有声明，实际 0 条");
         }
         // sheet.rs 覆盖不到、而真 CSS 大面积覆盖的面板类（会议/预览/跨文件查找）
-        for cls in ["preview-body", "mm-result-md", "sif-bar", "mh-phase-text"] {
+        for cls in ["preview-body", "mm-result-md", "sif-bar", "mh-phase-text", "mh-phase-dot"] {
             assert!(s.class_decl_count(cls) > 0, "`{cls}` 应有声明");
         }
     }
@@ -1043,9 +1216,9 @@ mod tests {
 
     #[test]
     fn pseudo_element_rules_do_not_inflate_class_coverage() {
-        // `.toggle::after` 之类的旋钮规则已剔除，但 `.toggle` 本体规则仍在
+        // 伪元素规则（如旧 `.toggle::after` 旋钮）不入表，本体规则照常计入
         let s = StyleSheet::embedded();
-        assert!(s.class_decl_count("toggle") > 0);
+        assert!(s.class_decl_count("mm-capsule") > 0);
         let after = StyleSheet::parse("1000\t,,,x,,::after,\twidth\t9px\n");
         assert_eq!(after.class_decl_count("x"), 0, "伪元素规则不得计入覆盖面");
     }

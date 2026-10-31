@@ -30,32 +30,23 @@
 1001	,,,window-controls,,,|d,button,,,:hover,,	background	var(--hover)	color	var(--text)
 2001	,,,window-controls,,,|d,button,,close,:hover,,	background	#ff5f57	color	#fff
 1000	,,,menubar,,,	height	100%	display	flex	align-items	center	padding	0 2px	flex-shrink	0
-1000	,,,menu-root,,,	position	relative
-1000	,,,menu-title,,,	border	0	background	transparent	cursor	pointer	padding	8px 12px	border-radius	6px	font-size	var(--ui-font-size)	color	var(--text)
+1000	,,,menu-title,,,	padding	8px 12px	border-radius	6px
 1000	,,,menu-title,:hover,,	background	var(--hover)
-2000	,,,menu-title open,,,	background	var(--hover)
-1000	,,,dropdown,,,	position	absolute	top	100%	left	0	z-index	60	min-width	220px	padding	4px	background	var(--surface)	border	1px solid var(--border)	border-radius	8px	box-shadow	var(--shadow-menu)
+2000	,,,menu-title n-button--pressed,,,	background	var(--hover2)
 1000	,,,menu-item,,,	display	flex	align-items	center	width	100%	padding	6px 10px	border	0	background	transparent	border-radius	5px	font-size	var(--ui-font-size)	color	var(--text)	text-align	left	cursor	pointer
 1000	,,,menu-item,:hover :not(.disabled) :not(:disabled),,	background	var(--hover)
 1000	,,,menu-item,:disabled,,	color	var(--text2)	cursor	default
 2000	,,,menu-item disabled,,,	color	var(--text2)	cursor	default
 1000	,,,mi-label,,,	flex	1	white-space	nowrap	overflow	hidden	text-overflow	ellipsis
 1000	,,,mi-shortcut,,,	margin-left	24px	color	var(--text2)	font-size	var(--fs-m)	flex-shrink	0
-1000	,,,mi-arrow,,,	margin-left	24px	color	var(--text2)	font-size	var(--fs-s)	flex-shrink	0
 1000	,,,mi-check,,,	width	16px	margin-right	8px	flex-shrink	0	font-size	var(--fs-m)	color	var(--text)
 1000	,,,menu-sep,,,	height	1px	background	var(--border)	margin	4px 8px
-1000	,,,has-sub,,,	position	relative
-1000	,,,submenu,,,	display	none	position	absolute	left	100%	margin-left	-4px	top	-5px	z-index	1	min-width	260px	max-width	340px	padding	4px	background	var(--surface)	border	1px solid var(--border)	border-radius	8px	box-shadow	var(--shadow-menu)
-2000	,,,has-sub,:hover,,|d,,,submenu,,,	display	block
-2000	,,,ws-recent-item,,,|d,,,mi-ws-remove,,,	display	none	margin-left	12px	padding	0 4px	border-radius	4px	color	var(--text2)	font-size	var(--fs-s)	flex-shrink	0	line-height	1
-2000	,,,ws-recent-item,:hover,,|d,,,mi-ws-remove,,,	display	inline-block
-2000	,,,ws-recent-item,,,|d,,,mi-ws-remove,:hover,,	color	#e5484d
+1000	,,,mi-row,,,	display	flex	align-items	center	width	100%
+1000	,,,mi-tick,,,	margin-right	8px	flex-shrink	0	font-size	var(--fs-m)	color	var(--text)
+1000	,,,mi-ws-remove,,,	margin-left	12px	padding	0 4px	border-radius	4px	color	var(--text2)	font-size	var(--fs-s)	flex-shrink	0	line-height	1	cursor	pointer
+1000	,,,mi-ws-remove,:hover,,	color	#e5484d
 1000	,,,ctx-menu,,,	position	fixed	z-index	120	min-width	220px	padding	4px	background	var(--surface)	border	1px solid var(--border)	border-radius	8px	box-shadow	var(--shadow-menu)
 1000	,,,main-area,,,	position	absolute	inset	0	z-index	5	display	flex	flex-direction	column	align-items	center	justify-content	center	gap	12px	background	var(--chrome)	color	var(--text2)	font-size	var(--ui-font-size)
-1001	,,,main-area,,,|d,button,,,,,	border	0	border-radius	6px	padding	6px 18px	font-size	var(--fs-m)	cursor	pointer	background	var(--hover)	color	var(--text)
-2001	,,,main-area,,,|d,button,,primary,,,	background	var(--accent)	color	var(--accent-fg)
-1001	,,,main-area,,,|d,button,,,:hover,,	background	var(--hover2)
-2001	,,,main-area,,,|d,button,,primary,:hover,,	background	var(--accent)
 1000	,,,main-area-buttons,,,	display	flex	gap	10px
 1000	,,,statusbar,,,	min-height	26px	display	flex	align-items	center	gap	16px	background	var(--surface)	border-top	1px solid var(--border)	padding	0 12px	color	var(--text2)	font-size	var(--fs-s)
 1000	,,,tabbar-row,,,	display	flex	align-items	stretch	min-height	34px	flex-shrink	0	background	var(--chrome)	border-bottom	1px solid var(--border)
@@ -100,10 +91,6 @@
 1000	,,,merge-side-label,,,	opacity	.65	white-space	nowrap	overflow	hidden	text-overflow	ellipsis	max-width	30%
 1000	,,,merge-spacer,,,	flex	1
 1000	,,,merge-count,,,	opacity	.65	margin	0 4px	white-space	nowrap
-1000	,,,merge-btn,,,	padding	1px 8px	border	1px solid var(--border)	border-radius	4px	background	transparent	color	var(--fg)	font-size	12px	cursor	pointer	white-space	nowrap
-1000	,,,merge-btn,:hover,,	background	var(--accent)	color	var(--accent-fg)	border-color	var(--accent)
-1000	,,,merge-btn-primary,,,	background	var(--accent)	color	var(--accent-fg)	border-color	var(--accent)
-1000	,,,merge-btn-primary,:hover,,	filter	brightness(1.15)
 1000	,,,merge-pane,,,	flex	1	min-height	0	min-width	0	display	flex	flex-direction	column
 1000	,,,merge-body,,,	flex	1	min-height	0	display	flex
 1000	,,,merge-ed,,,	min-width	0	height	100%
@@ -170,18 +157,10 @@
 1001	,,,stepper,,,|d,button,,,,,	width	26px	min-height	26px	padding	0	border	1px solid var(--border)	border-radius	6px	background	var(--surface)	color	var(--text)	font-size	var(--ui-font-size)	cursor	pointer
 1001	,,,stepper,,,|d,button,,,:hover :not(:disabled),,	background	var(--hover)
 1001	,,,stepper,,,|d,button,,,:disabled,,	color	var(--text2)	cursor	default
-1000	,,,btn,,,	min-height	26px	padding	0 12px	border	1px solid var(--border)	border-radius	6px	background	var(--surface)	color	var(--text)	font-size	var(--fs-m)	cursor	pointer
-1000	,,,btn,:hover :not(:disabled),,	background	var(--hover)
-1000	,,,btn,:disabled,,	color	var(--text2)	cursor	default
-2000	,,,btn primary,,,	background	var(--accent)	border-color	var(--accent)	color	var(--accent-fg)
-2000	,,,btn primary,:hover :not(:disabled),,	background	var(--accent-hover)
-2000	,,,btn primary,:disabled,,	opacity	0.45
-2000	,,,btn link,,,	border	0	background	transparent	color	var(--accent)	padding	0	height	auto
-2000	,,,btn link,:hover,,	background	transparent	text-decoration	underline
 1000	,,,pill-group,,,	display	flex	gap	6px
-1000	,,,pill,,,	min-height	26px	padding	0 14px	border	1px solid var(--border)	border-radius	13px	background	var(--surface)	color	var(--text)	font-size	var(--fs-m)	cursor	pointer
-1000	,,,pill,:hover,,	background	var(--hover)
-2000	,,,pill active,,,	background	var(--accent)	border-color	var(--accent)	color	var(--accent-fg)
+1000	,,,pill,,,	border-radius	13px
+2000	,,,pill,,,|d,,,n-button__border,,,	border-radius	13px
+2000	,,,pill,,,|d,,,n-button__state-border,,,	border-radius	13px
 1000	,,,cache-path,,,	flex	1	min-width	0	height	28px	padding	0 8px	border	1px solid var(--border)	border-radius	6px	background	var(--chrome)	color	var(--text2)	font-size	var(--fs-m)	user-select	text	overflow	hidden	text-overflow	ellipsis	white-space	nowrap
 1000	,,,cache-size,,,	min-width	72px	font-size	var(--ui-font-size)	user-select	text
 1000	,,,cache-restart-note,,,	margin	4px 0 0	color	var(--warn, #c2410c)	font-size	var(--fs-s)
@@ -196,10 +175,6 @@
 1000	,,,plugin-error,,,	color	#e06c75	font-size	var(--fs-s)
 1000	,,,plugin-error-text,,,	color	#e06c75	overflow	hidden	text-overflow	ellipsis	white-space	nowrap
 1000	,,,plugin-system-badge,,,	font-size	var(--fs-s)	line-height	1	padding	2px 6px	border-radius	4px	background	color-mix(in srgb, var(--accent) 18%, transparent)	color	var(--accent)	align-self	center
-1000	,,,toggle,,,	width	40px	height	22px	border-radius	11px	border	0	padding	0	background	var(--hover2)	cursor	pointer	position	relative	flex-shrink	0
-1000	,,,toggle-knob,,,	position	absolute	top	2px	left	2px	width	18px	height	18px	border-radius	9px	background	var(--accent-fg)	box-shadow	0 1px 2px rgba(0, 0, 0, 0.2)
-2000	,,,toggle on,,,	background	var(--accent)
-3000	,,,toggle on,,,|d,,,toggle-knob,,,	left	20px
 1000	,,,key-row,,,	display	flex	align-items	center	gap	8px	padding	5px 0
 2000	,,,key-row,,,|d,,,key-name,,,	flex	1	min-width	0
 1000	,,,keycap,,,	min-width	200px	text-align	center	padding	3px 10px	border	1px solid var(--border)	border-radius	5px	background	var(--chrome)	font-family	Consolas, monospace	font-size	var(--fs-m)	color	var(--text)	flex-shrink	0	white-space	nowrap	overflow	hidden	text-overflow	ellipsis
@@ -230,8 +205,6 @@
 1000	,,,find-icon-btn,:hover :not(:disabled),,	background	var(--hover)	color	var(--text)
 1000	,,,find-icon-btn,:disabled,,	opacity	0.4	cursor	default
 2000	,,,find-icon-btn on,,,	background	var(--find-blue)	border-color	var(--find-blue)	color	#fff
-1000	,,,find-add,,,	align-self	flex-start	height	22px	padding	0 8px	border	1px dashed var(--border)	border-radius	6px	background	transparent	color	var(--text2)	font-size	var(--fs-s)	cursor	pointer
-1000	,,,find-add,:hover,,	color	var(--text)	border-color	var(--text2)
 1000	,,,find-progress,,,	padding-top	2px	border-top	1px solid var(--border)
 1000	,,,find-progress-head,,,	display	flex	align-items	center	gap	7px
 1000	,,,find-progress-spinner,,,	width	12px	height	12px	flex-shrink	0	border	2px solid var(--border)	border-top-color	var(--accent)	border-radius	6px	animation	find-spin .7s linear infinite
@@ -248,8 +221,6 @@
 2000	,,,find-status scanning,,,	animation	find-scanning 1.2s ease-in-out infinite
 1000	,,,find-summary,,,	color	var(--text2)	font-size	var(--fs-s)	min-width	0	white-space	nowrap	overflow	hidden	text-overflow	ellipsis
 1000	,,,find-hint,,,	margin-left	auto	color	var(--text2)	font-size	var(--fs-s)	flex-shrink	0
-2000	,,,btn on,,,	background	var(--accent)	border-color	var(--accent)	color	var(--accent-fg)
-2000	,,,btn on,:hover :not(:disabled),,	background	var(--accent-hover)
 1000	,,,find-word-hit,,,	background	rgba(255, 193, 33, 0.55)	border-radius	2px	box-shadow	inset 0 0 0 1px rgba(255, 171, 64, 0.8)
 1000	,,,find-line-current,,,	background	transparent	box-shadow	inset 3px 0 0 rgba(255, 171, 64, 0.9)
 1000	,,,crosshair-line,,,	background	color-mix(in srgb, var(--find-blue) 7%, transparent)
@@ -266,7 +237,6 @@
 1000	,,,find-leave-to,,,	opacity	0	transform	translateY(-10px)
 1000	,,,recovery-banner,,,	display	flex	align-items	center	gap	10px	flex-shrink	0	padding	6px 12px	background	#fff3cd	color	#7a5c00	border-bottom	1px solid #f1d878	font-size	var(--fs-m)
 2000	,,,recovery-banner,,,|d,,,recovery-text,,,	flex	1	min-width	0
-2000	,,,recovery-banner,,,|d,,,btn,,,	flex-shrink	0
 1000	,,,large-mode-bar,,,	position	absolute	bottom	12px	left	14px	z-index	20	display	flex	align-items	center	gap	8px	padding	4px 6px 4px 12px	background	var(--surface)	border	1px solid var(--border)	border-radius	8px	box-shadow	var(--shadow-menu)	color	var(--text2)	font-size	var(--fs-m)
 2000	,,,statusbar,,,|d,,,sb-large,,,	color	#c47f17
 2000	,,,statusbar,,,|d,,,sb-column,,,	color	#c47f17
@@ -275,8 +245,6 @@
 1000	,,,preview-pane,,,	flex	1	min-width	0	border-left	1px solid var(--border)	background	var(--surface)	overflow	hidden
 2000	,,,editor-split preview-fullscreen,,,|c,,,,:not(.preview-pane),,	display	none
 3000	,,,editor-split preview-fullscreen,,,|d,,,preview-pane,,,	flex	1 1 100%	border-left	none
-1000	,,,preview-exit-fullscreen,,,	position	absolute	top	10px	right	14px	z-index	5	border	1px solid var(--border)	border-radius	4px	background	var(--chrome)	color	var(--text2)	font-size	var(--fs-s)	padding	2px 10px	cursor	pointer
-1000	,,,preview-exit-fullscreen,:hover,,	background	var(--hover2)	color	var(--text)
 1000	,,,preview-pane,,,	position	relative
 1000	,,,preview-body,,,	height	100%	overflow-y	auto	padding	28px 32px 80px	font-size	13.5px	line-height	1.6	color	var(--text)	user-select	text
 1000	,,,preview-body,,,	max-width	760px	margin-left	auto	margin-right	auto
@@ -358,9 +326,6 @@
 2000	,,,sif-ibtn on,,,	background	var(--hover)	border-color	var(--border)	color	var(--find-blue)
 1001	,,,sif-ibtn,,,|d,svg,,,,,	width	15px	height	15px
 1000	,,,sif-divider,,,	width	1px	height	16px	margin	0 3px	flex-shrink	0	background	var(--border)
-1000	,,,sif-go,,,	min-height	26px	padding	0 10px	flex-shrink	0	border	1px solid var(--accent)	border-radius	7px	background	var(--accent)	color	var(--accent-fg)	font-size	var(--fs-s)	font-weight	600	cursor	pointer
-1000	,,,sif-go,:hover :not(:disabled),,	background	var(--accent-hover)
-1000	,,,sif-go,:disabled,,	background	transparent	border-color	var(--border)	color	var(--text2)	cursor	default
 1000	,,,sif-close,,,	width	26px	height	26px	flex-shrink	0	display	flex	align-items	center	justify-content	center	padding	0	border	0	border-radius	6px	background	transparent	color	var(--text2)	cursor	pointer
 1001	,,,sif-close,,,|d,svg,,,,,	width	14px	height	14px
 1000	,,,sif-close,:hover,,	background	var(--hover)	color	var(--text)
@@ -379,8 +344,6 @@
 1000	,,,sif-subfield,:focus-within,,	border-color	var(--find-blue)
 1000	,,,sif-sublead,,,	flex-shrink	0	color	var(--text2)	font-size	var(--fs-s)
 1001	,,,sif-subfield,,,|d,input,,,,,type='text'	flex	1	min-width	0	min-height	24px	padding	0 2px	border	0	background	transparent	color	var(--text)	font-size	var(--fs-s)	user-select	text
-1000	,,,sif-browse,,,	flex-shrink	0	min-height	22px	padding	0 7px	border	1px solid var(--border)	border-radius	5px	background	var(--surface)	color	var(--text2)	font-size	var(--fs-s)	cursor	pointer
-1000	,,,sif-browse,:hover :not(:disabled),,	background	var(--hover)	color	var(--text)
 1000	,,,sif-empty,,,	padding	16px 12px	text-align	center	font-size	var(--fs-m)	color	var(--text2)	background	var(--chrome)	border	1px solid var(--border)	border-radius	8px
 1000	,,,sif-results,,,	flex	1 1 auto	min-height	0	max-height	300px	overflow-y	auto	border	1px solid var(--border)	border-radius	8px	background	var(--surface)
 2000	,,,sif-file,,,|a,,,sif-file,,,	border-top	1px solid var(--border)
@@ -411,8 +374,6 @@
 1001	,,,msgbox-text,,,|d,h2,,,,,	font-size	calc(var(--ui-font-size) + 1px)	font-weight	600	margin	0 0 4px
 1001	,,,msgbox-text,,,|d,p,,,,,	font-size	var(--ui-font-size)	line-height	1.55	color	var(--text2)	white-space	pre-wrap	word-break	break-word	max-height	40vh	overflow-y	auto	user-select	text
 1000	,,,msgbox-footer,,,	display	flex	justify-content	flex-end	gap	10px	padding	4px 18px 16px
-2000	,,,btn danger,,,	background	#ff3b30	border-color	#ff3b30	color	#ffffff
-2000	,,,btn danger,:hover,,	background	#e5342b	border-color	#e5342b
 1000	,,,msgbox-enter-active,,,	transition	opacity 0.16s ease
 1000	,,,msgbox-leave-active,,,	transition	opacity 0.12s ease
 1000	,,,msgbox-enter-from,,,	opacity	0
@@ -440,10 +401,6 @@
 2000	,,,about-mem-table,,,|d,,,num,,,	text-align	right	font-variant-numeric	tabular-nums
 2002	,,,about-mem-table,,,|d,tr,,total,,,|d,td,,,,,	font-weight	600	border-top	1px solid var(--border)
 2000	,,,about-mem-table,,,|d,,,mem-error,,,	color	var(--text2)	text-align	center	padding	14px 0
-2000	,,,modal-footer,,,|d,,,btn,,,	min-height	28px	padding	0 14px	border	1px solid var(--border)	border-radius	6px	background	var(--surface)	color	var(--text)	font-size	var(--ui-font-size)	cursor	pointer
-2000	,,,modal-footer,,,|d,,,btn,:hover,,	background	var(--hover)
-3000	,,,modal-footer,,,|d,,,btn primary,,,	background	var(--accent)	color	var(--accent-fg)	border-color	var(--accent)
-2000	,,,modal-footer,,,|d,,,btn,:disabled,,	opacity	0.5	cursor	default
 1000	,,,app-input,,,	display	block	min-width	0
 2000	,,,app-input ai-block,,,	width	100%
 2000	,,,app-input ai-grow,,,	flex	1 1 120px	min-width	0	width	auto
@@ -479,8 +436,6 @@
 1000	,,,mcd-section,,,	display	flex	flex-direction	column	gap	8px	min-width	0
 1000	,,,mcd-section-head,,,	display	flex	align-items	center	justify-content	space-between	gap	10px	min-width	0
 1000	,,,mcd-count,,,	margin-left	7px	color	var(--text2)	font-weight	400
-1000	,,,mcd-add,,,	min-height	26px	padding	0 12px	border	1px solid var(--border)	border-radius	7px	background	var(--surface)	color	var(--text)	font-size	var(--fs-m)	cursor	pointer
-1000	,,,mcd-add,:hover,,	background	var(--hover2)
 1000	,,,mcd-chips,,,	display	flex	gap	6px	flex-wrap	wrap
 1000	,,,mcd-chip,,,	min-height	26px	padding	0 4px 0 12px	border	1px solid var(--border)	border-radius	999px	background	var(--hover2)	color	var(--text)	font-size	var(--fs-m)	cursor	pointer	display	inline-flex	align-items	center
 1000	,,,mcd-chip-x,,,	margin-left	6px	width	20px	min-height	20px	display	inline-flex	align-items	center	justify-content	center	border-radius	999px	color	var(--text2)
@@ -488,12 +443,6 @@
 1000	,,,mcd-muted,,,	margin	0	color	var(--text2)	font-size	var(--fs-s)
 1000	,,,mcd-error,,,	color	#e06c75	font-size	var(--fs-s)
 1000	,,,mcd-foot,,,	padding	12px 20px	border-top	1px solid var(--border)	background	var(--chrome)	display	flex	align-items	center	justify-content	flex-end	gap	8px
-1000	,,,mcd-btn,,,	min-height	30px	padding	0 14px	border	1px solid var(--border)	border-radius	8px	background	var(--surface)	color	var(--text)	font-size	var(--fs-m)	cursor	pointer
-1000	,,,mcd-btn,:hover :not(:disabled),,	background	var(--hover2)
-1000	,,,mcd-btn,:disabled,,	color	var(--text2)	cursor	default
-2000	,,,mcd-btn primary,,,	background	var(--accent)	border-color	var(--accent)	color	var(--accent-fg)
-2000	,,,mcd-btn primary,:hover :not(:disabled),,	background	var(--accent-hover)
-2000	,,,mcd-btn primary,:disabled,,	opacity	.45
 1000	,,,meeting-home,,,	position	absolute	inset	0	z-index	30	background	var(--surface)	display	flex	flex-direction	column	min-height	0	overflow	hidden
 1000	,,,mh-head,,,	display	flex	align-items	center	gap	8px	padding	14px 20px 12px	border-bottom	1px solid var(--border)	background	var(--surface)	flex-shrink	0	flex-wrap	wrap	row-gap	8px
 1000	,,,mh-head-titles,,,	display	flex	flex-direction	column	gap	2px	padding-left	11px	border-left	3px solid #ff6b45	min-width	0
@@ -502,7 +451,7 @@
 1000	,,,mh-live,,,	color	#d5474a
 1000	,,,mh-flex,,,	flex	1
 1000	,,,mh-new,,,	white-space	nowrap
-1000	,,,mh-quiet,,,	background	transparent
+1000	,,,mh-import,,,	white-space	nowrap
 1000	,,,mh-error-bar,,,	display	flex	align-items	center	gap	8px	padding	6px 20px	background	var(--chrome)	border-bottom	1px solid var(--border)	flex-shrink	0
 1000	,,,mh-error,,,	color	#c46a6a	font-size	var(--fs-s)	min-width	0	flex	1	overflow	hidden	text-overflow	ellipsis	white-space	nowrap
 1000	,,,mh-search,,,	display	flex	align-items	center	gap	8px	padding	12px 20px	flex-shrink	0	flex-wrap	wrap
@@ -558,12 +507,6 @@
 1000	,,,mm-controls,,,	display	flex	align-items	center	gap	var(--mm-group-gap)	flex-wrap	wrap	min-height	28px
 1000	,,,mm-group,,,	display	inline-flex	align-items	center	gap	6px
 1000	,,,mm-sep,,,	width	1px	height	18px	background	var(--border)	flex-shrink	0
-1000	,,,mm-btn,,,	min-height	28px	padding	0 12px	border	1px solid var(--border)	border-radius	7px	background	var(--surface)	color	var(--text)	font-size	var(--fs-m)	cursor	pointer
-1000	,,,mm-btn,:hover :not(:disabled),,	background	var(--hover2)
-1000	,,,mm-btn,:disabled,,	color	var(--text2)	cursor	default
-2000	,,,mm-btn primary,,,	background	var(--accent)	border-color	var(--accent)	color	var(--accent-fg)
-2000	,,,mm-btn primary,:hover :not(:disabled),,	background	var(--accent-hover)
-2000	,,,mm-btn primary,:disabled,,	opacity	0.45
 1000	,,,mm-meta-toggle,,,	margin-left	auto	min-height	26px	padding	0 10px	border	1px solid transparent	border-radius	7px	background	transparent	color	var(--text2)	font-size	var(--fs-s)	cursor	pointer
 1000	,,,mm-meta-toggle,:hover,,	background	var(--hover2)	color	var(--text)
 1000	,,,mm-meta,,,	display	flex	flex-wrap	wrap	align-items	center	gap	8px 12px	padding	10px 12px	border	1px solid var(--border)	border-radius	10px	background	var(--surface)	min-width	0
@@ -592,6 +535,7 @@
 1000	,,,mm-tab,:disabled,,	color	var(--text2)	opacity	0.5	cursor	default
 1000	,,,mm-transcript,,,	flex	1 1 0	min-width	0	min-height	0	display	flex	flex-direction	column	border-left	1px solid var(--border)	background	var(--surface)
 1000	,,,mm-status,,,	border-top	1px solid var(--border)	padding	5px 16px	display	flex	align-items	center	gap	16px	color	var(--text2)	font-size	var(--fs-s)	flex-shrink	0	background	var(--chrome)	flex-wrap	wrap
+1000	,,,mm-transcribing,,,	display	inline-flex	align-items	center	gap	6px
 1000	,,,mm-spacer,,,	flex	1
 1000	,,,mm-engine,,,	font-size	var(--fs-s)	color	var(--text2)	white-space	nowrap
 2000	,,,mm-engine ok,,,	color	#4f9d58
@@ -651,7 +595,7 @@
 1000	,,,pad-new,,,	border-top	1px solid var(--border)	padding-top	10px	display	flex	flex-direction	column	gap	8px
 1000	,,,pad-new-head,,,	color	var(--text2)	font-size	var(--fs-s)
 1000	,,,pad-new-row,,,	display	flex	gap	8px	flex-wrap	wrap
-2000	,,,pad-new-row,,,|d,,,btn,,,	flex-shrink	0
+2000	,,,pad-new-row,,,|d,,,pad-add,,,	flex-shrink	0
 1000	,,,pmd-mask,,,	position	absolute	inset	0	z-index	60	display	flex	align-items	flex-start	justify-content	center	padding-top	var(--dialog-top)	background	rgba(0,0,0,.34)
 1000	,,,pmd-dialog,,,	width	720px	max-width	calc(100vw - 48px)	max-height	calc(100vh - var(--dialog-top) - 20px)	display	flex	flex-direction	column	border	1px solid var(--border)	border-radius	12px	background	var(--surface)	box-shadow	var(--shadow-modal,0 16px 48px rgba(0,0,0,.28))	color	var(--text)	overflow	hidden
 1000	,,,pmd-head,,,	padding	12px 16px	background	var(--chrome)	display	flex	align-items	center	gap	10px
@@ -673,7 +617,7 @@
 1000	,,,pmd-new,,,	border-top	1px dashed var(--border)	padding-top	10px	display	flex	flex-direction	column	gap	8px
 1000	,,,pmd-new-head,,,	color	var(--text2)	font-size	var(--fs-s)
 1000	,,,pmd-new-row,,,	display	flex	gap	8px	flex-wrap	wrap
-2000	,,,pmd-new-row,,,|d,,,btn,,,	flex-shrink	0
+2000	,,,pmd-new-row,,,|d,,,pmd-add,,,	flex-shrink	0
 1000	,,,ms-mask,,,	position	absolute	inset	0	z-index	60	display	flex	flex-direction	column	align-items	center	padding-top	var(--dialog-top)	padding-bottom	10px	background	rgba(0,0,0,.34)
 1000	,,,ms-dialog,,,	width	760px	max-width	calc(100vw - 48px)	min-height	0	flex-shrink	1	display	flex	flex-direction	column	border	1px solid var(--border)	border-radius	12px	background	var(--surface)	box-shadow	var(--shadow-modal,0 16px 48px rgba(0,0,0,.28))	color	var(--text)	overflow	hidden
 1000	,,,ms-head,,,	padding	12px 16px	background	var(--chrome)	border-bottom	1px solid var(--border)	flex-shrink	0
@@ -698,10 +642,6 @@
 1000	,,,ms-foot,,,	padding	10px 16px	background	var(--chrome)	border-top	1px solid var(--border)	display	flex	align-items	center	gap	8px	flex-shrink	0
 1000	,,,ms-spacer,,,	flex	1
 1000	,,,ms-error,,,	color	#c46a6a	font-size	var(--fs-s)
-1000	,,,toggle,,,	width	34px	height	19px	border-radius	999px	border	1px solid var(--border)	background	var(--hover)	position	relative	cursor	pointer	padding	0
-1000	,,,toggle-knob,,,	position	absolute	top	1px	left	1px	width	15px	height	15px	border-radius	8px	background	var(--text2)
-2000	,,,toggle on,,,	background	var(--accent)	border-color	var(--accent)
-3000	,,,toggle on,,,|d,,,toggle-knob,,,	left	17px	background	#fff
 1000	,,,notes-pane,,,	flex	1	min-height	0	display	flex	flex-direction	column
 1000	,,,np-list,,,	flex	1	min-height	0	overflow-y	auto	overflow-x	hidden	padding	12px 16px	display	flex	flex-direction	column	gap	2px
 1000	,,,np-empty,,,	margin	0	padding	24px 0	text-align	center	color	var(--text2)	font-size	var(--fs-m)
@@ -709,23 +649,46 @@
 1000	,,,np-blank,,,	min-height	12px
 1000	,,,np-compose,,,	display	flex	align-items	center	gap	8px	padding	10px 12px	border-top	1px solid var(--border)	background	var(--chrome)	flex-shrink	0
 1000	,,,np-input,,,	flex	1 1 200px	min-width	0	min-height	30px	padding	0 10px	border	1px solid var(--border)	border-radius	7px	background	var(--surface)	color	var(--text)	font-size	var(--fs-m)
-1000	,,,np-add,,,	min-height	30px	padding	0 14px	border	1px solid var(--accent)	border-radius	7px	background	var(--accent)	color	var(--accent-fg)	font-size	var(--fs-m)	cursor	pointer	flex-shrink	0
-1000	,,,np-add,:disabled,,	opacity	0.45	cursor	default
 1000	,,,transcript-stream,,,	height	100%	min-height	0	display	flex	flex-direction	column
 1000	,,,ts-head,,,	display	flex	align-items	center	justify-content	space-between	padding	6px 12px	border-bottom	1px solid var(--border)	flex-shrink	0
 1000	,,,ts-title,,,	font-size	var(--fs-m)	color	var(--text)
 1000	,,,ts-head-actions,,,	display	flex	align-items	center	gap	8px	flex-wrap	wrap	min-width	0
-1000	,,,ts-full-btn,,,	white-space	nowrap
-1000	,,,ts-full-audio,,,	width	420px	max-width	100%	flex-shrink	0	height	30px
 1000	,,,ts-follow,,,	display	flex	align-items	center	gap	5px	cursor	pointer	color	var(--text2)	font-size	var(--fs-s)	user-select	none
+1000	,,,ts-deck,,,	margin	8px 12px 4px	padding	8px 10px 7px	border	1px solid var(--border)	border-radius	10px	background	var(--surface)	flex-shrink	0
+1000	,,,ts-deck-row,,,	display	flex	align-items	center	gap	8px
+1000	,,,ts-deck-ico,,,	width	14px	height	14px	flex-shrink	0
+2000	,,,ts-deck-skip,,,|d,,,n-button__border,,,	border-radius	3px
+2000	,,,ts-deck-skip,,,|d,,,n-button__state-border,,,	border-radius	3px
+1000	,,,ts-deck-gap,,,	flex	1	min-width	0
+1000	,,,ts-deck-time,,,	display	flex	align-items	baseline	gap	4px	font-size	var(--fs-s)	font-variant-numeric	tabular-nums	color	var(--text2)	flex-shrink	0
+1000	,,,ts-deck-cur,,,	color	var(--text)	font-weight	600
+1000	,,,ts-deck-sep,,,	opacity	.6
+1000	,,,ts-deck-state,,,	font-size	var(--fs-s)	color	var(--text2)	flex-shrink	0
+2000	,,,ts-deck-close,,,|d,,,ts-deck-ico,,,	width	13px	height	13px
+1000	,,,ts-deck-track,,,	position	relative	height	18px	margin-top	5px	cursor	pointer
+1000	,,,ts-deck-rail,,,	position	absolute	left	0	right	0	top	7px	height	4px	border-radius	2px	background	var(--border)
+1000	,,,ts-deck-fill,,,	position	absolute	left	0	top	7px	height	4px	border-radius	2px	background	#18a058
+1000	,,,ts-deck-thumb,,,	position	absolute	top	3px	width	12px	height	12px	margin-left	-6px	border-radius	6px	background	#18a058	border	2px solid var(--surface)	transition	width .12s ease, height .12s ease, top .12s ease, margin-left .12s ease
+2000	,,,ts-deck-track,:hover,,|d,,,ts-deck-thumb,,,	top	1px	width	16px	height	16px	margin-left	-8px	border-radius	8px
+3000	,,,ts-deck-track is-drag,,,|d,,,ts-deck-thumb,,,	top	1px	width	16px	height	16px	margin-left	-8px	border-radius	8px
+3000	,,,ts-deck is-loading,,,|d,,,ts-deck-fill,,,	background	var(--border)
+3000	,,,ts-deck is-loading,,,|d,,,ts-deck-track,,,	cursor	default
+2000	,,,ts-seg active,,,	background	var(--hover)
+1000	,,,ts-seg-now,,,	position	absolute	left	-1px	top	7px	bottom	7px	width	3px	border-radius	2px	background	var(--accent)
+3000	,,,ts-seg active,,,|d,,,ts-time,,,	color	var(--text)	font-weight	600
+1000	,,,ts-seg,,,	cursor	pointer
+2000	,,,ts-seg,,,|d,,,ts-actions,,,	cursor	default
+2000	,,,ts-seg,,,|d,,,ts-edit,,,	cursor	default
+1001	,,,ts-seg,,,|d,input,,,,,	cursor	default
+1001	,,,ts-seg,,,|d,select,,,,,	cursor	default
 1000	,,,ts-list,,,	flex	1	min-height	0	overflow-y	auto	padding	8px 12px
 1000	,,,ts-empty,,,	height	100%	display	flex	flex-direction	column	align-items	center	justify-content	center	gap	6px	color	var(--text2)	font-size	var(--fs-m)	text-align	center	padding	0 24px
 1000	,,,ts-empty-hint,,,	font-size	var(--fs-s)	opacity	0.8
-1000	,,,ts-seg,,,	padding	7px 10px	border-radius	8px	margin-bottom	4px	border	1px solid transparent
+1000	,,,ts-seg,,,	position	relative	padding	7px 10px	border-radius	8px	margin-bottom	4px	border	1px solid transparent
 1000	,,,ts-seg,:hover,,	background	var(--hover)
 2000	,,,ts-seg pending,,,	background	var(--hover)	border-color	var(--border)
 1000	,,,ts-pending-row,,,	display	flex	align-items	center	gap	9px
-1000	,,,ts-pending-text,,,	color	var(--text2)	font-size	var(--fs-s)	background	linear-gradient(90deg, var(--text2) 0%, var(--text) 50%, var(--text2) 100%)	background-size	200% 100%	-webkit-background-clip	text	background-clip	text	-webkit-text-fill-color	transparent	animation	ts-shimmer 1.6s linear infinite
+1000	,,,ts-pending-text,,,	color	var(--text2)	font-size	var(--fs-s)	animation	ts-pulse 1.6s ease-in-out infinite
 1000	,,,ts-pulse,,,	width	8px	height	8px	border-radius	4px	background	var(--accent, #5b8dd6)	animation	ts-pulse 1.1s ease-in-out infinite	flex-shrink	0
 1000	,,,ts-avatar,,,	width	20px	height	20px	border-radius	10px	color	#fff	font-size	11px	display	inline-flex	align-items	center	justify-content	center	flex-shrink	0	user-select	none
 1000	,,,ts-meta,,,	display	flex	align-items	center	gap	8px	margin-bottom	3px	flex-wrap	wrap	row-gap	2px
@@ -737,11 +700,11 @@
 1000	,,,spk-3,,,	background	#9a6fb8
 1000	,,,spk-4,,,	background	#c46a6a
 1000	,,,ts-failed,,,	color	#c46a6a	font-size	var(--fs-s)
-1000	,,,ts-actions,,,	margin-left	auto	display	none	gap	4px
+1000	,,,ts-actions,,,	margin-left	auto	display	none	align-items	center	gap	4px
 2000	,,,ts-seg,:hover,,|d,,,ts-actions,,,	display	flex
-1000	,,,ts-btn,,,	border	1px solid var(--border)	background	var(--chrome)	color	var(--text)	border-radius	4px	font-size	var(--fs-s)	padding	1px 8px	cursor	pointer
-1000	,,,ts-btn,:hover :not(:disabled),,	background	var(--hover2)
-1000	,,,ts-btn,:disabled,,	color	var(--text2)	cursor	default
+2000	,,,ts-play-btn,,,|d,,,n-button__border,,,	border-radius	11px
+2000	,,,ts-play-btn,,,|d,,,n-button__state-border,,,	border-radius	11px
+1000	,,,ts-play-ico,,,	width	11px	height	11px	flex-shrink	0
 1000	,,,ts-text,,,	color	var(--text)	font-size	var(--fs-m)	line-height	1.5	white-space	pre-wrap	word-break	break-word
 1000	,,,ts-edit,,,	display	flex	flex-direction	column	gap	6px
 1000	,,,ts-edit-row,,,	display	flex	align-items	center	gap	8px
@@ -763,7 +726,6 @@
 1000	,,,ts-edit-text,:disabled,,	opacity	0.6
 1000	,,,ts-pending,,,	color	var(--text2)	font-size	var(--fs-s)
 1000	,,,ts-edit-actions,,,	display	flex	gap	6px
-2000	,,,ts-btn primary,,,	background	var(--accent)	border-color	var(--accent)	color	#fff
 1000	,,,ts-notice,,,	padding	4px 12px	font-size	var(--fs-s)	color	var(--text2)	background	var(--hover)	border-bottom	1px solid var(--border)	flex-shrink	0
 1000	,,,ts-translation,,,	margin-top	3px	padding-left	8px	border-left	2px solid var(--border)	color	var(--text2)	font-size	var(--fs-s)	line-height	1.5	white-space	pre-wrap	word-break	break-word
 2000	,,,ts-combo-item hl,,,	background	var(--hover)

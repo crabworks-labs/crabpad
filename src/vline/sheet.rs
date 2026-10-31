@@ -190,21 +190,12 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
         s.padding = edges(0.0, 2.0, 0.0, 2.0);
         s.flex_shrink = Some(0.0);
     }
-    // .menu-root{position:relative}（每项外包一层）
-    if has("menu-root") {
-        s.flex_direction = Some(FlexDir::Row);
-        s.align_items = Some(ItemsAlign::Center);
-        s.flex_shrink = Some(0.0);
-    }
-    // .menu-title{padding:8px 12px; border-radius:6px}——菜单项间距的真源
-    if has("menu-title") {
-        s.padding = edges(8.0, 12.0, 8.0, 12.0);
-        s.border_radius = 6.0;
-        s.flex_shrink = Some(0.0);
-        s.align_items = Some(ItemsAlign::Center);
-        s.justify_content = Some(ContentAlign::Center);
-        s.color = rgb(p.text);
-    }
+    // 菜单标题的着色/间距**不在这层**：真实 MenuBar 的标题是 naive `AppButton text`，
+    // 而 naive 的 `text` 变体按设计不给自己任何盒度量（`--n-padding`/`--n-height`/
+    // `--n-border-radius` 全打 `initial`），所以间距与悬停/展开底色由 chrome 层的
+    // `.menu-title` 族声明（2026-10-29 补回；§6.17 曾把整族摘掉 = 六个标题贴成一排）。
+    // 这里仍不得声明 `color`/`background`：文字三态色走 naive 的行内 `--n-text-color*`。
+    // 骨架档的标题走 `.app-menu-title`（下方）。
     // .titlebar .title{flex-shrink:0}——防标题换行（R1-F 出图：CrabPad 曾被折成两行）
     // flex:0 0 auto + 内容测宽：titlebar 是 flex row，仅声明 shrink:0 时 taffy 仍可能
     // 在父级空间计算阶段给出过窄可用宽 → cosmo 按窄宽折行。basis:Auto 明确「按内容」。
@@ -213,11 +204,11 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
         s.flex_grow = Some(0.0);
         s.flex_basis = Some(Dim::Auto);
     }
-    // .mi-shortcut/.mi-arrow/.mi-label（下拉项内部）
+    // .mi-shortcut/.mi-label（右键菜单行内部，ContextMenu.vue 仍在用）
     if has("mi-label") {
         s.flex_grow = Some(1.0);
     }
-    if has("mi-shortcut") || has("mi-arrow") {
+    if has("mi-shortcut") {
         s.flex_shrink = Some(0.0);
         s.margin.left = 24.0;
         s.color = rgb(p.text2);
@@ -226,15 +217,6 @@ pub fn resolve(tag: &str, classes: &[&str], ancestors: &[&str], disabled: bool, 
         s.width = Some(Dim::Px(16.0));
         s.margin.right = 8.0;
         s.flex_shrink = Some(0.0);
-    }
-    if has("dropdown") {
-        s.flex_direction = Some(FlexDir::Column);
-        s.min_width = Some(Dim::Px(220.0));
-        s.padding = edges(4.0, 4.0, 4.0, 4.0);
-        s.background = rgb(p.surface);
-        s.border_color = rgb(p.border);
-        s.border_width = 1.0;
-        s.border_radius = 8.0;
     }
     if has("statusbar") {
         s.width = Some(Dim::Percent(1.0));

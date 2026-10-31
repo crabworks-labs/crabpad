@@ -508,14 +508,7 @@ impl Tree {
         // A.3：规则表**加法层**——只填 sheet.rs 未设的属性。必须在 scale_all 之前
         // （CSS 值是逻辑 px，与 sheet.rs 同口径，一起按期放大到物理像素）。
         let mut cur_path = path.to_vec();
-        cur_path.push(Self::css_key(
-            &node.tag,
-            node.prop("id").unwrap_or(""),
-            &classes,
-            node.prop("type").unwrap_or(""),
-            is_root,
-            theme,
-        ));
+        cur_path.push(Self::css_key(node, &classes, is_root, theme));
         // M3.1：运行期状态标记。`:hover` 命中悬停节点**及其祖先链**（CSS 语义：
         // 悬停子元素时祖先同样处于 :hover）；`:focus-within` 同理取包含链。
         // 状态标记放进 attrs 而非新字段——匹配键已有该通道（`:root` 同款）。
@@ -534,20 +527,85 @@ impl Tree {
             }
         }
         let mut applied = 0usize;
+        // 调用方传**逻辑**视口（见 resolve_native_styles_scaled 注释）
+        let vp = crate::vline::cssrules::Viewport {
+            w: viewport.0.max(1.0),
+            h: viewport.1.max(1.0),
+        };
+
+        // —— 元素级自定义属性级联 ——
+        //
+        // naive-ui 每个实例的主题值写成组件根元素的 inline `--n-*`（cssVars），
+        // 子树规则全以 `var(--n-*)` 消费。CSS 里同一元素的自定义属性是**一并**
+        // 计算的：inline 值与规则声明互相可见。故顺序为「祖先环境 + inline `--`
+        // →（此环境上）规则 `--` → inline 再求值（inline 优先级恒高于样式表）」。
+        // 若把 inline 放到规则之后，`.n-data-table` 的
+        // `--n-merged-td-color: var(--n-td-color)` 看不到同元素 inline 的
+        // `--n-td-color`（现场：表头/表体整片无底色，只有文字）。
+        // 无变量声明的节点沿用祖先表引用（`None`），不为每个节点复制整张表。
+        let mut env_owned: Option<std::collections::HashMap<String, String>> = None;
+        let has_inline_vars = node.inline_style.iter().any(|(k, _)| k.starts_with("--"));
+        if has_inline_vars {
+            let mut e = vars.clone();
+            for (k, v) in &node.inline_style {
+                if !k.starts_with("--") {
+                    continue;
+                }
+                let r = crate::vline::cssrules::resolve_value_vp(&e, v, Some(vp), None)
+                    .unwrap_or_else(|| v.clone());
+                e.insert(k.clone(), r);
+            }
+            env_owned = Some(e);
+        }
+        // naive 规则只对 `n-*` 子树有意义（祖先链上任一节点带 n- 前缀 class 即
+        // 在作用域内）。应用树的节点因此完全不扫这 560 条。
+        let in_naive = Self::naive_layer_enabled() && Self::in_naive_scope(&cur_path);
+        if in_naive {
+            if let Some(e) = crate::vline::cssrules::StyleSheet::naive().vars_for_path(
+                env_owned.as_ref().unwrap_or(vars),
+                &cur_path,
+                Some(vp),
+            ) {
+                env_owned = Some(e);
+            }
+        }
+        if Self::css_layer_enabled() {
+            if let Some(e) = crate::vline::cssrules::StyleSheet::embedded().vars_for_path(
+                env_owned.as_ref().unwrap_or(vars),
+                &cur_path,
+                Some(vp),
+            ) {
+                env_owned = Some(e);
+            }
+        }
+        if has_inline_vars {
+            let mut e = env_owned.take().unwrap_or_else(|| vars.clone());
+            for (k, v) in &node.inline_style {
+                if !k.starts_with("--") {
+                    continue;
+                }
+                let r = crate::vline::cssrules::resolve_value_vp(&e, v, Some(vp), None)
+                    .unwrap_or_else(|| v.clone());
+                e.insert(k.clone(), r);
+            }
+            env_owned = Some(e);
+        }
+        let env: &std::collections::HashMap<String, String> =
+            env_owned.as_ref().unwrap_or(vars);
+
+        if in_naive {
+            applied += crate::vline::cssrules::StyleSheet::naive()
+                .apply_path_vp(env, &cur_path, &mut style, vp);
+        }
         if Self::css_layer_enabled() {
             let sheet = crate::vline::cssrules::StyleSheet::embedded();
-            // 调用方传**逻辑**视口（见 resolve_native_styles_scaled 注释）
-            let vp = crate::vline::cssrules::Viewport {
-                w: viewport.0.max(1.0),
-                h: viewport.1.max(1.0),
-            };
-            applied = if Self::css_authority_enabled() {
+            applied += if Self::css_authority_enabled() {
                 // A.4：规则表是**权威层**——同名属性覆盖 sheet.rs 的手写值，
                 // sheet.rs 退化为 CSS 未声明属性（及 CSS 层关闭时）的兜底层。
                 // 视口上下文让 min()/max()/calc() 里的 vw/vh/% 可定值。
-                sheet.apply_path_vp(vars, &cur_path, &mut style, vp)
+                sheet.apply_path_vp(env, &cur_path, &mut style, vp)
             } else {
-                sheet.apply_path_filtered(vars, &cur_path, &mut style)
+                sheet.apply_path_filtered(env, &cur_path, &mut style)
             };
         }
 
@@ -566,7 +624,16 @@ impl Tree {
             if let Some(w) = node.prop("width").and_then(|v| v.parse::<f32>().ok()) { style.width = Some(crate::vline::style::Dim::Px(w)); }
             if let Some(h) = node.prop("height").and_then(|v| v.parse::<f32>().ok()) { style.height = Some(crate::vline::style::Dim::Px(h)); }
         }
-        for (key, value) in &node.inline_style { style.apply(key, value); }
+        // inline 普通声明：优先级最高（CSS inline > 样式表），且可引用变量
+        // （naive 的 `style` 偶有 `var(--n-*)`）。`--x` 已进 env，此处跳过。
+        for (key, value) in &node.inline_style {
+            if key.starts_with("--") {
+                continue;
+            }
+            let v = crate::vline::cssrules::resolve_value(env, value)
+                .unwrap_or_else(|| value.clone());
+            style.apply(key, &v);
+        }
         // 第十一批：`<img>` 是替换元素，尺寸链「属性/CSS → 内禀 → 塌成 0」。
         // 布局层叶子只在有文本时能自测尺寸（`auto` 两维 = 0），而 paint 对 0 尺寸
         // 盒早退——若把装载请求放在 paint 里，未解码的图永远发不出请求，也就永远
@@ -578,6 +645,7 @@ impl Tree {
                 Self::apply_img_intrinsic(&mut style, crate::render::intrinsic_of(src));
             }
         }
+        style.resolve_em(inherited_size);
         style.scale_all(scale);
         if style.color.is_none() { style.color = inherited_color; }
         if style.font_size.is_none() { style.font_size = Some(inherited_size); }
@@ -609,7 +677,7 @@ impl Tree {
         for child in children {
             if self.get(child).is_some() {
                 applied += self.resolve_node_family(
-                    child, theme, viewport, &cur_path, color, size, family.as_deref(), bold, scale, vars, false, state,
+                    child, theme, viewport, &cur_path, color, size, family.as_deref(), bold, scale, env, false, state,
                 );
             }
         }
@@ -677,6 +745,33 @@ fn css_authority_enabled() -> bool {
     })
 }
 
+/// naive-ui 规则层开关（`CRABPAD_NAIVE_LAYER=0` 关闭，供「原生组件出问题时
+/// 判断是规则表还是宿主链路」的二分之一）。默认开。
+fn naive_layer_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("CRABPAD_NAIVE_LAYER")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
+}
+
+/// 节点是否在 naive 子树内（自身或祖先带 `n-` 前缀 class）。naive 的 BEM 类
+/// 一律以 `n-` 开头（`n-button` / `n-card__content`），组件根带 n- 后其普通
+/// 子元素也由 naive 规则覆盖，故按**整条祖先链**判定。
+fn in_naive_scope(path: &[crate::vline::cssrules::Key]) -> bool {
+    // `v-binder-*`：vueuc Follower 的两层壳（container/content）被 Teleport 挂到
+    // 文档根，祖先链上**没有** `n-` 类；但其子树是 naive 浮层（`n-select-menu` /
+    // `n-popover`），且定位/箭头规则就写在壳上（`[v-placement] > .n-popover-shared`）。
+    // 不把壳算进作用域，浮层整层零样式。
+    path.iter().any(|k| {
+        k.classes
+            .iter()
+            .any(|c| c.starts_with("n-") || c.starts_with("v-binder-"))
+    })
+}
+
 /// 主题名映射已上移为 `Tree::theme_name`（唯一一份；宿主经公开路径可达）。
 /// 节点 → 规则表匹配键。**树根**额外挂 `:root` 标记与主题属性，
 /// 否则 `:root[data-theme='dark']` 的主题变量块与根级规则全都命中不了。
@@ -687,28 +782,40 @@ fn css_authority_enabled() -> bool {
 /// 从根上就断了。`html` 与 `body` 在源样式里只有 height/overflow 重叠规则，
 /// 故映射为 `body` 不丢声明；`:root` 标记保留，主题变量仍按文档根解析。
 fn css_key(
-    tag: &str,
-    id: &str,
+    node: &Node,
     classes: &[&str],
-    type_attr: &str,
     is_root: bool,
     theme: crate::vline::sheet::ThemeKind,
 ) -> crate::vline::cssrules::Key {
     let mut k = crate::vline::cssrules::Key {
-        tag: if is_root { "body".to_string() } else { tag.to_string() },
-        id: id.to_string(),
+        tag: if is_root { "body".to_string() } else { node.tag.clone() },
+        id: node.prop("id").unwrap_or("").to_string(),
         classes: classes.iter().map(|c| c.to_string()).collect(),
         attrs: Vec::new(),
     };
-    // 属性选择器（规则表里只有 `[type='…']`）：键值口径与编译器一致，
-    // 单引号原文照搬（ui/src/styles.css 的书写形态）。
-    if !type_attr.is_empty() {
-        k.attrs.push(format!("type='{}'", type_attr));
+    // 属性选择器：规则表里有 `[type="…"]`（app）与 `[v-placement="…"]` /
+    // `[v-overlap]`（naive 浮层，Follower 经 setAttribute 写入）两类。属性键
+    // 一律以 `k="v"` 形态入键（匹配端做引号归一，单/双引号两种写法都命中）；
+    // 空值 = 布尔属性（presence），移除（None）不产生键。
+    // 含空白的值跳过：attrs 段以空格分隔（TSV 编码），且这类属性对样式无意义。
+    for (name, value) in &node.props {
+        let style_irrelevant = name == "class" || name == "style" || name.starts_with("on");
+        if style_irrelevant {
+            continue;
+        }
+        match value {
+            Some(v) if v.is_empty() => k.attrs.push(name.clone()),
+            Some(v) if !v.chars().any(char::is_whitespace) => {
+                k.attrs.push(format!("{name}=\"{v}\""))
+            }
+            Some(_) => {}
+            None => {}
+        }
     }
     if is_root {
         k.attrs.push(":root".to_string());
         if !matches!(theme, crate::vline::sheet::ThemeKind::Light) {
-            k.attrs.push(format!("data-theme='{}'", Tree::theme_name(theme)));
+            k.attrs.push(format!("data-theme=\"{}\"", Tree::theme_name(theme)));
         }
     }
     k
@@ -781,13 +888,54 @@ fn css_key(
             .map(|(i, _)| i as u32)
     }
 
-    /// 按文本找可点击节点（弹窗按钮定位：确定 / 取消 / …）
+    /// 按文本找可点击节点（弹窗按钮定位：确定 / 取消 / …）。
+    ///
+    /// 标签在哪一层：原生写法 `<button>确定</button>` 的文本经 setElementText 折叠
+    /// 进按钮自身；naive `NButton` 的点击目标是根 `button.n-button`，文字在包装层
+    /// `span.n-button__content`。只看自身文本会让后者永远定位不到（真机弹窗按钮
+    /// 点不动、闸门 `ok=None`），故改按**子树唯一标签**判定（见 `subtree_label`）。
     pub fn clickable_by_text(&self, text: &str) -> Option<u32> {
-        self.nodes.iter().position(|n| {
-            n.as_ref()
-                .map(|n| n.clickable && n.text == text)
-                .unwrap_or(false)
-        }).map(|i| i as u32)
+        self.nodes
+            .iter()
+            .enumerate()
+            .find(|(i, n)| {
+                let Some(n) = n.as_ref() else {
+                    return false;
+                };
+                *i != 0 && n.clickable && self.subtree_label(*i as u32, 0).as_deref() == Some(text)
+            })
+            .map(|(i, _)| i as u32)
+    }
+
+    /// 该节点子树的**唯一**文本标签：全部非空文本相同才算数。
+    ///
+    /// 为什么要「唯一」而不是拼接：按钮里常有装饰性后代（图标、边框层、naive 的
+    /// `__content` 包装 span），拼接会让带图标的按钮对不上号；而标题+正文的卡片
+    /// 含两段不同文本，拼接后是一个谁都不理的字符串——按唯一性判，容器不会冒充
+    /// 按钮，包装层里的按钮标签又能定位到点击目标。
+    fn subtree_label(&self, id: u32, depth: u32) -> Option<String> {
+        let Some(n) = self.get(id) else {
+            return None;
+        };
+        if depth > 16 {
+            return None;
+        }
+        let mut label: Option<String> = if n.text.is_empty() {
+            None
+        } else {
+            Some(n.text.clone())
+        };
+        for &c in &n.children {
+            let Some(child) = self.subtree_label(c, depth + 1) else {
+                continue;
+            };
+            match &label {
+                None => label = Some(child),
+                Some(s) if *s == child => {}
+                Some(_) => return None, // 两段不同文本 = 容器，不是单一标签
+            }
+        }
+        label
     }
 
     /// 左键按下应派发的事件名（热修 §13：一次派发**一个** handler，不再把节点上
@@ -807,8 +955,48 @@ fn css_key(
         }
     }
 
-    /// 按文本找任意节点（属性断言定位：如「释放内存」按钮查 disabled——
-    /// 该按钮在途禁用态不可点击，clickable_by_text 语义不适用）
+    /// 一次左键按下要派发的**全部**按压事件，按浏览器顺序 mousedown→mouseup→click，
+    /// 只保留该节点实际挂着的那些；非按下目标 → 空。
+    ///
+    /// 分工：`press_event`（主事件）供宿主路由判据，本链供**派发**。单事件口径在
+    /// 「mousedown 记按下态、click 才动作」的组件上等于永远点不动——naive 的
+    /// `.n-base-selection` 与 `NButton` 两个 handler 同时挂（`handleMouseDown` 只管
+    /// 焦点/激活态，`handleTriggerClick` 才 openMenu），真机 `--vline-ui naiveselect`
+    /// 点击无响应即此。派发缺失事件在 JS 侧是 no-op（`VLINE.tap` 返回 0），故按链
+    /// 全发不会误触发别的 handler。
+    pub fn press_chain(&self, id: u32) -> &'static [&'static str] {
+        let Some(on) = self.get(id).map(|n| n.on) else {
+            return &[];
+        };
+        let down = on & ON_MOUSEDOWN != 0;
+        let up = on & ON_MOUSEUP != 0;
+        let click = on & (ON_CLICK | ON_DBLCLICK) != 0;
+        match (down, up, click) {
+            (false, false, false) => &[],
+            (true, false, false) => &["mousedown"],
+            (false, true, false) => &["mouseup"],
+            (true, true, false) => &["mousedown", "mouseup"],
+            (false, false, true) => &["click"],
+            (true, false, true) => &["mousedown", "click"],
+            (false, true, true) => &["mouseup", "click"],
+            (true, true, true) => &["mousedown", "mouseup", "click"],
+        }
+    }
+
+    /// 拖拽面判据：同一节点同时挂 `mousedown` 与 `mousemove`。
+    ///
+    /// V 线没有 JS 可见的指针移动通道（`ON_MOUSEMOVE` 只登记不派发），自定义
+    /// 滑杆（进度的拖动、滑轨）拿不到浏览器那套 mousemove。约定：按下时命中
+    /// 这样的节点即进入宿主侧拖拽——按下只派 `mousedown`（不补 mouseup/click），
+    /// 指针移动派 `mousemove`，抬起派 `mouseup`，坐标随事件下发、比例由宿主按
+    /// 该节点矩形算好（JS 侧无 `getBoundingClientRect`）。
+    pub fn drag_capable(&self, id: u32) -> bool {
+        self.get(id)
+            .is_some_and(|n| n.on & ON_MOUSEDOWN != 0 && n.on & ON_MOUSEMOVE != 0)
+    }
+
+    /// 按文本找任意节点（自身文本口径：定位「文字在哪一层」用，如读包装层 span
+    /// 的文本；要找**点击目标**一律用 `clickable_by_text`，它认得 naive 的标签分层）
     pub fn find_by_text(&self, text: &str) -> Option<u32> {
         self.nodes
             .iter()
@@ -898,7 +1086,8 @@ mod tests {
     }
 
     /// 热修 §3 真机取证：Vue 卸载 `v-if` 分支只报根 id，子树必须随之回收
-    /// （连点 6 次菜单 `.menu-item` 存活数 11 → 46 的僵尸泄漏）。
+    /// （连点 6 次菜单，行 `.menu-item` 存活数 11 → 46 的僵尸泄漏。菜单面板现在
+    /// 是 naive `.n-dropdown`，收起时同样只报面板根——回收语义与类名无关）。
     #[test]
     fn remove_reclaims_whole_detached_subtree() {
         let raw = [
@@ -1051,6 +1240,34 @@ mod tests {
         assert_eq!(tree.clickable_by_text("警告"), None);
     }
 
+    /// naive `NButton` 的形状：点击目标是根 `button.n-button`，文字在包装层
+    /// `span.n-button__content`（还夹着边框/涟漪等空文本装饰层）。按自身文本找
+    /// 永远定位不到 → 组件树里的弹窗按钮「点不动」，闸门 `ok=None`。
+    #[test]
+    fn clickable_by_text_finds_label_in_wrapper_layer() {
+        let raw = concat!(
+            "c\x1f1\x1fROOT",
+            "\x1e", "i\x1f2\x1f1\x1f-",                        // 遮罩（@mousedown.self）
+            "\x1e", "c\x1f2\x1fdiv\x1fp\x1f2\x1fonMousedown\x1f-",
+            "\x1e", "i\x1f3\x1f2\x1f-\x1ec\x1f3\x1fh2\x1es\x1f3\x1f警告",
+            "\x1e", "i\x1f4\x1f2\x1f-\x1ec\x1f4\x1fp\x1es\x1f4\x1f确定要删除所选文件吗？",
+            "\x1e", "i\x1f5\x1f2\x1f-\x1ec\x1f5\x1fbutton\x1ep\x1f5\x1fclass\x1fn-button",
+            "\x1ep\x1f5\x1fonClick\x1f-\x1ep\x1f5\x1fonMousedown\x1f-",
+            "\x1e", "i\x1f6\x1f5\x1f-\x1ec\x1f6\x1fspan\x1ep\x1f6\x1fclass\x1fn-button__border",
+            "\x1e", "i\x1f7\x1f5\x1f-\x1ec\x1f7\x1fspan\x1ep\x1f7\x1fclass\x1fn-button__content",
+            "\x1es\x1f7\x1f确定",
+        );
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(raw));
+        assert_eq!(
+            tree.clickable_by_text("确定"),
+            Some(5),
+            "后代包装层里的标签要定位到点击目标（n-button 根）"
+        );
+        assert_eq!(tree.clickable_by_text("警告"), None, "两段文本的容器不得冒充按钮");
+        assert_eq!(tree.clickable_by_text("确定要删除所选文件吗？"), None);
+    }
+
     #[test]
     fn reachable_excludes_removed_subtree_stale_slots() {
         let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fpanel\x1ei\x1f3\x1f2\x1f-\x1et\x1f3\x1f警告\x1ei\x1f4\x1f2\x1f-\x1et\x1f4\x1f确定\x1er\x1f2";
@@ -1099,11 +1316,21 @@ mod tests {
         assert_eq!(tree.get(1).unwrap().style.background, crate::vline::style::parse_color("#cfedd4"));
     }
 
-    /// 热修 §3 真机根因锁：真实 `MenuBar.vue` 的 `.dropdown` 必须吃到规则表
-    /// （`position:absolute; top:100%; left:0; z-index:60; background:var(--surface)`）——
-    /// 缺任何一条，下拉要么不层叠压顶、要么透明画不出底色。
+    /// 真机根因锁（热修 §3 的 naive 版，取代旧 `.dropdown` 表规则断言）：真实
+    /// `MenuBar.vue` 的下拉现在由两段合力浮起来——
+    /// ① vueuc `zindexable` 往 `.v-binder-follower-container` 上写**行内** `z-index`
+    ///（表里那条是 `z-index:auto`，行内必须赢，否则面板不进了提升层、会被
+    /// `.meeting-mode`（z30）压在下面 = 用户报的「会议模式下菜单点不到」）；
+    /// ② naive 表规则给面板本体不透明底色与 `position:relative`，并靠
+    /// `[v-placement="bottom-start"] > .n-popover-shared` 的 `margin-top` 与标题错开
+    ///（锚点判据）。注意 `v-placement` 写在 `.v-binder-follower-content`（Follower 的
+    /// followerRef）而不是 container 上——选择器是**子代**组合，挂错一层整条失效。
+    /// 行盒高度走 `--n-option-height`（元素级变量继承到孙节点）——高度归 0 就是
+    /// 「看得见却点不着」的三级菜单闪退面。
+    /// `.menubar` 必须**非定位**：follower 的 absolute/translate 基准取最近定位祖先，
+    /// `.menubar` 一旦变 relative，面板锚点整个挪走。
     #[test]
-    fn css_table_styles_real_dropdown_rule() {
+    fn naive_menu_panel_floats_on_inline_zindex_and_table_rules() {
         let raw = [
             "c\x1f1\x1fROOT",
             "i\x1f2\x1f1\x1f-",
@@ -1111,20 +1338,121 @@ mod tests {
             "p\x1f2\x1fclass\x1fmenubar",
             "i\x1f3\x1f2\x1f-",
             "c\x1f3\x1fdiv",
-            "p\x1f3\x1fclass\x1fmenu-root",
+            "p\x1f3\x1fclass\x1fv-binder-follower-container",
+            "y\x1f3\x1fz-index\x1f2000",
             "i\x1f4\x1f3\x1f-",
             "c\x1f4\x1fdiv",
-            "p\x1f4\x1fclass\x1fdropdown",
+            "p\x1f4\x1fclass\x1fv-binder-follower-content",
+            "p\x1f4\x1fv-placement\x1fbottom-start",
+            "i\x1f5\x1f4\x1f-",
+            "c\x1f5\x1fdiv",
+            "p\x1f5\x1fclass\x1fn-popover-shared n-dropdown n-dropdown-menu",
+            "y\x1f5\x1f--n-color\x1f#ffffff",
+            "y\x1f5\x1f--n-space\x1f8px",
+            "y\x1f5\x1f--n-option-height\x1f34px",
+            "i\x1f6\x1f5\x1f-",
+            "c\x1f6\x1fdiv",
+            "p\x1f6\x1fclass\x1fn-dropdown-option",
+            "i\x1f7\x1f6\x1f-",
+            "c\x1f7\x1fdiv",
+            "p\x1f7\x1fclass\x1fn-dropdown-option-body",
         ]
         .join("\x1e");
         let mut tree = Tree::new();
         tree.replay(&parse_ops(&raw));
         tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0);
-        let dd = tree.get(4).expect("dropdown");
-        assert_eq!(dd.style.z_index, Some(60), "`.dropdown` 的 z-index 必须进规则表链路");
-        assert_eq!(dd.style.position, Some(crate::vline::style::PositionKind::Absolute));
-        assert_eq!(dd.style.background, crate::vline::style::parse_color("#ffffff"));
-        assert_eq!(tree.get(3).unwrap().style.position, Some(crate::vline::style::PositionKind::Relative), "`.menu-root` 定位锚");
+        assert_eq!(
+            tree.get(2).unwrap().style.position,
+            None,
+            "`.menubar` 保持非定位：下拉的 translate 基准在更外层"
+        );
+        let shell = tree.get(3).expect("follower container");
+        assert_eq!(
+            shell.style.z_index,
+            Some(2000),
+            "行内 z-index 必须压过表里的 `z-index:auto`，否则面板不进提升层"
+        );
+        assert_eq!(shell.style.position, Some(crate::vline::style::PositionKind::Absolute));
+        let dd = tree.get(5).expect("menu panel");
+        assert_eq!(dd.style.position, Some(crate::vline::style::PositionKind::Relative));
+        assert_eq!(
+            dd.style.background,
+            crate::vline::style::parse_color("#ffffff"),
+            "面板底色取元素级 `--n-color`：透明面板画不出底色"
+        );
+        assert_eq!(
+            dd.style.margin.top, 8.0,
+            "`[v-placement=\"bottom-start\"] > .n-popover-shared` 的 margin-top 必须解析到面板上"
+        );
+        let row = tree.get(7).expect("option body");
+        assert_eq!(
+            row.style.height,
+            Some(crate::vline::style::Dim::Px(34.0)),
+            "行高由祖先的 `--n-option-height` 继承而来：归 0 即「看得见点不着」"
+        );
+    }
+
+    /// naive-ui 元素级变量级联（原生 UI 组件化）：组件根的 inline `--n-*`
+    /// （useTheme 的 cssVars）→ 烘焙规则表 `native-naive.tbl` → 原生样式。
+    ///
+    /// 走 Tree 全链路（ops → 树 → resolve）而不是只测 cssrules：要防的是
+    /// 「表能匹配、但解析期没把 inline 变量合成进环境」这类断链——那样每个
+    /// naive 组件都会退化成 var() 缺失的裸盒（无底色/无圆角/字号错）。
+    #[test]
+    fn naive_card_consumes_inline_css_vars_through_tree() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fdiv",
+            "p\x1f2\x1fclass\x1fn-card n-card--bordered",
+            "y\x1f2\x1f--n-color\x1f#ff0000",
+            "y\x1f2\x1f--n-text-color\x1f#00ff00",
+            "y\x1f2\x1f--n-border-radius\x1f6px",
+            "y\x1f2\x1f--n-font-size\x1f15px",
+            "y\x1f2\x1f--n-padding-left\x1f16px",
+            "y\x1f2\x1f--n-padding-bottom\x1f12px",
+            "i\x1f3\x1f2\x1f-",
+            "c\x1f3\x1fdiv",
+            "p\x1f3\x1fclass\x1fn-card-content",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0);
+
+        let card = tree.get(2).expect("card");
+        assert_eq!(card.style.background, crate::vline::style::parse_color("#ff0000"));
+        assert_eq!(card.style.color, crate::vline::style::parse_color("#00ff00"));
+        assert_eq!(card.style.border_radius, 6.0);
+        assert_eq!(card.style.font_size, Some(15.0));
+        assert_eq!(card.style.flex_direction, Some(crate::vline::style::FlexDir::Column));
+        assert_eq!(card.style.width, Some(crate::vline::style::Dim::Percent(1.0)));
+
+        // 子节点规则 `.n-card > .n-card-content` 靠**继承**的变量定值
+        let content = tree.get(3).expect("content");
+        assert_eq!(content.style.padding.left, 16.0);
+        assert_eq!(content.style.padding.right, 16.0);
+        assert_eq!(content.style.padding.bottom, 12.0);
+        assert_eq!(content.style.padding.top, 0.0);
+        assert_eq!(content.style.font_size, Some(15.0), "字号沿祖先继承");
+    }
+
+    /// 元素级变量不泄漏到 naive 子树之外，且非 naive 节点不受影响。
+    #[test]
+    fn naive_layer_is_scoped_to_n_subtree() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fdiv",
+            "p\x1f2\x1fclass\x1fplain",
+            "y\x1f2\x1f--n-color\x1f#ff0000",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0);
+        let plain = tree.get(2).expect("plain");
+        assert_eq!(plain.style.background, None, "无 n-* 类不得吃 naive 规则");
     }
 
     /// §15 回归：属性选择器匹配。`ui/src/styles.css` 有
@@ -1229,6 +1557,37 @@ mod tests {
         assert!(!tree.get(5).unwrap().clickable, "keydown/input 不吞点击");
         // 大小写不敏感（Vue 编译产物是 onMousedown，探针/手写档可能写 onMouseDown）
         assert_eq!(tree.press_event(6), Some("mousedown"));
+        // 派发链：一次按下 = 浏览器顺序的全部按压事件。节点 6（mousedown+click）
+        // 是 naive 组件的形状——只发主事件的话 click 永远不到，控件点不动。
+        assert_eq!(tree.press_chain(2), &[] as &[&str], "contextmenu 不进按下链");
+        assert_eq!(tree.press_chain(3), &["mousedown"]);
+        assert_eq!(tree.press_chain(4), &["click"], "dblclick 归入 click");
+        assert_eq!(tree.press_chain(5), &[] as &[&str]);
+        assert_eq!(tree.press_chain(6), &["mousedown", "click"]);
+    }
+
+    /// 拖拽面判据：mousedown + mousemove 同时挂才算（只有 mousemove 的 hover 面、
+    /// 只有 mousedown 的普通按钮都不进拖拽路由）。拖拽节点的按压链只剩
+    /// mousedown——mouseup/click 由宿主按指针生命周期续派，按下当场补发会让
+    /// 「拖动即触发一次跳转 + 一次 click」双发。
+    #[test]
+    fn drag_capable_requires_down_and_move() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1fdiv", "p\x1f2\x1fonMousedown\x1f-", "p\x1f2\x1fonMousemove\x1f-",
+            "i\x1f3\x1f1\x1f-", "c\x1f3\x1fdiv", "p\x1f3\x1fonMousedown\x1f-",
+            "i\x1f4\x1f1\x1f-", "c\x1f4\x1fdiv", "p\x1f4\x1fonMousemove\x1f-",
+            "i\x1f5\x1f1\x1f-", "c\x1f5\x1fdiv",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        assert!(tree.drag_capable(2), "mousedown + mousemove = 拖拽面");
+        assert_eq!(tree.press_chain(2), &["mousedown"], "拖拽面按下只发 mousedown");
+        assert!(!tree.drag_capable(3), "只有 mousedown 的普通按钮不是拖拽面");
+        assert!(!tree.drag_capable(4), "只有 mousemove 的 hover 面不是拖拽面");
+        assert!(!tree.drag_capable(5), "无事件节点不是拖拽面");
+        assert!(!tree.drag_capable(99), "越界 id 不 panic");
     }
 
     #[test]
@@ -1246,12 +1605,14 @@ mod tests {
 
     #[test]
     fn hover_state_applies_to_target_and_ancestors() {
-        // ROOT → div.btn → text("OK")：悬停文本节点，`:hover` 须沿祖先链命中 .btn
+        // ROOT → div.find-icon-btn → text("OK")：悬停文本节点，`:hover` 须沿祖先链
+        // 命中按钮类（`.btn` 家族已随 naive 迁移删除，改用仍在表里的 find-icon-btn：
+        // 底色 transparent、悬停 `--hover`）。
         let raw = [
             "c\x1f1\x1fROOT",
             "i\x1f2\x1f1\x1f-",
             "c\x1f2\x1fdiv",
-            "p\x1f2\x1fclass\x1fbtn",
+            "p\x1f2\x1fclass\x1ffind-icon-btn",
             "t\x1f3\x1fOK",
             "i\x1f3\x1f2\x1f-",
         ]
@@ -1264,7 +1625,11 @@ mod tests {
             PointerState::default(),
         );
         let base = tree.get(2).unwrap().style.background;
-        assert_eq!(base, crate::vline::style::parse_color("#ffffff"), ".btn 底色 = --surface");
+        assert_eq!(
+            base,
+            crate::vline::style::parse_color("transparent"),
+            ".find-icon-btn 底色 = transparent"
+        );
 
         tree.resolve_native_styles_scaled_vars_state(
             crate::vline::sheet::ThemeKind::Light, 800.0, 600.0, 1.0, &vars,
@@ -1273,18 +1638,18 @@ mod tests {
         assert_eq!(
             tree.get(2).unwrap().style.background,
             crate::vline::style::parse_color("#e8e8ed"),
-            "悬停子节点 → 祖先 .btn 命中 :hover"
+            "悬停子节点 → 祖先 .find-icon-btn 命中 :hover"
         );
     }
 
     #[test]
     fn disabled_state_suppresses_hover_rule() {
-        // `.btn:hover:not(:disabled)`：disabled 节点即使被悬停也不得换底色
+        // `.find-icon-btn:hover:not(:disabled)`：disabled 节点即使被悬停也不得换底色
         let raw = [
             "c\x1f1\x1fROOT",
             "i\x1f2\x1f1\x1f-",
             "c\x1f2\x1fbutton",
-            "p\x1f2\x1fclass\x1fbtn",
+            "p\x1f2\x1fclass\x1ffind-icon-btn",
             "p\x1f2\x1fdisabled\x1ftrue",
         ]
         .join("\x1e");
@@ -1297,7 +1662,7 @@ mod tests {
         );
         assert_eq!(
             tree.get(2).unwrap().style.background,
-            crate::vline::style::parse_color("#ffffff"),
+            crate::vline::style::parse_color("transparent"),
             ":not(:disabled) 必须挡住悬停规则"
         );
     }

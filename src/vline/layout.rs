@@ -71,8 +71,6 @@ impl VLayout {
         // 2. 设置父子关系（必须先有所有节点）
         set_children(&mut taffy, tree, root, &tmap)?;
 
-        // 3. 计算布局
-        //
         // 血训（R1-F）：测量用的 FontSystem **必须与绘制同源**。原先此处裸建
         // `FontSystem::new()`（未装 bundled 字体），度量走系统回退字形的 advance，
         // 与 Paint 阶段（已装 bundled 字体）算出的宽度不一致 → taffy 给文本节点的
@@ -80,91 +78,29 @@ impl VLayout {
         // （出图实证：标题显示成 "CrabPa" + "d"）。用调用方传入的同一个 FontSystem
         // 后，测量与绘制共用字形，宽高一致。
         let mut owned_font;
-        let mut font_ref: &mut FontSystem = match measure_font {
+        let font_ref: &mut FontSystem = match measure_font {
             Some(f) => f,
             None => {
                 owned_font = FontSystem::new();
                 &mut owned_font
             }
         };
-        // 3. 计算布局
         let t_root = tmap[&root];
-        taffy.compute_layout_with_measure(
-            t_root,
-            Size {
-                width: AvailableSpace::Definite(viewport_w),
-                height: AvailableSpace::Definite(viewport_h),
-            },
-            |input, _, context, tstyle| {
-                taffy::compute_leaf_layout(input, tstyle, |_, _| 0.0, |known, available| {
-                    let Some(id) = context.as_deref().copied() else { return Size::ZERO };
-                    let Some(node) = tree.get(id) else { return Size::ZERO };
-                    // M3.2：select 按**最长选项**量宽（浏览器同观感——宽度不随
-                    // 选中项变化），绘制文本仍是选中项标签（node.text）。
-                    let measure_text = if node.tag == "select" {
-                        node.prop("__selectMaxLabel").filter(|s| !s.is_empty()).unwrap_or(&node.text)
-                    } else {
-                        &node.text
-                    };
-                    let size = node.style.font_size.unwrap_or(13.0).max(1.0);
-                    let line = node.style.line_height.unwrap_or(size * 1.4).max(size);
-                    if measure_text.is_empty() {
-                        // 替换元素的内禀内容高度：浏览器给 `<input>` 一个行高，
-                        // `<textarea>` 一个 `rows` 行高。引擎此前一律返回 0 ⇒ 盒高
-                        // 只剩 padding+border（会议设置那批裸 input 实测 12 逻辑 px），
-                        // paint_input 的内容盒被算成 0 而早退，值与 caret 都画不出来。
-                        // 值文本不进 `node.text`（那是 select 标签通道），所以量高**
-                        // 与值无关**——一律给行高，宽度仍交给 flex（0）。
-                        let rows = if node.tag == "textarea" {
-                            node.prop("rows")
-                                .and_then(|r| r.parse::<usize>().ok())
-                                .unwrap_or(2)
-                                .clamp(1, 64) as f32
-                        } else {
-                            0.0
-                        };
-                        let replacement = if node.tag == "input" {
-                            Some(line)
-                        } else if node.tag == "textarea" {
-                            Some(line * rows)
-                        } else {
-                            None
-                        };
-                        return match replacement {
-                            Some(h) => Size { width: 0.0, height: h },
-                            None => Size::ZERO,
-                        };
-                    }
-                    let width = known.width.or_else(|| match available.width {
-                        AvailableSpace::Definite(w) => Some(w),
-                        _ => None,
-                    });
-                    let mut buffer = Buffer::new(&mut font_ref, Metrics::new(size, line));
-                    buffer.set_size(width.filter(|w| *w > 0.0), None);
-                    // 测量与绘制**同一套 Attrs**（含 font-family）：paint 用族列表，
-                    // 这里若只给 weight，两者量出的宽度不同（实测 'Cascadia Mono'
-                    // 量宽 171 / 绘制 195）→ rect 宽刚好、绘制却按 rect 折行，
-                    // 尾巴那一行又被单行高裁掉 = 下拉/菜单标签被截。
-                    buffer.set_text(
-                        measure_text,
-                        &crate::vline::paint::attrs_of(node.style.bold, node.style.font_family.as_deref().unwrap_or(&[])),
-                        Shaping::Advanced,
-                        None,
-                    );
-                    buffer.shape_until_scroll(&mut font_ref, false);
-                    let (mut max_width, mut rows) = (0.0_f32, 0usize);
-                    for run in buffer.layout_runs() { max_width = max_width.max(run.line_w); rows += 1; }
-                    // select 的 ▾ 画在 padding 之内（paint.rs 同源），这里把箭头宽度
-                    // 预留进量宽，否则最长选项标签会顶到箭头底下。
-                    let arrow = if node.tag == "select" { size * 0.9 } else { 0.0 };
-                    Size { width: max_width.ceil() + 1.0 + arrow, height: rows.max(1) as f32 * line }
-                })
-            },
-        ).ok()?;
+        compute_layout(&mut taffy, tree, t_root, (viewport_w, viewport_h), font_ref)?;
 
         // 4. 收集绝对 rects（DFS，父绝对 + 父 padding + taffy location）
         let mut rects = HashMap::new();
         collect_rects(&taffy, tree, root, t_root, &tmap, 0.0, 0.0, &mut rects);
+
+        // 4b. 表格列宽回填：taffy 没有 table 算法，`tr` 只是一条 flex 行，
+        // 单元格之间没有「同列等宽」约束。先按首遍实测 + `<col>` 声明算出列宽，
+        // 再回填到单元格重算一遍（naive 的表头/表体是两张独立 `<table>`，
+        // 不回填就会各按内容宽度错开）。无表格或列宽已一致时跳过第二遍。
+        if apply_table_layout(&mut taffy, tree, root, &tmap, &rects) {
+            compute_layout(&mut taffy, tree, t_root, (viewport_w, viewport_h), font_ref)?;
+            rects.clear();
+            collect_rects(&taffy, tree, root, t_root, &tmap, 0.0, 0.0, &mut rects);
+        }
 
         Some(VLayout {
             rects,
@@ -179,6 +115,15 @@ impl VLayout {
         // M3.4：命中必须尊重 overflow 裁剪盒——滚动后移出容器可视区的子项
         // rect 仍在地图里（可能落到标题栏/弹窗头部下方），不做裁剪会点中
         // 看不见的控件。裁剪口径与 paint 同一实现（child_clip_rect）。
+        //
+        // 「本盒不含落点」**不剪子树**，只否决本节点作命中：绝对定位的后代
+        // 可以越出父盒（vueuc 的 `.v-binder-follower-container` 就恒 `height:0`
+        // 而浮层的盒全在它子节点上）——按父盒剪会让整个下拉/气泡永远 miss。
+        //
+        // `pe_none` = 当前生效的 `pointer-events:none`（CSS 里该属性**继承**，
+        // 后代可用 `all`/`auto` 重新开启）。对指针透明的节点自身不作命中，
+        // 但仍要向下走——naive 的装饰层（`.n-button__border`、
+        // `.n-dropdown-offset-container`）全靠它才不遮住真正挂 handler 的兄弟。
         fn dfs(
             tree: &Tree,
             rects: &HashMap<u32, AbsRect>,
@@ -186,23 +131,36 @@ impl VLayout {
             x: f32,
             y: f32,
             clip: Option<[f32; 4]>,
+            pe_none: bool,
         ) -> Hit {
             let Some(node) = tree.get(id) else { return Hit::Miss };
             if !shown(tree, id) { return Hit::Miss; }
             let Some(rect) = rects.get(&id).copied() else { return Hit::Miss };
-            if !rect.contains(x, y) { return Hit::Miss; }
+            let pe_none = node
+                .style
+                .pointer_events
+                .map_or(pe_none, |p| p == crate::vline::style::PointerEvents::None);
             if let Some(c) = clip {
                 if !(x >= c[0] && x < c[0] + c[2] && y >= c[1] && y < c[1] + c[3]) {
                     return Hit::Miss;
                 }
             }
-            if node.prop("disabled") == Some("true") { return Hit::Blocked; }
+            // `disabled` 必须在「落点确实在它盒里」之后判：本 dfs **不按父盒剪枝**
+            // （绝对定位后代可越出父盒），把 disabled 放在递归之前会让树上任意一个
+            // 远处的禁用控件把**经过它父盒的每一次命中**判成 Blocked——真机症状
+            // = 菜单标题点不开（`hit_test` 返回 None）。
+            if rect.contains(x, y) && node.prop("disabled") == Some("true") {
+                return Hit::Blocked;
+            }
             let child_clip = crate::vline::paint::child_clip_rect(node, rect, clip);
             for &child in node.children.iter().rev() {
-                match dfs(tree, rects, child, x, y, child_clip) {
+                match dfs(tree, rects, child, x, y, child_clip, pe_none) {
                     Hit::Miss => {},
                     hit => return hit,
                 }
+            }
+            if pe_none || !rect.contains(x, y) {
+                return Hit::Miss;
             }
             if node.clickable { return Hit::Target(id); }
             if node.prop("role") == Some("dialog") { return Hit::Blocked; }
@@ -212,13 +170,13 @@ impl VLayout {
         // 热修 §3：浮层（正 z-index / fixed）**先于**常规流命中——与 paint 的
         // 提升层同口径，否则菜单画在最前、点下去却命中被盖住的模态层。
         for id in raised_topmost(tree) {
-            match dfs(tree, &self.rects, id, x, y, None) {
+            match dfs(tree, &self.rects, id, x, y, None, false) {
                 Hit::Miss => {}
                 Hit::Blocked => return None,
                 Hit::Target(hit) => return Some(hit),
             }
         }
-        match dfs(tree, &self.rects, root, x, y, None) {
+        match dfs(tree, &self.rects, root, x, y, None, false) {
             Hit::Target(id) => Some(id),
             Hit::Blocked | Hit::Miss => None,
         }
@@ -229,6 +187,8 @@ impl VLayout {
     /// 浅层命中拿不到它们。disabled 不阻断——`:hover` 与 `:disabled` 可以
     /// 同时成立，由 CSS `:not(:disabled)` 决定样式。
     pub fn hit_test_deep(&self, tree: &Tree, x: f32, y: f32) -> Option<u32> {
+        // dfs 结构与 `hit_test` 完全同口径（同样不剪子树、同样继承 `pe_none`），
+        // 差别只在终端：这里不要求 `clickable`，也不认 dialog 阻断。
         fn dfs(
             tree: &Tree,
             rects: &HashMap<u32, AbsRect>,
@@ -236,11 +196,15 @@ impl VLayout {
             x: f32,
             y: f32,
             clip: Option<[f32; 4]>,
+            pe_none: bool,
         ) -> Option<u32> {
             let node = tree.get(id)?;
             if !shown(tree, id) { return None; }
             let rect = rects.get(&id).copied()?;
-            if !rect.contains(x, y) { return None; }
+            let pe_none = node
+                .style
+                .pointer_events
+                .map_or(pe_none, |p| p == crate::vline::style::PointerEvents::None);
             if let Some(c) = clip {
                 if !(x >= c[0] && x < c[0] + c[2] && y >= c[1] && y < c[1] + c[3]) {
                     return None;
@@ -248,23 +212,74 @@ impl VLayout {
             }
             let child_clip = crate::vline::paint::child_clip_rect(node, rect, clip);
             for &child in node.children.iter().rev() {
-                if let Some(hit) = dfs(tree, rects, child, x, y, child_clip) {
+                if let Some(hit) = dfs(tree, rects, child, x, y, child_clip, pe_none) {
                     return Some(hit);
                 }
             }
-            Some(id)
+            // 命中结果必须**落在自己的盒里**且对指针不透明。零尺寸的提升层壳
+            // （`.v-binder-follower-container`：`left:0;right:0;top:0;height:0` +
+            // vueuc 递增的行内 `z-index:2000+`，是提升层里最上的一个）不豁免——
+            // 它的盒恒不含落点，一旦充当结果就把**全屏任意落点**都判给它，
+            // 真机症状是悬停链变成 `[根…nav, 壳]`：菜单标题永远收不到
+            // `mouseenter`（悬停不开），表单点不中（焦点与合成输入全断）。
+            // 「穿过壳命中其后代」由上面的子树递归达成，不需要豁免。
+            if pe_none || !rect.contains(x, y) {
+                None
+            } else {
+                Some(id)
+            }
         }
         for id in raised_topmost(tree) {
-            if let Some(hit) = dfs(tree, &self.rects, id, x, y, None) {
+            if let Some(hit) = dfs(tree, &self.rects, id, x, y, None, false) {
                 return Some(hit);
             }
         }
-        dfs(tree, &self.rects, tree.root?, x, y, None)
+        dfs(tree, &self.rects, tree.root?, x, y, None, false)
     }
 
     /// 节点数（诊断摘要）
     pub fn len(&self) -> usize {
         self.rects.len()
+    }
+
+    /// 浮层收敛的几何回传：`{"w":…,"h":…,"rects":{"<id>":[x,y,w,h],…}}`。
+    /// 只带**可见**节点（`rects` 已按 shown 过滤）。
+    ///
+    /// 单位口径见 [`VLayout::rects_json_at`]——本函数是 `dpi = 1.0` 的快捷方式，
+    /// 用于「布局即逻辑像素」的 `--vline` 演示链路（`resolve_native_styles`
+    /// 不做 `scale_all`）。
+    pub fn rects_json(&self, w: f32, h: f32) -> String {
+        self.rects_json_at(w, h, 1.0)
+    }
+
+    /// 同上，但把**物理**像素的 rects/视口换算成 **CSS 逻辑像素**再回传
+    /// （`dpi` = 宿主 DPI，如 200% 下为 2.0）。
+    ///
+    /// 为什么必须是逻辑像素：JS 侧 vueuc 的 `Follower` 拿到 rect 后把位移写成
+    /// **行内样式** `transform: translate(Npx)`，而行内 `Px` 会在下一轮解析里被
+    /// `Style::scale_all(dpi)` 再乘一次 DPI。直接给物理像素 = 位移被放大两次
+    /// （200% 屏上浮层跑到目标位置的两倍远），且永远不收敛。
+    pub fn rects_json_at(&self, w: f32, h: f32, dpi: f32) -> String {
+        let d = if dpi.is_finite() && dpi > 0.0 { dpi } else { 1.0 };
+        let (w, h) = (w / d, h / d);
+        let mut s = String::with_capacity(self.rects.len() * 32 + 32);
+        s.push_str(&format!("{{\"w\":{w},\"h\":{h},\"rects\":{{"));
+        let mut first = true;
+        for (id, r) in &self.rects {
+            if !first {
+                s.push(',');
+            }
+            first = false;
+            s.push_str(&format!(
+                "\"{id}\":[{:.2},{:.2},{:.2},{:.2}]",
+                r.x / d,
+                r.y / d,
+                r.w / d,
+                r.h / d
+            ));
+        }
+        s.push_str("}}");
+        s
     }
 
     /// 首个可点击节点的矩形（冒烟断言用）
@@ -416,6 +431,372 @@ fn raised_topmost(tree: &Tree) -> Vec<u32> {
     found.into_iter().map(|(_, _, id)| id).collect()
 }
 
+/// 跑一遍 taffy 布局。抽成函数是因为表格要算两遍（先量、再按列宽回填重算）。
+fn compute_layout(
+    taffy: &mut TaffyTree<u32>,
+    tree: &Tree,
+    t_root: NodeId,
+    viewport: (f32, f32),
+    font_ref: &mut FontSystem,
+) -> Option<()> {
+    taffy
+        .compute_layout_with_measure(
+            t_root,
+            Size {
+                width: AvailableSpace::Definite(viewport.0),
+                height: AvailableSpace::Definite(viewport.1),
+            },
+            |input, _, context, tstyle| {
+                taffy::compute_leaf_layout(input, tstyle, |_, _| 0.0, |known, available| {
+                    let Some(id) = context.as_deref().copied() else { return Size::ZERO };
+                    let Some(node) = tree.get(id) else { return Size::ZERO };
+                    // M3.2：select 按**最长选项**量宽（浏览器同观感——宽度不随
+                    // 选中项变化），绘制文本仍是选中项标签（node.text）。
+                    let measure_text = if node.tag == "select" {
+                        node.prop("__selectMaxLabel").filter(|s| !s.is_empty()).unwrap_or(&node.text)
+                    } else {
+                        &node.text
+                    };
+                    let size = node.style.font_size.unwrap_or(13.0).max(1.0);
+                    let line = node.style.line_height.unwrap_or(size * 1.4).max(size);
+                    if measure_text.is_empty() {
+                        // 替换元素的内禀内容高度：浏览器给 `<input>` 一个行高、
+                        // `<textarea>` 一个 `rows` 行高。一律返回 0 ⇒ 盒高只剩
+                        // padding+border（会议设置那批裸 input 实测 12 逻辑 px），
+                        // paint_input 的内容盒被算成 0 而早退，值与 caret 都画不出来。
+                        // 值文本不进 `node.text`（那是 select 标签通道），所以量高
+                        // **与值无关**——一律给行高，宽度仍交给 flex（0）。
+                        let rows = if node.tag == "textarea" {
+                            node.prop("rows")
+                                .and_then(|r| r.parse::<usize>().ok())
+                                .unwrap_or(2)
+                                .clamp(1, 64) as f32
+                        } else {
+                            0.0
+                        };
+                        return if node.tag == "input" {
+                            Some(Size { width: 0.0, height: line })
+                        } else if node.tag == "textarea" {
+                            Some(Size { width: 0.0, height: line * rows })
+                        } else {
+                            None
+                        }
+                        .unwrap_or(Size::ZERO);
+                    }
+                    let width = known.width.or_else(|| match available.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        _ => None,
+                    });
+                    let mut buffer = Buffer::new(&mut *font_ref, Metrics::new(size, line));
+                    buffer.set_size(width.filter(|w| *w > 0.0), None);
+                    // 测量与绘制**同一套 Attrs**（含 font-family）：paint 用族列表，
+                    // 这里若只给 weight，两者量出的宽度不同（实测 'Cascadia Mono'
+                    // 量宽 171 / 绘制 195）→ rect 宽刚好、绘制却按 rect 折行，
+                    // 尾巴那一行又被单行高裁掉 = 下拉/菜单标签被截。
+                    buffer.set_text(
+                        measure_text,
+                        &crate::vline::paint::attrs_of(node.style.bold, node.style.font_family.as_deref().unwrap_or(&[])),
+                        Shaping::Advanced,
+                        None,
+                    );
+                    buffer.shape_until_scroll(&mut *font_ref, false);
+                    let (mut max_width, mut rows) = (0.0_f32, 0usize);
+                    for run in buffer.layout_runs() { max_width = max_width.max(run.line_w); rows += 1; }
+                    // select 的 ▾ 画在 padding 之内（paint.rs 同源），这里把箭头宽度
+                    // 预留进量宽，否则最长选项标签会顶到箭头底下。
+                    let arrow = if node.tag == "select" { size * 0.9 } else { 0.0 };
+                    Size { width: max_width.ceil() + 1.0 + arrow, height: rows.max(1) as f32 * line }
+                })
+            },
+        )
+        .ok()?;
+    Some(())
+}
+
+/// 表格两遍布局的第二遍：按声明/实测推算列宽，回填到单元格。
+///
+/// 引擎没有 CSS table 算法——`table/thead/tbody` 按 Block 纵排、`tr` 是一条
+/// Flex 行，单元格只是普通 flex 子项，没有「同一列等宽」语义。naive 的
+/// NDataTable 把列宽写在 `<colgroup><col style="width:…">`（表头与表体**两张
+/// 独立 `<table>`**，flex-height/max-height 档位），不按声明回填，两表的列
+/// 就会各按内容宽度排开、表头与数据错位。
+///
+/// 口径（table-layout:fixed 的近似）：
+/// - 列宽来源优先级：`<col>` 声明 > 首行单元格声明 > 首遍实测内容宽；
+/// - 有声明列 + 无声明列：未声明列均分剩余宽度；
+/// - 全部有声明：按表格内容宽整体等比放大（`width:100%` 下表宽大于声明总和）；
+/// - 无任何声明：按内容宽定列，剩余均分（`table-layout:auto` 的近似）；
+/// - 单元格 `flex-shrink:0`——CSS 里 `td` 不是 flex 项，不该被压缩。
+///
+/// 返回是否改动了任何单元格（false 则不跑第二遍）。
+fn apply_table_layout(
+    taffy: &mut TaffyTree<u32>,
+    tree: &Tree,
+    root: u32,
+    tmap: &HashMap<u32, NodeId>,
+    rects: &HashMap<u32, AbsRect>,
+) -> bool {
+    let mut changed = false;
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let Some(node) = tree.get(id) else { continue };
+        if node.tag.eq_ignore_ascii_case("table") {
+            changed |= apply_one_table(taffy, tree, id, tmap, rects);
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    changed
+}
+
+fn apply_one_table(
+    taffy: &mut TaffyTree<u32>,
+    tree: &Tree,
+    table_id: u32,
+    tmap: &HashMap<u32, NodeId>,
+    rects: &HashMap<u32, AbsRect>,
+) -> bool {
+    let Some(table) = tree.get(table_id) else { return false };
+    let Some(table_rect) = rects.get(&table_id) else { return false };
+    let s = &table.style;
+    let pad = s.padding.left + s.padding.right;
+    let border = s.border_width.max(s.border_edges.left) + s.border_width.max(s.border_edges.right);
+    let content_w = (table_rect.w - pad - border).max(0.0);
+    if content_w <= 0.0 {
+        return false;
+    }
+
+    let rows = collect_table_rows(tree, table_id);
+    if rows.is_empty() {
+        return false;
+    }
+    let cols_declared = collect_col_specs(tree, table_id);
+    let n_cols = rows
+        .iter()
+        .map(|r| r.iter().map(|(_, span)| *span).sum::<usize>())
+        .max()
+        .unwrap_or(0)
+        .max(cols_declared.len());
+    if n_cols == 0 {
+        return false;
+    }
+
+    // 声明列宽：`<col>` 优先，首行单元格补缺（fixed 布局：首行定列宽）。
+    let mut explicit: Vec<Option<f32>> = vec![None; n_cols];
+    for (i, w) in cols_declared.iter().enumerate().take(n_cols) {
+        explicit[i] = w.and_then(|d| resolve_table_dim(d, content_w));
+    }
+    if let Some(first) = rows.first() {
+        let mut col = 0usize;
+        for &(cell, span) in first {
+            let span = span.min(n_cols - col).max(1);
+            let w = tree
+                .get(cell)
+                .and_then(|c| c.style.width)
+                .and_then(|d| resolve_table_dim(d, content_w));
+            if let Some(w) = w {
+                if span == 1 {
+                    if explicit[col].is_none() {
+                        explicit[col] = Some(w);
+                    }
+                } else if (col..col + span).all(|i| explicit[i].is_none()) {
+                    for i in col..col + span {
+                        explicit[i] = Some(w / span as f32);
+                    }
+                }
+            }
+            col += span;
+            if col >= n_cols {
+                break;
+            }
+        }
+    }
+
+    let declared = explicit.iter().filter(|w| w.is_some()).count();
+    let mut widths = vec![0.0f32; n_cols];
+    if declared > 0 {
+        let flex_cols: Vec<usize> = (0..n_cols).filter(|&i| explicit[i].is_none()).collect();
+        let sum: f32 = explicit.iter().flatten().sum();
+        if flex_cols.is_empty() {
+            if sum > 0.0 {
+                let k = content_w / sum;
+                for i in 0..n_cols {
+                    widths[i] = explicit[i].unwrap_or(0.0) * k;
+                }
+            } else {
+                widths.fill(content_w / n_cols as f32);
+            }
+        } else {
+            for i in 0..n_cols {
+                if let Some(w) = explicit[i] {
+                    widths[i] = w;
+                }
+            }
+            let leftover = content_w - sum;
+            if leftover > 0.0 {
+                let per = leftover / flex_cols.len() as f32;
+                for i in flex_cols {
+                    widths[i] = per;
+                }
+            }
+        }
+    } else {
+        // 无声明：按首遍实测内容宽定列（跨列单元格只在整段为空时均分）。
+        let mut any = false;
+        for row in &rows {
+            let mut col = 0usize;
+            for &(cell, span) in row {
+                let span = span.min(n_cols - col).max(1);
+                if let Some(r) = rects.get(&cell) {
+                    if span == 1 {
+                        widths[col] = widths[col].max(r.w);
+                        any = true;
+                    } else if (col..col + span).all(|i| widths[i] <= 0.0) {
+                        let each = r.w / span as f32;
+                        for i in col..col + span {
+                            widths[i] = each;
+                        }
+                        any = true;
+                    }
+                }
+                col += span;
+                if col >= n_cols {
+                    break;
+                }
+            }
+        }
+        if !any {
+            return false;
+        }
+        let sum: f32 = widths.iter().sum();
+        if sum > 0.0 && sum < content_w {
+            let add = (content_w - sum) / n_cols as f32;
+            for w in &mut widths {
+                *w += add;
+            }
+        }
+    }
+
+    // 回填到单元格：跨列单元格取所跨列宽之和。
+    let mut changed = false;
+    for row in &rows {
+        let mut col = 0usize;
+        for &(cell, span) in row {
+            let span = span.min(n_cols - col).max(1);
+            let want: f32 = widths[col..col + span].iter().sum();
+            col += span;
+            if want <= 0.5 {
+                continue;
+            }
+            if rects.get(&cell).is_some_and(|r| (r.w - want).abs() <= 0.5) {
+                continue;
+            }
+            let Some(&nid) = tmap.get(&cell) else { continue };
+            let Ok(cur) = taffy.style(nid) else { continue };
+            let mut st = cur.clone();
+            st.size.width = taffy::Dimension::length(want);
+            st.flex_shrink = 0.0;
+            if taffy.set_style(nid, st).is_ok() {
+                changed = true;
+            }
+            if col >= n_cols {
+                break;
+            }
+        }
+    }
+    changed
+}
+
+fn resolve_table_dim(d: style::Dim, content_w: f32) -> Option<f32> {
+    match d {
+        style::Dim::Px(v) => Some(v),
+        style::Dim::Percent(p) => Some(content_w * p),
+        style::Dim::Auto => None,
+    }
+}
+
+/// 本表的行（`tr`）；碰到嵌套 `<table>` 不再下钻（它自成一页）。
+fn collect_table_rows(tree: &Tree, table_id: u32) -> Vec<Vec<(u32, usize)>> {
+    fn walk(tree: &Tree, id: u32, out: &mut Vec<u32>) {
+        let Some(node) = tree.get(id) else { return };
+        for &c in &node.children {
+            let Some(cn) = tree.get(c) else { continue };
+            let tag = cn.tag.as_str();
+            if tag.eq_ignore_ascii_case("table") {
+                continue;
+            }
+            if tag.eq_ignore_ascii_case("tr") {
+                out.push(c);
+            } else if tag.eq_ignore_ascii_case("thead")
+                || tag.eq_ignore_ascii_case("tbody")
+                || tag.eq_ignore_ascii_case("tfoot")
+            {
+                walk(tree, c, out);
+            }
+        }
+    }
+    let mut row_ids = Vec::new();
+    walk(tree, table_id, &mut row_ids);
+    let mut rows = Vec::new();
+    for rid in row_ids {
+        let Some(row) = tree.get(rid) else { continue };
+        let cells: Vec<(u32, usize)> = row
+            .children
+            .iter()
+            .filter_map(|&c| {
+                let cn = tree.get(c)?;
+                if !(cn.tag.eq_ignore_ascii_case("td") || cn.tag.eq_ignore_ascii_case("th")) {
+                    return None;
+                }
+                let span = cn
+                    .prop("colspan")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                Some((c, span))
+            })
+            .collect();
+        if !cells.is_empty() {
+            rows.push(cells);
+        }
+    }
+    rows
+}
+
+/// `<colgroup><col style="width:…">`（含直接挂在 `<table>` 下的 `<col>`）。
+fn collect_col_specs(tree: &Tree, table_id: u32) -> Vec<Option<style::Dim>> {
+    fn push_col(tree: &Tree, id: u32, out: &mut Vec<Option<style::Dim>>) {
+        let Some(col) = tree.get(id) else { return };
+        if !col.tag.eq_ignore_ascii_case("col") {
+            return;
+        }
+        let span = col
+            .prop("span")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let w = match col.style.width {
+            Some(style::Dim::Auto) | None => None,
+            other => other,
+        };
+        for _ in 0..span {
+            out.push(w);
+        }
+    }
+    let mut out = Vec::new();
+    let Some(table) = tree.get(table_id) else { return out };
+    for &c in &table.children {
+        let Some(cn) = tree.get(c) else { continue };
+        if cn.tag.eq_ignore_ascii_case("colgroup") {
+            for &cc in &cn.children {
+                push_col(tree, cc, &mut out);
+            }
+        } else {
+            push_col(tree, c, &mut out);
+        }
+    }
+    out
+}
+
 fn create_nodes(
     taffy: &mut TaffyTree<u32>,
     tree: &Tree,
@@ -429,6 +810,12 @@ fn create_nodes(
     // 注释节点不是盒子：v-if 关闭分支留下的是注释锚点，若参与布局会各吃一份
     // flex gap（SIF 面板曾因此多出 56px 空白）。
     if node.kind == Kind::Comment {
+        return None;
+    }
+    // `colgroup`/`col` 是列宽**声明**不是盒子：建节点会让 `col` 的 inline
+    // `width` 变成一个真实占位盒，把 `tr` 之外的空间吃掉。列宽由
+    // `apply_table_layout` 单独读取后回填到单元格。
+    if node.tag.eq_ignore_ascii_case("colgroup") || node.tag.eq_ignore_ascii_case("col") {
         return None;
     }
     let style = to_taffy_style(&node.tag, &node.style);
@@ -483,8 +870,27 @@ fn collect_rects(
         return;
     }
     let Ok(lay) = taffy.layout(tid) else { return };
-    let abs_x = parent_abs_x + lay.location.x;
-    let abs_y = parent_abs_y + lay.location.y;
+    let Some(node) = tree.get(id) else { return };
+    // CSS `transform` 的平移分量：百分比相对**自身 border-box**，只能在布局
+    // 后求值。偏移加在本节点（及其子树）的绝对坐标上——与真实 transform 一样
+    // 不占布局空间、不改变自身盒尺寸，只挪绘制/命中位置。
+    let (tx, ty) = match node.style.transform_translate {
+        Some([dx, dy]) => (
+            match dx {
+                crate::vline::style::Dim::Px(v) => v,
+                crate::vline::style::Dim::Percent(p) => lay.size.width * p,
+                crate::vline::style::Dim::Auto => 0.0,
+            },
+            match dy {
+                crate::vline::style::Dim::Px(v) => v,
+                crate::vline::style::Dim::Percent(p) => lay.size.height * p,
+                crate::vline::style::Dim::Auto => 0.0,
+            },
+        ),
+        None => (0.0, 0.0),
+    };
+    let abs_x = parent_abs_x + lay.location.x + tx;
+    let abs_y = parent_abs_y + lay.location.y + ty;
     rects.insert(
         id,
         AbsRect {
@@ -494,7 +900,6 @@ fn collect_rects(
             h: lay.size.height,
         },
     );
-    let Some(node) = tree.get(id) else { return };
     // taffy location 已相对父 padding-box 原点，子坐标不再叠加 padding
     let child_ox = abs_x;
     let child_oy = abs_y;
@@ -508,7 +913,7 @@ fn collect_rects(
 /// 缺省 `display`（A3.2）：CSS UA 语义——块级标签默认 Block，其余按 Flex 近似。
 ///
 /// 为什么按标签而不是一刀切：taffy 无 inline/table 布局，而旧实现全树缺省 Flex
-/// 才勉强拼出横排。若把 `div` 也继续当 Flex 行容器，`find-panel` / `submenu`
+/// 才勉强拼出横排。若把 `div` 也继续当 Flex 行容器，`find-panel` / `.n-dropdown-menu`
 /// 这类「块级盒子内纵排」的规则在 CSS 层切主从（A.4）后会整片错位；反之把
 /// `span`/`button`/`tr` 当 Block 又会让内联内容与表格行塌成纵列。故取
 /// 「块级标签 → Block，inline/表格行/自定义控件 → Flex」。
@@ -548,7 +953,7 @@ fn ua_display(tag: &str) -> DisplayKind {
 
 fn to_taffy_style(tag: &str, s: &Style) -> taffy::Style {
     use taffy::{
-        AlignItems, Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentage,
+        Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentage,
         LengthPercentageAuto, Overflow, Point, Position,
     };
     let display = match s.display.unwrap_or_else(|| default_display(tag)) {
@@ -588,19 +993,35 @@ fn to_taffy_style(tag: &str, s: &Style) -> taffy::Style {
             FlexDir::Row => FlexDirection::Row,
             FlexDir::Column => FlexDirection::Column,
         },
-        justify_content: Some(match s.justify_content.unwrap_or(ContentAlign::FlexStart) {
-            ContentAlign::FlexStart => JustifyContent::FLEX_START,
-            ContentAlign::Center => JustifyContent::CENTER,
-            ContentAlign::FlexEnd => JustifyContent::FLEX_END,
-            ContentAlign::SpaceBetween => JustifyContent::SPACE_BETWEEN,
-            ContentAlign::SpaceAround => JustifyContent::SPACE_AROUND,
-        }),
-        align_items: Some(match s.align_items.unwrap_or(ItemsAlign::Stretch) {
-            ItemsAlign::Stretch => AlignItems::STRETCH,
-            ItemsAlign::Center => AlignItems::CENTER,
-            ItemsAlign::FlexStart => AlignItems::FLEX_START,
-            ItemsAlign::FlexEnd => AlignItems::FLEX_END,
-        }),
+        // 网格容器的 justify-content 缺省是 `normal`（隐式 auto 轨道先撑满容器，
+        // 再由 justify-items 对齐项），强塞 flex-start 会让 auto 轨道塌成内容宽、
+        // 项贴左 —— `display:grid; place-items:center` 因此只在纵向居中。
+        justify_content: match (display, s.justify_content) {
+            (Display::Grid, None) => None,
+            (_, Some(a)) => Some(match a {
+                ContentAlign::FlexStart => JustifyContent::FLEX_START,
+                ContentAlign::Center => JustifyContent::CENTER,
+                ContentAlign::FlexEnd => JustifyContent::FLEX_END,
+                ContentAlign::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+                ContentAlign::SpaceAround => JustifyContent::SPACE_AROUND,
+                ContentAlign::Stretch => JustifyContent::STRETCH,
+            }),
+            (_, None) => Some(JustifyContent::FLEX_START),
+        },
+        align_items: Some(map_items_align(s.align_items.unwrap_or(ItemsAlign::Stretch))),
+        // —— CSS Grid ——
+        //
+        // 网格模板/定位在 `style.rs` 解析（CSS 值已做 var()/calc() 求值），这里
+        // 一比一喂给 taffy。命名区域靠 taffy 的 `grid-template-areas` + `NamedLine`：
+        // 它会为每个区域合成 `<name>-start`/`<name>-end` 两条命名线，
+        // `grid-area: label` 因此无需在布局期反查父容器。
+        grid_template_rows: map_grid_template(s.grid_template_rows.as_deref()),
+        grid_template_columns: map_grid_template(s.grid_template_columns.as_deref()),
+        grid_template_areas: map_grid_areas(s.grid_template_areas.as_deref()),
+        grid_row: grid_placement_axis(s.grid_area_name.as_deref(), s.grid_row),
+        grid_column: grid_placement_axis(s.grid_area_name.as_deref(), s.grid_column),
+        justify_items: s.justify_items.map(map_items_align),
+        align_content: s.align_content.map(map_content_align),
         align_self: s.align_self.map(|a| match a {
             ItemsAlign::Stretch => taffy::AlignSelf::STRETCH,
             ItemsAlign::Center => taffy::AlignSelf::CENTER,
@@ -626,7 +1047,7 @@ fn to_taffy_style(tag: &str, s: &Style) -> taffy::Style {
         },
         flex_grow: s.flex_grow.unwrap_or(0.0),
         flex_shrink: s.flex_shrink.unwrap_or(1.0),
-        flex_basis: map_dim(s.flex_basis),
+        flex_basis: map_dim(grow_basis(s)),
         border: taffy::Rect {
             left: LengthPercentage::length(s.border_width.max(s.border_edges.left)),
             right: LengthPercentage::length(s.border_width.max(s.border_edges.right)),
@@ -657,6 +1078,32 @@ fn map_dim(d: Option<style::Dim>) -> Dimension {
     }
 }
 
+/// `flex:1 1 0`（以及 `flex:1`/`flex-basis:0%`）的 basis 归一。
+///
+/// 真机症状：naive 下拉只有快捷键落墨、菜单项标签整片隐身，面板量宽 92（= 前缀
+/// 28 + 后缀 64），行内标签却按内容 127 画——盒与内容不符，`overflow:hidden` 的
+/// `.mi-label` 拿到 0 宽。
+///
+/// 根因在 taffy 的**内在尺寸（max-content / min-content）测量**：`flex-basis` 是
+/// 确定长度时，该项的内在贡献就取这个确定值（0），于是「宽度 auto + 绝对定位」的
+/// shrink-to-fit 浮层（naive 的 dropdown / popover / select 全是这个形状）量出的
+/// 容器宽**不含**任何 `flex:1 1 0` 子项的内容。CSS 弹性盒规范与 Chrome 相反：
+/// 在 indefinite 约束下测量时，可增长项按**内容宽**贡献。
+///
+/// 这里把 grow>0 的 0 basis 记成 auto：内在测量拿到内容宽（浮层被撑到正确的
+/// shrink-to-fit 宽）；定宽容器里终值不变——basis 0 时项 = 容器 − 不可缩兄弟，
+/// basis auto 时项 = 内容 + (容器 − 内容 − 不可缩兄弟)，两式相等。
+fn grow_basis(s: &Style) -> Option<style::Dim> {
+    let grow = s.flex_grow.unwrap_or(0.0);
+    if grow <= 0.0 {
+        return s.flex_basis;
+    }
+    match s.flex_basis {
+        Some(style::Dim::Px(0.0)) | Some(style::Dim::Percent(0.0)) | None => None,
+        other => other,
+    }
+}
+
 fn map_minmax_dim(d: Option<style::Dim>) -> taffy::LengthPercentageAuto {
     match d.unwrap_or(style::Dim::Auto) {
         style::Dim::Px(v) => taffy::LengthPercentageAuto::length(v),
@@ -670,6 +1117,156 @@ fn map_inset(d: Option<style::Dim>) -> taffy::LengthPercentageAuto {
         style::Dim::Px(v) => taffy::LengthPercentageAuto::length(v),
         style::Dim::Percent(p) => taffy::LengthPercentageAuto::percent(p),
         style::Dim::Auto => taffy::LengthPercentageAuto::auto(),
+    }
+}
+
+fn map_items_align(a: ItemsAlign) -> taffy::AlignItems {
+    match a {
+        ItemsAlign::Stretch => taffy::AlignItems::STRETCH,
+        ItemsAlign::Center => taffy::AlignItems::CENTER,
+        ItemsAlign::FlexStart => taffy::AlignItems::FLEX_START,
+        ItemsAlign::FlexEnd => taffy::AlignItems::FLEX_END,
+    }
+}
+
+fn map_content_align(a: ContentAlign) -> taffy::AlignContent {
+    match a {
+        ContentAlign::FlexStart => taffy::AlignContent::FLEX_START,
+        ContentAlign::Center => taffy::AlignContent::CENTER,
+        ContentAlign::FlexEnd => taffy::AlignContent::FLEX_END,
+        ContentAlign::SpaceBetween => taffy::AlignContent::SPACE_BETWEEN,
+        ContentAlign::SpaceAround => taffy::AlignContent::SPACE_AROUND,
+        ContentAlign::Stretch => taffy::AlignContent::STRETCH,
+    }
+}
+
+fn map_grid_template(
+    list: Option<&[style::GridTemplateComponent]>,
+) -> Vec<taffy::GridTemplateComponent<String>> {
+    let Some(list) = list else { return Vec::new() };
+    list.iter()
+        .map(|c| match c {
+            style::GridTemplateComponent::Single(t) => {
+                taffy::GridTemplateComponent::Single(map_grid_track(t))
+            }
+            style::GridTemplateComponent::Repeat(count, tracks) => {
+                taffy::GridTemplateComponent::Repeat(taffy::GridTemplateRepetition {
+                    count: match count {
+                        style::GridRepeat::AutoFill => taffy::RepetitionCount::AutoFill,
+                        style::GridRepeat::AutoFit => taffy::RepetitionCount::AutoFit,
+                        style::GridRepeat::Count(n) => taffy::RepetitionCount::Count(*n),
+                    },
+                    tracks: tracks.iter().map(map_grid_track).collect(),
+                    line_names: Vec::new(),
+                })
+            }
+        })
+        .collect()
+}
+
+fn map_grid_track(t: &style::GridTrack) -> taffy::TrackSizingFunction {
+    taffy::TrackSizingFunction { min: map_min_track(t.min), max: map_max_track(t.max) }
+}
+
+fn map_min_track(t: style::GridTrackSize) -> taffy::MinTrackSizingFunction {
+    use style::GridTrackSize as G;
+    match t {
+        G::Px(v) => taffy::MinTrackSizingFunction::length(v),
+        G::Percent(p) => taffy::MinTrackSizingFunction::percent(p),
+        // `fr` / `fit-content` 的下限按 CSS 语义都是 auto（`1fr` = `minmax(auto, 1fr)`）
+        G::Fr(_) | G::Auto | G::FitContent(_) => taffy::MinTrackSizingFunction::auto(),
+        G::MinContent => taffy::MinTrackSizingFunction::min_content(),
+        G::MaxContent => taffy::MinTrackSizingFunction::max_content(),
+    }
+}
+
+fn map_max_track(t: style::GridTrackSize) -> taffy::MaxTrackSizingFunction {
+    use style::GridTrackSize as G;
+    match t {
+        G::Px(v) => taffy::MaxTrackSizingFunction::length(v),
+        G::Percent(p) => taffy::MaxTrackSizingFunction::percent(p),
+        G::Fr(f) => taffy::MaxTrackSizingFunction::fr(f),
+        G::Auto => taffy::MaxTrackSizingFunction::auto(),
+        // 作上限时 `min-content` 按规范退化为 `max-content`
+        G::MinContent | G::MaxContent => taffy::MaxTrackSizingFunction::max_content(),
+        G::FitContent(limit) => taffy::MaxTrackSizingFunction::fit_content_px(limit),
+    }
+}
+
+/// `grid-template-areas` → taffy 区域表（行/列数按模板**含空单元**的完整尺寸）。
+///
+/// CSS 要求同名区域为矩形；非矩形输入不拒绝，取同名格的**最小包围盒**
+/// （浏览器对非矩形模板同样按包围盒定位）。
+fn map_grid_areas(
+    rows: Option<&[Vec<Option<String>>]>,
+) -> Option<taffy::GridTemplateAreas<String>> {
+    let rows = rows?;
+    let row_count = rows.len();
+    let column_count = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if row_count == 0 || column_count == 0 {
+        return None;
+    }
+    // (名称, (r0, r1, c0, c1))：闭区间，0 基
+    let mut names: Vec<(&str, (u16, u16, u16, u16))> = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            let Some(name) = cell.as_deref() else { continue };
+            match names.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, b)) => {
+                    b.0 = b.0.min(r as u16);
+                    b.1 = b.1.max(r as u16);
+                    b.2 = b.2.min(c as u16);
+                    b.3 = b.3.max(c as u16);
+                }
+                None => names.push((name, (r as u16, r as u16, c as u16, c as u16))),
+            }
+        }
+    }
+    let areas = names
+        .into_iter()
+        .map(|(name, (r0, r1, c0, c1))| taffy::GridTemplateArea {
+            name: name.to_string(),
+            // 区域线号是 1 基：第 r 行占 (r+1 .. r+2) 两条线
+            row_start: r0 + 1,
+            row_end: r1 + 2,
+            column_start: c0 + 1,
+            column_end: c1 + 2,
+        })
+        .collect();
+    Some(taffy::GridTemplateAreas {
+        areas,
+        row_count: row_count as u16,
+        column_count: column_count as u16,
+    })
+}
+
+/// 单轴的网格定位：显式 `grid-row`/`grid-column` 优先，否则按 `grid-area` 名称
+/// （taffy 会把区域名解析成 `<name>-start`/`<name>-end` 命名线）。
+fn grid_placement_axis(
+    area: Option<&str>,
+    explicit: Option<[style::GridLine; 2]>,
+) -> taffy::Line<taffy::GridPlacement<String>> {
+    if let Some(pair) = explicit {
+        return taffy::Line {
+            start: map_grid_placement(pair[0]),
+            end: map_grid_placement(pair[1]),
+        };
+    }
+    if let Some(name) = area {
+        return taffy::Line {
+            start: taffy::GridPlacement::NamedLine(name.to_string(), 1),
+            end: taffy::GridPlacement::NamedLine(name.to_string(), -1),
+        };
+    }
+    taffy::Line { start: taffy::GridPlacement::Auto, end: taffy::GridPlacement::Auto }
+}
+
+fn map_grid_placement(line: style::GridLine) -> taffy::GridPlacement<String> {
+    match line {
+        style::GridLine::Auto => taffy::GridPlacement::Auto,
+        // taffy 的 GridLine 类型不公开，走官方 `line()` 助手构造
+        style::GridLine::Line(i) => taffy::style_helpers::line(i),
+        style::GridLine::Span(n) => taffy::GridPlacement::Span(n),
     }
 }
 
@@ -707,6 +1304,53 @@ mod tests {
         // panel 在 root 左上角（flex-start 默认）
         assert!(panel_rect.x >= 0.0);
         assert!(panel_rect.y >= 0.0);
+    }
+
+    /// 浮层几何回传的单位口径：JS 侧 Follower 把位移写成行内 `translate(Npx)`，
+    /// 下一轮解析 `scale_all(dpi)` 会再乘一次 DPI ⇒ 给物理像素等于放大两次。
+    /// 因此 rects/视口必须按 dpi 归一成 **CSS 逻辑像素**。
+    #[test]
+    fn rects_json_reports_logical_pixels_at_dpi() {
+        // 模拟 200% DPI 的已缩放布局：样式 Px 经 `scale_all(2)` 后，面板的
+        // 200×100 逻辑声明在 taffy 里就是 400×200 物理像素。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fpanel",
+            "y\x1f2\x1fmargin-left\x1f100px",
+            "y\x1f2\x1fmargin-top\x1f50px",
+            "y\x1f2\x1fwidth\x1f400px",
+            "y\x1f2\x1fheight\x1f200px",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 1600.0, 1200.0).expect("layout");
+        let r = layout.rects.get(&2).copied().expect("panel rect");
+        assert_eq!((r.x, r.y, r.w, r.h), (100.0, 50.0, 400.0, 200.0));
+
+        let physical = layout.rects_json(1600.0, 1200.0);
+        let logical = layout.rects_json_at(1600.0, 1200.0, 2.0);
+        // 旧口径（--vline 链路 dpi=1，物理即逻辑）逐字节不变
+        assert!(
+            physical.starts_with(r#"{"w":1600,"h":1200,"rects":{"#),
+            "rects_json 仍按 1:1 输出：{physical}"
+        );
+        assert!(
+            physical.contains(r#""2":[100.00,50.00,400.00,200.00]"#),
+            "rects_json 未变：{physical}"
+        );
+        // 新口径：视口与 rect 一同除以 dpi
+        assert!(
+            logical.starts_with(r#"{"w":800,"h":600,"rects":{"#),
+            "视口要按 dpi 归一：{logical}"
+        );
+        assert!(
+            logical.contains(r#""2":[50.00,25.00,200.00,100.00]"#),
+            "rect 要按 dpi 归一：{logical}"
+        );
+        // 非法 dpi 不得把几何变成 NaN/0
+        assert_eq!(layout.rects_json_at(1600.0, 1200.0, 0.0), physical);
     }
 
     #[test]
@@ -832,6 +1476,197 @@ mod tests {
         assert!(!crate::vline::paint::stacks_above(
             tree.get(2).expect("node 2")
         ));
+    }
+
+    #[test]
+    fn zero_size_raised_shell_still_hits_overlay_child() {
+        // 与上一条配成一对：命中豁免**只给零尺寸定位壳**（vueuc 的
+        // `.v-binder-follower-container` = `height:0` + 正 z-index）。壳自身
+        // 不可见，但 CSS overflow 默认可见，浮层的盒在子节点上——不豁免子树
+        // 就永远 miss（下拉/气泡点哪都没反应）。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fwidth\x1f400px",
+            "y\x1f1\x1fheight\x1f300px",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fOVL",
+            "y\x1f2\x1fposition\x1fabsolute",
+            "y\x1f2\x1ftop\x1f0px",
+            "y\x1f2\x1fleft\x1f0px",
+            "y\x1f2\x1fwidth\x1f400px",
+            "y\x1f2\x1fheight\x1f0px",
+            "y\x1f2\x1fz-index\x1f2000",
+            "i\x1f3\x1f2\x1f-",
+            "c\x1f3\x1fmenu",
+            "p\x1f3\x1fonClick\x1f-",
+            "y\x1f3\x1fposition\x1fabsolute",
+            "y\x1f3\x1ftop\x1f60px",
+            "y\x1f3\x1fleft\x1f40px",
+            "y\x1f3\x1fwidth\x1f120px",
+            "y\x1f3\x1fheight\x1f80px",
+            "y\x1f3\x1fbackground\x1f#ff0000",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 400.0, 300.0).expect("layout");
+        // 落点在壳（height:0）之外、菜单盒之内 → 仍须命中浮层子项
+        assert_eq!(layout.hit_test(&tree, 80.0, 100.0), Some(3));
+        assert_eq!(layout.hit_test_deep(&tree, 80.0, 100.0), Some(3));
+        // 壳与菜单之外 → 不命中（提升层不吞全屏点击）
+        assert_eq!(layout.hit_test(&tree, 300.0, 200.0), None);
+    }
+
+    #[test]
+    fn zero_size_raised_shell_does_not_claim_points_outside_it() {
+        // 上一条的**另一半**：豁免只用于「穿过壳去命中其后代」，壳自身不得充当
+        // 命中结果。vueuc 的 `.v-binder-follower-container` 恒 `height:0` 且带
+        // 递增的行内 `z-index:2000+` ⇒ 它永远是「最上的提升层」，一旦壳自己算
+        // 命中，**全屏任意落点**都归它。真机症状：悬停链变成 `[根…nav, 壳]`，
+        // 菜单标题永远收不到 `mouseenter`（悬停不开），表单点不中（焦点与
+        // 合成输入全断）——而浅命中因为要求 `clickable` 恰好躲过这一劫。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fwidth\x1f400px",
+            "y\x1f1\x1fheight\x1f300px",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fbutton",
+            "p\x1f2\x1fonClick\x1f-",
+            "p\x1f2\x1fonMouseenter\x1f-",
+            "y\x1f2\x1fwidth\x1f60px",
+            "y\x1f2\x1fheight\x1f32px",
+            "i\x1f3\x1f1\x1f-",
+            "c\x1f3\x1fdiv",
+            "y\x1f3\x1fposition\x1fabsolute",
+            "y\x1f3\x1ftop\x1f0px",
+            "y\x1f3\x1fleft\x1f0px",
+            "y\x1f3\x1fwidth\x1f400px",
+            "y\x1f3\x1fheight\x1f0px",
+            "y\x1f3\x1fz-index\x1f2005",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 400.0, 300.0).expect("layout");
+        assert_eq!(layout.hit_test(&tree, 30.0, 16.0), Some(2), "浅命中须落到标题钮");
+        assert_eq!(
+            layout.hit_test_deep(&tree, 30.0, 16.0),
+            Some(2),
+            "深命中（hover/表单）须落到标题钮，不得被零尺寸壳吞掉"
+        );
+        // 既不在壳也不在按钮里 → 归常规流的根
+        assert_eq!(layout.hit_test_deep(&tree, 200.0, 200.0), Some(1));
+    }
+
+    #[test]
+    fn pointer_events_none_overlay_lets_the_sibling_win() {
+        // naive 的下拉选项**不是**一行一个盒，而是一行两个兄弟：
+        // `.n-dropdown-option-body`（挂 mouseenter/click，`handleMouseEnter` 靠它
+        // 把本行标成 `--pending`，二级菜单才会挂出来）+
+        // `.n-dropdown-offset-container`（`position:absolute` 铺满整行、
+        // `pointer-events:none`，子节点是二级菜单本体，自己用 `pointer-events:all`
+        // 重新开启）。引擎此前完全不认 `pointer-events` ⇒ 最深的命中永远是那个
+        // 透明覆盖层，`mouseenter` 派不到 body → 悬停不展开、二级菜单点不中。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fwidth\x1f400px",
+            "y\x1f1\x1fheight\x1f300px",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fmenu",
+            "y\x1f2\x1fposition\x1fabsolute",
+            "y\x1f2\x1ftop\x1f60px",
+            "y\x1f2\x1fleft\x1f20px",
+            "y\x1f2\x1fwidth\x1f200px",
+            "y\x1f2\x1fheight\x1f32px",
+            "y\x1f2\x1fz-index\x1f2000",
+            "i\x1f3\x1f2\x1f-",
+            "c\x1f3\x1foption",
+            "y\x1f3\x1fposition\x1frelative",
+            "y\x1f3\x1fwidth\x1f200px",
+            "y\x1f3\x1fheight\x1f32px",
+            "i\x1f4\x1f3\x1f-",
+            "c\x1f4\x1fbody",
+            "p\x1f4\x1fonClick\x1f-",
+            "p\x1f4\x1fonMouseenter\x1f-",
+            "y\x1f4\x1fwidth\x1f200px",
+            "y\x1f4\x1fheight\x1f32px",
+            "i\x1f5\x1f3\x1f-",
+            "c\x1f5\x1foffset",
+            "p\x1f5\x1fonClick\x1f-",
+            "y\x1f5\x1fposition\x1fabsolute",
+            "y\x1f5\x1ftop\x1f-4px",
+            "y\x1f5\x1fleft\x1f0px",
+            "y\x1f5\x1fwidth\x1f200px",
+            "y\x1f5\x1fheight\x1f40px",
+            "y\x1f5\x1fpointer-events\x1fnone",
+            "i\x1f6\x1f5\x1f-",
+            "c\x1f6\x1fsubmenu",
+            "p\x1f6\x1fonClick\x1f-",
+            "y\x1f6\x1fposition\x1fabsolute",
+            "y\x1f6\x1ftop\x1f0px",
+            "y\x1f6\x1fleft\x1f200px",
+            "y\x1f6\x1fwidth\x1f100px",
+            "y\x1f6\x1fheight\x1f60px",
+            "y\x1f6\x1fpointer-events\x1fall",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 400.0, 300.0).expect("layout");
+        // 覆盖层与 body 重叠处：两者都得是 body
+        let body = *layout.rects.get(&4).expect("body rect");
+        let (bx, by) = (body.x + body.w / 2.0, body.y + body.h / 2.0);
+        assert_eq!(layout.hit_test_deep(&tree, bx, by), Some(4), "透明覆盖层不得抢走悬停/点击目标");
+        assert_eq!(layout.hit_test(&tree, bx, by), Some(4));
+        // 子菜单用 `all` 重新开启 → 覆盖层里的这块仍可达（二级菜单能点进）
+        let sub = *layout.rects.get(&6).expect("submenu rect");
+        let (sx, sy) = (sub.x + sub.w / 2.0, sub.y + sub.h / 2.0);
+        assert_eq!(layout.hit_test_deep(&tree, sx, sy), Some(6));
+        assert_eq!(layout.hit_test(&tree, sx, sy), Some(6));
+        // 只落在透明层自身（body/子菜单之外）：它自己挂了 onClick 也不作命中
+        let off = *layout.rects.get(&5).expect("offset rect");
+        let (ox, oy) = (off.x + off.w / 2.0, off.y + 2.0);
+        assert_eq!(layout.hit_test(&tree, ox, oy), None, "pointer-events:none 的节点自身永不当选");
+        assert_eq!(layout.hit_test_deep(&tree, ox, oy), Some(1));
+    }
+
+    #[test]
+    fn disabled_node_only_blocks_points_inside_it() {
+        // dfs 不按父盒剪枝（浮层子树要能越出 `height:0` 的宿主壳），于是
+        // `disabled` 的判定**必须**在「落点在本盒里」之后。写在递归之前时，
+        // 树里任何一个远处的禁用控件会把经过它父盒的每次命中判成 Blocked
+        // （真机 = 菜单标题点不开，`hit_test` 返回 None）。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fwidth\x1f400px",
+            "y\x1f1\x1fheight\x1f300px",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fbutton",
+            "p\x1f2\x1fonClick\x1f-",
+            "y\x1f2\x1fwidth\x1f60px",
+            "y\x1f2\x1fheight\x1f32px",
+            "i\x1f3\x1f1\x1f-",
+            "c\x1f3\x1fpanel",
+            "y\x1f3\x1fwidth\x1f400px",
+            "y\x1f3\x1fheight\x1f200px",
+            "i\x1f4\x1f3\x1f-",
+            "c\x1f4\x1fdiv",
+            "p\x1f4\x1fdisabled\x1ftrue",
+            "y\x1f4\x1fwidth\x1f100px",
+            "y\x1f4\x1fheight\x1f30px",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 400.0, 300.0).expect("layout");
+        // (30,16) 在禁用盒之外（禁用钮在它父盒的流内下方）
+        assert_eq!(
+            layout.hit_test(&tree, 30.0, 16.0),
+            Some(2),
+            "禁用节点在落点之外 ⇒ 不得阻断别的命中"
+        );
+        // 落在禁用盒里 ⇒ 仍然阻断（浏览器语义：禁用控件不可点）
+        assert_eq!(layout.hit_test(&tree, 50.0, 60.0), None);
     }
 
     #[test]
@@ -1266,4 +2101,275 @@ mod tests {
         assert!(!layout.rects.contains_key(&3), "注释不应有布局盒");
         assert_eq!(b.y - (a.y + a.h), 10.0, "两个盒子之间只有一份 gap");
     }
+
+    /// `repeat(3, 1fr)`：三条等宽轨道按容器宽均分（taffy grid 接线的最小证据）。
+    #[test]
+    fn grid_repeat_fr_splits_width_evenly() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fdisplay\x1fgrid",
+            "y\x1f1\x1fwidth\x1f300px",
+            "y\x1f1\x1fheight\x1f100px",
+            "y\x1f1\x1fgrid-template-columns\x1frepeat(3, 1fr)",
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1fdiv",
+            "i\x1f3\x1f1\x1f-", "c\x1f3\x1fdiv",
+            "i\x1f4\x1f1\x1f-", "c\x1f4\x1fdiv",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 300.0, 100.0).expect("layout");
+        let (a, b, c) = (layout.rects[&2], layout.rects[&3], layout.rects[&4]);
+        assert!((a.w - 100.0).abs() < 0.5, "首列 100px，实际 {}", a.w);
+        assert!((b.w - 100.0).abs() < 0.5, "次列 100px，实际 {}", b.w);
+        assert!((c.w - 100.0).abs() < 0.5, "末列 100px，实际 {}", c.w);
+        assert_eq!((a.x, b.x, c.x), (0.0, 100.0, 200.0));
+    }
+
+    /// NFormItem 左标签布局的完整语义：`"label blank" "label feedback"` 模板下
+    /// 标签占左列并纵跨两行，控件与反馈同在右列上下排布。
+    #[test]
+    fn grid_named_areas_place_form_item_children() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fdisplay\x1fblock",
+            "y\x1f1\x1fwidth\x1f300px",
+            "y\x1f1\x1fheight\x1f200px",
+            "i\x1f2\x1f1\x1f-",
+            "c\x1f2\x1fdiv",
+            "y\x1f2\x1fdisplay\x1fgrid",
+            "y\x1f2\x1fwidth\x1f300px",
+            "y\x1f2\x1fheight\x1f200px",
+            "y\x1f2\x1fgrid-template-areas\x1f\"label blank\"  \"label feedback\"",
+            "y\x1f2\x1fgrid-template-columns\x1fauto minmax(0, 1fr)",
+            "y\x1f2\x1fgrid-template-rows\x1fauto 1fr",
+            "i\x1f3\x1f2\x1f-", "c\x1f3\x1fdiv",
+            "y\x1f3\x1fgrid-area\x1flabel", "s\x1f3\x1fName",
+            "i\x1f4\x1f2\x1f-", "c\x1f4\x1fdiv",
+            "y\x1f4\x1fgrid-area\x1fblank", "s\x1f4\x1fvalue",
+            "i\x1f5\x1f2\x1f-", "c\x1f5\x1fdiv",
+            "y\x1f5\x1fgrid-area\x1ffeedback", "s\x1f5\x1ferror",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 300.0, 200.0).expect("layout");
+        let label = layout.rects[&3];
+        let blank = layout.rects[&4];
+        let feedback = layout.rects[&5];
+
+        assert!(label.w > 0.0, "标签列按内容定宽，不能塌成 0");
+        assert_eq!(label.x, 0.0, "label 在左列");
+        assert_eq!(blank.x, label.w, "blank 在右列（auto 列之后）");
+        assert_eq!(feedback.x, blank.x, "feedback 与 blank 同列");
+        assert_eq!(blank.y, 0.0, "blank 首行");
+        assert!(
+            feedback.y >= blank.y + blank.h,
+            "feedback 在 blank 下一行（blank 底 {}, feedback 顶 {}）",
+            blank.y + blank.h,
+            feedback.y
+        );
+        assert!(
+            (label.h - 200.0).abs() < 0.5,
+            "label 纵跨两行（stretch），实际高 {}",
+            label.h
+        );
+    }
+
+    /// 表格两遍布局：`<colgroup><col width>` 声明化成列宽，声明总和小于表宽时
+    /// 整体等比放大；**表头与表体是两张独立 `<table>`**（naive NDataTable 的
+    /// flex-height 档位），同一声明必须推出同一组列宽，否则表头与数据错位。
+    #[test]
+    fn table_colgroup_widths_align_header_and_body_tables() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fdisplay\x1fblock",
+            "y\x1f1\x1fwidth\x1f400px", "y\x1f1\x1fheight\x1f200px",
+            // 表头：独立 <table>
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1ftable", "y\x1f2\x1fwidth\x1f400px",
+            "i\x1f3\x1f2\x1f-", "c\x1f3\x1fcolgroup",
+            "i\x1f4\x1f3\x1f-", "c\x1f4\x1fcol", "y\x1f4\x1fwidth\x1f100px",
+            "i\x1f5\x1f3\x1f-", "c\x1f5\x1fcol", "y\x1f5\x1fwidth\x1f200px",
+            "i\x1f6\x1f2\x1f-", "c\x1f6\x1fthead",
+            "i\x1f7\x1f6\x1f-", "c\x1f7\x1ftr",
+            "i\x1f8\x1f7\x1f-", "c\x1f8\x1fth", "s\x1f8\x1fName",
+            "i\x1f9\x1f7\x1f-", "c\x1f9\x1fth", "s\x1f9\x1fValue",
+            // 表体：另一张独立 <table>，同一组 <col> 声明
+            "i\x1f10\x1f1\x1f-", "c\x1f10\x1ftable", "y\x1f10\x1fwidth\x1f400px",
+            "i\x1f11\x1f10\x1f-", "c\x1f11\x1fcolgroup",
+            "i\x1f12\x1f11\x1f-", "c\x1f12\x1fcol", "y\x1f12\x1fwidth\x1f100px",
+            "i\x1f13\x1f11\x1f-", "c\x1f13\x1fcol", "y\x1f13\x1fwidth\x1f200px",
+            "i\x1f14\x1f10\x1f-", "c\x1f14\x1ftbody",
+            "i\x1f15\x1f14\x1f-", "c\x1f15\x1ftr",
+            "i\x1f16\x1f15\x1f-", "c\x1f16\x1ftd", "s\x1f16\x1falpha",
+            "i\x1f17\x1f15\x1f-", "c\x1f17\x1ftd", "s\x1f17\x1f1",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 400.0, 200.0).expect("layout");
+
+        // colgroup/col 只是声明，不进布局
+        for id in [3u32, 4, 5, 11, 12, 13] {
+            assert!(!layout.rects.contains_key(&id), "col#{id} 不应有布局盒");
+        }
+        let th_a = layout.rects[&8];
+        let th_b = layout.rects[&9];
+        let td_a = layout.rects[&16];
+        let td_b = layout.rects[&17];
+        // 100:200 声明在 400 宽表里等比放到 133.33 / 266.67
+        assert!(th_a.w > 0.0 && th_b.w > 0.0, "{th_a:?} {th_b:?}");
+        assert!((th_a.w + th_b.w - 400.0).abs() < 1.0, "两列撑满表宽：{}", th_a.w + th_b.w);
+        assert!((th_b.w / th_a.w - 2.0).abs() < 0.02, "列宽保持 1:2 声明比例");
+        assert_eq!(th_b.x, th_a.x + th_a.w, "第二列紧接第一列");
+        // 两表同列等宽、同 x —— 表头与数据不错位
+        assert!((td_a.w - th_a.w).abs() < 0.5, "表体首列 {} vs 表头 {}", td_a.w, th_a.w);
+        assert!((td_b.w - th_b.w).abs() < 0.5, "表体次列 {} vs 表头 {}", td_b.w, th_b.w);
+        assert_eq!((td_a.x, td_b.x), (th_a.x, th_b.x), "两表列起点一致");
+    }
+
+    /// 无 `<col>` 声明时按首行单元格宽度定列（table-layout:fixed 语义），
+    /// 后续行即使内容更宽也保持同列等宽。
+    #[test]
+    fn table_first_row_widths_fix_columns_for_later_rows() {
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fwidth\x1f320px", "y\x1f1\x1fheight\x1f120px",
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1ftable", "y\x1f2\x1fwidth\x1f240px",
+            "i\x1f3\x1f2\x1f-", "c\x1f3\x1ftbody",
+            "i\x1f4\x1f3\x1f-", "c\x1f4\x1ftr",
+            "i\x1f5\x1f4\x1f-", "c\x1f5\x1ftd", "y\x1f5\x1fwidth\x1f80px", "s\x1f5\x1fID",
+            "i\x1f6\x1f4\x1f-", "c\x1f6\x1ftd", "y\x1f6\x1fwidth\x1f160px", "s\x1f6\x1fTitle",
+            "i\x1f7\x1f3\x1f-", "c\x1f7\x1ftr",
+            "i\x1f8\x1f7\x1f-", "c\x1f8\x1ftd", "s\x1f8\x1fa very long body cell content",
+            "i\x1f9\x1f7\x1f-", "c\x1f9\x1ftd", "s\x1f9\x1fshort",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 320.0, 120.0).expect("layout");
+        let (h1, h2) = (layout.rects[&5], layout.rects[&6]);
+        let (b1, b2) = (layout.rects[&8], layout.rects[&9]);
+        assert!((h1.w - 80.0).abs() < 0.5 && (h2.w - 160.0).abs() < 0.5, "{h1:?} {h2:?}");
+        assert_eq!(b1.x, h1.x, "第二行首列与首行对齐");
+        assert_eq!(b2.x, h2.x, "第二行次列与首行对齐");
+        assert!((b1.w - h1.w).abs() < 0.5, "内容更宽也不撑开列宽：{} vs {}", b1.w, h1.w);
+        assert!((b2.w - h2.w).abs() < 0.5, "次列同样固定：{} vs {}", b2.w, h2.w);
+    }
+
+    #[test]
+    fn grid_place_items_centers_child_both_axes() {
+        // `display:grid` + `place-items:center` 与 flex 的 `align-items/justify-content:center`
+        // 必须给出同一结果。回归的是 `to_taffy_style` 曾对所有容器强塞
+        // `justify_content: Some(FLEX_START)`：网格的缺省是 `normal`（隐式 auto 轨道先
+        // 撑满容器），塞 flex-start 会让轨道塌成内容宽、项贴左 ⇒ 图标只纵向居中。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fdisplay\x1fgrid",
+            "y\x1f1\x1fwidth\x1f30px",
+            "y\x1f1\x1fheight\x1f30px",
+            "y\x1f1\x1fplace-items\x1fcenter",
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1fsvg",
+            "y\x1f2\x1fwidth\x1f14px", "y\x1f2\x1fheight\x1f14px",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 30.0, 30.0).expect("layout");
+        let g = layout.rects[&2];
+        assert!(
+            (g.x - 8.0).abs() < 0.5 && (g.y - 8.0).abs() < 0.5,
+            "grid place-items:center 应双轴居中，实测 {g:?}"
+        );
+
+        let raw_flex = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fdisplay\x1fflex",
+            "y\x1f1\x1fwidth\x1f30px",
+            "y\x1f1\x1fheight\x1f30px",
+            "y\x1f1\x1falign-items\x1fcenter",
+            "y\x1f1\x1fjustify-content\x1fcenter",
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1fsvg",
+            "y\x1f2\x1fwidth\x1f14px", "y\x1f2\x1fheight\x1f14px",
+        ]
+        .join("\x1e");
+        let mut tree2 = Tree::new();
+        tree2.replay(&parse_ops(&raw_flex));
+        let layout2 = VLayout::build(&tree2, 30.0, 30.0).expect("layout");
+        let f = layout2.rects[&2];
+        assert!(
+            (f.x - 8.0).abs() < 0.5 && (f.y - 8.0).abs() < 0.5,
+            "flex 双轴居中基准，实测 {f:?}"
+        );
+        assert!((g.x - f.x).abs() < 0.5 && (g.y - f.y).abs() < 0.5, "两族中心必须一致");
+    }
+
+    #[test]
+    fn grid_declared_justify_content_still_applies() {
+        // 缺省改 None 不能把显式声明一起吞掉：`justify-content: center` 在多列轨道
+        // （总宽 < 容器）时仍要把整块轨道组居中。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fdisplay\x1fgrid",
+            "y\x1f1\x1fwidth\x1f30px",
+            "y\x1f1\x1fgrid-template-columns\x1f10px",
+            "y\x1f1\x1fjustify-content\x1fcenter",
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1fdiv",
+            "y\x1f2\x1fwidth\x1f10px", "y\x1f2\x1fheight\x1f10px",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 30.0, 30.0).expect("layout");
+        let r = layout.rects[&2];
+        assert!((r.x - 10.0).abs() < 0.5, "显式 justify-content:center 仍生效，实测 {r:?}");
+    }
+
+    #[test]
+    fn shrink_to_fit_float_sizes_row_by_content_not_basis() {
+        // naive 浮层（下拉/popover/select）的宽度全是「auto + position:absolute」=
+        // CSS shrink-to-fit，而行内标签是 `flex:1 1 0`（basis 0 + grow 1）。真机实测：
+        // 面板量出 92（= 前缀 28 + 后缀 64，标签按 basis 记 0），标签盒却是 127（内容宽），
+        // 二者不符 ⇒ 标签 overflow:hidden 盒宽 0 ⇒ 菜单只剩快捷键、文字全部隐身。
+        // 浏览器口径：行宽 = 28 + 120（内容） + 64 = 212，标签 = 120。
+        let raw = [
+            "c\x1f1\x1fROOT",
+            "y\x1f1\x1fwidth\x1f800px",
+            "y\x1f1\x1fheight\x1f600px",
+            // follower 壳（vueuc 两层 abspos，无 inset，靠 transform 定位）
+            "i\x1f2\x1f1\x1f-", "c\x1f2\x1fdiv", "y\x1f2\x1fposition\x1fabsolute",
+            "i\x1f3\x1f2\x1f-", "c\x1f3\x1fdiv", "y\x1f3\x1fposition\x1fabsolute",
+            // 面板
+            "i\x1f4\x1f3\x1f-", "c\x1f4\x1fdiv",
+            // 行
+            "i\x1f5\x1f4\x1f-", "c\x1f5\x1fdiv", "y\x1f5\x1fdisplay\x1fflex",
+            "i\x1f6\x1f5\x1f-", "c\x1f6\x1fdiv",
+            "y\x1f6\x1fwidth\x1f28px", "y\x1f6\x1fheight\x1f20px",
+            "i\x1f7\x1f5\x1f-", "c\x1f7\x1fdiv", "y\x1f7\x1fflex\x1f1 1 0",
+            "i\x1f8\x1f7\x1f-", "c\x1f8\x1fspan",
+            "y\x1f8\x1fwidth\x1f120px", "y\x1f8\x1fheight\x1f20px",
+            "i\x1f9\x1f5\x1f-", "c\x1f9\x1fdiv",
+            "y\x1f9\x1fwidth\x1f64px", "y\x1f9\x1fheight\x1f20px", "y\x1f9\x1fflex-shrink\x1f0",
+        ]
+        .join("\x1e");
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&raw));
+        let layout = VLayout::build(&tree, 800.0, 600.0).expect("layout");
+        let panel = layout.rects[&4];
+        let row = layout.rects[&5];
+        let label = layout.rects[&7];
+        assert!(
+            (row.w - 212.0).abs() < 0.5,
+            "行宽须等于内容 28+120+64=212，实测 {row:?}"
+        );
+        assert!(
+            (panel.w - 212.0).abs() < 0.5,
+            "shrink-to-fit 面板须被内容撑到 212，实测 {panel:?}"
+        );
+        assert!(
+            (label.w - 120.0).abs() < 0.5,
+            "`flex:1 1 0` 标签须拿到内容宽 120，实测 {label:?}"
+        );
+    }
 }
+

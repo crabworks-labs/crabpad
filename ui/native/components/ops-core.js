@@ -15,7 +15,7 @@
 // 约定：ops / ACTS 数组**只清空不替换**（`length = 0`），入口里的 syncInputs 等
 // 直接 push 到同一个数组实例，因此解构出来的引用长期有效。
 
-import { createDomOps, createPatchProp } from './renderer-ops.js'
+import { createDomOps, createPatchProp, dispatchDomEvent, handlerFns } from './renderer-ops.js'
 
 /** ops 流分隔符（与 src/vline/tree.rs 严格镜像）：\x1e 分 op，\x1f 分字段。
  *  `SEP_OPS` 不外露——入口要拼帧一律走 shell.join()/shell.take()，只有私有 prop
@@ -43,7 +43,10 @@ export function createShell() {
   /** JS → 宿主事件 push（arg 须已字符串化） */
   const act = (name, arg) => ACTS.push({ name, arg: arg == null ? '' : String(arg) })
 
-  const domOps = createDomOps({ SEP_F, pushOp, handlers: HANDLERS })
+  // Teleport 的字符串目标（naive 浮层缺省 `'body'`）解析到挂载根：入口常在
+  // createDomOps **之后**才建容器，故按引用惰性取值（见 domOps 的 getRoot）。
+  const rootRef = { node: null }
+  const domOps = createDomOps({ SEP_F, pushOp, handlers: HANDLERS, getRoot: () => rootRef.node })
   const patchProp = createPatchProp({ SEP_F, pushOp, handlers: HANDLERS, fmt })
 
   return {
@@ -54,7 +57,11 @@ export function createShell() {
     act,
     nodeOps: domOps.nodeOps,
     byId: domOps.byId,
-    makeRoot: domOps.makeRoot,
+    /** 建挂载根并登记为 Teleport 的 `'body'` 目标（恒占 id=1，见 renderer-ops） */
+    makeRoot(tag) {
+      rootRef.node = domOps.makeRoot(tag)
+      return rootRef.node
+    },
     patchProp,
     /** 首帧串（**不清队列**）：宿主 VlineApp::new_with 丢弃 mount 的返回值，
      *  随后靠 take() 取 ops —— 所以在 mount 里清空队列等于把首帧丢掉。
@@ -142,32 +149,41 @@ export function createTap(shell) {
     try {
       ev = JSON.parse(String(arg || '{}')) || {}
     } catch (e) {
-      /* 畸形参数按缺省 click 派发，不抛 */
+      /* 无参/畸形参数 = 旧口径，按 click 派发 */
     }
     const type = String(ev.type || 'click')
-    const key = 'on' + type.charAt(0).toUpperCase() + type.slice(1)
-    const hs = HANDLERS.get(id)
-    if (!hs) return 0
-    const fn = hs[key]
-    if (typeof fn !== 'function') return 0
     const el = byId.get(Number(id)) || null
-    try {
-      fn({
-        type,
-        button: 0,
-        clientX: Number(ev.x) || 0,
-        clientY: Number(ev.y) || 0,
-        target: el,
-        currentTarget: el,
-        preventDefault() {},
-        stopPropagation() {},
-        stopImmediatePropagation() {},
-      })
-    } catch (e) {
-      // 单 handler 失败不阻断其余（对应 Rust 侧单插件失败隔离语义）；
-      // 错误进 diag（error 字段），冒烟断言对账可见而非静默吞
-      errs.error = String((e && e.stack) || e)
+    const e = {
+      type,
+      button: 0,
+      clientX: Number(ev.x) || 0,
+      clientY: Number(ev.y) || 0,
+      // 拖拽面（Tree::drag_capable）：宿主按命中节点矩形算好的 0..1 比例。
+      // 假 DOM 的 getBoundingClientRect 在几何回传前恒零，组件只能读这个。
+      ratio: typeof ev.ratio === 'number' ? ev.ratio : undefined,
+      // `.self` 修饰符比较 target===currentTarget（假 DOM 无冒泡，命中节点即当前目标）
+      target: el,
+      currentTarget: el,
     }
-    return 1
+    if (el) {
+      const n = dispatchDomEvent(el, e, HANDLERS)
+      if (e.__vlineErrors) {
+        errs.error = e.__vlineErrors.join(' ;; ') + ' | in-tap#' + id + ' ' + type
+      }
+      return n
+    }
+    // 节点不在 id 表里（宿主用了尚未回收的 id）：退化为只叫 handlers 表
+    const hs = HANDLERS.get(Number(id)) || HANDLERS.get(id)
+    const key = 'on' + type.charAt(0).toUpperCase() + type.slice(1)
+    let n = 0
+    for (const fn of handlerFns(hs && hs[key])) {
+      try {
+        fn(e)
+        n += 1
+      } catch (err) {
+        errs.error = String((err && err.stack) || err) + ' | in-tap#' + id + ' ' + type
+      }
+    }
+    return n
   }
 }

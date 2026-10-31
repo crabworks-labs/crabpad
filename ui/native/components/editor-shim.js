@@ -588,7 +588,12 @@
   // QuickJS 无 document → 组件 setup 抛 ReferenceError（整个 chrome 渲染中断），
   // 故必须提供。语义：监听器登记到宿主可在需要时派发（点外部收起菜单等），
   // 元素面是最小桩（真实布局/命中由 Rust 控件层负责，这里不模拟 DOM）。
-  if (!G.document) {
+  //
+  // 入口的第一个 import 是 host-shims.js，naive 档（ui.js / app.js 那些不装本模块的
+  // 入口）在那里就建了一个最小 document。这里**合并而不是让位**：CSS 变量表与文档级
+  // 监听器是宿主在读的（`__editorShimCssDiag` 供主题/字体落 Rust 层，
+  // `__editorShimDispatchDoc` 供点外部收起浮层），让位等于这两条通道静默断线。
+  {
     var docListeners = Object.create(null)
     // CSS 变量表（App.vue 经 document.documentElement.style.setProperty 写主题/字体变量，
     // 经 <style> 元素 textContent 写 :root[data-theme] 覆盖层）——新架构下这些变量
@@ -640,12 +645,20 @@
         return false
       }
     }
+    // vueuc Follower 的 `ensureViewBoundingRect()` 在文档里找不到
+    // `#v-binder-view-measurer` 时现建一个 div 并读它的 rect，用它把 right/bottom
+    // 归一成「距视口」。几何权威在 Rust 布局层，视口随 `VLINE.setRects` 同批回传。
+    var viewRect = function () {
+      var vp = G.__vlineViewport || { w: 0, h: 0 }
+      return { x: 0, y: 0, left: 0, top: 0, width: vp.w, height: vp.h, right: vp.w, bottom: vp.h }
+    }
     var docEl = {
       style: makeStyleObj(),
       // dataset：App.vue 用 document.documentElement.dataset.theme = 'dark'|'light'|'green'
       // 设主题（CSS 选择器 :root[data-theme]）。新架构下主题由宿主读取后转
       // Rust ThemeKind，故 dataset 必须真存（不能空对象——赋值会 TypeError）。
       dataset: {},
+      getBoundingClientRect: viewRect,
       setAttribute: function () {},
       removeAttribute: function () {},
       getAttribute: function () { return null },
@@ -675,7 +688,7 @@
       removeEventListener: function () {},
       classList: { add: function () {}, remove: function () {}, toggle: function () {} },
     }
-    G.document = {
+    var richDocument = {
       addEventListener: function (type, fn) {
         if (!docListeners[type]) docListeners[type] = []
         docListeners[type].push(fn)
@@ -690,6 +703,7 @@
         var el = {
           tagName: String(tag).toUpperCase(),
           style: makeStyleObj(),
+          getBoundingClientRect: viewRect,
           textContent: '',
           // <script> 注入字段（scriptInject.ts 写 src/async/onload/onerror，失败路径调 remove）
           src: '',
@@ -729,6 +743,13 @@
       documentElement: docEl,
       baseURI: 'https://app.local/',
     }
+    if (G.document) {
+      for (var key in richDocument) {
+        if (Object.prototype.hasOwnProperty.call(richDocument, key)) G.document[key] = richDocument[key]
+      }
+    } else {
+      G.document = richDocument
+    }
     /** 宿主读取 CSS 变量 / 主题 / 注入样式（主题与字体落到 Rust 渲染层） */
     G.__editorShimCssDiag = function () {
       return JSON.stringify({
@@ -755,19 +776,20 @@
   }
 
   // —— navigator 最小实现（clipboard 通道）——
-  if (!G.navigator) {
-    G.navigator = {
-      clipboard: {
-        writeText: function () {
-          return Promise.resolve()
-        },
-        readText: function () {
-          return Promise.resolve('')
-        },
+  // host-shims 的 naive 桩先跑时已建好 navigator（ua/platform/language 供 naive
+  // 的浏览器探测求值期读），这里只补自己这条 clipboard 通道，不整体覆盖。
+  if (!G.navigator) G.navigator = {}
+  if (!G.navigator.clipboard) {
+    G.navigator.clipboard = {
+      writeText: function () {
+        return Promise.resolve()
       },
-      userAgent: 'CrabPad/QuickJS',
+      readText: function () {
+        return Promise.resolve('')
+      },
     }
   }
+  if (!G.navigator.userAgent) G.navigator.userAgent = 'CrabPad/QuickJS'
 
   // —— URL（R1-E 实测缺口：QuickJS 无 URL 构造器）——
   //

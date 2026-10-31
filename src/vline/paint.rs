@@ -209,12 +209,21 @@ pub(crate) fn child_clip_rect(
     if !clips(node.style.overflow_x) && !clips(node.style.overflow_y) {
         return inherited;
     }
-    let pad = node.style.padding;
+    // 边宽口径与布局一致（单边简写只写 `border_edges.side`，`border` 简写两边都写）。
+    // **padding 不属于裁剪区**：外阴影/焦点环画在子元素框外，若按 content box 裁，
+    // 容器的 padding 会把子元素的溢出部分整段剪掉（用户报障：输入框聚焦环左侧
+    // 一刀切，`.pad-body` 的 16px 左 padding 正好压在框缘上）。
+    let stroke = node.style.border_width.max(0.0);
+    let edges = node.style.border_edges;
+    let left = stroke.max(edges.left);
+    let top = stroke.max(edges.top);
+    let right = stroke.max(edges.right);
+    let bottom = stroke.max(edges.bottom);
     let own = [
-        rect.x + pad.left,
-        rect.y + pad.top,
-        (rect.w - pad.left - pad.right).max(0.0),
-        (rect.h - pad.top - pad.bottom).max(0.0),
+        rect.x + left,
+        rect.y + top,
+        (rect.w - left - right).max(0.0),
+        (rect.h - top - bottom).max(0.0),
     ];
     Some(match inherited {
         None => own,
@@ -247,7 +256,10 @@ fn walk(
 ) {
     let Some(node) = tree.get(id) else { return };
     let Some(rect) = layout.rects.get(&id) else { return };
-    if rect.w <= 0.0 || rect.h <= 0.0 { return; }
+    // 零尺寸盒子自身不可见（vueuc 的 v-binder 定位壳就是 height:0），但 CSS
+    // 的 overflow 默认可见——绝对定位的后代仍会溢出它照常绘制。只跳过自身
+    // 盒面，不能连子树一起剪掉（浮层内容全挂在这类壳下面）。
+    let self_paint = rect.w > 0.0 && rect.h > 0.0;
     let alpha = alpha * node.style.opacity.unwrap_or(1.0);
     let stroke = node.style.border_width.max(0.0).min(rect.w.min(rect.h) / 2.0);
     let edges = node.style.border_edges;
@@ -258,15 +270,17 @@ fn walk(
     // 合成浮层在 `sheet.rs` 里镜像的同一条声明。此前这里有一条按 class 硬编码的
     // 「手写光晕」兜底，等于同一个高度声明了两次、且绕开 DPI 缩放——已随 §14 的
     // 解析式阴影一并删除，`.menu-popup` 的阴影改由 sheet.rs 提供。
-    for sh in node.style.box_shadow.iter().rev() {
-        if !sh.inset {
-            push_shadow(out, *rect, radius, sh, alpha);
+    if self_paint {
+        for sh in node.style.box_shadow.iter().rev() {
+            if !sh.inset {
+                push_shadow(out, *rect, radius, sh, alpha);
+            }
         }
     }
     // 背景先画、边框后画（CSS 绘制顺序）。旧实现顺序相反且用「整块填边框色 +
     // 背景内缩覆盖」模拟边框：`background:transparent` 的元素没有覆盖层，整块
     // 变成边框色（查找面板「＋ 添加条件」渲染成灰条的真因，见 §15）。
-    if let Some(mut c) = node.style.background {
+    if self_paint && let Some(mut c) = node.style.background {
         c[3] *= alpha;
         // `background:transparent` 不必产出实例（alpha 0 的实例对混合无影响）。
         if c[3] > 0.0 {
@@ -441,10 +455,10 @@ fn walk(
         out.order.push(PaintOp::Clip(child_clip));
     }
     // 热修 §3（真机「菜单弹窗不在最前端」根因）：**兄弟级排序救不了跨子树遮挡**。
-    // 真实 App.vue 里 `.dropdown`(z60) 挂在 `.menubar` 带内，标签栏与编辑区在**另一棵
-    // 子树**里且自带不透明底色——两棵子树在更高层相遇，整张菜单被后声明的带盖住
-    // （探针实证：`.dropdown` rect 163,77 440x636 与 11 行 `.menu-item` 都在树里、
-    // 文本都进了绘制表，像素却糊在标签栏带底下）。
+    // 菜单面板（naive `.n-dropdown`，经 vueuc follower 的行内 `z-index` 浮起）挂在
+    // `.menubar` 带内，标签栏与编辑区在**另一棵子树**里且自带不透明底色——两棵子树在
+    // 更高层相遇，整张菜单被后声明的带盖住（探针实证：面板 rect 与全部菜单行都在树里、
+    // 文本都进了绘制表，像素却糊在标签栏带底下。面板在 `.meeting-mode`(z30) 之下同一根因）
     // 规则：正 z-index 的子树**脱离父级**摘进 `raised`，等全帧画完再按
     // (z, 声明序) 统一压顶——CSS stacking 的单层近似（不建完整层叠上下文树）。
     // 其余仍是 CSS 近似：负 z-index < 常规流 < 绝对定位；同层按树序（稳定）。
@@ -525,7 +539,11 @@ fn paint_input(
         Some(f) => f.text,
         None => node.prop("__inputValue").unwrap_or(""),
     };
-    let placeholder = raw.is_empty();
+    // IME 组合期（preedit 非空、尚未提交）也算「已有输入」：否则占位符会
+    // 与控制段叠在一起，观感是「输入了文字但提示还在」。preedit 本身画在
+    // caret 处（见下），这里只需让占位符让位。
+    let composing = focused.is_some_and(|f| !f.preedit.is_empty());
+    let placeholder = raw.is_empty() && !composing;
     let display = if placeholder {
         node.prop("placeholder").unwrap_or("")
     } else {
@@ -772,9 +790,10 @@ mod tests {
         tree
     }
 
-    /// 热修 §3 的真机故障面：菜单下拉（`.dropdown` z60）挂在 `.menubar` 带内，
-    /// 而标签栏/编辑器带**后声明且不透明** → 兄弟级排序救不了跨子树遮挡，整张菜单
-    /// 被盖掉。规则 = 正 z-index 子树摘出父级、全帧画完再按 (z, 声明序) 压顶。
+    /// 热修 §3 的真机故障面：菜单面板挂在 `.menubar` 带内（naive 化后是 follower
+    /// 容器上的行内 `z-index:2000`，这里等价成一个正 z 子树），而标签栏/编辑器带
+    /// **后声明且不透明** → 兄弟级排序救不了跨子树遮挡，整张菜单被盖掉。
+    /// 规则 = 正 z-index 子树摘出父级、全帧画完再按 (z, 声明序) 压顶。
     fn stacking_tree() -> Tree {
         let raw = [
             "c\x1f1\x1fROOT",
@@ -961,6 +980,17 @@ mod tests {
         let off = FormPaint { id: 2, text: "abc中", caret: 4, preedit: "", caret_on: false };
         let p = paint_with_form(&tree, &layout, &mut font, Some(&off));
         assert!(p.quads.iter().all(|q| q.rect[2] != 2.0));
+
+        // IME 组合期（text 空、preedit 非空）：占位符必须让位，只画组合段
+        let composing = FormPaint { id: 2, text: "", caret: 0, preedit: "zhang", caret_on: true };
+        let p = paint_with_form(&tree, &layout, &mut font, Some(&composing));
+        assert!(
+            p.texts.iter().all(|t| t.text != "搜索词"),
+            "组合期不得再画 placeholder：{:?}",
+            p.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+        assert_eq!(p.texts.len(), 1);
+        assert_eq!(p.texts[0].text, "zhang");
     }
 
     /// range 是原生数值控件：轨道 + 已播放段 + 滑块，位置随 `__inputValue`
@@ -1037,14 +1067,42 @@ mod tests {
         tree.replay(&parse_ops(
             "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1ey\x1f2\x1fwidth\x1f100px\x1ey\x1f2\x1fheight\x1f100px\x1ey\x1f2\x1fpadding\x1f4px\x1ey\x1f2\x1foverflow\x1fhidden\x1ei\x1f3\x1f2\x1f-\x1ec\x1f3\x1fdiv\x1ey\x1f3\x1fwidth\x1f20px\x1ey\x1f3\x1fheight\x1f20px\x1ey\x1f3\x1fbackground\x1f#ff0000",
         ));
+        // 无边框时 padding box == border box：padding 不参与裁剪内缩
+        // （外阴影/焦点环画在子元素框外，按 content box 裁会把它们剪掉）。
         let layout = VLayout::build(&tree, 200.0, 200.0).unwrap();
         let p = paint(&tree, &layout, &mut FontSystem::new());
         let clip_at = p.order.iter().position(|op| matches!(op, PaintOp::Clip(Some(_)))).expect("overflow:hidden 必须产生裁剪");
         let PaintOp::Clip(Some(c)) = p.order[clip_at] else { unreachable!() };
-        assert_eq!(c, [4.0, 4.0, 100.0 - 8.0, 100.0 - 8.0], "裁剪区是 padding box");
+        assert_eq!(c, [0.0, 0.0, 100.0, 100.0], "裁剪区是 padding box（padding 不进内缩量）");
         let quad_at = p.order.iter().position(|op| matches!(op, PaintOp::Quad(_))).expect("子节点背景");
         assert!(clip_at < quad_at, "裁剪指令必须先于子内容绘制");
         assert_eq!(p.order.last(), Some(&PaintOp::Clip(None)), "子树结束必须恢复外层裁剪");
+    }
+
+    #[test]
+    fn overflow_clip_is_padding_box_not_content_box() {
+        // 用户报障（2026-10-27）：新建参会人姓名框的聚焦环左侧一刀切——容器
+        // `.pad-body` 的 16px 左 padding 曾被当成内缩量，裁剪边正好压在输入框
+        // 左缘，画在框外的 3px 光圈整段剪掉。判据 = 裁剪区只内缩边框（1px）。
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(
+            "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1ey\x1f2\x1fwidth\x1f200px\x1ey\x1f2\x1fheight\x1f200px\x1ey\x1f2\x1fpadding\x1f16px\x1ey\x1f2\x1fborder\x1f1px solid #ff0000\x1ey\x1f2\x1foverflow\x1fhidden\x1ei\x1f3\x1f2\x1f-\x1ec\x1f3\x1fdiv\x1ey\x1f3\x1fwidth\x1f20px\x1ey\x1f3\x1fheight\x1f20px\x1ey\x1f3\x1fbackground\x1f#00ff00",
+        ));
+        let layout = VLayout::build(&tree, 400.0, 400.0).unwrap();
+        let p = paint(&tree, &layout, &mut FontSystem::new());
+        let c = p
+            .order
+            .iter()
+            .find_map(|op| match op {
+                PaintOp::Clip(Some(c)) => Some(*c),
+                _ => None,
+            })
+            .expect("overflow:hidden 必须产生裁剪");
+        assert_eq!(
+            c,
+            [1.0, 1.0, 198.0, 198.0],
+            "裁剪区 = padding box（边框内缘）；padding 不进内缩量"
+        );
     }
 
     #[test]
@@ -1063,16 +1121,19 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let outer = [2.0, 2.0, 116.0, 116.0];
-        let inner = [5.0, 5.0, 74.0, 74.0];
+        // 两层都无边框 ⇒ 各自 padding box == 自身 border box；内层盒落在
+        // 外层 content 原点 (2,2)（Taffy 的 padding 偏移），交集从内层自身起算。
+        let outer = [0.0, 0.0, 120.0, 120.0];
+        let inner = [2.0, 2.0, 80.0, 80.0];
         assert_eq!(clips, vec![Some(outer), Some(inner), Some(outer), None], "嵌套裁剪 = 交集 + 逐层恢复");
     }
 
     #[test]
     fn overflow_clip_empty_padding_box_skips_children() {
+        // padding box 为空 = 10px 边框吃光 20px 盒（padding 本身不再影响裁剪区）
         let mut tree = Tree::new();
         tree.replay(&parse_ops(
-            "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1ey\x1f2\x1fwidth\x1f20px\x1ey\x1f2\x1fheight\x1f20px\x1ey\x1f2\x1fpadding\x1f10px\x1ey\x1f2\x1foverflow\x1fhidden\x1ei\x1f3\x1f2\x1f-\x1ec\x1f3\x1fdiv\x1ey\x1f3\x1fwidth\x1f20px\x1ey\x1f3\x1fheight\x1f20px\x1ey\x1f3\x1fbackground\x1f#ff0000",
+            "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1ey\x1f2\x1fwidth\x1f20px\x1ey\x1f2\x1fheight\x1f20px\x1ey\x1f2\x1fborder-width\x1f10px\x1ey\x1f2\x1foverflow\x1fhidden\x1ei\x1f3\x1f2\x1f-\x1ec\x1f3\x1fdiv\x1ey\x1f3\x1fwidth\x1f20px\x1ey\x1f3\x1fheight\x1f20px\x1ey\x1f3\x1fbackground\x1f#ff0000",
         ));
         let layout = VLayout::build(&tree, 200.0, 200.0).unwrap();
         let p = paint(&tree, &layout, &mut FontSystem::new());
@@ -1128,12 +1189,14 @@ mod tests {
 
     /// §15 回归：`background:transparent` + `border:1px` 只能画出一圈边框。
     /// 旧实现「整块填边框色 + 背景内缩覆盖」在透明背景下没有覆盖层，整块变灰条
-    /// （查找面板「＋ 添加条件」的真机症状）。
+    /// （查找面板「＋ 添加条件」的真机症状）。原样类 `.find-add` 已随组件改用
+    /// naive 删除，改用行内声明直接钉住 paint 行为。
     #[test]
     fn transparent_background_with_border_paints_only_ring() {
         let mut tree = Tree::new();
-        tree.replay(&parse_ops("c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1fs\x1f2\x1f＋ 添加条件\x1ep\x1f2\x1fclass\x1ffind-add"));
-        tree.resolve_native_styles(crate::vline::sheet::ThemeKind::Light, 600.0, 400.0);
+        tree.replay(&parse_ops(
+            "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fbutton\x1fs\x1f2\x1f＋ 添加条件\x1ey\x1f2\x1fbackground\x1ftransparent\x1ey\x1f2\x1fborder\x1f1px solid #888888",
+        ));
         let layout = VLayout::build(&tree, 600.0, 400.0).unwrap();
         let p = paint(&tree, &layout, &mut FontSystem::new());
         let ring = p.quads.iter().find(|q| q.uv[0] == -4.0).expect("边框环");
@@ -1156,6 +1219,39 @@ mod tests {
         assert!(!p.texts.iter().any(|d| d.text.contains("不能画出")));
         assert!(p.texts.windows(2).all(|pair| pair[1].origin[1] > pair[0].origin[1]));
         assert!(p.texts.iter().all(|d| measure_text_width(&mut FontSystem::new(), &d.text, d.font_size, d.bold) <= 66.0));
+    }
+
+    #[test]
+    fn zero_size_shell_does_not_prune_its_overlay_children() {
+        // 浮层定位壳（vueuc 的 `.v-binder-follower-container` = `height:0` +
+        // 正 z-index）自身没有盒面可画，但 CSS `overflow` 默认可见——绝对定位
+        // 的子树溢出它之后照常绘制。`walk` 早先对零 rect 直接 return，等于把
+        // 整棵浮层剪掉：菜单几何算好了却一个像素都不出（--shot-ui naiveSelect
+        // 白底 0 片的真因）。零盒只跳过**自身盒面**，不剪子树。
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(
+            "c\x1f1\x1fROOT\
+             \x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fOVL\
+             \x1ey\x1f2\x1fposition\x1fabsolute\x1ey\x1f2\x1ftop\x1f0px\x1ey\x1f2\x1fleft\x1f0px\
+             \x1ey\x1f2\x1fwidth\x1f200px\x1ey\x1f2\x1fheight\x1f0px\x1ey\x1f2\x1fz-index\x1f2000\
+             \x1ei\x1f3\x1f2\x1f-\x1ec\x1f3\x1fmenu\
+             \x1ey\x1f3\x1fposition\x1fabsolute\x1ey\x1f3\x1ftop\x1f40px\x1ey\x1f3\x1fleft\x1f20px\
+             \x1ey\x1f3\x1fwidth\x1f120px\x1ey\x1f3\x1fheight\x1f80px\x1ey\x1f3\x1fbackground\x1f#ffffff",
+        ));
+        let layout = VLayout::build(&tree, 200.0, 200.0).unwrap();
+        let p = paint(&tree, &layout, &mut FontSystem::new());
+        let menu = p.quads.iter().find(|q| {
+            q.rect
+                .iter()
+                .zip([20.0f32, 40.0, 120.0, 80.0])
+                .all(|(got, want)| (got - want).abs() < 0.5)
+        });
+        assert!(menu.is_some(), "零盒壳的子树必须入画：{:?}", p.quads);
+        assert!(
+            p.quads.iter().all(|q| q.rect[2] > 0.0 && q.rect[3] > 0.0),
+            "壳自身不产零尺寸盒面：{:?}",
+            p.quads
+        );
     }
 
     #[test]
