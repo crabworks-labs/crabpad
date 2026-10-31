@@ -2163,7 +2163,14 @@ fn scene_mbox(out_prefix: &str) -> bool {
     let ok3 = ok_ops > 0 && nodes2 < nodes1 && texts2.is_empty();
     let overlay_pixels = px1.iter().filter(|&&v| v < 35).count();
     let card_pixels = px1.iter().filter(|&&v| (v as i32 - 37).abs() <= 1).count();
-    let danger_pixels = px1.chunks_exact(4).filter(|p| p[0] > 230 && p[1] < 90 && p[2] < 90).count();
+    // 「确定」钮的danger色块必须真的画在卡片上。口径来源：MessageBox 的主钮经
+    // `AppButton type="error"` → naive darkTheme 的 `errorColor` = **#d03050
+    // (208,48,80)**，不再是 chrome 自制的亮红（旧判据 R>230 因此把画得好的一帧
+    // 读成 0 像素）。取「与 #d03050 逐通道 ±12」而不是阈值亮度，是为了让
+    // 卡片底色(37,37,40)/遮罩(≈19,19,20)/文字灰都不可能被误计为按钮。
+    let danger_pixels = px1.chunks_exact(4).filter(|p| {
+        (p[0] as i32 - 208).abs() <= 12 && (p[1] as i32 - 48).abs() <= 12 && (p[2] as i32 - 80).abs() <= 12
+    }).count();
     let ok4 = diff01 > 0 && diff12 > 0
         && overlay_pixels > 1_000_000
         && card_pixels > 50_000
@@ -2409,9 +2416,12 @@ fn scene_about(out_prefix: &str) -> bool {
     let shot1 = format!("{out_prefix}-about-1.png");
     crabpad::shot::write(&shot1, _rw, _rh, &px1);
     let diag1 = app.diag();
+    // 必须按 **clickable** 取节点：`find_by_text` 命中的是文本所在的那一层
+    // （naive 按钮是 `.n-button__content` 那个 span），`disabled` 挂在外层
+    // `<button>` 上——取错层就永远读到 None，「点了没禁用」的假绿就是这么来的。
     let btn_disabled_busy = app
         .tree()
-        .find_by_text("释放内存")
+        .clickable_by_text("释放内存")
         .and_then(|id| app.tree().get(id).map(|n| n.prop("disabled") == Some("true")))
         .unwrap_or(false);
 
@@ -2433,7 +2443,7 @@ fn scene_about(out_prefix: &str) -> bool {
     let diag3 = app.diag();
 
     // 收尾：关闭（visible 归父级）+ 卸载（生命周期清除计时器）
-    let close_id = app.tree().find_by_text("关闭");
+    let close_id = app.tree().clickable_by_text("关闭");
     let close_ops = match close_id {
         Some(id) => app.tap_press(id, 0.0, 0.0).unwrap_or(0),
         None => 0,
