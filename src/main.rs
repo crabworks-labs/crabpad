@@ -2017,6 +2017,9 @@ fn shot_vline_run(out_prefix: &str) {
     // **只声明宽 48px**）必须在第二帧以纹素颜色出现在布局给它的盒子里。盒不硬编码
     // ——按与 `frame_vline` 同口径重算解析+布局取真实矩形，于是这条断言同时覆盖
     // src 解析 → 解码请求 → 内禀补全（1×1 → 高=48）→ 图集装箱 → GPU 采样整条链。
+    // 口径 = `frame_vline` 的**首轮**解析/布局：本档 entry（vue-bundle 控件演示）不装
+    // `setRects`，浮层收敛环整段不进，两处因此同解。若哪天给这档也接浮层，这里必须
+    // 一起带上收敛环，否则探针量的盒子与画出来的盒子分家（假绿）。
     let img_box = {
         let mut t = app.tree().clone();
         t.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
@@ -2536,14 +2539,31 @@ fn scene_about(out_prefix: &str) -> bool {
 /// 单帧：native 样式解析 → layout → paint → upload → draw
 fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swash: &mut SwashCache) {
     let (w, h) = r.size();
-    // VlineApp 对外只暴露只读树；解析在这一帧的副本上完成，让离屏场景
-    // 与交互窗口都消费同一份主题/类名样式，同时不改动 JS ops 的权威树。
-    let mut tree = app.tree().clone();
-    tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
-    let layout = match VLayout::build(&tree, w as f32, h as f32) {
-        Some(l) => l,
-        None => return,
-    };
+    // 浮层收敛（Teleport + vueuc Follower）：浮层在 JS 侧按「目标/容器的 DOM rect」
+    // 算位移，而 rect 的权威在 Rust 布局——故每帧把 layout rect 回传（`setRects`），
+    // JS 重算定位写样式后**重新布局**，直到 JS 不再产新 ops（≤6 轮，防病态振荡）。
+    // 无 `setRects` 的 entry 走原单趟路径，行为零变化。
+    let mut settled = None;
+    let rounds = if app.has_set_rects() { 6 } else { 1 };
+    for _ in 0..rounds {
+        // VlineApp 对外只暴露只读树；解析在这一帧的**副本**上完成，让离屏场景
+        // 与交互窗口都消费同一份主题/类名样式，同时不改动 JS ops 的权威树。
+        let mut tree = app.tree().clone();
+        tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+        let Some(layout) = VLayout::build(&tree, w as f32, h as f32) else {
+            return;
+        };
+        if !app.has_set_rects() {
+            settled = Some((tree, layout));
+            break;
+        }
+        let changed = app.set_rects(&layout.rects_json(w as f32, h as f32));
+        settled = Some((tree, layout));
+        if changed == 0 {
+            break;
+        }
+    }
+    let Some((tree, layout)) = settled else { return };
     let painted = vpaint(&tree, &layout, font);
     let mut scene = Scene::new(font);
 
@@ -2729,15 +2749,34 @@ impl VlineWindowApp {
     }
 
     fn rebuild_scene(&mut self) {
-        let Some(ref app) = self.app else { return };
+        let Some(ref mut app) = self.app else { return };
         let Some(ref mut r) = self.renderer else { return };
         let Some(ref mut font) = self.font else { return };
         let Some(ref mut swash) = self.swash else { return };
         let (w, h) = r.size();
         let mut tree = app.tree().clone();
         tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
-        self.layout = VLayout::build(&tree, w as f32, h as f32);
-
+        let Some(mut layout) = VLayout::build(&tree, w as f32, h as f32) else {
+            self.layout = None;
+            return;
+        };
+        // 浮层收敛（边界 8）：与 `frame_vline` 同口径——vueuc 的 Follower 按假 DOM
+        // rect 算 transform，rect 的权威在这里，故回传后重新解析/布局直到 JS 不再
+        // 产 ops。少了这一环，交互窗口里的下拉/气泡会挂载但永远停在未定位处。
+        if app.has_set_rects() {
+            for _ in 0..6 {
+                if app.set_rects(&layout.rects_json(w as f32, h as f32)) == 0 {
+                    break;
+                }
+                tree = app.tree().clone();
+                tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
+                match VLayout::build(&tree, w as f32, h as f32) {
+                    Some(l) => layout = l,
+                    None => break,
+                }
+            }
+        }
+        self.layout = Some(layout);
         let Some(ref layout) = self.layout else { return };
         let painted = vpaint(&tree, layout, font);
 
