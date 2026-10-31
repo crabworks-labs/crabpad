@@ -1262,6 +1262,11 @@ const REAL_MENU_FIRST: [&str; 6] = [
     "关于 CrabPad",
 ];
 
+/// `MenuBar.vue` 的 `CLOSE_GRACE_MS` 镜像：指针离开 nav 后过多久才真收起。
+/// 闸门两处「移出即收」的断言必须先前跳虚拟时钟跨过它，否则测的是「宽限
+/// 期内不收」（假绿）而不是「宽限已过仍不收」（真故障）。改 JS 侧要同步改这里。
+const MENU_CLOSE_GRACE_MS: u32 = 260;
+
 /// 节点及其后代的文本拼接（按钮/菜单标题的 label 常在子节点里，
 /// `node_text` 只看自身会读到空串）
 fn subtree_text(tree: &Tree, id: u32) -> String {
@@ -1281,6 +1286,27 @@ fn subtree_text(tree: &Tree, id: u32) -> String {
     let mut out = String::new();
     walk(tree, id, &mut out);
     out
+}
+
+/// `id` 是否在 `ancestor` 的子树内（原生 DOM 面把信息挂在**后代**的类名上，
+/// 而断言要的是它所属的整行：如「这一行带子菜单」= 行内有
+/// `.n-dropdown-option-body__suffix--has-submenu`）。
+fn is_descendant_of(tree: &Tree, id: u32, ancestor: u32) -> bool {
+    let mut cur = tree.get(id).and_then(|n| n.parent);
+    while let Some(p) = cur {
+        if p == ancestor {
+            return true;
+        }
+        cur = tree.get(p).and_then(|n| n.parent);
+    }
+    false
+}
+
+/// naive 下拉行的**可读** label：选中项前面挂着勾选格，`subtree_text` 会拼成
+/// 「✓ 浅色」；快捷键在尾巴。闸门按语义文本比对，先剥勾选符再 trim——图标格换字符
+/// （✓/✕/空）不该让判据跟着改，也不能让「找不到浅色行」这种假故障混进红样。
+fn option_label(raw: &str) -> String {
+    raw.trim().trim_start_matches('✓').trim_start().to_string()
 }
 
 /// 子树内首个带指定 class 的节点 id（深度优先、文档序）。
@@ -1347,6 +1373,26 @@ fn blink_gate(
 ) -> bool {
     // 表单控件（查找面板输入框）也有 caret，且不要求存在编辑标签
     !shot_mode && window_focused && ((editor_focus && has_tab) || form_focus)
+}
+
+/// JS 定时器「到点唤醒」的最小间隔：低于一帧预算的等待一律钳到这里。
+/// 组件里存在 0 延时自排链（naive 的 `useDeferredTrue` 展开后再排一帧收起），
+/// 不钳就会把唤醒线程打成忙等。
+const TIMER_MIN_WAIT_MS: u64 = 16;
+
+/// 最长睡眠：截止再远也最多睡这么多，醒了重新问一次宿主下发的截止——
+/// 防止「窗口关了 / 截止作废」时线程睡死过去。
+const TIMER_MAX_WAIT_MS: u64 = 250;
+
+/// JS `VLINE.timerWaitMs()` 回串 → 归一等待毫秒（纯函数便于单测）。
+/// 拿不到（-1 / 空串 = entry 没装这条面，或 QuickJS 调用失败回空串）都归到这里。
+/// 已到点（0/负）钳成 [`TIMER_MIN_WAIT_MS`]；+1ms 余量：due 恰好落在边界时不早醒。
+fn timer_wait_ms(raw: &str) -> Option<u64> {
+    let v: i64 = raw.trim().parse().ok()?;
+    if v < 0 {
+        return None;
+    }
+    Some((v as u64 + 1).max(TIMER_MIN_WAIT_MS))
 }
 
 /// winit 逻辑键 → DOM `KeyboardEvent.key` 口径（JS 侧 `e.key === 'Enter'` 等）。
@@ -1425,11 +1471,13 @@ impl BlinkTicker {
 /// - `dirty`：任何**状态变化**（桥回包、点击、hover 变化、尺寸变化、脚本步）
 ///   经 [`AppShell::request_redraw`] 置位；
 /// - `blink_due`：blink 线程只在「光标在场且相位翻转」时置位；
-/// - 两者皆空 → 该次 `RedrawRequested` 直接 return（不 clone、不 resolve、不上传）。
+/// - `timer_due`：JS 定时器线程只在「有组件内延时且已到点」时置位；
+/// - 三者皆空 → 该次 `RedrawRequested` 直接 return（不 clone、不 resolve、不上传）。
 #[derive(Debug, Default)]
 struct FrameScheduler {
     dirty: bool,
     blink_due: bool,
+    timer_due: bool,
     /// 诊断计数（`CRABPAD_DIAG_FRAMES=1` 时退出打印，§4 验收口径「零输入 30s ≤5 帧」）
     composed: u64,
     skipped: u64,
@@ -1444,11 +1492,16 @@ impl FrameScheduler {
         self.blink_due = true;
     }
 
+    fn mark_timer_due(&mut self) {
+        self.timer_due = true;
+    }
+
     /// 本次 `RedrawRequested` 是否值得合成一帧；消费掉请求位并计入诊断。
     fn take_frame(&mut self) -> bool {
-        if self.dirty || self.blink_due {
+        if self.dirty || self.blink_due || self.timer_due {
             self.dirty = false;
             self.blink_due = false;
+            self.timer_due = false;
             self.composed += 1;
             true
         } else {
@@ -1507,6 +1560,45 @@ fn blink_loop(
         if ticker.tick(anchor.load(Ordering::Acquire), blink_now_ms()) {
             due.store(true, Ordering::Release);
             window.request_redraw();
+        }
+    }
+}
+
+/// JS 定时器到点唤醒线程。空转纪律与 [`blink_loop`] 同一条：UI 线程每帧末问一次
+/// `VLINE.timerWaitMs()`，有待办才发**绝对截止时刻**下来，无待办就不发——线程停在
+/// `recv()` 上，一次唤醒都没有（零输入 30s ≤5 帧那条验收管的就是这里）。
+///
+/// 为什么传绝对时刻而不是剩余毫秒：剩余量会被后续每一帧重新起算，鼠标持续移动时
+/// naive 子菜单的 300ms 延时永远数不满（真机症状 = 二级菜单开不出来）。
+fn timer_loop(
+    rx: std::sync::mpsc::Receiver<u64>,
+    due: Arc<std::sync::atomic::AtomicBool>,
+    window: Arc<Window>,
+) {
+    use std::sync::atomic::Ordering;
+    let mut deadline: Option<u64> = None;
+    loop {
+        let now = blink_now_ms();
+        match deadline {
+            None => match rx.recv() {
+                Ok(v) => deadline = Some(v),
+                Err(_) => return,
+            },
+            Some(d) => {
+                if now >= d {
+                    due.store(true, Ordering::Release);
+                    window.request_redraw();
+                    deadline = None;
+                    continue;
+                }
+                let wait = (d - now).min(TIMER_MAX_WAIT_MS);
+                match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
+                    // 新截止只可能更早才值得改睡表；更晚的按原截止走完后自然收到
+                    Ok(v) => deadline = Some(deadline.map_or(v, |cur| cur.min(v))),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
         }
     }
 }
@@ -1809,6 +1901,12 @@ pub struct AppShell {
     blink_due: Arc<std::sync::atomic::AtomicBool>,
     /// UI → blink 线程：闪烁开关。None = 线程未启动（shot 模式按步出图）
     blink_tx: Option<std::sync::mpsc::Sender<bool>>,
+    /// JS 定时器线程 → UI：「到点待合成」（线程写，RedrawRequested 消费后转
+    /// `timer_due`）。与 `blink_due` 同机制，语义不同：blink 是相位，这条是组件内
+    /// 一次性延时到期（naive 子菜单展开、菜单宽限期收起）。
+    timer_due: Arc<std::sync::atomic::AtomicBool>,
+    /// UI → 定时器线程：绝对截止毫秒（`blink_base()` 起算）。None = 线程未启动
+    timer_tx: Option<std::sync::mpsc::Sender<u64>>,
     /// 第十一批：图像装载线程 → UI。「有图到货待合成」（线程写，RedrawRequested 消费
     /// 后转 `dirty`）。与 `blink_due` 同机制，语义不同：图到货是**状态变化**而非相位。
     img_due: Arc<std::sync::atomic::AtomicBool>,
@@ -2009,6 +2107,8 @@ impl AppShell {
             blink_anchor: Arc::new(std::sync::atomic::AtomicU64::new(blink_now_ms())),
             blink_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             blink_tx: None,
+            timer_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            timer_tx: None,
             img_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             img_loader: None,
             blink_force: std::env::var("CRABPAD_DIAG_BLINK").is_ok(),
@@ -6784,6 +6884,19 @@ impl AppShell {
     /// `sync_decode` = 装载请求在本线程解完（仅离屏单帧工具：帧序按步出图、每帧即
     /// 断言，异步到货会插帧）。窗口态传 `false`，解码归装载线程。
     fn compose(&mut self, sync_decode: bool) {
+        // JS 定时器泵：必须在 clone/resolve **之前**——到期回调改的是假 DOM 状态，
+        // 本帧就要看见（否则子菜单展开永远晚一帧，与浏览器观感不符）。
+        // **截图档不泵墙钟**：帧间真实间隔不可控，同一序列跑快跑慢会出两种画面
+        // （§21 `menu-sub` 偶发即这一类）——回归要展开定时器，闸门显式
+        // `advanceTimers(ms)` 前跳虚拟时钟，帧序确定可复现。
+        let live_frames = self.shot.is_none();
+        if live_frames {
+            if let Some(c) = self.chrome.as_mut() {
+                if c.has_pump_timers() {
+                    c.pump_timers();
+                }
+            }
+        }
         // A.29 主题接线：必须在解构前算（`theme_kind()` 借 `self.store`，
         // 解构后各字段被移出，无法再调方法）。三处 resolve 与编辑器 token 主题
         // 全部取自这一个值——保证 chrome/overlay/编辑器同源同判据。
@@ -6868,6 +6981,7 @@ impl AppShell {
             tabs,
             active,
             scale,
+            timer_tx,
             ..
         } = self;
         let Some(renderer) = renderer else { return };
@@ -6888,6 +7002,39 @@ impl AppShell {
             Some(l) => l,
             None => return,
         };
+        // 边界 8（浮层）：vueuc 的 Follower 按「目标/容器的 DOM rect」算位移，
+        // 而 rect 的权威在 Rust 布局——把本帧 rects 回传给 JS，JS 重算定位后产新
+        // ops，再解析/布局，直到 JS 不再变化（≤6 轮，防病态振荡）。entry 未装
+        // `setRects`（--vline/--app 档的 entry 即如此）时整段跳过，单趟路径行为零变化。
+        // **逻辑像素**口径（`dpi`）：Follower 把位移写成行内 `translate(Npx)`，
+        // 下一轮解析会 `scale_all(dpi)` 再乘一次——给物理像素等于放大两次。
+        if chrome.has_set_rects() {
+            for _ in 0..6 {
+                if chrome.set_rects(&layout.rects_json_at(w as f32, h as f32, dpi)) == 0 {
+                    break;
+                }
+                tree = chrome.tree().clone();
+                tree.resolve_native_styles_scaled_vars_state(
+                    theme, lw, lh, dpi, &cvars, chrome_pointer,
+                );
+                match VLayout::build_with_font(&tree, w as f32, h as f32, Some(font)) {
+                    Some(l) => layout = l,
+                    None => return,
+                }
+            }
+        }
+        // 到点唤醒（JS 定时器）：本帧 DOM 已定（定时器泵过了、浮层也收敛了），
+        // 问一次「下一个定时器还有多久到」，换算成**绝对截止时刻**下发。
+        // 用绝对值而不是剩余量：剩余量会被后续每一帧重置，鼠标持续移动时
+        // naive 子菜单的 300ms 延时永远数不满（每帧都重新起算）。
+        // 无待办不发 → 线程停在 `recv()` 上，零输入零帧（与 blink 同一条空转闸）。
+        if live_frames && chrome.has_pump_timers() {
+            if let Some(wait) = timer_wait_ms(&chrome.timer_wait_ms()) {
+                if let Some(tx) = timer_tx.as_ref() {
+                    let _ = tx.send(blink_now_ms() + wait);
+                }
+            }
+        }
         // M3.4：滚动偏移改 rects（容器内后代上移），绘制与命中同源。
         *chrome_scroll_ranges = layout.apply_scroll(&tree, chrome_scroll);
         *chrome_layout = Some(layout.clone());
@@ -7303,6 +7450,16 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 self.set_editor_focus(true);
             }
         }
+        // JS 定时器唤醒线程（同一条空转纪律：无待办时阻塞在 recv()，一次唤醒
+        // 都没有）。shot 档不建线程——按步出图插不得异步帧，回归用
+        // `advanceTimers(ms)` 显式前跳虚拟时钟（见 shot 闸门）。
+        if self.shot.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<u64>();
+            let due = self.timer_due.clone();
+            let timer_window = window.clone();
+            std::thread::spawn(move || timer_loop(rx, due, timer_window));
+            self.timer_tx = Some(tx);
+        }
         // 第十一批：图像装载线程（后台解码 + `img_due` 置位 + `request_redraw`
         // 唤醒，与 blink 同一条链）。UI 线程只渲染：`<img>` 的读盘/解码/收敛
         // 全在这里，永远不占消息泵。shot 模式不建线程——按步出图插不得异步帧，
@@ -7542,6 +7699,14 @@ impl ApplicationHandler<BgEvent> for AppShell {
                     .swap(false, std::sync::atomic::Ordering::AcqRel)
                 {
                     self.sched.mark_blink_due();
+                }
+                // JS 定时器到点 = 假 DOM 状态要变了（组件内延时到期），与 blink 同
+                // 一条「线程只置位、UI 线程消费」的通道，不过空转闸就会被跳帧吞掉
+                if self
+                    .timer_due
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    self.sched.mark_timer_due();
                 }
                 // 第十一批：图像到货 = 状态变化（走 `dirty`，不进 blink 相位通道）
                 if self
@@ -9128,6 +9293,11 @@ impl AppShell {
                 match self.shot_find_menu_has_sub("主题") {
                     Some((row_id, row)) => {
                         self.shot_point(row.0, row.1);
+                        // naive 的子菜单不是即时展开：`animated:false` 下
+                        // `useDeferredTrue(show, 300)` 走 `window.setTimeout`。截图档
+                        // 不泵墙钟（帧间真实间隔不可控），必须显式前跳虚拟时钟 + 重算
+                        // 布局——这一跳同时是「宿主定时器通道接通」的行为证据。
+                        self.shot_advance_timers(320);
                         match self.shot_menu_submenu_rect(row_id) {
                             Some((_, sub)) => {
                                 // 移入子菜单首项中心（浅色行）
@@ -9341,6 +9511,9 @@ impl AppShell {
                 };
                 // 必须先悬停行（子菜单 display:none 时布局里没有 rect，浅色项取不到）
                 self.shot_point(rx, ry);
+                // 同帧 37：naive 子菜单走 `useDeferredTrue(show, 300)` 的 setTimeout，
+                // 截图档不泵墙钟 ⇒ 显式前跳 + 重算布局才有子菜单 rect。
+                self.shot_advance_timers(320);
                 let (_, (tx, ty)) = match self.shot_submenu_item_center("浅色") {
                     Some(d) => d,
                     None => {
@@ -9680,7 +9853,8 @@ impl AppShell {
     }
 
     /// 热修 §3.3：按真实点击链点开第 `idx` 个菜单（`chrome.tap(.menu-title)` →
-    /// 组件本地 `@mousedown.prevent` → `openId` → `.dropdown` 进树 → ops 回写宿主树）。
+    /// 组件本地 `@mousedown.prevent` → `openId` → naive 面板 `.n-dropdown` 进树 →
+    /// ops 回写宿主树 → `shot_relayout_chrome` 把 follower 的 translate/几何落进 rects）。
     /// 不经宿主 overlay：真实 App.vue 的下拉本就在 chrome DOM 里，overlay 只服务骨架档。
     fn tap_menu_title(&mut self, idx: usize) -> bool {
         let ids = match self.chrome.as_ref() {
@@ -9691,6 +9865,7 @@ impl AppShell {
             println!("shot-app: menu_tap FAIL idx={idx}（`.menu-title` 缺位，共 {} 个）", ids.len());
             return false;
         };
+        self.shot_menu_close_all();
         let Some(chrome) = self.chrome.as_mut() else { return false };
         // 坐标取标题矩形中心（热修 §13：事件必须带坐标，handler 若要定位浮层
         // 就不该拿到 (0,0)）。`tap_press` 内含 sync（take→replay），不得再 sync 一次
@@ -9728,7 +9903,9 @@ impl AppShell {
     /// 热修 §3.3 验收「6 菜单首项正确 + 菜单锚点 ±2px」：帧 `idx` 应是第 `idx` 个真实
     /// 菜单的下拉画面。四条判据各对应一个真机故障面：
     ///  1. 六个标题文案 = 前端权威表（此前第 4~6 个菜单落到宿主兜底臂，只弹单行「关于」）
-    ///  2. `.dropdown` 唯一，且锚点 = 标题左缘 / 标题底缘（CSS `left:0; top:100%`）±2px
+    ///  2. `.n-dropdown` 唯一（naive 只给顶层面板挂这个类，子菜单没有），且锚点 =
+    ///     标题左缘 / 标题底缘 + `[v-placement="bottom-start"]` 的 `margin-top`
+    ///     （顶缘允许 0~24 逻辑 px 的下移，但不许压进标题里）±2px
     ///  3. 下拉内首项 label = 该菜单真值首项（证明数据接到的是真实 MenuBar，而非空面板）
     ///  4. 层叠压顶：绘制序里没有比下拉更大、且画在其后的 quad 盖住下拉中心——
     ///     真机「看不到菜单内容」的两条根因（兄弟级 z 排序救不了跨子树遮挡 /
@@ -9742,6 +9919,7 @@ impl AppShell {
         let Some(layout) = self.chrome_layout.clone() else {
             return Some("chrome 布局未就绪".into());
         };
+        let dpi = self.scale.dpi.max(0.25);
         let Some(font) = self.font.as_mut() else {
             return Some("字体未就绪".into());
         };
@@ -9764,10 +9942,45 @@ impl AppShell {
                 ));
             }
         }
-        let dd_ids = tree.node_ids_with_class("dropdown");
+        // 盒度量必须在位。naive 的 `text` 变体按设计不给自己任何盒度量（Button.mjs
+        // 把 `--n-padding`/`--n-height`/`--n-border-radius` 打成 `initial`），标题栏
+        // 的间距全靠 chrome 层 `.menu-title` 声明；那条规则一旦被摘掉，六个标题会
+        // 贴成一排「文件编辑视图运行工具帮助」，而本闸门其余判据全绿——它们只证
+        // 「标题在、点得开、压得住会议层」，不证「有内边距」。故这里按
+        // 「按钮盒 − 内容盒」直接判 padding，不测像素：差值归零即 padding 没了，
+        // 与主题/字号无关（真机报障 2026-10-29）。
+        for id in &title_ids {
+            let Some(outer) = layout.rects.get(id).copied() else {
+                return Some(format!("菜单标题({id}) 无布局 rect"));
+            };
+            let Some(inner_id) = subtree_first_with_class(&tree, *id, "n-button__content")
+            else {
+                return Some(format!("菜单标题({id}) 内缺 `.n-button__content`"));
+            };
+            let Some(inner) = layout.rects.get(&inner_id).copied() else {
+                return Some(format!("`.n-button__content`({inner_id}) 无布局 rect"));
+            };
+            if outer.w - inner.w < 16.0 * dpi {
+                return Some(format!(
+                    "菜单标题({id}) 横向内边距 {:.1} 逻辑 px 不足（盒 {:.1} − 内容 {:.1}，应 ≥16）",
+                    (outer.w - inner.w) / dpi,
+                    outer.w / dpi,
+                    inner.w / dpi
+                ));
+            }
+            if outer.h - inner.h < 10.0 * dpi {
+                return Some(format!(
+                    "菜单标题({id}) 纵向内边距 {:.1} 逻辑 px 不足（盒 {:.1} − 内容 {:.1}，应 ≥10）",
+                    (outer.h - inner.h) / dpi,
+                    outer.h / dpi,
+                    inner.h / dpi
+                ));
+            }
+        }
+        let dd_ids = tree.node_ids_with_class("n-dropdown");
         if dd_ids.len() != 1 {
-            // v-if 只渲染展开的那一个；多于 1 = 收起链没生效
-            return Some(format!("应恰有 1 个 `.dropdown`，实测 {}", dd_ids.len()));
+            // 受控 `:show` 只渲染展开的那一个；多于 1 = 收起链没生效
+            return Some(format!("应恰有 1 个 `.n-dropdown`，实测 {}", dd_ids.len()));
         }
         let dd_id = dd_ids[0];
         let (Some(dd), Some(tr)) = (
@@ -9783,11 +9996,19 @@ impl AppShell {
                 dd.x, tr.x
             ));
         }
-        if (dd.y - (tr.y + tr.h)).abs() > TOL {
+        // 顶缘锚点：`placement="bottom-start"` ⇒ vueuc Follower 把面板平移到标题
+        // 左下；naive 又给 `[v-placement="bottom-start"] > .n-popover-shared` 声明
+        // `margin-top: var(--n-space)`（浮层与触发件之间的视觉间隙）。故正确的画面
+        // 是「贴着标题底缘、最多差一个间隙」，而不是旧手写 DOM 的 `top:100%` 相等。
+        // 上界 24 逻辑 px 只挡两类真故障：面板落回 (0,0)（transform 没落树）与
+        // 被 flip 到标题上方/翻进标题栏内。
+        let gap = dd.y - (tr.y + tr.h);
+        if gap < -TOL || gap > 24.0 * self.scale.dpi.max(0.25) {
             return Some(format!(
-                "下拉顶边 {:.1} 未锚在标题底缘 {:.1}",
+                "下拉顶边 {:.1} 未锚在标题底缘 {:.1}（间隙 {:.1}）",
                 dd.y,
-                tr.y + tr.h
+                tr.y + tr.h,
+                gap
             ));
         }
         if dd.w < 1.0 || dd.h < 1.0 {
@@ -9962,25 +10183,77 @@ impl AppShell {
         // ① 第 6 个菜单（帮助）开着，指针移到第 1 个标题 → mouseenter → 切换
         self.shot_point(tx, ty);
         let switched = self.shot_has_dropdown("新建");
-        // ② 指针跳到编辑区（菜单区之外）→ mouseleave → 收起
+        // ② 指针跳到编辑区（菜单区之外）→ mouseleave → **宽限期过** → 收起。
+        //    收起改成了带 260ms 宽限（真鼠标必经 nav 底缘与面板顶缘之间的死带，
+        //    即时收 = 菜单一移就消失），所以这里必须前跳虚拟时钟再断言——
+        //    不跳就断言「已收」是拿「宽限」当「不收」，跳了还开着才是真故障。
         self.shot_point(1080.0, 700.0);
+        self.shot_advance_timers(MENU_CLOSE_GRACE_MS + 140);
         let closed = !self.shot_has_dropdown("新建");
         // ③ 无菜单展开时悬停标题 → 直接展开（Element UI 语义，本批次新增）
         self.shot_point(tx, ty);
         let hover_opened = self.shot_has_dropdown("新建");
+        // ③b 真鼠标路径（活窗口故障面，截图档的跳变指针证不到）：
+        //     标题 → nav 底缘与面板顶缘之间的死带 → 面板。旧实现（`mouseleave`
+        //     即时 `closeMenu`）在第 1 跳就把菜单收了，第 2 跳再也回不来 ⇒
+        //     「无法选中菜单，鼠标一移走就消失」。带宽限后：死带里不收、
+        //     进入面板触发 nav `mouseenter` 取消待收，跨过整个宽限期仍在场。
+        let mut band = String::from("未测");
+        if hover_opened {
+            match self.shot_menu_band() {
+                Some((nav_id, nav_bottom, dd_top, dd_x, dd_w)) => {
+                    let px = dd_x + dd_w * 0.3;
+                    let inside_band = dd_top - nav_bottom >= 2.0;
+                    // 中间那一跳必须是「真鼠标往下走时必然采样到的那一点」：
+                    // 有死带（面板顶在 nav 底缘之下 ≥2px）就落在死带里；
+                    // 面板与 nav 底缘重叠（本帧实测：dd_top 80 < nav_bottom 86，
+                    // 中间没有缝）则落在 nav 内最靠下的一行。死带存在**不是**产品契约，
+                    // 契约是「这条路径全程不许收」——所以判据不绑几何常数。
+                    let probe_y = if inside_band {
+                        nav_bottom + 2.0
+                    } else {
+                        (nav_bottom - 1.0).max(dd_top)
+                    };
+                    self.shot_point(px, probe_y);
+                    let open_in_band = self.shot_has_dropdown("新建");
+                    self.shot_point(px, dd_top + 6.0);
+                    self.shot_advance_timers(MENU_CLOSE_GRACE_MS + 140);
+                    band = format!(
+                        "inside_band={inside_band} open_in_band={open_in_band} \
+                         survives={} nav_bottom={nav_bottom:.1} dd_top={dd_top:.1}",
+                        open_in_band
+                            && self.shot_has_dropdown("新建")
+                            && self.shot_hover_under(nav_id)
+                    );
+                }
+                None => band.push_str("（nav/面板 rect 缺位）"),
+            }
+        }
         // ④ 二级菜单：悬停「最近工作区」行 → 子菜单可见；移入子菜单 → 下拉不收起
         let mut submenu_ok = false;
         let mut submenu_enter_ok = false;
+        let mut submenu_pending = false;
         if hover_opened {
             if let Some((ws, row)) = self.shot_find_menu_has_sub("最近的工作区") {
                 let dd_right = self.shot_dropdown_right();
                 self.shot_point(row.0, row.1);
+                // naive 的子菜单展开不是即时的：`animated:false` 下
+                // `useDeferredTrue(show, 300)` 走 `window.setTimeout`。截图档不泵
+                // 墙钟（帧间真实间隔不可控），故显式前跳虚拟时钟——这一条同时是
+                // 「宿主定时器通道接通」的行为证据：泵不通则子菜单永远不出现。
+                self.shot_advance_timers(320);
+                submenu_pending = self.chrome_frame_tree().is_some_and(|t| {
+                    t.node_ids_with_class("n-dropdown-option-body--pending")
+                        .into_iter()
+                        .any(|id| is_descendant_of(&t, id, ws))
+                });
                 if let Some((sid, (sx, sy, sw, sh))) = self.shot_menu_submenu_rect(ws) {
-                    // 二级菜单必须贴在父下拉**右缘之外**（旧 `calc(100% - 4px)`
-                    // 求值失败落成 left:auto，子菜单整个压在父下拉下面，视觉上
-                    // 根本不存在）。原生布局的 `left:100%` 以内容盒为基准，左缘
-                    // 落在父盒右缘内约 9 逻辑 px（Chromium 用 padding box），
-                    // 容差 24 物理 px 只挡「整体压回父下拉」这一种故障。
+                    // 二级菜单必须贴在父下拉**右缘之外**（naive 的
+                    // `placement="right-start"`，目标是那一行的
+                    // `.n-dropdown-offset-container`——它 `left:0;right:0` 铺满菜单
+                    // 宽，故子菜单左缘 ≈ 父面板右缘减一层内边距）。容差 24 物理 px
+                    // 只挡「整体压回父下拉」与「落在 (0,0)（transform 没落树）」
+                    // 这两种故障。
                     let beside = dd_right.is_some_and(|r| sx >= r - 24.0);
                     self.shot_point(sx + sw / 2.0, sy + sh / 2.0);
                     submenu_ok = beside && self.shot_has_dropdown("新建");
@@ -9989,18 +10262,71 @@ impl AppShell {
                 }
             }
         }
-        // ⑤ 从子菜单直接移到编辑区 → 收起
+        // ⑤ 从子菜单直接移到编辑区 → 跨过宽限期 → 收起
         self.shot_point(1080.0, 700.0);
+        self.shot_advance_timers(MENU_CLOSE_GRACE_MS + 140);
         let closed_after_sub = !self.shot_has_dropdown("新建");
-        if switched && closed && hover_opened && submenu_ok && submenu_enter_ok && closed_after_sub {
+        // 死带里的中间点与面板内都必须在场（`survives` 已含「跨过宽限期仍未收 + hover
+        // 仍归属 nav」两条）；inside_band 只是几何记账，不进判据。
+        let band_ok = band.starts_with("inside_band=")
+            && band.contains("open_in_band=true")
+            && band.contains("survives=true");
+        if switched && closed && hover_opened && band_ok && submenu_pending
+            && submenu_ok && submenu_enter_ok && closed_after_sub
+        {
             None
         } else {
             Some(format!(
                 "hover_switch={switched} leave_close={closed} hover_open={hover_opened} \
-                 submenu={submenu_ok} submenu_enter={submenu_enter_ok} \
+                 band[{band}] submenu_pending={submenu_pending} submenu={submenu_ok} \
+                 submenu_enter={submenu_enter_ok} \
                  leave_close_after_sub={closed_after_sub}"
             ))
         }
+    }
+
+    /// 「nav 底缘」与「展开面板顶缘」这对边界（物理 px）+ nav 节点 id。
+    ///
+    /// 面板锚在**标题钮**底缘 + naive 的 space，而 `.menubar` 铺满整条标题栏
+    /// （比钮高），两者之间留有一条谁都不属于的死带：真鼠标往下走必然先采样到
+    /// 它，那一刻命中的是标签栏 → nav 收到 `mouseleave`。`MenuBar.vue` 的宽限期
+    /// 就是为它准备的，故闸门必须能**把指针精确放进这条带子里**。
+    fn shot_menu_band(&self) -> Option<(u32, f32, f32, f32, f32)> {
+        let tree = self.chrome.as_ref()?.tree();
+        let layout = self.chrome_layout.as_ref()?;
+        let nav = *tree.node_ids_with_class("menubar").first()?;
+        let nav_r = *layout.rects.get(&nav)?;
+        let dd_id = *tree.node_ids_with_class("n-dropdown").first()?;
+        let dd = *layout.rects.get(&dd_id)?;
+        Some((nav, nav_r.y + nav_r.h, dd.y, dd.x, dd.w))
+    }
+
+    /// 帧前置：把菜单状态清成「全收起」。
+    ///
+    /// 「移出即收」改成「移出后过 [`MENU_CLOSE_GRACE_MS`] 才收」，而截图档的墙钟
+    /// 只在显式前跳时才走 ⇒ **帧与帧之间不再天然干净**：上一帧开着的菜单会一直
+    /// 开着，本帧的 `toggle` 于是变成「关」，闸门当场误判（`meeting_menu` 首跑即
+    /// 此症状：`ops=196`、`.n-dropdown` 实测 0）。三步定式与起点状态无关：
+    /// 指针进 nav（可能 `hoverOpen` 打开某个）→ 移出 nav（`mouseleave` 排一次待收）
+    /// → 前跳跨过宽限期（到期即收）。
+    fn shot_menu_close_all(&mut self) {
+        let Some(first) = (match self.chrome.as_ref() {
+            Some(c) => c.tree().node_ids_with_class("menu-title").into_iter().next(),
+            None => None,
+        }) else {
+            return;
+        };
+        let Some((tx, ty)) = self
+            .chrome_layout
+            .as_ref()
+            .and_then(|l| l.rects.get(&first))
+            .map(|r| (r.x + r.w / 2.0, r.y + r.h / 2.0))
+        else {
+            return;
+        };
+        self.shot_point(tx, ty);
+        self.shot_point(1080.0, 700.0);
+        self.shot_advance_timers(MENU_CLOSE_GRACE_MS + 140);
     }
 
     /// SIF 渐进披露：替换行默认不可见，点图标后才展开在查找行下方，
@@ -10366,58 +10692,126 @@ impl AppShell {
 
     /// 指针不动，只收 JS 增量并重建 chrome 布局/命中树。tap 等状态变更
     /// 之后若不重建，新出现的行在 `chrome_layout.rects` 里没有 rect。
+    ///
+    /// 两条**必须与 `compose` 同源**的口径（不同源时闸门看到的世界和画面不是同一
+    /// 个，`menu_sub` 长期偶发即此）：
+    ///  ① 测量字体用 `self.font`（`VLayout::build` 走内部裸 FontSystem，与绘制
+    ///     字形不一致 ⇒ 面板宽/行宽错位、命中的 rect 不是画出来的那个）；
+    ///  ② rects 回传 JS 直到 ops=0（vueuc `Follower` 的定位读
+    ///     `getBoundingClientRect`，权威在 Rust 布局；不回传则新挂载的子菜单永远
+    ///     停在「已挂载未定位」，行内 `transform` 不落树 = 子菜单 rect 恒 0）。
     fn shot_relayout_chrome(&mut self) {
         if let Some(chrome) = self.chrome.as_mut() {
             let _ = chrome.sync();
         }
-        let Some(tree) = self.chrome_frame_tree() else { return };
         let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((0, 0));
-        self.chrome_layout = VLayout::build(&tree, w as f32, h as f32);
+        let dpi = self.scale.dpi.max(0.25);
+        let Some(mut tree) = self.chrome_frame_tree() else { return };
+        let Some(mut layout) = self.shot_build_layout(&tree) else { return };
+        for _ in 0..6 {
+            let ops = match self.chrome.as_mut() {
+                Some(c) if c.has_set_rects() => c.set_rects(&layout.rects_json_at(w as f32, h as f32, dpi)),
+                // 未装 `setRects` 的 entry：单趟路径，与升级前逐字节一致
+                _ => 0,
+            };
+            if ops == 0 {
+                break;
+            }
+            let Some(t) = self.chrome_frame_tree() else { break };
+            tree = t;
+            match self.shot_build_layout(&tree) {
+                Some(l) => layout = l,
+                None => return,
+            }
+        }
+        self.chrome_layout = Some(layout);
         self.chrome_hit_tree = Some(tree);
     }
 
+    /// 截图档前跳 JS 虚拟时钟：naive 子菜单的 300ms 延时（`useDeferredTrue`）
+    /// 走 `window.setTimeout`，而 shot 档不建定时器线程、也不泵墙钟（见
+    /// `compose` 的 `live_frames` 闸），故闸门显式推进——这是「定时器通道真的
+    /// 接通」的行为证据，不是把延时当故障绕开。
+    fn shot_advance_timers(&mut self, ms: u32) {
+        if let Some(chrome) = self.chrome.as_mut() {
+            if chrome.has_pump_timers() {
+                chrome.call_str_ret_arg("advanceTimers", &ms.to_string());
+            }
+        }
+        self.shot_relayout_chrome();
+    }
+
+    fn shot_build_layout(&mut self, tree: &crate::vline::tree::Tree) -> Option<VLayout> {
+        let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((0, 0));
+        VLayout::build_with_font(tree, w as f32, h as f32, self.font.as_mut())
+    }
+
+    /// 下拉菜单是否在场。**`.n-dropdown` 只挂在二级菜单那一个元素上**——naive 的子
+    /// 菜单复用 Popover（`DropdownOption` 直接把 `DropdownMenu` 渲染成
+    /// `.n-dropdown-menu-wrapper`），所以子菜单有 `.n-dropdown-menu` 却没有
+    /// `.n-dropdown`；`.n-dropdown` 是「菜单整段在场」的唯一判据（旧的 `.dropdown`
+    /// 是手写 DOM 时代的类名，原生 DOM 面上它根本不存在 = 恒假）。
     fn shot_has_dropdown(&self, text: &str) -> bool {
         self.chrome.as_ref().is_some_and(|c| {
-            !c.tree().node_ids_with_class("dropdown").is_empty()
+            !c.tree().node_ids_with_class("n-dropdown").is_empty()
                 && c.tree().find_by_text(text).is_some()
         })
     }
 
-    /// 当前缓存布局里展开下拉的右缘（物理 px）
+    /// 当前缓存布局里展开下拉（顶层面板）的右缘（物理 px）
     fn shot_dropdown_right(&self) -> Option<f32> {
         let tree = self.chrome.as_ref()?.tree();
         let layout = self.chrome_layout.as_ref()?;
-        let id = tree.node_ids_with_class("dropdown").first().copied()?;
+        let id = tree.node_ids_with_class("n-dropdown").first().copied()?;
         let r = layout.rects.get(&id)?;
         Some(r.x + r.w)
     }
 
-    /// 当前展开菜单里含 `text` 的 `.has-sub` 行 → (节点 id, 中心坐标)
+    /// 当前展开菜单里含 `text` 且**带子菜单**的行 → (节点 id, 中心坐标)。
+    /// 「带子菜单」在 naive DOM 面上的痕迹 = 行尾 `.n-dropdown-option-body__suffix
+    /// --has-submenu`（那格放 ChevronRight 图标）；命中目标取 `.n-dropdown-option`
+    /// 本体——它是子菜单 follower 的祖先，`shot_menu_submenu_rect` 的向上走链要
+    /// 落在它身上，且悬停派发的是整行而不是 label 那一格。
     fn shot_find_menu_has_sub(&self, text: &str) -> Option<(u32, (f32, f32))> {
         let tree = self.chrome_frame_tree()?;
         let layout = self.chrome_layout.as_ref()?;
         let row = tree
-            .node_ids_with_class("has-sub")
+            .node_ids_with_class("n-dropdown-option")
             .into_iter()
-            .find(|id| subtree_text(&tree, *id).contains(text))?;
+            .find(|id| {
+                subtree_text(&tree, *id).contains(text)
+                    && tree
+                        .node_ids_with_class("n-dropdown-option-body__suffix--has-submenu")
+                        .into_iter()
+                        .any(|s| is_descendant_of(&tree, s, *id))
+            })?;
         let r = layout.rects.get(&row)?;
         Some((row, (r.x + r.w / 2.0, r.y + r.h / 2.0)))
     }
 
-    /// `host` 行对应的子菜单 → (节点 id, rect)：解析副本 + 当前布局里必须已有尺寸
+    /// `host` 行对应的子菜单 → (节点 id, rect)：解析副本 + 当前布局里必须已有尺寸。
+    /// 子菜单在 DOM 面上的形状 = `.n-dropdown-menu-wrapper` 里的那个
+    /// `.n-dropdown-menu`（顶层面板的 `.n-dropdown-menu` 同时带 `.n-dropdown`，
+    /// 靠这个类词把它排除）。
     fn shot_menu_submenu_rect(&self, host: u32) -> Option<(u32, (f32, f32, f32, f32))> {
         let tree = self.chrome_frame_tree()?;
         let layout = self.chrome_layout.as_ref()?;
-        let sub = tree.node_ids_with_class("submenu").into_iter().find(|id| {
-            let mut cur = tree.get(*id).and_then(|n| n.parent);
-            while let Some(p) = cur {
-                if p == host {
-                    return true;
-                }
-                cur = tree.get(p).and_then(|n| n.parent);
-            }
-            false
-        })?;
+        let sub = {
+            let tops: Vec<u32> = tree.node_ids_with_class("n-dropdown");
+            tree.node_ids_with_class("n-dropdown-menu")
+                .into_iter()
+                .filter(|id| !tops.contains(id))
+                .find(|id| {
+                    let mut cur = tree.get(*id).and_then(|n| n.parent);
+                    while let Some(p) = cur {
+                        if p == host {
+                            return true;
+                        }
+                        cur = tree.get(p).and_then(|n| n.parent);
+                    }
+                    false
+                })?
+        };
         let r = layout.rects.get(&sub)?;
         (r.w > 1.0 && r.h > 1.0).then_some((sub, (r.x, r.y, r.w, r.h)))
     }
@@ -10438,19 +10832,26 @@ impl AppShell {
 
     /// 展开中的子菜单里按文本找可点行 → (节点 id, 中心坐标)。
     /// 帧 37/38 用：点击必须发生在**解析后的真实 rect** 上，而不是按行序猜。
+    /// naive 形状：子菜单 = 顶层面板之外的那个 `.n-dropdown-menu`，行是
+    /// `.n-dropdown-option`（label/快捷键都在它的子树里，文本走 `subtree_text`）。
     fn shot_submenu_item_center(&self, text: &str) -> Option<(u32, (f32, f32))> {
         let tree = self.chrome_frame_tree()?;
         let layout = self.chrome_layout.as_ref()?;
-        for sub in tree.node_ids_with_class("submenu") {
-            let Some(n) = tree.get(sub) else { continue };
-            for &c in &n.children {
-                let is_item = tree
-                    .get(c)
-                    .and_then(|x| x.prop("class"))
-                    .is_some_and(|s| s.split_whitespace().any(|k| k == "menu-item"));
-                if is_item && subtree_text(&tree, c) == text {
-                    if let Some(r) = layout.rects.get(&c) {
-                        return Some((c, (r.x + r.w / 2.0, r.y + r.h / 2.0)));
+        // 子菜单 = `.n-dropdown-menu` 里**不是**顶层面板的那一个（顶层面板的
+        // `.n-dropdown-menu` 同时带 `.n-dropdown` 类词，见 shot_menu_submenu_rect）
+        let tops: Vec<u32> = tree.node_ids_with_class("n-dropdown");
+        for sub in tree
+            .node_ids_with_class("n-dropdown-menu")
+            .into_iter()
+            .filter(|id| !tops.contains(id))
+        {
+            for id in tree.node_ids_with_class("n-dropdown-option") {
+                if !is_descendant_of(&tree, id, sub) {
+                    continue;
+                }
+                if option_label(&subtree_text(&tree, id)).contains(text) {
+                    if let Some(r) = layout.rects.get(&id) {
+                        return Some((id, (r.x + r.w / 2.0, r.y + r.h / 2.0)));
                     }
                 }
             }
@@ -10460,33 +10861,21 @@ impl AppShell {
 
     /// 当前展开的下拉里按文本找可点行 → (节点 id, 中心坐标)。
     /// 帧 39/40 用：与 `shot_submenu_item_center` 同口径，但搜的是**一级下拉**
-    /// （字号增大/字号减小是视图菜单的平级项，不在任何 `.submenu` 里）。
-    /// 两点与子菜单不同：① 行不是 `.dropdown` 直接孩子（模板是
-    /// [勾选占位][label][shortcut][▸] 嵌套）——必须下钻子树；② 行文本带快捷键
-    /// 尾巴（「字号增大 Ctrl+=」），按前缀匹配。
+    /// （字号增大/字号减小是视图菜单的平级项，不在任何子菜单里）。
+    /// 两点与手写 DOM 不同：① 行是 `.n-dropdown-option`，label/快捷键在它的**子树**
+    /// 里（模板是 [勾选占位][label][shortcut][▸] 嵌套）——不能只看直接孩子；
+    /// ② 行文本带快捷键尾巴（「字号增大 Ctrl+=」），按前缀匹配。
     fn shot_menu_item_center(&self, text: &str) -> Option<(u32, (f32, f32))> {
         let tree = self.chrome_frame_tree()?;
         let layout = self.chrome_layout.as_ref()?;
-        fn collect(tree: &Tree, id: u32, out: &mut Vec<u32>) {
-            let Some(n) = tree.get(id) else { return };
-            if n.prop("class")
-                .unwrap_or("")
-                .split_whitespace()
-                .any(|k| k == "menu-item")
-            {
-                out.push(id);
-            }
-            for &c in &n.children {
-                collect(tree, c, out);
-            }
-        }
-        for dd in tree.node_ids_with_class("dropdown") {
-            let mut items = Vec::new();
-            collect(&tree, dd, &mut items);
-            for c in items {
-                if subtree_text(&tree, c).starts_with(text) {
-                    if let Some(r) = layout.rects.get(&c) {
-                        return Some((c, (r.x + r.w / 2.0, r.y + r.h / 2.0)));
+        for dd in tree.node_ids_with_class("n-dropdown") {
+            for id in tree.node_ids_with_class("n-dropdown-option") {
+                if !is_descendant_of(&tree, id, dd) {
+                    continue;
+                }
+                if option_label(&subtree_text(&tree, id)).contains(text) {
+                    if let Some(r) = layout.rects.get(&id) {
+                        return Some((id, (r.x + r.w / 2.0, r.y + r.h / 2.0)));
                     }
                 }
             }
@@ -10501,15 +10890,19 @@ impl AppShell {
     fn shot_theme_submenu_defect(&self) -> Option<String> {
         let tree = self.chrome_frame_tree()?;
         let layout = self.chrome_layout.as_ref()?;
-        if tree.node_ids_with_class("dropdown").is_empty() {
-            return Some("视图下拉未展开（`.dropdown` 缺失）".into());
+        if tree.node_ids_with_class("n-dropdown").is_empty() {
+            return Some("视图下拉未展开（`.n-dropdown` 缺失）".into());
         }
-        let row = tree
-            .node_ids_with_class("has-sub")
-            .into_iter()
-            .find(|id| subtree_text(&tree, *id).contains("主题"));
+        // naive 不写「这一行有子菜单」的类，痕迹在行尾那一格 ChevronRight
+        let row = tree.node_ids_with_class("n-dropdown-option").into_iter().find(|id| {
+            subtree_text(&tree, *id).contains("主题")
+                && tree
+                    .node_ids_with_class("n-dropdown-option-body__suffix--has-submenu")
+                    .into_iter()
+                    .any(|s| is_descendant_of(&tree, s, *id))
+        });
         let Some(row) = row else {
-            return Some("视图下拉里缺「主题」子菜单行（`.has-sub`）".into());
+            return Some("视图下拉里缺「主题」子菜单行（行内无 .…suffix--has-submenu）".into());
         };
         let Some((sub_id, sub)) = self.shot_menu_submenu_rect(row) else {
             return Some(format!(
@@ -10518,20 +10911,15 @@ impl AppShell {
                 self.shot_hover_under(row)
             ));
         };
+        // 行在子菜单面板的**子树**里（`.n-dropdown-option-body` 还有 label/图标层）
         let mut items: Vec<(u32, String)> = Vec::new();
-        if let Some(n) = tree.get(sub_id) {
-            for &c in &n.children {
-                let is_item = tree
-                    .get(c)
-                    .and_then(|x| x.prop("class"))
-                    .is_some_and(|s| s.split_whitespace().any(|k| k == "menu-item"));
-                if is_item && layout.rects.contains_key(&c) {
-                    items.push((c, subtree_text(&tree, c)));
-                }
+        for id in tree.node_ids_with_class("n-dropdown-option") {
+            if is_descendant_of(&tree, id, sub_id) && layout.rects.contains_key(&id) {
+                items.push((id, subtree_text(&tree, id)));
             }
         }
         for want in ["浅色", "护眼", "深色"] {
-            if !items.iter().any(|(_, s)| s == want) {
+            if !items.iter().any(|(_, s)| option_label(s) == want) {
                 let labels: Vec<&str> = items.iter().map(|(_, s)| s.as_str()).collect();
                 return Some(format!("子菜单缺 `{want}` 项，实测={labels:?}"));
             }
@@ -10573,8 +10961,8 @@ impl AppShell {
             return Some(format!("前端 store theme={js_theme:?} ≠ light"));
         }
         let live = self.chrome.as_ref().map(|c| c.tree())?;
-        if !live.node_ids_with_class("dropdown").is_empty()
-            || !live.node_ids_with_class("submenu").is_empty()
+        if !live.node_ids_with_class("n-dropdown").is_empty()
+            || !live.node_ids_with_class("n-dropdown-menu").is_empty()
         {
             return Some("点击「浅色」后菜单/子菜单未收起".into());
         }
@@ -11845,27 +12233,40 @@ impl AppShell {
             n if n.starts_with("menu-real-") => {
                 // 热修 §3 像素侧证据：**树里有文本 ≠ 屏上有字**（真机故障正是编辑器层的
                 // current_line 带把整行菜单涂平）。故取**打开的那块面板里**首个菜单项
-                // rect，验其内有相对下拉底色（`--surface`）的文本笔画；主题三帧之后主题
-                // 是 dark，判据仍用偏离度而非亮度阈值。
+                // rect，验其内有相对面板底色的文本笔画。
+                // naive 化后面板 = `.n-dropdown`、行 = `.n-dropdown-option-body`；底色
+                // 不再取 chrome 的 `--surface`（naive 面板吃自己的 `--n-color`，两套主题
+                // 数值都不同），改从像素本身量：面板顶缘内 2px 落在 `--n-padding` 的空白
+                // 带里，那里没有字形，取样即面板真实底色——顺带证明面板**不透明**。
+                let panel = self
+                    .chrome
+                    .as_ref()
+                    .zip(self.chrome_layout.as_ref())
+                    .and_then(|(c, l)| {
+                        let t = c.tree();
+                        let dd = *t.node_ids_with_class("n-dropdown").first()?;
+                        l.rects.get(&dd).copied().filter(|r| r.w > 1.0 && r.h > 1.0)
+                    });
                 let row = self
                     .chrome
                     .as_ref()
                     .zip(self.chrome_layout.as_ref())
                     .and_then(|(c, l)| {
                         let t = c.tree();
-                        let dd = *t.node_ids_with_class("dropdown").first()?;
-                        let id = subtree_first_with_class(t, dd, "menu-item")?;
-                        l.rects.get(&id).copied()
+                        let dd = *t.node_ids_with_class("n-dropdown").first()?;
+                        let id = subtree_first_with_class(t, dd, "n-dropdown-option-body")?;
+                        l.rects.get(&id).copied().filter(|r| r.w > 1.0 && r.h > 1.0)
                     });
-                let item_ok = match row {
-                    Some(r) => {
+                let item_ok = match (panel, row) {
+                    (Some(p), Some(r)) => {
+                        let bg = at(p.x.max(0.0) as u32, (p.y + 2.0).max(0.0) as u32);
                         let y0 = r.y.max(0.0) as u32;
                         let y1 = ((r.y + r.h) as u32).min(h);
                         let x0 = r.x.max(0.0) as u32;
                         let x1 = ((r.x + r.w) as u32).min(w);
-                        y1 > y0 && x1 > x0 && text_on(y0, y1, x0, x1, surface)
+                        y1 > y0 && x1 > x0 && text_on(y0, y1, x0, x1, bg)
                     }
-                    None => false,
+                    _ => false,
                 };
                 menubar_ok && status_ok && item_ok
             }
@@ -12120,8 +12521,8 @@ mod tests {
         assert_eq!(hover_path(&tree, 1), vec![1]);
     }
 
-    /// 热修 §4-1：空转闸的三态契约——脏/blink 各自都能放行一帧，且**只放行一次**；
-    /// 两者皆空则计 skipped（这正是旧实现缺的短路：10Hz 无条件全量合成）。
+    /// 热修 §4-1：空转闸的三态契约——脏/blink/JS 定时器各自都能放行一帧，且**只放行
+    /// 一次**；三者皆空则计 skipped（这正是旧实现缺的短路：10Hz 无条件全量合成）。
     #[test]
     fn frame_scheduler_gates_idle_frames() {
         let mut s = FrameScheduler::default();
@@ -12132,8 +12533,26 @@ mod tests {
         s.mark_blink_due();
         assert!(s.take_frame());
         assert!(!s.take_frame());
-        assert_eq!(s.composed, 2);
-        assert_eq!(s.skipped, 3);
+        s.mark_timer_due();
+        assert!(s.take_frame(), "JS 定时器到点同样放行一帧（组件内延时到期）");
+        assert!(!s.take_frame(), "定时器位也必须一次消费");
+        assert_eq!(s.composed, 3);
+        assert_eq!(s.skipped, 4);
+    }
+
+    /// JS 定时器等待值归一（`VLINE.timerWaitMs()` 回串 → 唤醒节律）：
+    /// 无待办/非数字（老 entry 缺方法、调用失败回空串）都不许建唤醒帧；
+    /// 到点值一律钳到 [`TIMER_MIN_WAIT_MS`]，防止 0 延时自排链把线程打成忙等。
+    #[test]
+    fn timer_wait_ms_normalizes_js_probe() {
+        assert_eq!(timer_wait_ms("-1"), None, "无待执行定时器");
+        assert_eq!(timer_wait_ms(""), None, "探针失败回空串 = 无待办");
+        assert_eq!(timer_wait_ms("NaN"), None);
+        assert_eq!(timer_wait_ms("abc"), None);
+        assert_eq!(timer_wait_ms("0"), Some(TIMER_MIN_WAIT_MS), "已到点也得住手 16ms");
+        assert_eq!(timer_wait_ms("7"), Some(TIMER_MIN_WAIT_MS), "低于帧预算 → 钳到 16ms");
+        assert_eq!(timer_wait_ms("300"), Some(301), "1ms 余量：due 恰在边界时不早醒");
+        assert_eq!(timer_wait_ms(" 250 "), Some(251), "回串带空白也要认");
     }
 
     /// 热修 §4-2：blink 两相各 500ms，且锚点重置即回到「亮」相
