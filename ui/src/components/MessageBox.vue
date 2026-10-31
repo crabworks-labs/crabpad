@@ -3,14 +3,19 @@
  * 键盘：Enter = 主按钮、Esc = 取消/关闭；window 捕获阶段 stopImmediatePropagation
  * 阻断 App 全局快捷键与其他模态（设置/运行命令）的 Esc 处理——本组件 mounted
  * 先于 App（子组件 mounted 早于父），注册顺序保证捕获优先。
- * 焦点：danger 确认默认聚焦取消按钮（防回车误触破坏性操作），其余聚焦主按钮。 */
+ * 焦点：danger 确认默认聚焦取消按钮（防回车误触破坏性操作），其余聚焦主按钮。
+ * 按钮为 naive `AppButton`（`n-button` 规则着色：danger 主钮 = naive error 红
+ * `#d03050`，非 chrome 旧 `.btn.danger` 的 `#ff3b30`——像素闸门按此对账）。 */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { defaultTitle, msgState, settleMsgBox } from '../msgbox'
+import { AppButton } from './native'
 
-const primaryBtn = ref<HTMLButtonElement | null>(null)
-const cancelBtn = ref<HTMLButtonElement | null>(null)
+/** 按钮 ref 指向 naive 实例（暴露 focus()）；V 线假 DOM 的 focus 对非文本控件
+ *  是无操作，故一律可选调用——不要把这里当成 DOM 元素用。 */
+const primaryBtn = ref<{ focus?: () => void } | null>(null)
+const cancelBtn = ref<{ focus?: () => void } | null>(null)
 
 const title = computed(() => msgState.current?.title ?? defaultTitle(msgState.current?.kind ?? 'info'))
 const confirmLabel = computed(() => msgState.current?.confirmLabel ?? t('common.ok'))
@@ -42,7 +47,7 @@ watch(
     if (cur === null) return
     void nextTick(() => {
       const el = cur.danger && cur.isConfirm ? cancelBtn.value : primaryBtn.value
-      el?.focus()
+      el?.focus?.()
     })
   },
 )
@@ -82,20 +87,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
           </div>
         </div>
         <footer class="msgbox-footer">
-          <button
+          <AppButton
             v-if="msgState.current.isConfirm"
             ref="cancelBtn"
-            type="button"
-            class="btn"
             @click="settleMsgBox(false)"
-          >{{ cancelLabel }}</button>
-          <button
+          >{{ cancelLabel }}</AppButton>
+          <AppButton
             ref="primaryBtn"
-            type="button"
-            class="btn"
-            :class="msgState.current.danger ? 'danger' : 'primary'"
+            :type="msgState.current.danger ? 'error' : 'primary'"
             @click="settleMsgBox(true)"
-          >{{ confirmLabel }}</button>
+          >{{ confirmLabel }}</AppButton>
         </footer>
       </div>
     </div>

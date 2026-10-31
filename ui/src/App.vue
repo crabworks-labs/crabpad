@@ -5,7 +5,12 @@
  * 拦截——前者防编辑器抢 Ctrl+F，后者抢在编辑器内置 Ctrl+D/Ctrl+Y 等之前；
  * Ctrl+= / Ctrl+- 字号、Ctrl+P 打印为固定键位），桥消息接线见 onHostMessage；
  * 自动保存定时器（会话快照 + 脏文件写回）；深浅主题；P4：workspaceRoot 回包
- * 写入 ui store（侧栏随 visible 展示）、打印走 @media print 专用打印视图。 */
+ * 写入 ui store（侧栏随 visible 展示）、打印走 @media print 专用打印视图。
+ * 组件形态（naive 批次二）：大文件角标的「编辑此区域」= `AppButton size="small"`；
+ * 空态「打开/新建」= `AppButton`（2026-10-27：chrome `.main-area button*` 规则已删、
+ * native-styles.tbl 已重编——主按钮吃 naive 绿，不再走 `--accent` 近黑）。
+ * 留 chrome 的族：`.window-controls` 三钮（纯 SVG 字形，且随包 tbl 无
+ * `n-button--circle`，像素闸门 `window_icons` 按每钮 rect 量墨迹居中，换壳即失配）。 */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import ContextMenu from './components/ContextMenu.vue'
@@ -49,6 +54,8 @@ import { memState } from './aboutMem'
 import { alertBox, confirmBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
 import { basename, useDocuments } from './stores/documents'
+import { setChromeTheme } from './components/native/useNaiveTheme'
+import { AppButton } from './components/native'
 import { cjkFamilyCss, useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
 import { STATUS_POLL_MS, useMeeting } from './meeting/store'
@@ -179,9 +186,12 @@ function restartAutosave(): void {
 watch(() => settings.autosave, restartAutosave, { deep: true })
 
 /* P3 深浅主题：theme → <html data-theme>（styles.css 深色变量组按此选择器生效，
- * 全部组件走 CSS 变量自动继承；编辑器着色由宿主 settingsPut 后的渲染层应用） */
+ * 全部组件走 CSS 变量自动继承；编辑器着色由宿主 settingsPut 后的渲染层应用）。
+ * 同一处再播种 naive 主题源：naive 组件的配色来自 inline `--n-*`（JS 算，不走
+ * chrome CSS 变量），不同步播种就会在深色壳里画出一身白底。 */
 watchEffect(() => {
   document.documentElement.dataset.theme = settings.editor.theme
+  setChromeTheme(settings.editor.theme)
 })
 
 /* P-C-2 插件主题：pluginTheme → 注入/移除 <style id="plugin-theme-style">（chrome
@@ -591,7 +601,7 @@ onBeforeUnmount(() => {
               <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口；移至左下，避开查找浮层） -->
               <div v-if="docs.activeTab?.large" class="large-mode-bar">
                 <span>{{ t('main.large') }}</span>
-                <button type="button" class="btn" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</button>
+                <AppButton size="small" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</AppButton>
               </div>
               <div class="editor-split" :class="{ 'preview-fullscreen': ui.previewFullscreen && previewOn }">
                 <EditorHost @ready="onEditorReady" />
@@ -602,8 +612,8 @@ onBeforeUnmount(() => {
               <div v-if="docs.tabs.length === 0" class="main-area">
                 <span>{{ t('main.empty') }}</span>
                 <div class="main-area-buttons">
-                  <button class="primary" @click="openFile">{{ t('main.open') }}</button>
-                  <button @click="docs.newTab()">{{ t('main.new') }}</button>
+                  <AppButton type="primary" @click="openFile">{{ t('main.open') }}</AppButton>
+                  <AppButton @click="docs.newTab()">{{ t('main.new') }}</AppButton>
                 </div>
               </div>
             </div>

@@ -140,7 +140,13 @@ button, input, select, textarea { font-family: inherit; }
 .window-controls button:hover { background: var(--hover); color: var(--text); }
 .window-controls button.close:hover { background: #ff5f57; color: #fff; }
 
-/* ---- P2：菜单栏（并入标题栏一行：标题右侧；下拉 + 最近文件子菜单） ---- */
+/* ---- P2：菜单栏（并入标题栏一行：标题右侧） ----
+ * 下拉/子菜单/标题三态全部由 naive NDropdown + NButton 承载（MenuBar.vue），
+ * chrome 层只保留「选项行内内容」的排版规则：`.n-dropdown-option` 的行高、
+ * padding、背景、hover 与右侧 ▾ 都是 naive 的规则，这里不得再声明同名属性
+ * （naive 层先应用、chrome 权威层后应用，同名属性 chrome 会赢 = 组件被悄悄
+ * 打回旧着色）。`.menubar` 保持非定位：下拉的 translate 基准取最近定位祖先
+ * （`.app-shell` 原点 0,0），这里加 `position:relative` 会把浮层锚点搬进标题栏。 */
 .menubar {
   height: 100%;
   display: flex;
@@ -148,21 +154,19 @@ button, input, select, textarea { font-family: inherit; }
   padding: 0 2px;
   flex-shrink: 0;
 }
-.menu-root { position: relative; }
+/* naive 的 `text` 变体**按设计不给自己任何盒度量**：Button.mjs 把
+ * `--n-padding`/`--n-height`/`--n-border-radius` 打成 `initial`、`--n-color*` 打成
+ * `#0000`（见 naive-ui/es/button/src/Button.mjs:342-347），于是 `.n-button{padding:
+ * var(--n-padding)}` 解析成 0 —— 六个标题贴成一排「文件编辑视图运行工具帮助」，
+ * 悬停与展开也没有任何底色。这三项是 naive 交给调用方的排版量，不是组件外观，
+ * 故由 chrome 声明；文字三态色仍走 naive 的 `--n-text-color*`（这里不碰）。
+ * 展开态的类是 naive 的 `.n-button--pressed`（`:pressed` prop），不是旧的 `.open`。 */
 .menu-title {
-  border: 0; background: transparent; cursor: pointer;
-  padding: 8px 12px; border-radius: 6px;
-  font-size: var(--ui-font-size); color: var(--text);
+  padding: 8px 12px;
+  border-radius: 6px;
 }
-.menu-title:hover, .menu-title.open { background: var(--hover); }
-.dropdown {
-  position: absolute; top: 100%; left: 0; z-index: 60;
-  min-width: 220px; padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: var(--shadow-menu);
-}
+.menu-title:hover { background: var(--hover); }
+.menu-title.n-button--pressed { background: var(--hover2); }
 .menu-item {
   display: flex; align-items: center;
   width: 100%; padding: 6px 10px;
@@ -173,25 +177,17 @@ button, input, select, textarea { font-family: inherit; }
 .menu-item:hover:not(.disabled):not(:disabled) { background: var(--hover); }
 .menu-item:disabled, .menu-item.disabled { color: var(--text2); cursor: default; }
 .mi-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* 快捷键/子菜单箭头右对齐（与文字最小间距 24px，防长文字收缩时贴死） */
+/* 快捷键右对齐（与文字最小间距 24px，防长文字收缩时贴死） */
 .mi-shortcut { margin-left: 24px; color: var(--text2); font-size: var(--fs-m); flex-shrink: 0; }
-.mi-arrow { margin-left: 24px; color: var(--text2); font-size: var(--fs-s); flex-shrink: 0; }
 /* 勾选列：全部菜单项（含子菜单项）常驻占位，✓列与文字小间距，保证各行文字左对齐同一起点 */
 .mi-check { width: 16px; margin-right: 8px; flex-shrink: 0; font-size: var(--fs-m); color: var(--text); }
 .menu-sep { height: 1px; background: var(--border); margin: 4px 8px; }
-.has-sub { position: relative; }
-.submenu {
-  display: none; position: absolute; left: 100%; margin-left: -4px; top: -5px; z-index: 1;
-  min-width: 260px; max-width: 340px; padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: var(--shadow-menu);
-}
-.has-sub:hover .submenu { display: block; }
-/* 最近工作区条目内 hover ✕：默认隐藏，行 hover 才显现；仅删记录不打扰当前工作区 */
-.ws-recent-item .mi-ws-remove {
-  display: none;
+/* naive 下拉行内（render-label / render-icon）：撑满选项单元格才能把 shortcut/remove 推到右缘 */
+.mi-row { display: flex; align-items: center; width: 100%; }
+.mi-tick { margin-right: 8px; flex-shrink: 0; font-size: var(--fs-m); color: var(--text); }
+/* 最近工作区行尾 ✕：naive 选项行的 hover 只改文字色（不给我们挂 :hover 的余地），
+ * 故常驻显示、只做低对比；仅删记录不打扰当前工作区 */
+.mi-ws-remove {
   margin-left: 12px;
   padding: 0 4px;
   border-radius: 4px;
@@ -199,9 +195,9 @@ button, input, select, textarea { font-family: inherit; }
   font-size: var(--fs-s);
   flex-shrink: 0;
   line-height: 1;
+  cursor: pointer;
 }
-.ws-recent-item:hover .mi-ws-remove { display: inline-block; }
-.ws-recent-item .mi-ws-remove:hover { color: #e5484d; }
+.mi-ws-remove:hover { color: #e5484d; }
 
 /* ---- P4 编辑器右键菜单（ContextMenu.vue；复用 menu-item/mi-* 视觉，fixed 随指针） ---- */
 .ctx-menu {
@@ -222,14 +218,6 @@ button, input, select, textarea { font-family: inherit; }
   color: var(--text2);
   font-size: var(--ui-font-size);
 }
-.main-area button {
-  border: 0; border-radius: 6px; padding: 6px 18px;
-  font-size: var(--fs-m); cursor: pointer;
-  background: var(--hover); color: var(--text);
-}
-.main-area button.primary { background: var(--accent); color: var(--accent-fg); }
-.main-area button:hover { background: var(--hover2); }
-.main-area button.primary:hover { background: var(--accent); }
 .main-area-buttons { display: flex; gap: 10px; }
 .statusbar {
   min-height: 26px;
@@ -367,13 +355,6 @@ button, input, select, textarea { font-family: inherit; }
 .diff-toolbar-label, .merge-side-label { opacity: .65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 30%; }
 .merge-spacer { flex: 1; }
 .merge-count { opacity: .65; margin: 0 4px; white-space: nowrap; }
-.merge-btn {
-  padding: 1px 8px; border: 1px solid var(--border); border-radius: 4px;
-  background: transparent; color: var(--fg); font-size: 12px; cursor: pointer; white-space: nowrap;
-}
-.merge-btn:hover { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-.merge-btn-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-.merge-btn-primary:hover { filter: brightness(1.15); }
 .merge-pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .merge-body { flex: 1; min-height: 0; display: flex; }
 .merge-ed { min-width: 0; height: 100%; }
@@ -511,29 +492,15 @@ button, input, select, textarea { font-family: inherit; }
 .stepper button:hover:not(:disabled) { background: var(--hover); }
 .stepper button:disabled { color: var(--text2); cursor: default; }
 
-.btn {
-  min-height: 26px; padding: 0 12px;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--surface); color: var(--text);
-  font-size: var(--fs-m); cursor: pointer;
-}
-.btn:hover:not(:disabled) { background: var(--hover); }
-.btn:disabled { color: var(--text2); cursor: default; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-.btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
-.btn.primary:disabled { opacity: 0.45; }
-.btn.link { border: 0; background: transparent; color: var(--accent); padding: 0; height: auto; }
-.btn.link:hover { background: transparent; text-decoration: underline; }
-
 .pill-group { display: flex; gap: 6px; }
-.pill {
-  min-height: 26px; padding: 0 14px;
-  border: 1px solid var(--border); border-radius: 13px;
-  background: var(--surface); color: var(--text);
-  font-size: var(--fs-m); cursor: pointer;
-}
-.pill:hover { background: var(--hover); }
-.pill.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+/* 主题/行距段：配色/高度/字号全由 naive `.n-button` 提供（选中态走 type="primary"），
+ * 本类只留 pill 圆角钩子（chrome 层在 naive 层之后，同特异性下本值胜出）。 */
+.pill { border-radius: 13px; }
+/* naive 按钮的描边画在子节点（__border/__state-border）上，其 `border-radius: inherit`
+ * 在本引擎不解析（圆角也非继承属性）→ 描边恒直角。`.pill` 把圆角抬到 13px 后，
+ * 白底胶囊配方角描边、绿底却是圆角，肉眼可见不对称，故对子描边显式同值。 */
+.pill .n-button__border,
+.pill .n-button__state-border { border-radius: 13px; }
 
 /* 存储区（P3 Task 7 设置对话框） */
 .cache-path {
@@ -569,24 +536,13 @@ button, input, select, textarea { font-family: inherit; }
   align-self: center;
 }
 
-/* 开关：滑块必须是**真子元素**。V-line 引擎按设计丢弃全部伪元素规则
- * （cssrules.rs 的 pseudo_element_rules_are_dropped），旧 `.toggle::after`
- * 滑块从未上屏——用户看到的就是「一坨黑色按钮」。 */
-.toggle {
-  width: 40px; height: 22px; border-radius: 11px;
-  border: 0; padding: 0; background: var(--hover2); cursor: pointer;
-  position: relative; flex-shrink: 0;
-}
-.toggle-knob {
-  position: absolute; top: 2px; left: 2px;
-  /* 圆角必须写**像素**：原生声明解析只认 px（`50%` 这类百分比给 0，
-   * 见 vline/style.rs border-radius 分支），写 50% 滑块会画成方块。 */
-  width: 18px; height: 18px; border-radius: 9px;
-  background: var(--accent-fg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-}
-.toggle.on { background: var(--accent); }
-.toggle.on .toggle-knob { left: 20px; }
+/* 开关族（旧 `.toggle` + `.toggle-knob`）已随 naive 批次二整体退场：前台件一律
+ * `AppSwitch`（naive `n-switch` 自带滑块与 `--n-rail` 色）。留一条口径备忘：
+ * V-line 引擎按设计丢弃全部伪元素规则（cssrules.rs 的
+ * pseudo_element_rules_are_dropped），所以任何「靠 ::after 画出来的子形状」在
+ * 原生渲染下都不会上屏——滑块必须是真子元素（naive 正是这么做的）。另记一条：
+ * 圆角一律写**像素**，`50%` 这类百分比在声明解析里给 0
+ * （见 vline/style.rs border-radius 分支），写 50% 滑块会画成方块。 */
 
 .key-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
 .key-row .key-name { flex: 1; min-width: 0; }
@@ -674,13 +630,6 @@ button, input, select, textarea { font-family: inherit; }
 .find-icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .find-icon-btn:disabled { opacity: 0.4; cursor: default; }
 .find-icon-btn.on { background: var(--find-blue); border-color: var(--find-blue); color: #fff; }
-.find-add {
-  align-self: flex-start; height: 22px; padding: 0 8px;
-  border: 1px dashed var(--border); border-radius: 6px;
-  background: transparent; color: var(--text2);
-  font-size: var(--fs-s); cursor: pointer;
-}
-.find-add:hover { color: var(--text); border-color: var(--text2); }
 /* 大文件后台扫描进度行（2026-09-21 重做：替代原单行灰字呼吸提示——
  * spinner + 字节比例进度条 + 百分比 + 停止钮，扫描中一眼可辨） */
 .find-progress { padding-top: 2px; border-top: 1px solid var(--border); }
@@ -735,8 +684,6 @@ button, input, select, textarea { font-family: inherit; }
   min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .find-hint { margin-left: auto; color: var(--text2); font-size: var(--fs-s); flex-shrink: 0; }
-.btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-.btn.on:hover:not(:disabled) { background: var(--accent-hover); }
 
 /* 命中关键字词级高亮（旧编辑器 decorations className；行内全部出现处的关键字底色，
  * P4 默认开启——搜索即看见关键字在哪）。透明度需在当前行带/选区叠加下仍醒目 */
@@ -784,7 +731,6 @@ button, input, select, textarea { font-family: inherit; }
   font-size: var(--fs-m);
 }
 .recovery-banner .recovery-text { flex: 1; min-width: 0; }
-.recovery-banner .btn { flex-shrink: 0; }
 
 /* ---- P3 Task 6：大文件模式角标（编辑区左下浮层：模式提示 + 编辑此区域入口；
  * P4 移至左下，避开 IDEA 式查找浮层的右上位置） ---- */
@@ -820,19 +766,6 @@ button, input, select, textarea { font-family: inherit; }
    EditorHost 用 display:none 而非 v-if——旧编辑器 实例不销毁，退出即恢复 */
 .editor-split.preview-fullscreen > *:not(.preview-pane) { display: none; }
 .editor-split.preview-fullscreen .preview-pane { flex: 1 1 100%; border-left: none; }
-.preview-exit-fullscreen {
-  position: absolute;
-  top: 10px; right: 14px;
-  z-index: 5;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--chrome);
-  color: var(--text2);
-  font-size: var(--fs-s);
-  padding: 2px 10px;
-  cursor: pointer;
-}
-.preview-exit-fullscreen:hover { background: var(--hover2); color: var(--text); }
 .preview-pane { position: relative; }
 .preview-body {
   height: 100%;
@@ -1114,21 +1047,6 @@ button, input, select, textarea { font-family: inherit; }
   width: 1px; height: 16px; margin: 0 3px; flex-shrink: 0;
   background: var(--border);
 }
-.sif-go {
-  min-height: 26px; padding: 0 10px; flex-shrink: 0;
-  border: 1px solid var(--accent); border-radius: 7px;
-  background: var(--accent); color: var(--accent-fg);
-  font-size: var(--fs-s); font-weight: 600;
-  cursor: pointer;
-}
-.sif-go:hover:not(:disabled) { background: var(--accent-hover); }
-/* 空关键词时收成描边幽灵钮：与可用态的实心主按钮形成明确的两档，而不是「灰掉的实心」 */
-.sif-go:disabled {
-  background: transparent;
-  border-color: var(--border);
-  color: var(--text2);
-  cursor: default;
-}
 .sif-close {
   width: 26px; height: 26px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
@@ -1184,13 +1102,6 @@ button, input, select, textarea { font-family: inherit; }
   padding: 0 2px; border: 0; background: transparent;
   color: var(--text); font-size: var(--fs-s); user-select: text;
 }
-.sif-browse {
-  flex-shrink: 0; min-height: 22px; padding: 0 7px;
-  border: 1px solid var(--border); border-radius: 5px;
-  background: var(--surface); color: var(--text2);
-  font-size: var(--fs-s); cursor: pointer;
-}
-.sif-browse:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .sif-empty {
   padding: 16px 12px;
   text-align: center;
@@ -1299,9 +1210,6 @@ button, input, select, textarea { font-family: inherit; }
   user-select: text; /* 错误详情可选中复制 */
 }
 .msgbox-footer { display: flex; justify-content: flex-end; gap: 10px; padding: 4px 18px 16px; }
-/* 破坏性主按钮（关闭未保存标签/清理缓存等） */
-.btn.danger { background: #ff3b30; border-color: #ff3b30; color: #ffffff; }
-.btn.danger:hover { background: #e5342b; border-color: #e5342b; }
 
 /* 进出场：遮罩淡入淡出 + 卡片缩放弹入（cubic-bezier 快进缓停） */
 .msgbox-enter-active { transition: opacity 0.16s ease; }
@@ -1379,16 +1287,6 @@ button, input, select, textarea { font-family: inherit; }
 .about-mem-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .about-mem-table tr.total td { font-weight: 600; border-top: 1px solid var(--border); }
 .about-mem-table .mem-error { color: var(--text2); text-align: center; padding: 14px 0; }
-/* 关于对话框 footer 按钮：modal-footer 作用域内，不与既有全局 .btn 规则冲突 */
-.modal-footer .btn {
-  min-height: 28px; padding: 0 14px;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--surface); color: var(--text);
-  font-size: var(--ui-font-size); cursor: pointer;
-}
-.modal-footer .btn:hover { background: var(--hover); }
-.modal-footer .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-.modal-footer .btn:disabled { opacity: 0.5; cursor: default; }
 /* AppInput（ui/src/components/AppInput.vue）：项目统一输入框（n-input 同形）。
  * 边框/状态画在 wrapper（.app-input__box），内层 input 裸奔只管文字；
  * 聚焦/错误/禁用态：聚焦用 `:focus-within`（宿主解析期按焦点节点回注祖先——

@@ -4,13 +4,17 @@
  * 前置拦截（宿主 64 上限兜底）；保存/恢复默认经 workspaceAliasSet → 宿主回
  * recentWorkspacesList → documents.workspaceAliases 刷新（侧栏头部/最近工作区
  * 子菜单由 Task 6 消费显示）。Enter 保存、Esc 取消；「恢复默认」仅已有别名时
- * 显示（发送空串 = 宿主清除语义）。 */
+ * 显示（发送空串 = 宿主清除语义）。
+ * 页脚按钮为 naive `AppButton`；`.ws-alias-reset`（margin-right:auto，把
+ * 「恢复默认」推到左端）挂在 AppButton 上、由 Vue 合并进 `n-button` 根类名，
+ * 布局钩子仍生效。 */
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { sendWorkspaceAliasSet } from '../bridge/client'
 import { t } from '../i18n'
 import { useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
+import { AppButton } from './native'
 
 const docs = useDocuments()
 const ui = useUi()
@@ -85,9 +89,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <footer class="modal-footer">
-        <button v-if="hasAlias" type="button" class="btn ws-alias-reset" @click="save(true)">{{ t('ws.aliasReset') }}</button>
-        <button type="button" class="btn" @click="cancel">{{ t('common.cancel') }}</button>
-        <button type="button" class="btn primary" :disabled="!dirty" @click="save()">{{ t('common.save') }}</button>
+        <AppButton v-if="hasAlias" class="ws-alias-reset" @click="save(true)">{{ t('ws.aliasReset') }}</AppButton>
+        <AppButton @click="cancel">{{ t('common.cancel') }}</AppButton>
+        <AppButton type="primary" :disabled="!dirty" @click="save()">{{ t('common.save') }}</AppButton>
       </footer>
     </div>
   </div>

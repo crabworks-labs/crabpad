@@ -16,7 +16,13 @@
  * （find-word-hit 词级，IDEA 默认行为；高亮笔可关），搜索即看见关键字在哪。
  * P4 跳转精度：大文件命中窗口内免换窗直落（行内精确选中），窗口外开窗落位后
  * 经 pendingLargeReveal 补选；换窗高亮即时重映射，当前行以 find-line-current 标记。
- * 编辑器实例复用 documents store 的 docs.editor（EditorHost 注册），不经新访问器。 */
+ * 编辑器实例复用 documents store 的 docs.editor（EditorHost 注册），不经新访问器。
+ * 组件形态（naive 批次二）：「＋ 添加条件」= `AppButton size="tiny" dashed`（原族是
+ * 虚线幽灵钮，naive 有 `n-button--dashed` 等档；`align-self: flex-start` 由原规则内联
+ * 到元素上保住列布局里的左对齐）。留 chrome 的族：`find-inbtn`「Aa」/`find-icon-btn`
+ * ↑↓·高亮笔·导出·关闭（纯 SVG 字形）、`find-history-toggle`（无边框透明文字钮 = naive
+ * `text` 变体，随包 tbl 里 `n-button--text` 规则数为 0）、`find-chip`（历史摘要胶囊）、
+ * `find-progress-stop`（进度行方形停止字形）。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendSearchCancel, sendSearchFile, sendSearchFileExtract } from '../bridge/client'
@@ -36,6 +42,7 @@ import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { useDocuments } from '../stores/documents'
 import AppSelect from './AppSelect.vue'
+import { AppButton } from './native'
 import { useUi } from '../stores/ui'
 
 const docs = useDocuments()
@@ -975,7 +982,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <button type="button" class="find-add" @click="addCondition">{{ t('find.add') }}</button>
+    <AppButton size="tiny" dashed style="align-self: flex-start" @click="addCondition">{{ t('find.add') }}</AppButton>
 
     <!-- 大文件后台扫描进度行（2026-09-21 重做：spinner + 字节比例进度条 + 百分比 + 停止钮，
          替代原单行灰字呼吸提示——扫描状态一眼可辨；批次到达即可先行跳转） -->

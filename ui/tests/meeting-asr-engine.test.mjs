@@ -54,3 +54,36 @@ test('meetingStatusResult.localEngine: kind optional (legacy host), valid kinds 
   assert.equal(bogus?.localEngine?.kind, undefined)
   assert.equal(bogus?.localEngine?.bundled, true)
 })
+
+test('meetingStatusResult capability flags: supported/llmSupported pass through; legacy host stays undefined', () => {
+  const base = { t: 'meetingStatusResult', state: 'idle', seconds: 0, chunksDone: 0, chunksTotal: 0, lastTranscript: null, transcripts: [], participants: [], recordings: [], createdAt: 0 }
+  // V 线宿主：本构建无 ASR/LLM 运行时（如实上报 false）
+  const native = parseHostMessage({
+    ...base,
+    localEngine: { bundled: false, running: false, supported: false },
+    llmConfigured: false,
+    llmSupported: false,
+  })
+  assert.equal(native?.localEngine?.supported, false)
+  assert.equal(native?.llmSupported, false)
+  // 旧宿主缺省：能力键缺位（前端按「包含」处理），不能被伪造成 false
+  const legacy = parseHostMessage({ ...base, localEngine: { bundled: true, running: false }, llmConfigured: true })
+  assert.equal(legacy?.localEngine?.supported, undefined)
+  assert.equal(legacy?.llmSupported, undefined)
+  // 非布尔值丢弃（不整条拒绝）
+  const bogus = parseHostMessage({ ...base, localEngine: { bundled: true, running: false, supported: 'no' }, llmSupported: 1 })
+  assert.equal(bogus?.localEngine?.supported, undefined)
+  assert.equal(bogus?.llmSupported, undefined)
+})
+
+test('localEngineTextKey: unsupported wins over running/bundled; legacy shapes unchanged', async () => {
+  const { localEngineTextKey } = await import('../src/meeting/store.ts')
+  // 未上报：中性「引擎状态」
+  assert.equal(localEngineTextKey(null), 'st.localAsrStatus')
+  // 本构建未包含 ASR：即便宿主误报 bundled/running 也不得再说「未检测到内置引擎 → 云端/手填」
+  assert.equal(localEngineTextKey({ bundled: true, running: true, supported: false }), 'st.localAsrUnsupported')
+  // 旧宿主/包含 ASR 的构建：原三级语义不变
+  assert.equal(localEngineTextKey({ bundled: true, running: true }), 'st.localAsrRunning')
+  assert.equal(localEngineTextKey({ bundled: true, running: false }), 'st.localAsrBundled')
+  assert.equal(localEngineTextKey({ bundled: false, running: false }), 'st.localAsrMissing')
+})

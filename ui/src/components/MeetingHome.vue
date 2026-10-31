@@ -1,7 +1,9 @@
 <script setup lang="ts">
 /** 会议纪要首页：搜索 + 按项目分组的历史会议列表。
  * 设计约束（本平台原生渲染器）：只用 flex/block 布局，禁 grid 模板列/伪元素/
- * 动画/媒体查询——宿主丢弃这些声明后会把弹窗与列表排散。 */
+ * 动画/媒体查询——宿主丢弃这些声明后会把弹窗与列表排散。
+ * 动作钮全部 naive `AppButton`（工具条/行内用 size=small 保密度，`.mh-quiet`
+ * 的「透明底」语义由 naive 缺省钮自带，规则下线）。 */
 import { computed, ref } from 'vue'
 import MeetingCreateDialog from './MeetingCreateDialog.vue'
 import ParticipantManagerDialog from './ParticipantManagerDialog.vue'
@@ -10,6 +12,7 @@ import { formatMMSS, groupMeetingsByProject, useMeeting } from '../meeting/store
 import type { MeetingSearchItem } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
+import { AppButton } from './native'
 
 const emit = defineEmits<{ close: [] }>()
 const meeting = useMeeting()
@@ -98,17 +101,17 @@ function resultKey(item: MeetingSearchItem): string {
         </span>
       </div>
       <span class="mh-flex"></span>
-      <button class="btn mh-quiet" type="button" @click="meeting.refreshHistory()">{{ t('meeting.homeRefresh') }}</button>
-      <button class="btn mh-quiet" type="button" @click="participantsOpen = true">{{ t('meeting.participantManage') }}</button>
-      <button class="btn mh-quiet mh-settings" type="button" @click="settingsOpen = true">{{ t('ms.title') }}</button>
-      <button class="btn mh-quiet" type="button" @click="emit('close')">{{ t('meeting.homeExit') }}</button>
-      <button class="btn primary mh-import" type="button" :disabled="meeting.importBusy" @click="meeting.importAudio()">{{ meeting.importBusy ? t('meeting.importBusy') : t('meeting.importAudio') }}</button>
-      <button class="btn primary mh-new" type="button" @click="meeting.openCreateDialog()">＋ {{ t('meeting.homeNew') }}</button>
+      <AppButton size="small" @click="meeting.refreshHistory()">{{ t('meeting.homeRefresh') }}</AppButton>
+      <AppButton size="small" @click="participantsOpen = true">{{ t('meeting.participantManage') }}</AppButton>
+      <AppButton size="small" @click="settingsOpen = true">{{ t('ms.title') }}</AppButton>
+      <AppButton size="small" @click="emit('close')">{{ t('meeting.homeExit') }}</AppButton>
+      <AppButton class="mh-import" size="small" type="primary" :disabled="meeting.importBusy" @click="meeting.importAudio()">{{ meeting.importBusy ? t('meeting.importBusy') : t('meeting.importAudio') }}</AppButton>
+      <AppButton class="mh-new" size="small" type="primary" @click="meeting.openCreateDialog()">＋ {{ t('meeting.homeNew') }}</AppButton>
     </header>
 
     <div v-if="meeting.lastError" class="mh-error-bar">
       <span class="mh-error">{{ meeting.lastError }}</span>
-      <button class="btn mh-quiet" type="button" :title="t('common.close')" @click="meeting.clearLastError()">✕</button>
+      <AppButton size="small" :title="t('common.close')" @click="meeting.clearLastError()">✕</AppButton>
     </div>
 
     <div class="mh-search">
@@ -120,8 +123,8 @@ function resultKey(item: MeetingSearchItem): string {
         spellcheck="false"
         @keydown.enter="runSearch"
       />
-      <button class="btn" type="button" :disabled="searchInput.trim() === ''" @click="runSearch">{{ t('meeting.searchGo') }}</button>
-      <button v-if="searchActive" class="btn mh-quiet" type="button" @click="clearSearch">{{ t('meeting.searchClear') }}</button>
+      <AppButton size="small" type="primary" :disabled="searchInput.trim() === ''" @click="runSearch">{{ t('meeting.searchGo') }}</AppButton>
+      <AppButton v-if="searchActive" size="small" @click="clearSearch">{{ t('meeting.searchClear') }}</AppButton>
     </div>
 
     <div class="mh-list">
@@ -139,7 +142,7 @@ function resultKey(item: MeetingSearchItem): string {
             </div>
             <span v-if="item.t0 !== null" class="mh-meta">{{ item.t1 !== null ? `${formatMMSS(item.t0)} – ${formatMMSS(item.t1)}` : formatMMSS(item.t0) }}</span>
             <span class="mh-meta">{{ resultTime(item.createdAt) }}</span>
-            <button class="btn primary" type="button" @click="meeting.openMeeting(item.meetingId)">{{ t('meeting.homeView') }}</button>
+            <AppButton size="small" type="primary" @click="meeting.openMeeting(item.meetingId)">{{ t('meeting.homeView') }}</AppButton>
           </div>
         </template>
       </div>
@@ -148,7 +151,7 @@ function resultKey(item: MeetingSearchItem): string {
         <div class="mh-empty-mark">＋</div>
         <p class="mh-empty-title">{{ t('meeting.homeEmpty') }}</p>
         <p class="mh-empty-hint">{{ t('meeting.homeEmptyHint') }}</p>
-        <button class="btn primary mh-new" type="button" @click="meeting.openCreateDialog()">＋ {{ t('meeting.homeNew') }}</button>
+        <AppButton class="mh-new" size="small" type="primary" @click="meeting.openCreateDialog()">＋ {{ t('meeting.homeNew') }}</AppButton>
       </div>
 
       <section v-for="group in groups" :key="group.project" class="mh-group">
@@ -167,7 +170,7 @@ function resultKey(item: MeetingSearchItem): string {
           <span v-if="group.meetings.some((item) => item.phase === 'draft')" class="mh-badge">{{ t('meeting.hasDraft') }}</span>
           <span v-if="group.meetings.some((item) => ['recording','paused','stopping'].includes(item.phase))" class="mh-badge active">{{ t('meeting.hasActive') }}</span>
           <span class="mh-flex"></span>
-          <button class="btn mh-quiet" type="button" @click.stop="group.project ? meeting.openCreateDialog(group.project) : meeting.openCreateDialog()">{{ t('meeting.homeNew') }}</button>
+          <AppButton size="small" @click.stop="group.project ? meeting.openCreateDialog(group.project) : meeting.openCreateDialog()">{{ t('meeting.homeNew') }}</AppButton>
         </div>
         <div v-if="!collapsed.has(group.project)" class="mh-rows">
           <div v-for="s in group.meetings" :key="s.id" class="mh-row" :title="s.dir">
@@ -183,8 +186,8 @@ function resultKey(item: MeetingSearchItem): string {
             <span v-if="s.hasMinutes" class="mh-badge">{{ t('meeting.homeHasMinutes') }}</span>
             <span v-if="s.recordings?.length || s.chunksTotal" class="mh-badge">{{ tf('meeting.homeChunks', s.recordings?.length || s.chunksTotal) }}</span>
             <span class="mh-row-actions">
-              <button class="btn primary" type="button" @click="meeting.openMeeting(s.id)">{{ actionText(s.phase) }}</button>
-              <button v-if="['recording','paused','stopping'].includes(s.phase)" class="btn mh-quiet" type="button" @click="archiveRow(s.id)">{{ t('meeting.recoveryArchive') }}</button>
+              <AppButton size="small" type="primary" @click="meeting.openMeeting(s.id)">{{ actionText(s.phase) }}</AppButton>
+              <AppButton v-if="['recording','paused','stopping'].includes(s.phase)" size="small" @click="archiveRow(s.id)">{{ t('meeting.recoveryArchive') }}</AppButton>
             </span>
           </div>
         </div>
@@ -242,7 +245,6 @@ function resultKey(item: MeetingSearchItem): string {
 .mh-flex { flex: 1; }
 .mh-new { white-space: nowrap; }
 .mh-import { white-space: nowrap; }
-.mh-quiet { background: transparent; }
 .mh-error-bar {
   display: flex;
   align-items: center;

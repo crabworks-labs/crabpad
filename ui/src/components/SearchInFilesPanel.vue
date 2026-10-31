@@ -4,9 +4,17 @@
  * 宿主递归扫描（searchInFiles → searchInFilesResult），结果按文件分组、
  * 命中行预览（pattern 段高亮），点击行 = 打开文件并定位（docs.openAndReveal，
  * 大文件自动走只读窗口）；替换前置确认，宿主逐文件留底备份（崩溃恢复目录）。
- * 目录来源：工作区根 / 当前文件目录 / 浏览按钮（pickFolder）。 */
+ * 目录来源：工作区根 / 当前文件目录 / 浏览按钮（pickFolder）。
+ * 组件形态（naive 批次二）：主行动钮 `.sif-go`（查找/替换两行）改
+ * `AppButton size="small" type="primary"`，第八/九批定案的「空关键词=描边幽灵 /
+ * 输入后=实心」两档用 naive 自己的 `:dashed="!canSearch"` 复现（`n-button--dashed`
+ * 在随包表里）；`.sif-browse`（浏览…）改 `AppButton size="tiny"`。留 chrome 的族：
+ * `sif-tog`「Aa / 整词」（`.on` 点亮态的分段 pill，naive 无对应类）、`sif-ibtn` /
+ * `sif-close`（纯 SVG 字形钮）、`sif-scope-chip` / `sif-filter-chip`（摘要胶囊）；
+ * 两个输入框留原生 `<input>`（宿主表单焦点管线按原生控件建模）。 */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { AppButton } from './native'
 import {
   onHostMessage,
   sendPickFolder,
@@ -352,9 +360,16 @@ onBeforeUnmount(() => {
           <path d="M7 8.5 5 10.5 7 12.5" />
         </svg>
       </button>
-      <button type="button" class="sif-go" :disabled="!canSearch || searching" :title="t('sif.searchAll')" @click="runSearch">
+      <AppButton
+        size="small"
+        type="primary"
+        :dashed="!canSearch"
+        :disabled="!canSearch || searching"
+        :title="t('sif.searchAll')"
+        @click="runSearch"
+      >
         {{ searching ? t('sif.searchingShort') : t('sif.searchShort') }}
-      </button>
+      </AppButton>
       <button
         type="button"
         class="sif-close"
@@ -387,15 +402,16 @@ onBeforeUnmount(() => {
         :aria-label="t('sif.replace')"
         spellcheck="false"
       />
-      <button
-        type="button"
-        class="sif-go"
+      <AppButton
+        size="small"
+        type="primary"
+        :dashed="!canSearch"
         :disabled="!canSearch || replacing"
         :title="t('sif.replaceHint')"
         @click="runReplace"
       >
         {{ replacing ? t('sif.replacingShort') : t('sif.replaceShort') }}
-      </button>
+      </AppButton>
     </div>
     <!-- 范围行：默认只露目录 chip；展开后才出现目录/过滤编辑 -->
     <div class="sif-scope">
@@ -429,7 +445,7 @@ onBeforeUnmount(() => {
           :aria-label="t('sif.dir')"
           spellcheck="false"
         />
-        <button type="button" class="sif-browse" :disabled="searching" @click="browse">{{ t('common.browse') }}</button>
+        <AppButton size="tiny" :disabled="searching" @click="browse">{{ t('common.browse') }}</AppButton>
       </div>
       <div class="sif-subfield">
         <span class="sif-sublead">{{ t('sif.filter') }}</span>

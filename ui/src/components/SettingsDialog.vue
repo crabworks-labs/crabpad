@@ -6,7 +6,12 @@
  * 录制：window 捕获阶段拦截（stopPropagation 防全局快捷键误触）；Esc 取消录制、
  * Backspace/Delete 清除为「无快捷键」、纯修饰键忽略继续等待、字母/数字须含 Ctrl/Alt；
  * 滚轮组合（columnSelect 列选择）另经 wheel 捕获监听录制，同样须含 Ctrl/Alt。
- * 冲突：重复绑定双方行标红 + 警示文案，存在冲突时禁用保存。 */
+ * 冲突：重复绑定双方行标红 + 警示文案，存在冲突时禁用保存。
+ * 组件形态（naive 批次二）：动作按钮用 `AppButton`、开关用 `AppSwitch`；两条「点击即发桥令」
+ * 的开关（便携模式 / 插件启用）用 `:value` + `@update:value` 而非 v-model——状态真相在宿主回包，
+ * 不做乐观写入。主题/行距段 = `AppButton size="small"`（保留 `.pill` 圆角钩子，选中态走
+ * `type="primary"`）；「恢复默认快捷键」= naive text 按钮。2026-10-27 起 chrome `.pill`/`.btn`
+ * 着色规则已删除并重编 native-styles.tbl，两类控件不再吃 `--accent` 近黑。留 chrome 的族：步进器 −/+。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
@@ -18,6 +23,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_
 import { usePlugins } from '../stores/plugins'
 import { useUi } from '../stores/ui'
 import AppSelect from './AppSelect.vue'
+import { AppButton, AppSwitch } from './native'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -584,31 +590,33 @@ onBeforeUnmount(() => {
           <div class="field-row">
             <label>{{ t('st.lineHeight') }}</label>
             <div class="pill-group">
-              <button
+              <AppButton
                 v-for="lh in LINE_HEIGHT_OPTIONS"
                 :key="lh.value"
-                type="button"
                 class="pill"
                 :class="{ active: draft.lineHeight === lh.value }"
+                size="small"
+                :type="draft.lineHeight === lh.value ? 'primary' : 'default'"
                 @click="draft.lineHeight = lh.value"
               >
                 {{ lh.label }}
-              </button>
+              </AppButton>
             </div>
           </div>
           <div class="field-row">
             <label>{{ t('st.theme') }}</label>
             <div class="pill-group">
-              <button
+              <AppButton
                 v-for="th in THEME_OPTIONS"
                 :key="th.value"
-                type="button"
                 class="pill"
                 :class="{ active: draft.theme === th.value }"
+                size="small"
+                :type="draft.theme === th.value ? 'primary' : 'default'"
                 @click="draft.theme = th.value"
               >
                 {{ th.label }}
-              </button>
+              </AppButton>
             </div>
           </div>
           <div class="field-row">
@@ -652,13 +660,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="field-row">
             <label>{{ t('st.remoteImages') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.autoLoadRemoteImages }"
-              :title="draft.autoLoadRemoteImages ? t('st.autoLoadTitle') : t('st.clickLoadTitle')"
-              @click="draft.autoLoadRemoteImages = !draft.autoLoadRemoteImages"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.autoLoadRemoteImages" :title="draft.autoLoadRemoteImages ? t('st.autoLoadTitle') : t('st.clickLoadTitle')" />
             <span class="hint">{{ draft.autoLoadRemoteImages ? t('st.autoLoadOn') : t('st.autoLoadOff') }}</span>
           </div>
           <div class="field-row">
@@ -714,46 +716,22 @@ onBeforeUnmount(() => {
           </div>
           <div class="field-row">
             <label>{{ t('st.columnMode') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.columnMode }"
-              :title="draft.columnMode ? t('st.on') : t('st.off')"
-              @click="draft.columnMode = !draft.columnMode"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.columnMode" :title="draft.columnMode ? t('st.on') : t('st.off')" />
             <span class="hint">{{ t('st.columnHint') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.wordWrap') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.wordWrap }"
-              :title="draft.wordWrap ? t('st.on') : t('st.off')"
-              @click="draft.wordWrap = !draft.wordWrap"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.wordWrap" :title="draft.wordWrap ? t('st.on') : t('st.off')" />
             <span class="hint">{{ draft.wordWrap ? t('st.on') : t('st.off') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.rainbow') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.rainbowBrackets }"
-              :title="draft.rainbowBrackets ? t('st.on') : t('st.off')"
-              @click="draft.rainbowBrackets = !draft.rainbowBrackets"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.rainbowBrackets" :title="draft.rainbowBrackets ? t('st.on') : t('st.off')" />
             <span class="hint">{{ t('st.rainbowHint') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.crosshair') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.crosshair }"
-              :title="draft.crosshair ? t('st.on') : t('st.off')"
-              @click="draft.crosshair = !draft.crosshair"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.crosshair" :title="draft.crosshair ? t('st.on') : t('st.off')" />
             <span class="hint">{{ t('st.crosshairHint') }}</span>
           </div>
         </section>
@@ -762,13 +740,7 @@ onBeforeUnmount(() => {
           <h3>{{ t('st.autosave') }}</h3>
           <div class="field-row">
             <label>{{ t('st.enabled') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.autosave.enabled }"
-              :title="draft.autosave.enabled ? t('st.on') : t('st.off')"
-              @click="draft.autosave.enabled = !draft.autosave.enabled"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.autosave.enabled" :title="draft.autosave.enabled ? t('st.on') : t('st.off')" />
             <span class="hint">{{ draft.autosave.enabled ? t('st.on') : t('st.off') }}</span>
           </div>
           <div class="field-row">
@@ -804,48 +776,34 @@ onBeforeUnmount(() => {
           <div class="field-row">
             <label>{{ t('st.cacheLoc') }}</label>
             <input class="cache-path" :value="cacheUdf ?? t('st.default')" readonly :title="t('st.cacheTitle')" />
-            <button type="button" class="btn" :disabled="cachePortable || cacheBusy" @click="browseCache">{{ t('common.browse') }}</button>
+            <AppButton :disabled="cachePortable || cacheBusy" @click="browseCache">{{ t('common.browse') }}</AppButton>
             <span class="hint">{{ cachePortable ? t('st.portableFixed') : t('st.cacheChange') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.cacheSize') }}</label>
             <span class="cache-size">{{ cacheSizeText }}</span>
-            <button type="button" class="btn" :disabled="cacheBusy" @click="refreshCache">{{ t('st.refresh') }}</button>
-            <button type="button" class="btn" :disabled="cacheBusy" @click="cleanCache">{{ t('st.clean') }}</button>
+            <AppButton :disabled="cacheBusy" @click="refreshCache">{{ t('st.refresh') }}</AppButton>
+            <AppButton :disabled="cacheBusy" @click="cleanCache">{{ t('st.clean') }}</AppButton>
             <span class="hint">{{ t('st.cleanHint') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.portable') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: cachePortable }"
-              :title="cachePortable ? t('st.on') : t('st.off')"
+            <AppSwitch
+              :value="cachePortable"
               :disabled="cacheBusy"
-              @click="togglePortable"
-            ><span class="toggle-knob"></span></button>
+              :title="cachePortable ? t('st.on') : t('st.off')"
+              @update:value="togglePortable()"
+            />
             <span class="hint">{{ cachePortable ? t('st.portableOn') : t('st.portableOff') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.diagLog') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.diagLog }"
-              :title="draft.diagLog ? t('st.on') : t('st.off')"
-              @click="draft.diagLog = !draft.diagLog"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.diagLog" :title="draft.diagLog ? t('st.on') : t('st.off')" />
             <span class="hint">{{ t('st.diagLogHint') }}</span>
           </div>
           <div class="field-row">
             <label>{{ t('st.lowMemory') }}</label>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: draft.lowMemory }"
-              :title="draft.lowMemory ? t('st.on') : t('st.off')"
-              @click="draft.lowMemory = !draft.lowMemory"
-            ><span class="toggle-knob"></span></button>
+            <AppSwitch v-model:value="draft.lowMemory" :title="draft.lowMemory ? t('st.on') : t('st.off')" />
             <span class="hint">{{ t('st.lowMemoryHint') }}</span>
           </div>
           <p v-if="cacheRestart" class="cache-restart-note">{{ t('st.restartNote') }}</p>
@@ -869,15 +827,13 @@ onBeforeUnmount(() => {
               </div>
               <div v-else-if="p.error !== null" class="hint plugin-error-text" :title="p.error">{{ p.error }}</div>
             </div>
-            <button
-              type="button"
-              class="toggle"
-              :class="{ on: p.enabled }"
-              :title="p.enabled ? t('st.on') : t('st.off')"
+            <AppSwitch
+              :value="p.enabled"
               :disabled="pluginBusy || p.error !== null"
-              @click="togglePlugin(p.id, !p.enabled)"
-            ><span class="toggle-knob"></span></button>
-            <button v-if="!p.system" type="button" class="btn" :disabled="pluginBusy" @click="uninstallPlugin(p.id, p.name)">{{ t('plugin.uninstall') }}</button>
+              :title="p.enabled ? t('st.on') : t('st.off')"
+              @update:value="togglePlugin(p.id, !p.enabled)"
+            />
+            <AppButton v-if="!p.system" :disabled="pluginBusy" @click="uninstallPlugin(p.id, p.name)">{{ t('plugin.uninstall') }}</AppButton>
           </div>
           <div class="field-row">
             <label>{{ t('plugin.dirLabel') }}</label>
@@ -889,7 +845,7 @@ onBeforeUnmount(() => {
         <section class="settings-section">
           <div class="section-head">
             <h3>{{ t('st.keys') }}</h3>
-            <button type="button" class="btn link" @click="resetAllKeys">{{ t('st.resetAllKeys') }}</button>
+            <AppButton text size="small" @click="resetAllKeys">{{ t('st.resetAllKeys') }}</AppButton>
           </div>
           <div
             v-for="row in KEY_ROWS"
@@ -901,17 +857,12 @@ onBeforeUnmount(() => {
             <span v-if="recordingAction === row.action" class="keycap recording">{{ recordHint }}</span>
             <span v-else-if="draft.keys[row.action] === ''" class="keycap none">{{ t('st.noKey') }}</span>
             <span v-else class="keycap">{{ draft.keys[row.action] }}</span>
-            <button
-              type="button"
-              class="btn"
-              :disabled="recordingAction !== null && recordingAction !== row.action"
-              @click="startRecord(row.action)"
-            >
+            <AppButton :disabled="recordingAction !== null && recordingAction !== row.action" @click="startRecord(row.action)">
               {{ recordingAction === row.action ? t('st.recording') : t('st.modify') }}
-            </button>
-            <button type="button" class="btn" :disabled="recordingAction !== null" @click="resetKey(row.action)">
+            </AppButton>
+            <AppButton :disabled="recordingAction !== null" @click="resetKey(row.action)">
               {{ t('st.reset') }}
-            </button>
+            </AppButton>
             <span v-if="isConflict(row.action)" class="conflict-warn">{{ t('st.conflict') }}</span>
           </div>
           <p v-if="conflictBindings.size > 0" class="keys-conflict-banner">{{ t('st.conflictBanner') }}</p>
@@ -919,16 +870,10 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="modal-footer">
-        <button type="button" class="btn" @click="cancel()">{{ t('common.cancel') }}</button>
-        <button
-          type="button"
-          class="btn primary"
-          :disabled="conflictBindings.size > 0"
-          :title="conflictBindings.size > 0 ? t('st.conflictTitle') : undefined"
-          @click="save()"
-        >
+        <AppButton @click="cancel()">{{ t('common.cancel') }}</AppButton>
+        <AppButton :disabled="conflictBindings.size > 0" :title="conflictBindings.size > 0 ? t('st.conflictTitle') : undefined" @click="save()" type="primary">
           {{ t('common.save') }}
-        </button>
+        </AppButton>
       </footer>
     </div>
   </div>

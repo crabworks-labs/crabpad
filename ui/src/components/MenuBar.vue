@@ -1,5 +1,22 @@
 <script setup lang="ts">
-/** 菜单栏（P2 Task 1）：文件/编辑/视图/运行/工具/帮助六组下拉。
+/** 菜单栏（P2 Task 1 → 2026-10-28 原生化）：文件/编辑/视图/运行/工具/帮助六组下拉。
+ *
+ * 组件面全部吃 naive：标题 = `AppButton text`，下拉 = `AppDropdown`（NDropdown，
+ * 选项树由本文件的 `MenuEntry` 模型映射而来），子菜单 = naive 自己的
+ * `right-start` 浮层（悬停 300ms 延时经宿主定时器通道驱动）。
+ *
+ * 三条**不可回退**的接法（各自对应一次真机故障）：
+ *  - `:to="false"`：浮层留在 nav 的后代里。teleport 到 body 会让指针移入面板时
+ *    nav 收到 `mouseleave` → 菜单「一点就闪掉」；同时 vueuc `zindexable` 给面板
+ *    写行内 `z-index`，留在树里才能被宿主的 `stacks_above` 提到会议层之上
+ *    （否则「会议模式下菜单在会议模式下面」）。
+ *  - `:animated="false"`：NoopTransition 下 `Transition.onEnter` 永不推进，
+ *    浮层停在「已挂载未定位」中间态（见 §6.7 血训 ④）。代价是子菜单延时
+ *    从 0 变成 naive 的 300ms `window.setTimeout`——由宿主每帧 pump 驱动。
+ *  - `:show="openId === m.id"`：受控展开。naive 内部 `uncontrolledShowRef`
+ *    因此被忽略，开/收只由本文件的 `openId` 决定（悬停切换语义要跨六个
+ *    Dropdown 共享一个状态，naive 没有这个概念）。
+ *
  * 交互（Element UI 水平菜单语义）：悬停标题即展开、悬停其他标题直接切换、
  * 指针离开菜单区收起；点击仍可开/收，Esc/点击外部关闭。
  * 文件菜单实装（打开/保存/另存为/最近文件子菜单/打开文件夹为工作区/打印/退出），
@@ -13,9 +30,11 @@
  * 快捷键 formatDocument 仍在 App.vue 全局分发）。
  */
 
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
+import type { VNodeChild } from 'vue'
 import { sendDiffPick, sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
+import { AppButton, AppDropdown } from './native'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { executePluginCommand, pluginCommandDefs, pluginThemes } from '../plugins/registry'
@@ -68,10 +87,40 @@ const root = ref<HTMLElement | null>(null)
 /** 当前展开的菜单 id（null=全部收起） */
 const openId = ref<string | null>(null)
 
-/** 指针离开菜单区即收起（原生桌面菜单语义）。宿主派发 mouseenter/mouseleave；
- * 下拉是 nav 的后代，指针移入下拉不会触发 leave，无需定时器。
- * 注意：原生渲染壳里 setTimeout 是计数桩（回调不执行），不要用宽限定时器。 */
+/** 指针离开菜单区即收起（原生桌面菜单语义）。宿主派发 mouseenter/mouseleave。
+ *
+ * **必须带宽限期，不能即时收**：下拉面板锚在**标题钮**底缘 + naive 的 space，
+ * 而 nav 铺满整条标题栏（比钮高），于是「nav 底缘」与「面板顶缘」之间有一条
+ * 谁都不属于的死带（实测 150% DPI 下约 5 物理 px）。真鼠标往下走必然先采样到
+ * 它——那一刻命中的是标签栏，nav 收到 `mouseleave`，即时收起 = 菜单「一移就
+ * 消失」，永远点不到任何项。截图档的指针是**跳变**的（直接落在面板行上），
+ * 所以这条只在活窗口成立，闸门必须显式走「标题 → 死带 → 面板」三跳才证得了。
+ * 面板是 nav 的后代（`:to="false"`），指针进入面板会再次触发 nav 的
+ * `mouseenter` ⇒ 取消收起。计时器走宿主 §6.17.6 的真 `setTimeout` 通道
+ * （活窗口每帧泵、截图档由闸门前跳虚拟时钟）。 */
+const CLOSE_GRACE_MS = 260
+let closeTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelClose(): void {
+  if (closeTimer !== null) {
+    clearTimeout(closeTimer)
+    closeTimer = null
+  }
+}
+
+function scheduleClose(): void {
+  cancelClose()
+  closeTimer = setTimeout(() => {
+    closeTimer = null
+    openedByHover.value = false
+    openId.value = null
+  }, CLOSE_GRACE_MS)
+}
+
+/** 显式收起（选中项、点标题再按、快捷键）——即时，且要清掉待收的定时器，
+ * 否则上一轮的宽限会把刚打开的菜单收掉。 */
 function closeMenu(): void {
+  cancelClose()
   openedByHover.value = false
   openId.value = null
 }
@@ -390,11 +439,138 @@ const menus = computed<MenuDef[]>(() => [
   },
 ])
 
+/** naive NDropdown 的选项形状。`MenuEntry` 是菜单模型（六组共用、i18n 与
+ * 禁用条件都长在它上面），本文件只做一次映射：
+ *  - `sep` → `type:'divider'`（naive 自绘 1px 分隔线）
+ *  - `checkable/checked` → `renderIcon` 出 ✓（naive 无内建勾选列）
+ *  - `shortcut` → `renderLabel` 里的右对齐列（naive 无快捷键列，且本版本
+ *    NDropdown **没有** `renderSuffix`——suffix 格只放子菜单箭头）
+ *  - `recent`/`recentWorkspace`/`submenu` → `children`（naive 自管子菜单浮层）
+ * `key` 全树唯一（treemate 以 key 求路径，重复 key 会让 pendingKeyPath 串台）。 */
+interface DropdownOption {
+  key: string
+  label?: string
+  type?: 'divider'
+  disabled?: boolean
+  shortcut?: string
+  checked?: boolean
+  action?: () => void
+  /** 最近工作区行的「仅删记录」目标路径（非空 ⇒ 行尾出 ✕） */
+  removePath?: string
+  children?: DropdownOption[]
+}
+
+function toOptions(entries: MenuEntry[], prefix: string): DropdownOption[] {
+  const out: DropdownOption[] = []
+  entries.forEach((entry, i) => {
+    const key = `${prefix}-${i}`
+    if (entry.kind === 'sep') {
+      out.push({ key, type: 'divider' })
+    } else if (entry.kind === 'recent') {
+      out.push({ key, label: t('menu.recent'), children: recentFileOptions(key) })
+    } else if (entry.kind === 'recentWorkspace') {
+      out.push({ key, label: t('menu.recentWorkspaces'), children: recentWorkspaceOptions(key) })
+    } else if (entry.kind === 'submenu') {
+      // 父项禁用时子项也标禁用：naive 的父项 `disabled` 直接吃掉 hover（子菜单
+      // 永不展开），但 treemate 仍按子项 `disabled` 决定行内禁用态，两边都给
+      out.push({
+        key,
+        label: entry.label,
+        disabled: entry.disabled,
+        children: toOptions(entry.children ?? [], key).map((child) =>
+          entry.disabled ? { ...child, disabled: true } : child
+        ),
+      })
+    } else {
+      out.push({
+        key,
+        label: entry.label,
+        disabled: entry.disabled,
+        shortcut: entry.shortcut,
+        checked: entry.checkable === true && entry.checked === true,
+        action: entry.action,
+      })
+    }
+  })
+  return out
+}
+
+/** 最近文件子菜单（展开「文件」菜单时已发 sendRecentFiles，回包写 store ⇒ 本
+ * computed 重算）。空表留一条禁用占位，避免子菜单点开是空白（旧内联实现同口径）。 */
+function recentFileOptions(key: string): DropdownOption[] {
+  if (docs.recentFiles.length === 0) {
+    return [{ key: `${key}-empty`, label: t('menu.recentEmpty'), disabled: true }]
+  }
+  return docs.recentFiles.map((f, i) => ({
+    key: `${key}-f${i}`,
+    label: basename(f),
+    action: () => sendFileOpen(f),
+  }))
+}
+
+function recentWorkspaceOptions(key: string): DropdownOption[] {
+  if (docs.recentWorkspaces.length === 0) {
+    return [{ key: `${key}-empty`, label: t('menu.recentWorkspaceEmpty'), disabled: true }]
+  }
+  return docs.recentWorkspaces.map((w, i) => ({
+    key: `${key}-w${i}`,
+    label: docs.aliasFor(w) ?? basename(w),
+    removePath: w,
+    action: () => sendWorkspaceOpenPath(w),
+  }))
+}
+
+/** 六个菜单的选项树（与 `menus` 同序） */
+const dropdownOptions = computed<DropdownOption[][]>(() =>
+  menus.value.map((m) => toOptions(m.entries, m.id))
+)
+
+/** 条目文案：快捷键/删记录 ✕ 都是「naive 没有的列」，用 renderLabel 补，
+ * 容器 `.mi-row` 与两个子 span 的样式在 chrome 层（styles.css） */
+function renderMenuLabel(option: DropdownOption): VNodeChild {
+  const label = option.label ?? ''
+  if (!option.shortcut && !option.removePath) return label
+  const children = [h('span', { class: 'mi-label' }, label)]
+  if (option.removePath) {
+    const path = option.removePath
+    children.push(
+      h(
+        'span',
+        {
+          class: 'mi-ws-remove',
+          title: t('menu.recentWorkspaceRemove'),
+          onClick: (ev: MouseEvent) => {
+            ev.stopPropagation()
+            removeRecentWorkspace(path)
+          },
+        },
+        '✕'
+      )
+    )
+  }
+  if (option.shortcut) {
+    children.push(h('span', { class: 'mi-shortcut' }, option.shortcut))
+  }
+  return h('span', { class: 'mi-row' }, children)
+}
+
+function renderMenuIcon(option: DropdownOption): VNodeChild {
+  return option.checked ? h('span', { class: 'mi-tick' }, '✓') : null
+}
+
+/** 选中叶子项：跑动作 + 收起。子菜单父项不会走到这里（naive 只在无子且未禁用
+ * 时回调），分隔线同理。 */
+function onMenuSelect(_key: string | number, option: DropdownOption): void {
+  option.action?.()
+  closeMenu()
+}
+
 /** 当前下拉是否由悬停打开：悬停开→首次按下不收（否则真鼠标移入的
  * mousemove 先 hoverOpen、随后的 mousedown toggle 立即收起，首击永远无效）。 */
 const openedByHover = ref(false)
 
 function open(id: string): void {
+  cancelClose()
   openId.value = id
   // 展开文件菜单时刷新最近文件/工作区（宿主回包后响应式更新）
   if (id === 'file') {
@@ -427,22 +603,6 @@ function hoverOpen(id: string): void {
   }
 }
 
-function choose(entry: MenuEntry): void {
-  if (entry.disabled) return
-  entry.action?.()
-  closeMenu()
-}
-
-function openRecent(path: string): void {
-  sendFileOpen(path)
-  closeMenu()
-}
-
-function openRecentWorkspace(path: string): void {
-  sendWorkspaceOpenPath(path)
-  closeMenu()
-}
-
 /** 从最近工作区列表移除记录（仅删记录，不打扰当前工作区；菜单保持展开） */
 function removeRecentWorkspace(path: string): void {
   sendWorkspaceRemove(path)
@@ -462,115 +622,45 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cancelClose()
   document.removeEventListener('mousedown', onDocMousedown)
   document.removeEventListener('keydown', onDocKeydown)
 })
 </script>
 
 <template>
-  <nav ref="root" class="menubar" @mouseleave="closeMenu">
-    <div v-for="m in menus" :key="m.id" class="menu-root">
-      <button
+  <nav
+    ref="root"
+    class="menubar"
+    @mouseenter="cancelClose"
+    @mouseleave="scheduleClose"
+  >
+    <AppDropdown
+      v-for="(m, mi) in menus"
+      :key="m.id"
+      :show="openId === m.id"
+      :options="dropdownOptions[mi]"
+      trigger="click"
+      placement="bottom-start"
+      :animated="false"
+      :to="false"
+      :render-label="renderMenuLabel"
+      :render-icon="renderMenuIcon"
+      :on-select="onMenuSelect"
+    >
+      <!-- `menu-title` 既是宿主闸门的钩子类，也**必须**带类：naive 的 `text` 变体
+           不给自己任何盒度量（`--n-padding`/`--n-height`/`--n-border-radius` 全打
+           `initial`），间距与悬停/展开底色由 `styles.css` 的 `.menu-title` 族声明；
+           配色三态仍走 naive 的行内 `--n-text-color*`，chrome 层不碰。 -->
+      <AppButton
         class="menu-title"
-        :class="{ open: openId === m.id }"
-        type="button"
+        text
+        :pressed="openId === m.id"
         @mousedown.prevent="toggle(m.id)"
         @mouseenter="hoverOpen(m.id)"
       >
         {{ m.label }}
-      </button>
-
-      <div v-if="openId === m.id" class="dropdown">
-        <template v-for="(entry, i) in m.entries" :key="i">
-          <div v-if="entry.kind === 'sep'" class="menu-sep"></div>
-
-          <div v-else-if="entry.kind === 'recent'" class="menu-item has-sub">
-            <span class="mi-check"></span>
-            <span class="mi-label">{{ t('menu.recent') }}</span>
-            <span class="mi-arrow">&#x25B8;</span>
-            <div class="submenu">
-              <button
-                v-for="f in docs.recentFiles"
-                :key="f"
-                class="menu-item"
-                type="button"
-                :title="f"
-                @click="openRecent(f)"
-              >
-                <span class="mi-check"></span>
-                <span class="mi-label">{{ basename(f) }}</span>
-              </button>
-              <div v-if="docs.recentFiles.length === 0" class="menu-item disabled">
-                <span class="mi-check"></span>
-                <span class="mi-label">{{ t('menu.recentEmpty') }}</span>
-              </div>
-            </div>
-          </div>
-
-          <div v-else-if="entry.kind === 'recentWorkspace'" class="menu-item has-sub">
-            <span class="mi-check"></span>
-            <span class="mi-label">{{ t('menu.recentWorkspaces') }}</span>
-            <span class="mi-arrow">&#x25B8;</span>
-            <div class="submenu">
-              <button
-                v-for="w in docs.recentWorkspaces"
-                :key="w"
-                class="menu-item ws-recent-item"
-                type="button"
-                :title="w"
-                @click="openRecentWorkspace(w)"
-              >
-                <span class="mi-check"></span>
-                <span class="mi-label">{{ docs.aliasFor(w) ?? basename(w) }}</span>
-                <span
-                  class="mi-ws-remove"
-                  :title="t('menu.recentWorkspaceRemove')"
-                  @click.stop="removeRecentWorkspace(w)"
-                >&#x2715;</span>
-              </button>
-              <div v-if="docs.recentWorkspaces.length === 0" class="menu-item disabled">
-                <span class="mi-check"></span>
-                <span class="mi-label">{{ t('menu.recentWorkspaceEmpty') }}</span>
-              </div>
-            </div>
-          </div>
-
-          <div v-else-if="entry.kind === 'submenu'" class="menu-item has-sub" :class="{ disabled: entry.disabled }">
-            <span class="mi-check"></span>
-            <span class="mi-label">{{ entry.label }}</span>
-            <span class="mi-arrow">&#x25B8;</span>
-            <div class="submenu">
-              <template v-for="(child, ci) in entry.children ?? []" :key="ci">
-                <div v-if="child.kind === 'sep'" class="menu-sep"></div>
-                <button
-                  v-else
-                  class="menu-item"
-                  type="button"
-                  :disabled="entry.disabled"
-                  @click="entry.disabled ? null : (child.action?.(), (openId = null))"
-                >
-                  <span class="mi-check"></span>
-                  <span class="mi-label">{{ child.label }}</span>
-                  <span v-if="child.shortcut" class="mi-shortcut">{{ child.shortcut }}</span>
-                </button>
-              </template>
-            </div>
-          </div>
-
-          <button
-            v-else
-            class="menu-item"
-            :class="{ disabled: entry.disabled }"
-            type="button"
-            :disabled="entry.disabled"
-            @click="choose(entry)"
-          >
-            <span class="mi-check">{{ entry.checkable && entry.checked ? '✓' : '' }}</span>
-            <span class="mi-label">{{ entry.label }}</span>
-            <span v-if="entry.shortcut" class="mi-shortcut">{{ entry.shortcut }}</span>
-          </button>
-        </template>
-      </div>
-    </div>
+      </AppButton>
+    </AppDropdown>
   </nav>
 </template>

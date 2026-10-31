@@ -4,13 +4,16 @@
  * 目录懒加载展开（workspaceList → workspaceEntries），文件点击即打开（fileOpen）。
  * 无根空态：引导文案 + 「打开文件夹为工作区」按钮（首次点开关不直接弹
  * 对话框，先给上下文再引导动作）；渲染采用「扁平化可见行」：expanded
- * 集合 DFS 拍平为带 depth 的行数组，任意层级目录均支持，免递归组件。 */
+ * 集合 DFS 拍平为带 depth 的行数组，任意层级目录均支持，免递归组件。
+ * 空态引导钮 = naive `AppButton`；齿轮（`.ws-head-gear` 字形钮）与目录树行
+ * 不套 `n-button`/`n-tree`——前者是字形控件，后者依赖 naive 树的原生 DOM 行为。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendFileOpen, sendWorkspaceList, sendWorkspaceOpen } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
 import FileIcon from './FileIcon.vue'
+import { AppButton } from './native'
 import { basename, useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
 
@@ -128,9 +131,9 @@ onBeforeUnmount(() => {
       </div>
       <div class="ws-guide">
         <p class="ws-guide-text">{{ t('ws.noWorkspace') }}</p>
-        <button type="button" class="btn primary" @click="sendWorkspaceOpen()">
+        <AppButton type="primary" @click="sendWorkspaceOpen()">
           {{ t('menu.openWorkspace') }}
-        </button>
+        </AppButton>
       </div>
     </template>
     <template v-else>

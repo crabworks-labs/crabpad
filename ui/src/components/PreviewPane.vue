@@ -16,9 +16,13 @@
  * - 图片占位稳定：已加载过的本地图在重渲染时直接复用缓存的 data URL（不再打回
  *   占位盒再换回），scrollHeight 不跳变。
  * - 预览全屏：ui.previewFullscreen 时预览独占编辑区（App.vue class），工具条
- *   按钮/Esc 退出。 */
+ *   按钮/Esc 退出。
+ * 组件形态（naive 批次二）：全屏退出钮 `.preview-exit-fullscreen` 改
+ * `AppButton size="tiny"`，其 `position/top/right/z-index` 三条定位声明由原类规则
+ * 改为行内 style——naive `.n-button` 自带 `position: relative`，行内优先级压得住。 */
 
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { AppButton } from './native'
 import { onHostMessage, sendReadImage } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
@@ -369,13 +373,13 @@ onBeforeUnmount(() => {
 <template>
   <div class="preview-pane">
     <!-- 预览全屏悬浮退出按钮（仅全屏态渲染） -->
-    <button
+    <AppButton
       v-if="ui.previewFullscreen"
-      type="button"
-      class="preview-exit-fullscreen"
+      size="tiny"
+      style="position: absolute; top: 10px; right: 14px; z-index: 5"
       :title="t('pv.exitFullscreen')"
       @click="ui.exitPreviewFullscreen()"
-    >⤡ {{ t('pv.exitFullscreen') }}</button>
+    >⤡ {{ t('pv.exitFullscreen') }}</AppButton>
     <!-- 插件预览单通道：v-html + img 错误捕获委托（残缺 SVG data URL → 错误盒） -->
     <div
       ref="body"

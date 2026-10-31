@@ -4,12 +4,17 @@
  * 差异色块（绿增/红删/蓝改），分隔带本身可拖调三栏宽。
  * diff 计算复用编辑器引擎：两个隐藏 DiffEditor 实例（setModel({original:侧, modified:中})），
  * 其内部对 model 变更自动重算，onDidUpdateDiff → getLineChanges() 刷新箭头与装饰，
- * 零自研 diff 算法、零手动重算时机管理。 */
+ * 零自研 diff 算法、零手动重算时机管理。
+ * 组件形态（naive 批次二）：工具条 `.merge-btn`（含 `.merge-btn-primary`）全量改
+ * `AppButton size="tiny"`（原族 12px 字 + padding 1px 8px ≈ naive tiny），主按钮
+ * `type="primary"`。分隔带箭头 `.merge-arrow` 留 chrome——它是绝对定位在差异块上的
+ * 字形钮（naive 无对应变体，且布局靠自带 inset/尺寸规则）。 */
 
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { tf } from '../i18n'
 import { loadEditorApi } from '../editor'
 import { cjkFamilyCss, useSettings } from '../stores/settings'
+import { AppButton } from './native'
 
 const props = defineProps<{
   leftModel: EditorTextModel
@@ -308,14 +313,14 @@ onBeforeUnmount(() => {
     <div class="merge-toolbar">
       <span class="merge-side-label" :title="tf('merge.left')">{{ tf('merge.left') }}</span>
       <span class="merge-spacer"></span>
-      <button class="merge-btn" :title="tf('diff.prev')" @click="navDiff(-1)">↑</button>
-      <button class="merge-btn" :title="tf('diff.next')" @click="navDiff(1)">↓</button>
+      <AppButton :title="tf('diff.prev')" @click="navDiff(-1)" size="tiny">↑</AppButton>
+      <AppButton :title="tf('diff.next')" @click="navDiff(1)" size="tiny">↓</AppButton>
       <span class="merge-count">{{ tf('merge.changes', String(navChanges().length)) }}</span>
-      <button class="merge-btn" @click="takeAll('left')">{{ tf('merge.allLeft') }}</button>
-      <button class="merge-btn" @click="takeAll('right')">{{ tf('merge.allRight') }}</button>
+      <AppButton @click="takeAll('left')" size="tiny">{{ tf('merge.allLeft') }}</AppButton>
+      <AppButton @click="takeAll('right')" size="tiny">{{ tf('merge.allRight') }}</AppButton>
       <span class="merge-spacer"></span>
-      <button class="merge-btn merge-btn-primary" @click="emit('apply')">{{ tf('merge.apply') }}</button>
-      <button class="merge-btn" @click="emit('exit')">{{ tf('merge.exit') }}</button>
+      <AppButton @click="emit('apply')" size="tiny" type="primary">{{ tf('merge.apply') }}</AppButton>
+      <AppButton @click="emit('exit')" size="tiny">{{ tf('merge.exit') }}</AppButton>
       <span class="merge-side-label">{{ tf('merge.right') }}</span>
     </div>
     <div class="merge-body">

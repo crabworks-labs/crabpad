@@ -60,6 +60,12 @@ function onClear(): void {
   emit('update:modelValue', '')
   emit('clear')
 }
+/** 提交侧校验：点按钮不经过失焦/回车时，父组件用它把错误显示出来。 */
+function validate(): boolean {
+  runRule()
+  return error.value === ''
+}
+defineExpose({ validate })
 </script>
 
 <template>

@@ -2,7 +2,8 @@
 /** 运行外部命令对话框（P4 运行菜单，N++ Run… 对齐）：
  * 命令行输入 + 宏替换（$(FULL_CURRENT_PATH) / $(CURRENT_DIRECTORY)，N++ 同名宏）；
  * 历史记录 localStorage（≤8 条）；宿主分离启动（runCommand → runCommandResult，
- * 不等待不重定向）。Esc/取消关闭，运行成功亦关闭。 */
+ * 不等待不重定向）。Esc/取消关闭，运行成功亦关闭。
+ * 页脚按钮为 naive `AppButton`（着色取 `n-button` 规则，非 chrome `.btn`）。 */
 
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { onHostMessage, sendRunCommand } from '../bridge/client'
@@ -11,6 +12,7 @@ import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
+import { AppButton } from './native'
 
 const HISTORY_KEY = 'crabpad-run-history'
 const HISTORY_MAX = 8
@@ -143,10 +145,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <footer class="modal-footer">
-        <button type="button" class="btn" :disabled="running" @click="cancel">{{ t('common.cancel') }}</button>
-        <button type="button" class="btn primary" :disabled="command.trim() === '' || running" @click="run">
+        <AppButton :disabled="running" @click="cancel">{{ t('common.cancel') }}</AppButton>
+        <AppButton type="primary" :disabled="command.trim() === '' || running" @click="run">
           {{ running ? t('run.starting') : t('run.run') }}
-        </button>
+        </AppButton>
       </footer>
     </div>
   </div>

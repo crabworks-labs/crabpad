@@ -495,12 +495,17 @@
     }
   }
 
-  // —— 真定时器（documents.ts 的未保存标签嗅探依赖；原计数桩回调不执行 ——
-  //    → 嗅探永不触发。宿主 pump 每帧调 __editorShimTick 驱动到期回调）——
+  // —— 真定时器（documents.ts 的未保存标签嗅探 + naive 的组件内延时依赖；
+  //    计数桩回调不执行 → 嗅探永不触发、`useDeferredTrue` 的子菜单永远不开。
+  //    宿主每帧调 `__editorShimTick` 驱动到期回调）——
   var timers = []
   var nextTimerId = 1
+  // 虚拟时钟偏移（毫秒）：截图档背靠背出帧，真实墙钟走不满 300ms，组件内延时
+  // 永不到期 → 只能按步进前跳（`__vlineAdvanceTimers`）。真实窗口里恒为 0，
+  // 宿主逐帧 pump 走墙钟，观感与浏览器一致。
+  var clockOffset = 0
   var nowFn = function () {
-    return typeof G.__nowMs === 'function' ? G.__nowMs() : Date.now()
+    return (typeof G.__nowMs === 'function' ? G.__nowMs() : Date.now()) + clockOffset
   }
   G.setTimeout = function (fn, delay) {
     var id = nextTimerId++
@@ -528,15 +533,13 @@
     var now = nowFn()
     var due = []
     for (var i = timers.length - 1; i >= 0; i--) {
-      if (timers[i].due <= now) {
-        var t = timers[i]
-        if (t.repeat > 0) {
-          t.due = now + t.repeat
-        } else {
-          timers.splice(i, 1)
-        }
-        due.push(t.fn)
-      }
+      var t = timers[i]
+      // 循环定时器**不执行**（留在表里）：会议 5s 状态兜底轮询、自动保存、备份
+      // 等长周期任务原本就由宿主自己的节拍驱动，放开 pump 会把它们一起叫醒，
+      // 属另一批次。一次性定时器才是组件内延时（子菜单展开、动画收束）的载体。
+      if (t.repeat > 0 || t.due > now) continue
+      timers.splice(i, 1)
+      due.push(t.fn)
     }
     for (var j = 0; j < due.length; j++) {
       try {
@@ -546,6 +549,33 @@
       }
     }
     return due.length
+  }
+  /** 下一个**待执行**一次性定时器的剩余真实毫秒；无待办返回 -1。
+   *  宿主据此决定要不要建「到点唤醒帧」——没有定时器时零唤醒、零重绘。 */
+  G.__vlineTimerWaitMs = function () {
+    var now = nowFn()
+    var best = -1
+    for (var i = 0; i < timers.length; i++) {
+      var t = timers[i]
+      if (t.repeat > 0) continue
+      var left = t.due - now
+      if (left <= 0) return 0
+      if (best < 0 || left < best) best = left
+    }
+    return best
+  }
+  /** 截图档专用：虚拟时钟前跳 `ms` 毫秒后排空到期链（回调里再排的 0 延时也跑完），
+   *  返回执行的回调数。真实窗口不要用——pump 走墙钟即可。 */
+  G.__vlineAdvanceTimers = function (ms) {
+    var d = Number(ms) || 0
+    if (d > 0) clockOffset += d
+    var ran = 0
+    for (var round = 0; round < 8; round++) {
+      var n = G.__editorShimTick()
+      ran += n
+      if (!n) break
+    }
+    return ran
   }
 
   // —— document 最小实现（R1-C：真实 chrome 组件的全局监听器 + 剪贴板兜底）——

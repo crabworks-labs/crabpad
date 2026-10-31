@@ -2,17 +2,23 @@
 /** 会议纪要工作台（M1 起，M4 后迭代重排用户需求）。
  * 双视图：store.view = list（MeetingHome 首页）/ workbench（本组件主体）。
  * 布局约束（本平台原生渲染器）：flex/block only——媒体查询与关键帧动画会被
- * 丢弃，窄窗改由 flex 收缩；不使用网格列模板。 */
+ * 丢弃，窄窗改由 flex 收缩；不使用网格列模板。
+ * 组件形态（naive 批次二）：控制条动作钮 `.mm-btn`（含 `.primary`）全量改 `AppButton`
+ * + `size="small"`——原 `.mm-btn` 高 28px 与 naive small 档同高，删除该族 6 条 scoped
+ * 规则（含 hover/ disabled/ primary 派生态）。留 chrome 的族：`mm-back`（图标+文字返回钮）、
+ * `mm-meta-toggle`（折叠箭头字形钮）、`mm-chip-x`（chip 内 × ）、历史菜单项、
+ * 两个 `mm-tab`（分段页签，naive 无对应类且随包 tbl 无 `n-button--text`）。 */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import NotesPane from '../meeting/NotesPane.vue'
 import TranscriptStream from '../meeting/TranscriptStream.vue'
 import MeetingSettingsDialog from '../meeting/MeetingSettingsDialog.vue'
 import MeetingHome from './MeetingHome.vue'
-import { participantTooltip, useMeeting } from '../meeting/store'
+import { localEngineTextKey, participantTooltip, useMeeting } from '../meeting/store'
 import { renderMinutesMarkdown } from '../meeting/markdown'
 import type { Participant } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
+import { AppButton } from './native'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -51,13 +57,7 @@ const levelBars = computed(() => {
 
 /* ---- 引擎状态胶囊（工作台直达，不再埋在设置面板） ---- */
 const settingsOpen = ref(false)
-const engineText = computed(() => {
-  const engine = meeting.localEngine
-  if (engine === null) return t('st.localAsrStatus')
-  if (engine.running) return t('st.localAsrRunning')
-  if (engine.bundled) return t('st.localAsrBundled')
-  return t('st.localAsrMissing')
-})
+const engineText = computed(() => t(localEngineTextKey(meeting.localEngine)))
 
 /** 转写作业在途（进度条/取消按钮显示判定）：终态后保留到下一次作业开始 */
 const transcribeActive = computed(() => {
@@ -207,52 +207,16 @@ onBeforeUnmount(() => {
         <!-- 行2：控制组聚簇（录音组 | 纪要 | 取消），换行按组断行 -->
         <div class="mm-controls">
           <span class="mm-group">
-            <button
-              v-if="meeting.phase === 'draft'"
-              type="button"
-              class="mm-btn primary"
-              @click="meeting.startDraft()"
-            >{{ t('meeting.homeStart') }}</button>
-            <button
-              type="button"
-              class="mm-btn"
-              :disabled="!meeting.isActive"
-              @click="toggleRecord"
-            >{{ meeting.recordOn ? t('meeting.recordStop') : t('meeting.recordStart') }}</button>
-            <button
-              v-if="meeting.phase === 'recording'"
-              type="button"
-              class="mm-btn"
-              @click="meeting.pauseMeeting()"
-            >{{ t('meeting.pause') }}</button>
-            <button
-              v-else-if="meeting.phase === 'paused'"
-              type="button"
-              class="mm-btn"
-              @click="meeting.resumeMeeting()"
-            >{{ t('meeting.resume') }}</button>
-            <button
-              type="button"
-              class="mm-btn"
-              :disabled="meeting.phase !== 'recording' && meeting.phase !== 'paused'"
-              @click="meeting.stopMeeting()"
-            >{{ t('meeting.stop') }}</button>
+            <AppButton v-if="meeting.phase === 'draft'" @click="meeting.startDraft()" size="small" type="primary">{{ t('meeting.homeStart') }}</AppButton>
+            <AppButton :disabled="!meeting.isActive" @click="toggleRecord" size="small">{{ meeting.recordOn ? t('meeting.recordStop') : t('meeting.recordStart') }}</AppButton>
+            <AppButton v-if="meeting.phase === 'recording'" @click="meeting.pauseMeeting()" size="small">{{ t('meeting.pause') }}</AppButton>
+            <AppButton v-else-if="meeting.phase === 'paused'" @click="meeting.resumeMeeting()" size="small">{{ t('meeting.resume') }}</AppButton>
+            <AppButton :disabled="meeting.phase !== 'recording' && meeting.phase !== 'paused'" @click="meeting.stopMeeting()" size="small">{{ t('meeting.stop') }}</AppButton>
           </span>
           <span class="mm-sep"></span>
           <span class="mm-group">
-            <button
-              type="button"
-              class="mm-btn"
-              :title="meeting.hasPendingEdits ? t('meeting.summaryPendingHint') : t('meeting.summaryHint')"
-              :disabled="meeting.summaryBusy || meeting.meetingId === null || meeting.hasPendingEdits"
-              @click="generateSummary"
-            >{{ meeting.summaryBusy ? t('meeting.summarizing') : t('meeting.summary') }}</button>
-            <button
-              type="button"
-              class="mm-btn"
-              :disabled="!meeting.isActive"
-              @click="doCancel"
-            >{{ t('meeting.cancel') }}</button>
+            <AppButton :title="meeting.hasPendingEdits ? t('meeting.summaryPendingHint') : t('meeting.summaryHint')" :disabled="meeting.summaryBusy || meeting.meetingId === null || meeting.hasPendingEdits" @click="generateSummary" size="small">{{ meeting.summaryBusy ? t('meeting.summarizing') : t('meeting.summary') }}</AppButton>
+            <AppButton :disabled="!meeting.isActive" @click="doCancel" size="small">{{ t('meeting.cancel') }}</AppButton>
           </span>
           <button
             type="button"
@@ -285,14 +249,14 @@ onBeforeUnmount(() => {
               @keydown="onParticipantKeydown"
             />
           </div>
-          <button type="button" class="mm-btn" @click="meeting.commitParticipantInput(); meeting.saveParticipants()">{{ t('meeting.participantAdd') }}</button>
+          <AppButton @click="meeting.commitParticipantInput(); meeting.saveParticipants()" size="small">{{ t('meeting.participantAdd') }}</AppButton>
           <span class="mm-chips">
             <span v-for="p in meeting.participants" :key="p.name" class="mm-chip" :title="participantTooltip(p)">
               {{ p.name }}
               <button type="button" class="mm-chip-x" :title="t('meeting.participantRemove')" @click="meeting.removeParticipant(p.name); meeting.saveParticipants()">×</button>
             </span>
           </span>
-          <button v-if="meeting.meetingId !== null" type="button" class="mm-btn" @click="meeting.saveParticipants()">{{ t('meeting.saveParticipants') }}</button>
+          <AppButton v-if="meeting.meetingId !== null" @click="meeting.saveParticipants()" size="small">{{ t('meeting.saveParticipants') }}</AppButton>
           <span class="mm-history">
             <input v-model="meeting.participantSearch" class="mm-input" :placeholder="t('meeting.participantSearch')" />
             <span v-if="meeting.participantSearch.trim() !== ''" class="mm-history-menu">
@@ -329,14 +293,7 @@ onBeforeUnmount(() => {
                 @click="meeting.summaryView = 'result'"
               >{{ t('meeting.minutesTitle') }}</button>
             </span>
-            <button
-              v-if="meeting.summaryView === 'notes'"
-              type="button"
-              class="mm-btn"
-              :title="t('meeting.markHint')"
-              :disabled="!meeting.isActive && meeting.phase !== 'done'"
-              @click="meeting.markHighlight()"
-            >{{ t('meeting.mark') }}</button>
+            <AppButton v-if="meeting.summaryView === 'notes'" :title="t('meeting.markHint')" :disabled="!meeting.isActive && meeting.phase !== 'done'" @click="meeting.markHighlight()" size="small">{{ t('meeting.mark') }}</AppButton>
           </div>
           <NotesPane v-show="meeting.summaryView === 'notes'" />
           <div v-if="meeting.summaryView === 'result'" class="mm-result">
@@ -344,25 +301,15 @@ onBeforeUnmount(() => {
             <template v-else>
               <div v-if="meeting.summaryError !== null" class="mm-result-error">
                 <span>{{ tf('meeting.summaryFail', meeting.summaryError) }}</span>
-                <button type="button" class="mm-btn" @click="generateSummary">{{ t('meeting.retry') }}</button>
+                <AppButton @click="generateSummary" size="small">{{ t('meeting.retry') }}</AppButton>
               </div>
               <div v-if="meeting.summaryResult !== null" class="mm-result-body">
                 <!-- 安全 Markdown 渲染（先全文转义再转换，见 meeting/markdown.ts） -->
                 <div class="mm-result-md" v-html="renderedMinutes"></div>
                 <div class="mm-result-foot" :title="meeting.summaryResult.path ?? ''">
                   <span class="mm-result-path">{{ meeting.summaryResult.path }}</span>
-                  <button
-                    v-if="meeting.summaryResult.path !== null"
-                    type="button"
-                    class="mm-btn"
-                    @click="meeting.requestReveal('minutes.md')"
-                  >{{ t('meeting.revealDir') }}</button>
-                  <button
-                    type="button"
-                    class="mm-btn"
-                    :disabled="meeting.summaryBusy || meeting.hasPendingEdits"
-                    @click="generateSummary"
-                  >{{ t('meeting.regenerate') }}</button>
+                  <AppButton v-if="meeting.summaryResult.path !== null" @click="meeting.requestReveal('minutes.md')" size="small">{{ t('meeting.revealDir') }}</AppButton>
+                  <AppButton :disabled="meeting.summaryBusy || meeting.hasPendingEdits" @click="generateSummary" size="small">{{ t('meeting.regenerate') }}</AppButton>
                 </div>
               </div>
             </template>
@@ -384,13 +331,13 @@ onBeforeUnmount(() => {
         >● {{ engineText }}</span>
         <span v-if="transcribeActive" class="mm-transcribing">
           {{ transcribeText }}
-          <button type="button" class="mm-btn" @click="meeting.cancelTranscription()">{{ t('meeting.cancelTranscribe') }}</button>
+          <AppButton @click="meeting.cancelTranscription()" size="small">{{ t('meeting.cancelTranscribe') }}</AppButton>
         </span>
         <span v-else-if="meeting.transcribeJob !== null && meeting.transcribeJob.error !== null" class="mm-error">
           {{ meeting.transcribeJob.error }}
         </span>
         <span class="mm-spacer"></span>
-        <button type="button" class="mm-btn" @click="settingsOpen = true">⚙ {{ t('ms.title') }}</button>
+        <AppButton @click="settingsOpen = true" size="small">⚙ {{ t('ms.title') }}</AppButton>
         <span v-if="meeting.lastError !== null" class="mm-error">
           {{ tf('meeting.sbError', meeting.lastError) }}
         </span>
@@ -465,21 +412,6 @@ onBeforeUnmount(() => {
 }
 .mm-group { display: inline-flex; align-items: center; gap: 6px; }
 .mm-sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
-.mm-btn {
-  min-height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: var(--fs-m);
-  cursor: pointer;
-}
-.mm-btn:hover:not(:disabled) { background: var(--hover2); }
-.mm-btn:disabled { color: var(--text2); cursor: default; }
-.mm-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-.mm-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
-.mm-btn.primary:disabled { opacity: 0.45; }
 .mm-meta-toggle {
   margin-left: auto;
   min-height: 26px;

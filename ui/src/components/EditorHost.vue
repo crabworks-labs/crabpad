@@ -8,7 +8,9 @@
  * 应用，JS 侧不持有主题状态。
  * P4：同文件双视图分屏（ui.splitView → 副编辑器实例，同一 model 独立滚动/视口，
  * 主编辑器保持 documents.editor 引用职责：格式化写回/查找面板定位）。
- * Ctrl+S / Ctrl+F 等快捷键统一在 App.vue 的 window keydown 处理。 */
+ * Ctrl+S / Ctrl+F 等快捷键统一在 App.vue 的 window keydown 处理。
+ * 组件形态（naive 批次二）：对比工具条 `.merge-btn` 改 `AppButton size="tiny"`
+ * （与 MergePane 工具条同族同档，两栏并存时观感一致）。 */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onHostMessage, sendImagePaste } from '../bridge/client'
@@ -22,6 +24,7 @@ import { basename, useDocuments } from '../stores/documents'
 import { cjkFamilyCss, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 import MergePane from './MergePane.vue'
+import { AppButton } from './native'
 
 const emit = defineEmits<{ ready: [] }>()
 
@@ -845,10 +848,10 @@ onBeforeUnmount(() => {
           {{ basename(diffTab.diffTarget?.path ?? null) }}
         </span>
         <span class="merge-spacer"></span>
-        <button class="merge-btn" :title="tf('diff.prev')" @click="navDiffChange(-1)">↑</button>
-        <button class="merge-btn" :title="tf('diff.next')" @click="navDiffChange(1)">↓</button>
-        <button class="merge-btn" @click="docs.enterMerge()">{{ tf('diff.enterMerge') }}</button>
-        <button class="merge-btn" @click="docs.stopDiff()">{{ tf('menu.diffExit') }}</button>
+        <AppButton :title="tf('diff.prev')" @click="navDiffChange(-1)" size="tiny">↑</AppButton>
+        <AppButton :title="tf('diff.next')" @click="navDiffChange(1)" size="tiny">↓</AppButton>
+        <AppButton @click="docs.enterMerge()" size="tiny">{{ tf('diff.enterMerge') }}</AppButton>
+        <AppButton @click="docs.stopDiff()" size="tiny">{{ tf('menu.diffExit') }}</AppButton>
         <span class="merge-spacer"></span>
         <span class="diff-toolbar-label" :title="diffTab.path ?? undefined">
           {{ basename(diffTab.path) }}

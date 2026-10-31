@@ -5,9 +5,14 @@
  * 底部输入框走宿主表单焦点管线（点击 → FormState → 键盘输入），Enter/添加把
  * 新行写回 meeting.notes 并立即落盘。
  * 「标记要点」/「引用到笔记」经 store.insertRequest 追加为末尾新行。
- * 内容镜像进 meeting store 并节流经 meetingNotes 落盘会话目录。 */
+ * 内容镜像进 meeting store 并节流经 meetingNotes 落盘会话目录。
+ * 组件形态（naive 批次二）：「添加」钮 `.np-add`（min-height 30px 实心主色）改
+ * `AppButton size="small" type="primary"`（naive small = 28px/14px 字，`.n-button`
+ * 自带 `flex-shrink: 0`，原族的布局属性无需另补）。输入框留 chrome 原生 `<input>`：
+ * 宿主表单焦点管线（点击 → FormState → IME/键盘）按原生控件建模。 */
 
 import { computed, onMounted, ref, watch } from 'vue'
+import { AppButton } from '../components/native'
 import { useMeeting } from '../meeting/store'
 import { t } from '../i18n'
 
@@ -67,7 +72,7 @@ watch(
         spellcheck="false"
         @keydown.enter="addLine"
       />
-      <button class="np-add" type="button" :disabled="draft.trim() === ''" @click="addLine">{{ t('meeting.notesAdd') }}</button>
+      <AppButton :disabled="draft.trim() === ''" @click="addLine" size="small">{{ t('meeting.notesAdd') }}</AppButton>
     </div>
   </div>
 </template>
@@ -126,16 +131,4 @@ watch(
   color: var(--text);
   font-size: var(--fs-m);
 }
-.np-add {
-  min-height: 30px;
-  padding: 0 14px;
-  border: 1px solid var(--accent);
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--fs-m);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.np-add:disabled { opacity: 0.45; cursor: default; }
 </style>

@@ -2,10 +2,13 @@
 /** 参会人管理弹窗（独立界面）：档案库按单位分组管理（新增/编辑/删除）。
  * 权威 = 宿主 meeting.sqlite3（meetingConfig store ↔ meetingProfile* 桥命令，
  * 保存/删除后宿主广播全量，本组件响应式读 store 不持本地副本）；分组/过滤为
- * meetingConfig.groupProfilesByOrg 纯函数。入口 = 会议首页「参会人管理」。 */
+ * meetingConfig.groupProfilesByOrg 纯函数。入口 = 会议首页「参会人管理」。
+ * 动作钮全部 naive `AppButton`（行内钮 size=small）；`.pmd-new-row .pmd-add`
+ * 保留原 `.btn` 的 flex-shrink:0 钩子（类名合并进 `n-button` 根，naive 层照常命中）。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AppInput from './AppInput.vue'
+import { AppButton } from './native'
 import { InputRules } from './appInputRules'
 import type { MeetingProfilePayload } from '../bridge/protocol'
 import { t, tf } from '../i18n'
@@ -23,6 +26,17 @@ const drafts = reactive(new Map<string, { organization: string; title: string; c
 /** 新增表单（单位可由分组头 [+] 预填，便于连续录入同单位成员） */
 const form = reactive({ name: '', organization: '', title: '', contact: '' })
 
+/** 提交侧校验句柄：行内编辑按档案名登记（`v-for` 用函数 ref），新增表单两个固定句柄 */
+type InputHandle = { validate: () => boolean }
+const rowContactInputs = new Map<string, InputHandle>()
+const newNameInput = ref<InputHandle | null>(null)
+const newContactInput = ref<InputHandle | null>(null)
+
+function setRowContact(name: string, el: unknown): void {
+  if (el === null || el === undefined) rowContactInputs.delete(name)
+  else rowContactInputs.set(name, el as InputHandle)
+}
+
 function toggleNew(): void {
   showNew.value = !showNew.value
 }
@@ -38,7 +52,9 @@ function editProfile(name: string): void {
 function saveRow(name: string): void {
   const row = drafts.get(name)
   if (row === undefined) return
-  if (InputRules.phone.validate(row.contact) !== true) return
+  const contactOk =
+    rowContactInputs.get(name)?.validate() ?? InputRules.phone.validate(row.contact) === true
+  if (!contactOk) return
   if (config.saveProfile({ name, organization: row.organization, title: row.title, contact: row.contact })) {
     drafts.delete(name)
   }
@@ -48,8 +64,10 @@ function removeProfile(name: string): void {
   config.deleteProfile(name)
 }
 function addProfile(): void {
-  if (form.name.trim() === '') return
-  if (InputRules.phone.validate(form.contact) !== true) return
+  const nameOk = newNameInput.value?.validate() ?? form.name.trim() !== ''
+  const contactOk =
+    newContactInput.value?.validate() ?? InputRules.phone.validate(form.contact) === true
+  if (!nameOk || !contactOk) return
   if (!config.saveProfile({ ...form })) return
   form.name = ''
   form.title = ''
@@ -75,7 +93,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 <template>
   <div class="pmd-mask" role="presentation" @mousedown.self="emit('close')">
     <section class="pmd-dialog" role="dialog" aria-modal="true" :aria-label="t('meeting.participantManage')">
-      <header class="pmd-head"><strong>{{ t('meeting.participantManage') }}</strong><span v-if="config.profiles.length" class="pmd-total">{{ tf('meeting.pmCount', config.profiles.length) }}</span><span class="pmd-flex"></span><button class="btn" type="button" :title="t('meeting.pmGroupAddTip')" @click="toggleNew">{{ t('meeting.pickNew') }}</button></header>
+      <header class="pmd-head"><strong>{{ t('meeting.participantManage') }}</strong><span v-if="config.profiles.length" class="pmd-total">{{ tf('meeting.pmCount', config.profiles.length) }}</span><span class="pmd-flex"></span><AppButton size="small" :title="t('meeting.pmGroupAddTip')" @click="toggleNew">{{ t('meeting.pickNew') }}</AppButton></header>
       <div class="pmd-body">
         <p v-if="groups.length === 0" class="pmd-empty">{{ t('meeting.pmEmpty') }}</p>
         <section v-for="group in groups" :key="group.organization" class="pmd-group">
@@ -83,39 +101,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
             <strong>{{ orgLabel(group.organization) }}</strong>
             <span class="pmd-count">{{ tf('meeting.pmCount', group.members.length) }}</span>
             <span class="pmd-flex"></span>
-            <button class="btn" type="button" :title="t('meeting.pmGroupAddTip')" @click="groupAdd(group.organization)">{{ t('meeting.participantAdd') }}</button>
+            <AppButton size="small" :title="t('meeting.pmGroupAddTip')" @click="groupAdd(group.organization)">{{ t('meeting.participantAdd') }}</AppButton>
           </div>
           <div v-for="p in group.members" :key="p.name" class="pmd-row">
             <template v-if="drafts.has(p.name)">
               <strong class="pmd-name">{{ p.name }}</strong>
               <AppInput v-model="drafts.get(p.name)!.organization" class="ai-grow" :placeholder="t('meeting.participantOrganization')" />
               <AppInput v-model="drafts.get(p.name)!.title" class="ai-grow" :placeholder="t('meeting.participantTitle')" />
-              <AppInput v-model="drafts.get(p.name)!.contact" class="ai-grow" :placeholder="t('meeting.participantContact')" :rule="InputRules.phone" @enter="saveRow(p.name)" />
-              <button class="btn primary" type="button" @click="saveRow(p.name)">{{ t('common.save') }}</button>
+              <AppInput :ref="(el) => setRowContact(p.name, el)" v-model="drafts.get(p.name)!.contact" class="ai-grow" :placeholder="t('meeting.participantContact')" :rule="InputRules.phone" @enter="saveRow(p.name)" />
+              <AppButton size="small" type="primary" @click="saveRow(p.name)">{{ t('common.save') }}</AppButton>
             </template>
             <template v-else>
               <strong class="pmd-name">{{ p.name }}</strong>
               <span class="pmd-sub">{{ subText(p) }}</span>
-              <button class="btn" type="button" @click="editProfile(p.name)">{{ t('meeting.edit') }}</button>
-              <button class="btn" type="button" @click="removeProfile(p.name)">{{ t('meeting.participantRemove') }}</button>
+              <AppButton size="small" @click="editProfile(p.name)">{{ t('meeting.edit') }}</AppButton>
+              <AppButton size="small" @click="removeProfile(p.name)">{{ t('meeting.participantRemove') }}</AppButton>
             </template>
           </div>
         </section>
         <div v-if="showNew" class="pmd-new">
           <div class="pmd-new-head">{{ t('meeting.pickNew') }}</div>
           <div class="pmd-new-row">
-            <AppInput v-model="form.name" class="ai-grow" :placeholder="t('meeting.participantName')" :rule="InputRules.required" @enter="addProfile" />
-            <button class="btn primary" type="button" :disabled="form.name.trim() === ''" @click="addProfile">{{ t('meeting.participantAdd') }}</button>
+            <AppInput ref="newNameInput" v-model="form.name" class="ai-grow" :placeholder="t('meeting.participantName')" :rule="InputRules.required" @enter="addProfile" />
+            <AppButton class="pmd-add" size="small" type="primary" :disabled="form.name.trim() === ''" @click="addProfile">{{ t('meeting.participantAdd') }}</AppButton>
           </div>
           <div class="pmd-new-row">
             <AppInput v-model="form.organization" class="ai-grow" :placeholder="t('meeting.participantOrganization')" />
             <AppInput v-model="form.title" class="ai-grow" :placeholder="t('meeting.participantTitle')" />
-            <AppInput v-model="form.contact" class="ai-grow" :placeholder="t('meeting.participantContact')" :rule="InputRules.phone" @enter="addProfile" />
+            <AppInput ref="newContactInput" v-model="form.contact" class="ai-grow" :placeholder="t('meeting.participantContact')" :rule="InputRules.phone" @enter="addProfile" />
           </div>
         </div>
       </div>
       <footer class="pmd-foot">
-        <button class="btn primary" type="button" @click="emit('close')">{{ t('common.close') }}</button>
+        <AppButton type="primary" @click="emit('close')">{{ t('common.close') }}</AppButton>
       </footer>
     </section>
   </div>
@@ -139,5 +157,5 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 .pmd-new{border-top:1px dashed var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px}
 .pmd-new-head{color:var(--text2);font-size:var(--fs-s)}
 .pmd-new-row{display:flex;gap:8px;flex-wrap:wrap}
-.pmd-new-row .btn{flex-shrink:0}
+.pmd-new-row .pmd-add{flex-shrink:0}
 </style>

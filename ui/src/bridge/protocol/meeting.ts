@@ -335,6 +335,9 @@ export interface LocalAsrEngineStatus {
   missing?: string
   /** 实时录音进行中（内嵌引擎新增；前端据此同步录音按钮态） */
   recording?: boolean
+  /** 本构建是否包含 ASR 运行时（V 线宿主新增；缺位 = 旧宿主，视为包含）。
+   * false 时前端不得再承诺「云端识别 / 手填路径」——那是同一构建里同样没有的能力 */
+  supported?: boolean
 }
 export interface MeetingStatusResultMessage {
   t: 'meetingStatusResult'
@@ -352,6 +355,8 @@ export interface MeetingStatusResultMessage {
   localEngine?: LocalAsrEngineStatus
   /** LLM 已配置（段级翻译按钮可用性；旧宿主缺省缺位 = 视为未配置） */
   llmConfigured?: boolean
+  /** 本构建是否包含 LLM 纪要生成（V 线宿主新增；缺位 = 旧宿主，视为包含） */
+  llmSupported?: boolean
 }
 /** 宿主事件推送（单向）：seq 会话内单调递增防乱序；
  * kind ∈ stateChanged（M1）/ chunkDone·transcript·llmDone·error（M2+） */
@@ -475,6 +480,7 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
         if (typeof o.localEngine.packageId === 'string') localEngine.packageId = o.localEngine.packageId
         if (typeof o.localEngine.missing === 'string') localEngine.missing = o.localEngine.missing
         if (typeof o.localEngine.recording === 'boolean') localEngine.recording = o.localEngine.recording
+        if (typeof o.localEngine.supported === 'boolean') localEngine.supported = o.localEngine.supported
       }
       return {
         t: 'meetingStatusResult', state: o.state as MeetingPhase, seconds: o.seconds,
@@ -482,6 +488,7 @@ export function parseMeetingHostMessage(o: Record<string, unknown>): MeetingHost
         ...(transcripts !== undefined ? { transcripts } : {}), participants, createdAt, recordings,
         ...(localEngine !== undefined ? { localEngine } : {}),
         ...(typeof o.llmConfigured === 'boolean' ? { llmConfigured: o.llmConfigured } : {}),
+        ...(typeof o.llmSupported === 'boolean' ? { llmSupported: o.llmSupported } : {}),
       }
     }
     case 'meetingSummaryResult':

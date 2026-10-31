@@ -14,6 +14,7 @@ import { formatBytes, memState } from '../aboutMem'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { useUi } from '../stores/ui'
+import { AppButton } from './native'
 
 const ui = useUi()
 
@@ -113,11 +114,9 @@ onBeforeUnmount(() => {
         </section>
       </div>
       <footer class="modal-footer">
-        <button type="button" class="btn" :disabled="memState.releaseBusy" @click="releaseMemory()">
-          {{ t('about.release') }}
-        </button>
-        <button type="button" class="btn" @click="cleanCache()">{{ t('about.cleanCache') }}</button>
-        <button type="button" class="btn primary" @click="close()">{{ t('about.close') }}</button>
+        <AppButton :disabled="memState.releaseBusy" @click="releaseMemory()">{{ t('about.release') }}</AppButton>
+        <AppButton @click="cleanCache()">{{ t('about.cleanCache') }}</AppButton>
+        <AppButton type="primary" @click="close()">{{ t('about.close') }}</AppButton>
       </footer>
     </div>
   </div>

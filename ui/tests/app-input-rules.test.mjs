@@ -53,10 +53,16 @@ test('参会人对话框：规则挂到姓名/联系方式，提交侧同样拦�
     assert.match(src, /import \{ InputRules \} from '\.\/appInputRules'/, `${name}：未引规则集`)
     assert.match(src, /v-model="form\.name"[^>]*:rule="InputRules\.required"/, `${name}：姓名未挂 required`)
     assert.match(src, /v-model="form\.contact"[^>]*:rule="InputRules\.phone"/, `${name}：联系方式未挂 phone`)
-    // rule 只管输错时的红框+提示；点「添加」不经过 blur 也不会报错，提交侧必须自己拦
+    // rule 只管输错时的红框+提示；点「添加」不经过 blur 也不会报错，提交侧必须自己拦。
+    // 提交侧契约（§6.9 起）：组件 ref 的 validate() 优先、规则集兜底，结果落 contactOk。
     assert.match(
       src,
-      /InputRules\.phone\.validate\([^)]*\.contact\) !== true\) return/,
+      /const contactOk =\s*[\s\S]{0,200}?InputRules\.phone\.validate\([^)]*\) === true/,
+      `${name}：提交侧未接规则集`,
+    )
+    assert.match(
+      src,
+      /if \(!(?:nameOk \|\| !)?contactOk\) return/,
       `${name}：提交侧未拦截非法联系方式`,
     )
   }

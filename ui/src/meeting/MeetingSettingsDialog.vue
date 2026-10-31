@@ -3,11 +3,14 @@
  * 数据权威 = 宿主 meeting.sqlite3（meetingConfig store ↔ meetingSettings* 桥命令），
  * 保存即生效（宿主直改权威缓存，无需重启）；存储目录变更同时镜像 settings.json
  * （沿用宿主 settingsPut 的历史迁移/记录机制），改动落库等待迁移回包后自动关闭。
- * 分类：语音识别（云端 ASR + 本地引擎 + 引擎状态）/ 纪要生成（大模型）/ 会议存储。 */
+ * 分类：语音识别（云端 ASR + 本地引擎 + 引擎状态）/ 纪要生成（大模型）/ 会议存储。
+ * 开关为 naive `AppSwitch`（`n-switch`，取值经 `v-model:value`），动作/页脚按钮
+ * 为 naive `AppButton`（着色取 `n-button` 规则）；分类导航仍是 chrome 样式。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import AppInput from '../components/AppInput.vue'
 import AppSelect from '../components/AppSelect.vue'
+import { AppButton, AppSwitch } from '../components/native'
 import { onHostMessage, sendPickFolder } from '../bridge/client'
 import type { HostMessage, MeetingSettingsPayload } from '../bridge/protocol'
 import { t, tf } from '../i18n'
@@ -117,6 +120,12 @@ watch(
   },
 )
 
+/** 本构建能力（宿主上报；缺位 = 旧宿主，按包含处理）。
+ * 没有 ASR/LLM 运行时，这两页的字段全是死配置——整页收起只留说明，绝不显示
+ * 「未检测到引擎，将回退云端/手填路径」这类本构建兑现不了的承诺。 */
+const asrSupported = computed(() => meeting.localEngine?.supported !== false)
+const llmSupported = computed(() => meeting.llmSupported)
+
 const dirty = computed(() => JSON.stringify(draft) !== JSON.stringify(snap))
 
 function finishSave(): void {
@@ -218,143 +227,145 @@ onBeforeUnmount(() => {
         <div class="ms-panel">
           <!-- 语音识别：云端 + 本地引擎 -->
           <template v-if="nav === 'asr'">
-            <h4 class="ms-sub">{{ t('ms.cloudAsr') }}</h4>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.asrUrl') }}</span>
-              <AppInput v-model="draft.asrUrl" class="ai-grow" placeholder="https://…/v1" />
-            </label>
-            <p class="ms-hint">{{ t('st.asrUrlHint') }}</p>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.asrKey') }}</span>
-              <AppInput v-model="draft.asrKey" class="ai-grow" type="password" :placeholder="t('st.keyPlaceholder')" />
-            </label>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.asrModel') }}</span>
-              <AppInput v-model="draft.asrModel" class="ai-grow" placeholder="whisper-1" />
-            </label>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.asrFormat') }}</span>
-              <AppSelect v-model="draft.asrFormat" class="ai-grow">
-                <option value="openai-audio">openai-audio</option>
-                <option value="whisper-cpp">whisper-cpp</option>
-              </AppSelect>
-            </label>
-            <p class="ms-hint">{{ t('st.asrFormatHint') }}</p>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.asrLang') }}</span>
-              <AppSelect v-model="draft.asrLang" class="ai-grow">
-                <option value="auto">{{ t('st.asrLangAuto') }}</option>
-                <option value="zh">{{ t('st.asrLangZh') }}</option>
-                <option value="en">{{ t('st.asrLangEn') }}</option>
-              </AppSelect>
-            </label>
-            <p class="ms-hint">{{ t('st.asrLangHint') }}</p>
-
-            <h4 class="ms-sub">{{ t('st.localAsr') }}</h4>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.localEngine') }}</span>
-              <AppSelect v-model="draft.local.engine" class="ai-grow">
-                <option value="whisper">{{ t('st.localEngineWhisper') }}</option>
-                <option value="sherpa">{{ t('st.localEngineSherpa') }}</option>
-              </AppSelect>
-            </label>
-            <p class="ms-hint">{{ draft.local.engine === 'sherpa' ? t('st.localEngineSherpaHint') : t('st.localEngineWhisperHint') }}</p>
-            <template v-if="draft.local.engine === 'sherpa'">
+            <template v-if="asrSupported">
+              <h4 class="ms-sub">{{ t('ms.cloudAsr') }}</h4>
               <label class="ms-row">
-                <span class="ms-label">{{ t('st.sherpaModelType') }}</span>
-                <AppSelect v-model="draft.local.modelType" class="ai-grow">
-                  <option value="sense-voice">{{ t('st.sherpaModelSenseVoice') }}</option>
-                  <option value="fire-red-ctc">{{ t('st.sherpaModelFireRed') }}</option>
-                  <option value="qwen3-asr">{{ t('st.sherpaModelQwen3') }}</option>
+                <span class="ms-label">{{ t('st.asrUrl') }}</span>
+                <AppInput v-model="draft.asrUrl" class="ai-grow" placeholder="https://…/v1" />
+              </label>
+              <p class="ms-hint">{{ t('st.asrUrlHint') }}</p>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.asrKey') }}</span>
+                <AppInput v-model="draft.asrKey" class="ai-grow" type="password" :placeholder="t('st.keyPlaceholder')" />
+              </label>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.asrModel') }}</span>
+                <AppInput v-model="draft.asrModel" class="ai-grow" placeholder="whisper-1" />
+              </label>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.asrFormat') }}</span>
+                <AppSelect v-model="draft.asrFormat" class="ai-grow">
+                  <option value="openai-audio">openai-audio</option>
+                  <option value="whisper-cpp">whisper-cpp</option>
                 </AppSelect>
               </label>
-              <p class="ms-hint">{{ t('st.sherpaModelHint') }}</p>
-              <label v-if="draft.local.modelType === 'qwen3-asr'" class="ms-row">
-                <span class="ms-label">{{ t('st.sherpaHotwords') }}</span>
-                <AppInput v-model="draft.local.hotwords" class="ai-grow" :placeholder="t('st.sherpaHotwordsPh')" />
+              <p class="ms-hint">{{ t('st.asrFormatHint') }}</p>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.asrLang') }}</span>
+                <AppSelect v-model="draft.asrLang" class="ai-grow">
+                  <option value="auto">{{ t('st.asrLangAuto') }}</option>
+                  <option value="zh">{{ t('st.asrLangZh') }}</option>
+                  <option value="en">{{ t('st.asrLangEn') }}</option>
+                </AppSelect>
               </label>
-              <p v-if="draft.local.modelType === 'qwen3-asr'" class="ms-hint">{{ t('st.sherpaHotwordsHint') }}</p>
-              <div v-if="draft.local.modelType === 'sense-voice'" class="ms-row">
-                <span class="ms-label">{{ t('st.sherpaItn') }}</span>
-                <button
-                  type="button"
-                  class="toggle"
-                  :class="{ on: draft.local.itn }"
-                  :title="draft.local.itn ? t('st.on') : t('st.off')"
-                  @click="draft.local.itn = !draft.local.itn"
-                ><span class="toggle-knob"></span></button>
+              <p class="ms-hint">{{ t('st.asrLangHint') }}</p>
+
+              <h4 class="ms-sub">{{ t('st.localAsr') }}</h4>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.localEngine') }}</span>
+                <AppSelect v-model="draft.local.engine" class="ai-grow">
+                  <option value="whisper">{{ t('st.localEngineWhisper') }}</option>
+                  <option value="sherpa">{{ t('st.localEngineSherpa') }}</option>
+                </AppSelect>
+              </label>
+              <p class="ms-hint">{{ draft.local.engine === 'sherpa' ? t('st.localEngineSherpaHint') : t('st.localEngineWhisperHint') }}</p>
+              <template v-if="draft.local.engine === 'sherpa'">
+                <label class="ms-row">
+                  <span class="ms-label">{{ t('st.sherpaModelType') }}</span>
+                  <AppSelect v-model="draft.local.modelType" class="ai-grow">
+                    <option value="sense-voice">{{ t('st.sherpaModelSenseVoice') }}</option>
+                    <option value="fire-red-ctc">{{ t('st.sherpaModelFireRed') }}</option>
+                    <option value="qwen3-asr">{{ t('st.sherpaModelQwen3') }}</option>
+                  </AppSelect>
+                </label>
+                <p class="ms-hint">{{ t('st.sherpaModelHint') }}</p>
+                <label v-if="draft.local.modelType === 'qwen3-asr'" class="ms-row">
+                  <span class="ms-label">{{ t('st.sherpaHotwords') }}</span>
+                  <AppInput v-model="draft.local.hotwords" class="ai-grow" :placeholder="t('st.sherpaHotwordsPh')" />
+                </label>
+                <p v-if="draft.local.modelType === 'qwen3-asr'" class="ms-hint">{{ t('st.sherpaHotwordsHint') }}</p>
+                <div v-if="draft.local.modelType === 'sense-voice'" class="ms-row">
+                  <span class="ms-label">{{ t('st.sherpaItn') }}</span>
+                  <AppSwitch
+                    v-model:value="draft.local.itn"
+                    :title="draft.local.itn ? t('st.on') : t('st.off')"
+                  />
+                </div>
+                <p v-if="draft.local.modelType === 'sense-voice'" class="ms-hint">{{ t('st.sherpaItnHint') }}</p>
+              </template>
+              <div class="ms-row">
+                <span class="ms-label">{{ t('st.localAsrEnable') }}</span>
+                <AppSwitch
+                  v-model:value="draft.local.enabled"
+                  :title="draft.local.enabled ? t('st.on') : t('st.off')"
+                />
               </div>
-              <p v-if="draft.local.modelType === 'sense-voice'" class="ms-hint">{{ t('st.sherpaItnHint') }}</p>
+              <p class="ms-hint">{{ t('st.localAsrEnableHint') }}</p>
+              <p v-if="draft.local.engine === 'whisper'" class="ms-hint">{{ t('st.localEngineWhisperUnsupported') }}</p>
+              <div class="ms-row">
+                <span class="ms-label">{{ t('st.localAsrStatus') }}</span>
+                <span
+                  class="ms-engine"
+                  :class="{ ok: isLocalEngineUp, warn: !isLocalEngineUp }"
+                >{{ isLocalEngineUp ? t('st.localAsrRunning') : meeting.localEngine?.bundled ? t('st.localAsrBundled') : t('st.localAsrMissing') }}{{ enginePackageText }}</span>
+              </div>
+              <p v-if="!isLocalEngineUp && meeting.localEngine?.missing" class="ms-hint">{{ meeting.localEngine.missing }}</p>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.localAsrExe') }}</span>
+                <AppInput v-model="draft.local.exe" class="ai-grow" />
+              </label>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.localAsrModel') }}</span>
+                <AppInput v-model="draft.local.model" class="ai-grow" />
+              </label>
+              <label v-if="draft.local.engine === 'whisper'" class="ms-row">
+                <span class="ms-label">{{ t('st.localAsrPort') }}</span>
+                <input class="ms-legacy-input" :value="draft.local.port" type="text" spellcheck="false" @change="setLocalPort(($event.target as HTMLInputElement).value)" />
+              </label>
             </template>
-            <div class="ms-row">
-              <span class="ms-label">{{ t('st.localAsrEnable') }}</span>
-              <button
-                type="button"
-                class="toggle"
-                :class="{ on: draft.local.enabled }"
-                :title="draft.local.enabled ? t('st.on') : t('st.off')"
-                @click="draft.local.enabled = !draft.local.enabled"
-              ><span class="toggle-knob"></span></button>
-            </div>
-            <p class="ms-hint">{{ t('st.localAsrEnableHint') }}</p>
-            <p v-if="draft.local.engine === 'whisper'" class="ms-hint">{{ t('st.localEngineWhisperUnsupported') }}</p>
-            <div class="ms-row">
-              <span class="ms-label">{{ t('st.localAsrStatus') }}</span>
-              <span
-                class="ms-engine"
-                :class="{ ok: isLocalEngineUp, warn: !isLocalEngineUp }"
-              >{{ isLocalEngineUp ? t('st.localAsrRunning') : meeting.localEngine?.bundled ? t('st.localAsrBundled') : t('st.localAsrMissing') }}{{ enginePackageText }}</span>
-            </div>
-            <p v-if="!isLocalEngineUp && meeting.localEngine?.missing" class="ms-hint">{{ meeting.localEngine.missing }}</p>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.localAsrExe') }}</span>
-              <AppInput v-model="draft.local.exe" class="ai-grow" />
-            </label>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.localAsrModel') }}</span>
-              <AppInput v-model="draft.local.model" class="ai-grow" />
-            </label>
-            <label v-if="draft.local.engine === 'whisper'" class="ms-row">
-              <span class="ms-label">{{ t('st.localAsrPort') }}</span>
-              <input class="ms-legacy-input" :value="draft.local.port" type="text" spellcheck="false" @change="setLocalPort(($event.target as HTMLInputElement).value)" />
-            </label>
+            <template v-else>
+              <h4 class="ms-sub">{{ t('ms.navAsr') }}</h4>
+              <p class="ms-hint">{{ t('ms.asrUnsupported') }}</p>
+            </template>
           </template>
 
           <!-- 纪要生成：大模型 + 说话人分离 -->
           <template v-else-if="nav === 'minutes'">
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.llmUrl') }}</span>
-              <AppInput v-model="draft.llmUrl" class="ai-grow" placeholder="https://…/v1" />
-            </label>
-            <p class="ms-hint">{{ t('st.llmUrlHint') }}</p>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.llmKey') }}</span>
-              <AppInput v-model="draft.llmKey" class="ai-grow" type="password" :placeholder="t('st.keyPlaceholder')" />
-            </label>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.llmModel') }}</span>
-              <AppInput v-model="draft.llmModel" class="ai-grow" :placeholder="t('st.llmModelPlaceholder')" />
-            </label>
-            <label class="ms-row">
-              <span class="ms-label">{{ t('st.translateLang') }}</span>
-              <AppSelect v-model="draft.translateLang" class="ai-grow">
-                <option value="off">{{ t('st.translateLangOff') }}</option>
-                <option value="zh">{{ t('st.translateLangZh') }}</option>
-                <option value="en">{{ t('st.translateLangEn') }}</option>
-              </AppSelect>
-            </label>
-            <p class="ms-hint">{{ t('st.translateLangHint') }}</p>
-            <div class="ms-row">
-              <span class="ms-label">{{ t('st.minutesNormalize') }}</span>
-              <button
-                type="button"
-                class="toggle"
-                :class="{ on: draft.minutesNormalize }"
-                :title="draft.minutesNormalize ? t('st.on') : t('st.off')"
-                @click="draft.minutesNormalize = !draft.minutesNormalize"
-              ><span class="toggle-knob"></span></button>
-            </div>
-            <p class="ms-hint">{{ t('st.minutesNormalizeHint') }}</p>
+            <template v-if="llmSupported">
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.llmUrl') }}</span>
+                <AppInput v-model="draft.llmUrl" class="ai-grow" placeholder="https://…/v1" />
+              </label>
+              <p class="ms-hint">{{ t('st.llmUrlHint') }}</p>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.llmKey') }}</span>
+                <AppInput v-model="draft.llmKey" class="ai-grow" type="password" :placeholder="t('st.keyPlaceholder')" />
+              </label>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.llmModel') }}</span>
+                <AppInput v-model="draft.llmModel" class="ai-grow" :placeholder="t('st.llmModelPlaceholder')" />
+              </label>
+              <label class="ms-row">
+                <span class="ms-label">{{ t('st.translateLang') }}</span>
+                <AppSelect v-model="draft.translateLang" class="ai-grow">
+                  <option value="off">{{ t('st.translateLangOff') }}</option>
+                  <option value="zh">{{ t('st.translateLangZh') }}</option>
+                  <option value="en">{{ t('st.translateLangEn') }}</option>
+                </AppSelect>
+              </label>
+              <p class="ms-hint">{{ t('st.translateLangHint') }}</p>
+              <div class="ms-row">
+                <span class="ms-label">{{ t('st.minutesNormalize') }}</span>
+                <AppSwitch
+                  v-model:value="draft.minutesNormalize"
+                  :title="draft.minutesNormalize ? t('st.on') : t('st.off')"
+                />
+              </div>
+              <p class="ms-hint">{{ t('st.minutesNormalizeHint') }}</p>
+            </template>
+            <template v-else>
+              <p class="ms-hint">{{ t('ms.llmUnsupported') }}</p>
+            </template>
           </template>
 
           <!-- 会议存储：目录 + 档案管理 -->
@@ -362,20 +373,18 @@ onBeforeUnmount(() => {
             <label class="ms-row">
               <span class="ms-label">{{ t('st.meetingDir') }}</span>
               <input class="ms-legacy-input" :value="draft.storageDir || t('st.default')" type="text" readonly :title="draft.storageDir || t('st.meetingDirHint')" />
-              <button type="button" class="btn" @click="browseDir">{{ t('common.browse') }}</button>
-              <button type="button" class="btn" :disabled="draft.storageDir === ''" @click="resetDir">{{ t('st.meetingDirReset') }}</button>
+              <AppButton @click="browseDir">{{ t('common.browse') }}</AppButton>
+              <AppButton :disabled="draft.storageDir === ''" @click="resetDir">{{ t('st.meetingDirReset') }}</AppButton>
             </label>
             <p class="ms-hint">{{ t('st.meetingDirHint') }}</p>
             <template v-if="meeting.storageMigrationBusy || meeting.storageMigrationSources.length > 0">
               <div class="ms-row">
                 <span class="ms-label"></span>
                 <span class="ms-hint">{{ tf('st.migSources', meeting.storageMigrationSources.length) }}</span>
-                <button
+                <AppButton
                   v-if="meeting.storageMigrationRetryable && !meeting.storageMigrationBusy"
-                  type="button"
-                  class="btn"
                   @click="meeting.migrateStorage()"
-                >{{ t('st.migRetry') }}</button>
+                >{{ t('st.migRetry') }}</AppButton>
               </div>
               <div v-for="source in meeting.storageMigrationSources" :key="source.source" class="ms-row">
                 <span class="ms-label"></span>
@@ -391,8 +400,8 @@ onBeforeUnmount(() => {
         <span v-else-if="migrationPending" class="ms-hint">{{ t('st.migPendingNote') }}</span>
         <span class="ms-spacer"></span>
         <span v-if="dirty && savedNotice === null && !migrationPending" class="ms-hint">{{ t('ms.unsaved') }}</span>
-        <button type="button" class="btn" @click="closeDialog">{{ t('common.cancel') }}</button>
-        <button type="button" class="btn primary" :disabled="!dirty" @click="save">{{ t('common.save') }}</button>
+        <AppButton @click="closeDialog">{{ t('common.cancel') }}</AppButton>
+        <AppButton type="primary" :disabled="!dirty" @click="save">{{ t('common.save') }}</AppButton>
       </footer>
     </section>
   </div>
@@ -440,9 +449,4 @@ onBeforeUnmount(() => {
 .ms-foot{padding:10px 16px;background:var(--chrome);border-top:1px solid var(--border);display:flex;align-items:center;gap:8px;flex-shrink:0}
 .ms-spacer{flex:1}
 .ms-error{color:#c46a6a;font-size:var(--fs-s)}
-.toggle{width:34px;height:19px;border-radius:999px;border:1px solid var(--border);background:var(--hover);position:relative;cursor:pointer;padding:0}
-/* 滑块必须是真子元素：V-line 丢弃伪元素规则（同 styles.css 的 .toggle-knob 说明） */
-.toggle-knob{position:absolute;top:1px;left:1px;width:15px;height:15px;border-radius:8px;background:var(--text2)}
-.toggle.on{background:var(--accent);border-color:var(--accent)}
-.toggle.on .toggle-knob{left:17px;background:#fff}
 </style>
