@@ -382,53 +382,43 @@ fn shown(tree: &Tree, id: u32) -> bool {
 /// 判据直接取 `paint::stacks_above` ——绘制与命中必须同一份口径，
 /// 两处各写一遍迟早分叉（热修 §3 的「菜单画在最前、点下去命中模态层」即分叉后果）。
 fn raised_topmost(tree: &Tree) -> Vec<u32> {
-    fn collect(
-        tree: &Tree,
-        id: u32,
-        found: &mut Vec<(i32, usize, u32)>,
-        seq: &mut usize,
-    ) {
+    /// (浮层根 z, 浮层根 seq, 本节点 seq, id)
+    type Hit = (i32, usize, usize, u32);
+
+    /// `root` = 路径上**最外层**那个提升层（(z, DFS 序)）；没进浮层子树时为 None。
+    /// 嵌套的提升层沿用外层根——否则同一条链上「外层 z=2000 / 内层 z 缺省」会按
+    /// 各自的 z 比较，内层反而排到外层下面（画在上、点不到）。
+    fn collect(tree: &Tree, id: u32, root: Option<(i32, usize)>, found: &mut Vec<Hit>, seq: &mut usize) {
         let Some(node) = tree.get(id) else { return };
         for &c in &node.children {
             *seq += 1;
             let Some(child) = tree.get(c) else { continue };
-            if crate::vline::paint::stacks_above(child) {
-                found.push((child.style.z_index.unwrap_or(0), *seq, c));
+            let raised = crate::vline::paint::stacks_above(child);
+            let next = match root {
+                Some(r) => Some(r),
+                None if raised => Some((child.style.z_index.unwrap_or(0), *seq)),
+                None => None,
+            };
+            if raised {
+                let (rz, rs) = next.unwrap_or((0, *seq));
+                found.push((rz, rs, *seq, c));
             }
-            collect(tree, c, found, seq);
+            collect(tree, c, next, found, seq);
         }
-    }
-    fn is_ancestor(tree: &Tree, anc: u32, id: u32) -> bool {
-        let mut cur = id;
-        while let Some(node) = tree.get(cur) {
-            match node.parent {
-                Some(p) if p == anc => return true,
-                Some(p) => cur = p,
-                None => return false,
-            }
-        }
-        false
     }
     let mut found = Vec::new();
     let mut seq = 0usize;
     if let Some(root) = tree.root {
-        collect(tree, root, &mut found, &mut seq);
+        collect(tree, root, None, &mut found, &mut seq);
     }
-    found.sort_by(|a, b| {
-        // 堆叠上下文语义：祖先永远画在自己的后代之下（paint 浮层内按 DFS 序，
-        // 后代后画 = 在上）。命中也必须先后代、后祖先，否则指针走进祖先的
-        // 衬边（padding/border）与后代矩形的重叠区时，祖先凭更高的 z-index
-        // 先命中、返回容器自身——`.has-sub:hover` 链断，子菜单闪没
-        // （#67：真机三级菜单选不中的根因）。
-        if is_ancestor(tree, a.2, b.2) {
-            return std::cmp::Ordering::Greater;
-        }
-        if is_ancestor(tree, b.2, a.2) {
-            return std::cmp::Ordering::Less;
-        }
-        (b.0, b.1).cmp(&(a.0, a.1))
-    });
-    found.into_iter().map(|(_, _, id)| id).collect()
+    // 纯整数键 ⇒ 全序（自定义比较器只要不自反/不传递，slice::sort 就直接 panic，
+    // 见「does not correctly implement a total order」）。
+    // 语义：① 不同浮层之间比最外层根——z 大者在上，同 z 后出现的在上；
+    // ② 同一浮层子树内按 DFS 序**倒排**，后代排在祖先之前——绘制与命中同一口径
+    //   （祖先凭更高的 z-index 先命中会返回容器自身，`.has-sub:hover` 链断、
+    //   三级菜单闪没，#67）。
+    found.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+    found.into_iter().map(|(_, _, _, id)| id).collect()
 }
 
 /// 跑一遍 taffy 布局。抽成函数是因为表格要算两遍（先量、再按列宽回填重算）。
@@ -1427,6 +1417,80 @@ mod tests {
         if rect.x > 10.0 && rect.y > 10.0 {
             assert_eq!(layout.hit_test(&tree, rect.x - 5.0, rect.y - 5.0), None);
         }
+    }
+
+    #[test]
+    fn raised_stack_order_is_total_and_inner_subtree_wins_over_sibling() {
+        // 提升层清单的排序键必须**自反/反对称/传递**。旧口径把「祖先画在后代之下」
+        // 与「z-index 大者在上」两套规则并列写进同一个比较器，于是
+        // A(z=2000，祖先) > C(z=1000，无关) > B(A 的后代，z=10) > A 成环：
+        // 超过 20 个提升层时 slice::sort 当场 panic
+        // （真机症状 = `--shot-app-full` 跑到某帧整个线程崩，
+        //  「user-provided comparison function does not correctly implement a total order」），
+        // 少于一半时不报panic、只是**顺序随机**——浮层点了没反应就是这么来的。
+        // 现口径：先比「最外层提升根」的 (z, DFS 序)，同根之内按 DFS 序倒排（后代在前），
+        // 键全为整数 ⇒ 必为全序；顺带修对一件事——A 的整个子树都在 C 之上，
+        // 旧口径里 B 却因自身 z 小而排到 C 后面。
+        let mut ops = vec![
+            "c\x1f1\x1fROOT".to_string(),
+            "y\x1f1\x1fwidth\x1f600px".to_string(),
+            "y\x1f1\x1fheight\x1f600px".to_string(),
+            // 2 = 外层浮层根（z=2000，占 400x400）
+            "i\x1f2\x1f1\x1f-".to_string(),
+            "c\x1f2\x1foverlay".to_string(),
+            "y\x1f2\x1fposition\x1fabsolute".to_string(),
+            "y\x1f2\x1ftop\x1f0px".to_string(),
+            "y\x1f2\x1fleft\x1f0px".to_string(),
+            "y\x1f2\x1fwidth\x1f400px".to_string(),
+            "y\x1f2\x1fheight\x1f400px".to_string(),
+            "y\x1f2\x1fz-index\x1f2000".to_string(),
+            // 3 = 与外层根无关的同级浮层（z=1000），与下面的 4 有重叠区
+            "i\x1f3\x1f1\x1f-".to_string(),
+            "c\x1f3\x1fsibling".to_string(),
+            "y\x1f3\x1fposition\x1fabsolute".to_string(),
+            "y\x1f3\x1ftop\x1f60px".to_string(),
+            "y\x1f3\x1fleft\x1f60px".to_string(),
+            "y\x1f3\x1fwidth\x1f60px".to_string(),
+            "y\x1f3\x1fheight\x1f60px".to_string(),
+            "y\x1f3\x1fz-index\x1f1000".to_string(),
+            // 4 = 外层浮层**之内**的提升层（z=10）：绝对坐标 = 20,20 起（父层从 0,0）
+            "i\x1f4\x1f2\x1f-".to_string(),
+            "c\x1f4\x1finner".to_string(),
+            "y\x1f4\x1fposition\x1fabsolute".to_string(),
+            "y\x1f4\x1ftop\x1f20px".to_string(),
+            "y\x1f4\x1fleft\x1f20px".to_string(),
+            "y\x1f4\x1fwidth\x1f60px".to_string(),
+            "y\x1f4\x1fheight\x1f60px".to_string(),
+            "y\x1f4\x1fz-index\x1f10".to_string(),
+        ];
+        // 24 个互不相干的提升层把总数推过 20——短表走插入sort，比较器不传递也不报，
+        // 只有长表才走会自检的那条路径。
+        //
+        // 口径边界（诚实记账）：本用例锁的是**语义**（内层子树压过同级浮层、后代排在
+        // 祖先之前）。把它退回旧的「祖先规则 + z 规则并列」写法，此处排序结果未必翻
+        // ——比较器不自传递的**崩溃**要靠表序恰好走到那条分支才发生，实测的真机证据是
+        // `--shot-app-full` 在设置弹窗那帧 panic（见本文件所在提交说明），不是这条单测。
+        for i in 0..24u32 {
+            let id = 100 + i;
+            ops.push(format!("i\x1f{id}\x1f1\x1f-"));
+            ops.push(format!("c\x1f{id}\x1fnoise"));
+            ops.push(format!("y\x1f{id}\x1fposition\x1fabsolute"));
+            ops.push(format!("y\x1f{id}\x1ftop\x1f{}px", 20 + i * 20));
+            ops.push(format!("y\x1f{id}\x1fleft\x1f450px"));
+            ops.push(format!("y\x1f{id}\x1fwidth\x1f8px"));
+            ops.push(format!("y\x1f{id}\x1fheight\x1f8px"));
+            ops.push(format!("y\x1f{id}\x1fz-index\x1f1"));
+        }
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(&ops.join("\x1e")));
+        let layout = VLayout::build(&tree, 600.0, 600.0).expect("layout");
+        // 重叠点：外层根（z=2000）的**整棵子树**都在同级浮层（z=1000）之上 ⇒ 命中 4
+        assert_eq!(layout.hit_test_deep(&tree, 70.0, 70.0), Some(4));
+        // 只落在外层根里（4 之外）→ 外层根本身
+        assert_eq!(layout.hit_test_deep(&tree, 350.0, 350.0), Some(2));
+        // 只落在同级浮层里（4 与 2 之外）→ 仍命中外层根 2：A 的 z=2000 压过 3 的
+        // z=1000，整片矩形都在它上面，命中同口径。
+        assert_eq!(layout.hit_test_deep(&tree, 115.0, 115.0), Some(2));
     }
 
     #[test]

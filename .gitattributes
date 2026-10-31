@@ -1,0 +1,5 @@
+# 按 sha256 清单校验的资产：字节必须与 blob 逐字节相同。
+# Windows 上 core.autocrlf=true 会把 LF 转成 CRLF 写出，而 git status 仍报「干净」
+# （比对前先做了同一转换）——后果是 checksums.json 对不上，真机 ASR 用例
+# 报「tokens.txt 哈希不符」，看起来像引擎/模型坏了，实际是检出动作改写了字节。
+assets/asr/** -text
