@@ -9075,6 +9075,9 @@ impl AppShell {
                 }
                 if let Some((_, row)) = self.shot_find_menu_has_sub("最近的工作区") {
                     self.shot_point(row.0, row.1);
+                    // 同帧 37/42：naive 子菜单走 `useDeferredTrue(show, 300)` 的
+                    // setTimeout，截图档不泵墙钟 ⇒ 显式前跳 + 重算布局才有子菜单 rect。
+                    self.shot_advance_timers(320);
                 } else {
                     println!("shot-app: menu_sub setup FAIL（文件菜单未展开或缺「最近的工作区」行）");
                 }
@@ -9580,9 +9583,9 @@ impl AppShell {
                 let toggle = self
                     .chrome_hit_tree
                     .as_ref()
-                    .and_then(|t| t.find_by_class("toggle"));
+                    .and_then(|t| t.find_by_class("n-switch"));
                 let Some(id) = toggle else {
-                    println!("shot-app: toggle_click FAIL（设置面板里没有 .toggle 节点）");
+                    println!("shot-app: toggle_click FAIL（设置面板里没有 .n-switch 节点）");
                     if let Some(shot) = self.shot.as_mut() {
                         shot.failures.push("toggle-click".to_string());
                     }
@@ -9598,7 +9601,7 @@ impl AppShell {
                     .to_string();
                 let Some(rect) = self.chrome_layout.as_ref().and_then(|l| l.rects.get(&id)).copied()
                 else {
-                    println!("shot-app: toggle_click FAIL（.toggle 无布局 rect）");
+                    println!("shot-app: toggle_click FAIL（.n-switch 无布局 rect）");
                     if let Some(shot) = self.shot.as_mut() {
                         shot.failures.push("toggle-click".to_string());
                     }
@@ -9616,12 +9619,14 @@ impl AppShell {
                     .and_then(|n| n.prop("class"))
                     .unwrap_or_default()
                     .to_string();
-                let on = |c: &str| c.split_whitespace().any(|s| s == "on");
+                // naive 的开关态是根节点上的 `n-switch--active`（chrome 时代写的是
+                // 自制 `on` 类）。判据不变：点击前后这一个状态词必须翻。
+                let on = |c: &str| c.split_whitespace().any(|s| s == "n-switch--active");
                 println!(
                     "shot-app: toggle_click node={id} before={class_before:?} after={class_after:?}"
                 );
                 if on(&class_before) == on(&class_after) {
-                    println!("shot-app: toggle_click FAIL（点击后 class on 未翻转）");
+                    println!("shot-app: toggle_click FAIL（点击后 n-switch--active 未翻转）");
                     if let Some(shot) = self.shot.as_mut() {
                         shot.failures.push("toggle-click".to_string());
                     }
@@ -9641,17 +9646,11 @@ impl AppShell {
                 }
                 self.shot_relayout_chrome();
                 let target = self
-                    .chrome_hit_tree
-                    .as_ref()
-                    .and_then(|t| t.find_by_class("mh-settings"))
-                    .and_then(|id| {
-                        self.chrome_layout
-                            .as_ref()
-                            .and_then(|l| l.rects.get(&id).copied())
-                    });
+                    .shot_button_center_by_text("会议设置")
+                    .map(|(_, (cx, cy))| (cx, cy));
                 match target {
-                    Some(r) => {
-                        self.shot_point(r.x + r.w * 0.5, r.y + r.h * 0.5);
+                    Some((cx, cy)) => {
+                        self.shot_point(cx, cy);
                         self.on_mouse(ElementState::Pressed);
                         self.on_mouse(ElementState::Released);
                         self.shot_relayout_chrome();
@@ -9667,7 +9666,9 @@ impl AppShell {
                         }
                     }
                     None => {
-                        println!("shot-app: meeting_settings_click FAIL（缺 .mh-settings 或其 rect）");
+                        println!(
+                            "shot-app: meeting_settings_click FAIL（找不到 label 含「会议设置」的 .n-button 或有 rect 的那颗）"
+                        );
                         if let Some(shot) = self.shot.as_mut() {
                             shot.failures.push("meeting-settings-open".to_string());
                         }
@@ -10537,12 +10538,22 @@ impl AppShell {
             ));
         }
         // 用户实证：输入查找词后「全部查找」必须可用（旧 canSearch 还要求非空目录）。
+        // naive 批次二后主钮的类是 `n-button`（chrome 的 `.sif-go` 必须摘掉——权威层在
+        // naive 层**之后**应用，留着类名会把 chrome 底色/边框盖回去），所以这里按
+        // 「面板盒内的首个 `.n-button`」定位：文档顺序里主行钮先于替换行钮，口径不变。
         {
             let tree = self.chrome.as_ref()?.tree();
+            let l = self.chrome_layout.as_ref()?;
+            let panel = *l.rects.get(&tree.find_by_class("sif-panel")?)?;
             let go = tree
-                .node_ids_with_class("sif-go")
+                .node_ids_with_class("n-button")
                 .into_iter()
-                .find(|id| tree.get(*id).is_some_and(|n| n.tag == "button"));
+                .find(|id| {
+                    tree.get(*id).is_some_and(|n| n.tag == "button")
+                        && l.rects
+                            .get(id)
+                            .is_some_and(|r| panel.contains(r.x + 1.0, r.y + r.h / 2.0))
+                });
             match go {
                 Some(id) if tree.get(id).and_then(|n| n.prop("disabled")) == Some("true") => {
                     return Some("已输入查找词但「全部查找」仍为禁用态".into());
@@ -10828,6 +10839,21 @@ impl AppShell {
             cur = tree.get(id).and_then(|n| n.parent);
         }
         false
+    }
+
+    /// 按 **label 文本**找 naive 按钮中心。naive 的 `AppButton` 不保留调用方给的类名
+    /// （只有显式写了 `class=` 的那几颗才有，如 `.mh-new`/`.mh-import`），所以「会议
+    /// 设置」这种入口只能按语义文本认——工作台那颗是「⚙ 会议设置」，同样命中。
+    /// 取解析副本 + 当前布局（与其余像素/命中判据同一份口径）。
+    fn shot_button_center_by_text(&self, text: &str) -> Option<(u32, (f32, f32))> {
+        let tree = self.chrome_frame_tree()?;
+        let layout = self.chrome_layout.as_ref()?;
+        let id = tree
+            .node_ids_with_class("n-button")
+            .into_iter()
+            .find(|id| subtree_text(&tree, *id).contains(text))?;
+        let r = layout.rects.get(&id)?;
+        (r.w > 1.0 && r.h > 1.0).then(|| (id, (r.x + r.w / 2.0, r.y + r.h / 2.0)))
     }
 
     /// 展开中的子菜单里按文本找可点行 → (节点 id, 中心坐标)。
