@@ -3,14 +3,39 @@ name = "crabpad"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = ["crates/crabpad-runtime", "crates/crabpad-stylec"]
+resolver = "3"
+
+[[example]]
+name = "message-lifecycle"
+path = "tools/fixtures/message-lifecycle.rs"
+
+[[example]]
+name = "controls"
+path = "tools/fixtures/controls.rs"
+
+[[example]]
+name = "inputs"
+path = "tools/fixtures/inputs.rs"
+
+[[example]]
+name = "overlays"
+path = "tools/fixtures/overlays.rs"
+
+[[example]]
+name = "naive-follower"
+path = "tools/fixtures/naive-follower.rs"
+
 # trace：vline ops 增量诊断输出（log_ops gate），日常构建不启用
 [features]
 default = []
-trace = []
+trace = ["crabpad-runtime/trace"]
 
 [dependencies]
+crabpad-runtime = { path = "crates/crabpad-runtime", features = ["product-compat"] }
+crabpad-stylec = { path = "crates/crabpad-stylec" }
 cosmic-text = "0.19.0"
-etagere = "0.3.0"
 pollster = "0.4"
 # K4 Monarch：fancy-regex（lookaround 支持；16 内置语言中 10 个用到）
 fancy-regex = "0.14"
@@ -31,12 +56,10 @@ encoding_rs = "0.8"
 # 一整套像素/色彩转换——本渲染器只需要「字节 → RGBA8 + 宽高」，多出来的依赖既
 # 涨体积又要在随包许可清单里加 BSD 版权条款。直连四个解码器换来的是：依赖面
 # 更小、许可全是 MIT/Apache/Zlib，以及**解码上限自己捏**（用户拖进来的图不可信，
-# 宽高与像素总量两道闸必须长在宿主侧，见 `src/render/image.rs`。
+# 宽高与像素总量两道闸必须长在宿主侧，见 `crates/crabpad-runtime/src/render/image.rs`。
 # 同一 crate 也供 `src/shot.rs` 直接写取证 PNG（不再落 BMP + 另跑转换脚本）。
+# Rendering decoders and atlas dependencies live in crabpad-runtime.
 png = "0.18.1"
-zune-jpeg = "0.5.15"
-image-webp = "0.2.4"
-gif = "0.14.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 taffy = "0.14.0"

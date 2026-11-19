@@ -25,7 +25,7 @@
 |---|---|---|
 | ① 丢弃 WebView | ✅ **已真正达成** | `src/**` 对 `ICoreWebView2` / `CreateCoreWebView2` / `CoreWebView2Controller` **零命中**；`Cargo.toml` 无任何 WebView feature；产物无 Chromium |
 | ② 丢弃 Monaco | ⚠️ **半达成，且有假象** | 运行时被 `monaco-shim.js` 短路（`G.monaco = monacoApi` @498，命中 `loadMonaco` 的 `if (window.monaco) return`）；**但** `ui/public/vendor/monaco/` 仍 **118 文件 / 7.5 MB 入库（git tracked）**，`ui/src` 内 monaco 引用 **333 处 / 26 文件**，其中**真实运行时调用 211 处** |
-| ③ 自研 GPU 渲染 | ✅ **渲染层已自研** | wgpu 30 自绘，`src/render/`（scene/atlas/quad.wgsl）+ `src/vline/`（tree/layout/paint）全自研，零第三方 UI 框架 |
+| ③ 自研 GPU 渲染 | ✅ **渲染层已自研** | wgpu 30 自绘，`src/render/`（scene/atlas/quad.wgsl）+ `crates/crabpad-runtime/src/vline/`（tree/layout/paint）全自研，零第三方 UI 框架 |
 | ④ 「基于 Vue 原生」 | ❓ **歧义，必须您定** | 见 §1 |
 **结论：三条里 ①③ 已达成，② 是假达成（API 面还在，只是被垫片顶替），④ 决定后面全部工作量。**
 
@@ -47,7 +47,7 @@ ui/src/**.vue ──esbuild──▶ app-full-bundle.cjs ──QuickJS(rquickjs 
 ```
 
 - **含义**：「基于 Vue 原生」= 组件仍用 Vue 写、Vue 响应式仍负责状态驱动；「自研 GPU 渲染」= 不用 DOM、不用 WebView，用 wgpu 画。
-- **现状**：**这就是今天跑的东西，已证实（非推测）**。`src/vline/host.rs:9` `use rquickjs::{Context, Function, Object, Runtime}`、`:29` `Runtime::new()`、`:32` `Context::full(&rt)`；`app-full-bundle.cjs`（438,157 B / 75 行，esbuild `minify: true`）第 2 行是 **70,014 字符的 minified Vue 3.5.42 runtime-core 实体代码**，其中 `__v_isRef`、`__vccOpts`、`__isSuspense`、`__isTeleport`、`asyncDep`、`_v_skip` 均出现在真实代码上下文（非 license banner；banner 只在第 52–57 行）。
+- **现状**：**这就是今天跑的东西，已证实（非推测）**。`crates/crabpad-runtime/src/vline/host.rs:9` `use rquickjs::{Context, Function, Object, Runtime}`、`:29` `Runtime::new()`、`:32` `Context::full(&rt)`；`app-full-bundle.cjs`（438,157 B / 75 行，esbuild `minify: true`）第 2 行是 **70,014 字符的 minified Vue 3.5.42 runtime-core 实体代码**，其中 `__v_isRef`、`__vccOpts`、`__isSuspense`、`__isTeleport`、`asyncDep`、`_v_skip` 均出现在真实代码上下文（非 license banner；banner 只在第 52–57 行）。
   > **判据教训**：用未压缩函数名（`createVNode`/`reactive(`/`effectScope`）扫描 minified bundle 会得到全 0 命中，**不能**据此断定「Vue 不在跑」——minify 会把它们改名为 `dt` 之类的短标识符。可靠判据是 **minify 不会改的字符串字面量/属性名**（`__v_isRef`、`__vccOpts` 等）。
 - **代价**：保留 QuickJS + Vue runtime（约 440 KB bundle 解析，启动需 16 MB 栈线程）。
 - **收益**：`ui/src/**` **零改动**红线可守；组件开发体验与老架构完全一致。
@@ -67,7 +67,7 @@ Rust 运行期：IR 实例化 + 极薄 signal/effect + 事件派发 + wgpu 自�
 ```
 
 - **含义**：「基于 Vue 原生」= 以 Vue SFC 为**唯一源码形态**（作者仍写 .vue），但**运行期不再有 Vue**；「自研」= 编译器 + 极薄运行期都是自己的。
-- **现状**：**阶段 A 已落地**（`src/vline/cssrules.rs:84` 解析 `native-styles.tbl` 673 条规则）；**阶段 B/C 完全未开始**（`tools/vue-nativec/` 只有 4 个文件，全是 CSS 相关）。
+- **现状**：**阶段 A 已落地**（`crates/crabpad-runtime/src/vline/cssrules.rs:84` 解析 `native-styles.tbl` 673 条规则）；**阶段 B/C 完全未开始**（`tools/vue-nativec/` 只有 4 个文件，全是 CSS 相关）。
 - **代价**：这是真正的大工程，见 §2。
 - **收益**：真去掉 QuickJS（bundle 440 KB → IR JSON）；漏项从「运行期静默错」变「编译期报错」；启动更快。
 - **风险**：阶段 C（把 7,645 行 TS + 8,245 行 SFC 逻辑编译成 Rust）是**数百小时级**工作，且插件 `main.js` 无处运行（台账 §3 唯一阻塞项）。
@@ -294,7 +294,7 @@ gui-poc --shot-app-full <dir>
 
 #### A3.1 `Style` 属性扩展 + taffy 映射（不改缺省语义）
 
-- `src/vline/style.rs` 新增枚举/结构：`DisplayKind`（Block/Flex/Grid/None）、
+- `crates/crabpad-runtime/src/vline/style.rs` 新增枚举/结构：`DisplayKind`（Block/Flex/Grid/None）、
   `PositionKind`（Relative/Absolute）、`OverflowKind`（Visible/Hidden/Clip/Scroll/Auto）、
   `FlexWrapKind`、`WhiteSpaceKind`、`TextOverflowKind`、`BoxShadow`；`Style` 增
   `display/position/inset[4]/z_index/overflow_x/overflow_y/flex_wrap/box_shadow/
@@ -305,7 +305,7 @@ gui-poc --shot-app-full <dir>
   `box-shadow`（多层 + inset）、`flex` 完整简写（`1`/`0 0 6px`/`none`/`auto`/三值）、
   `border` 与 `border-*` 简写（拆 width/color，style 忽略）、`border-color` 四边变体、
   rgba/rgb/% alpha 色值。**未知属性仍静默忽略**（CSS 超集容忍）。
-- `src/vline/layout.rs`：`to_taffy_style` 映射 display/position/inset/overflow/flex_wrap；
+- `crates/crabpad-runtime/src/vline/layout.rs`：`to_taffy_style` 映射 display/position/inset/overflow/flex_wrap；
   `display:none` 在**建节点阶段**整棵子树过滤（`shown()`），不占位、不绘制、不可命中。
 - 单测 +5：display/position/inset/overflow 解析、flex 简写语义、border 简写与 rgba、
   多层 box-shadow、scale_all 覆盖 inset/阴影；布局侧 +3：`display:none` 子树不占位不可点、
@@ -457,7 +457,7 @@ gui-poc --shot-app-full target/shots-a4v4
   `native-styles.tbl` 重新生成：673 条规则（695 减去 22 条 media），
   其中 13 处 `:not(` 令牌，典型形态 `.menu-item:hover:not(.disabled):not(:disabled)`。
 
-#### 状态标记与匹配（`src/vline/tree.rs` + `src/vline/cssrules.rs`）
+#### 状态标记与匹配（`crates/crabpad-runtime/src/vline/tree.rs` + `crates/crabpad-runtime/src/vline/cssrules.rs`）
 
 - 公开结构 `PointerState { hover: Option<u32>, focus: Option<u32> }`；
   内部 `StyleState` 由它派生三组标记：**hover 链**（悬停节点 + 全部祖先，含自身）、
@@ -470,7 +470,7 @@ gui-poc --shot-app-full target/shots-a4v4
   四个状态伪类认同名标记，`:not(arg)` 走 `negation_target_matches`（`.class`/`#id`/
   `:state`/`[attr]`/tag 五类目标），其余未知伪类仍旧不匹配（保持 A.4 的保守语义）。
 
-#### 命中与事件（`src/vline/layout.rs` + `src/appshell.rs`）
+#### 命中与事件（`crates/crabpad-runtime/src/vline/layout.rs` + `src/appshell.rs`）
 
 - `VLayout::hit_test_deep` 新增：返回**最深的矩形命中节点而不要求 clickable**，
   但尊重 `display:none`（`shown()`）；用于表单控件命中与 hover 判定。
@@ -524,11 +524,11 @@ gui-poc --shot-app-full target/shots-a4v4
     全量选项表（宿主开层前取）；`selectPick{id,index}` 落位并 `dispatchEvent('input'/'change')`
     叫醒 `vModelSelect` 的监听器，下标越界与禁用项直接拒绝。
 - **宿主控件层**
-  - `tree.rs`：select 当**单行文本控件**画，option 子树不进布局/绘制（`src/vline/tree.rs:462`）。
+  - `tree.rs`：select 当**单行文本控件**画，option 子树不进布局/绘制（`crates/crabpad-runtime/src/vline/tree.rs:462`）。
   - `layout.rs`：测量取 `__selectMaxLabel` 而非当前标签——否则选中项一变，控件宽度就抖；
     ▾ 画在 padding 之内，故把 `font_size × 0.9` 预留进量宽，避免最长选项顶到箭头底下
-    （`src/vline/layout.rs:93`/`:227`/`:570`）。
-  - `paint.rs`：绘制 ▾ 字形（`src/vline/paint.rs:178`，与布局预留同源）。
+    （`crates/crabpad-runtime/src/vline/layout.rs:93`/`:227`/`:570`）。
+  - `paint.rs`：绘制 ▾ 字形（`crates/crabpad-runtime/src/vline/paint.rs:178`，与布局预留同源）。
 
 #### 下拉接层（`Overlay::Picker`）
 
@@ -556,15 +556,15 @@ gui-poc --shot-app-full target/shots-a4v4
 `layout.rs` 的 measure 闭包原先只给 `weight`，**不带 `font-family`**，而 `paint.rs` 用族
 列表。两者量出的宽度不同（实测 `'Cascadia Mono'` @25px：量宽 171 / 绘制 185）→ rect 按窄
 的给，paint 按宽的**折行**，而单行高的容器把第二行裁掉 → 表现是「下拉/菜单选项标签尾部
-消失」。修复 = `paint::attrs_of` 提为 `pub(crate)` 供测量同源调用（`src/vline/paint.rs:323`）。
+消失」。修复 = `paint::attrs_of` 提为 `pub(crate)` 供测量同源调用（`crates/crabpad-runtime/src/vline/paint.rs:323`）。
 这不是 select 专属问题：**设置面板的 hint 文案与标题栏此前已被注意到的截断同源**，一并修好。
 （曾走过的弯路：先怀疑 paint 的换行容差太小并放宽到 `font_size/8`，实测无据，已回退为文档化
 的 1px 容差 `content_w + 1.0`。）
 
-回归锁：`layout_measure_and_paint_use_same_font_family`（`src/vline/paint.rs:584`）断言整段
+回归锁：`layout_measure_and_paint_use_same_font_family`（`crates/crabpad-runtime/src/vline/paint.rs:584`）断言整段
 一行画完、文本不被截尾、`rect.w ≥ 同族文本宽`；**RED 已验证**——把修复回退即得到
 `left: "Cascadia"` / `right: "Cascadia Mono"` 的失败，证明该测试真能抓住这类 bug。
-另一条新测 `select_renders_only_selected_label`（`src/vline/layout.rs:573`）锁 option 子树不进布局。
+另一条新测 `select_renders_only_selected_label`（`crates/crabpad-runtime/src/vline/layout.rs:573`）锁 option 子树不进布局。
 
 #### 截图取证的两条手法教训
 

@@ -11,7 +11,7 @@
 //   setText / setElementText / parentNode / nextSibling / querySelector? /
 //   setScopeId? / cloneNode? / insertStaticContent?
 //
-// 本模块只负责「DOM 面 → ops 流」的翻译；ops 由控件层（src/vline/tree.rs）replay 成树。
+// 本模块只负责「DOM 面 → ops 流」的翻译；ops 由控件层（crates/crabpad-runtime/src/vline/tree.rs）replay 成树。
 // 几何权威仍在 Rust（taffy），故元素上的 getBoundingClientRect 等恒 0、querySelector 恒 null。
 //
 // 第十五批 B（2026-10-23）：原 dom-ops.js（HTML 片段解析）折入本文件——它是本模块
@@ -110,6 +110,7 @@ function insertHtmlFragment(content, parent, anchor, ctx) {
 
   /** 记录首/尾（按插入顺序，tree 里 parent.__children 的顺序即文档序） */
   const note = (node) => {
+    if (node.__parent !== parent) return
     if (first === null) first = node
     last = node
   }
@@ -234,46 +235,290 @@ export function handlerFns(value) {
   return []
 }
 
-/** 向一个假 DOM 元素派发事件：两条注册通道都要叫醒（浏览器语义）。
- *
- *  · `__listeners[type]` —— 指令注册（`vModelText`/`vModelSelect` 在 created 里
- *    `addEventListener`，不走 props）
- *  · `handlers` 表里的 `on<Type>` —— 模板 `@input`/`@click`/…（patchProp 登记）
- *
- * 宿主合成入口（`inputSet`/`selectPick`/`tap`/`key`）都必须经这里，各叫一半会
- *  让「用了 v-model 的框正常、用了 `:value`+`@input` 的框恒空」这类半边盲区复发。
- *  返回真正被调用的 handler 数（0 = 该节点没挂这个事件），供入口决定 no-op。 */
-export function dispatchDomEvent(el, e, handlers) {
-  if (!el || !e || !e.type) return 0
-  if (!e.target) e.target = el
-  if (!e.currentTarget) e.currentTarget = el
-  if (typeof e.preventDefault !== 'function') {
-    e.preventDefault = () => { e.defaultPrevented = true }
+/** 内部诊断：QuickJS 的 stack 可能只有帧；读取/字符串化错误不得再次击穿 catch。 */
+export function formatError(error) {
+  let message = ''
+  let stack = ''
+  try {
+    const value = error == null ? undefined : error.message
+    if (value != null) message = String(value)
+  } catch {}
+  try {
+    const value = error == null ? undefined : error.stack
+    if (value != null) stack = String(value)
+  } catch {}
+  if (stack) return message && !stack.includes(message) ? message + '\n' + stack : stack
+  if (message) return message
+  try {
+    return String(error) || '[empty error]'
+  } catch {
+    return '[unprintable error]'
   }
-  if (e.defaultPrevented === undefined) e.defaultPrevented = false
-  if (typeof e.stopPropagation !== 'function') e.stopPropagation = () => {}
-  if (typeof e.stopImmediatePropagation !== 'function') e.stopImmediatePropagation = () => {}
-  let fired = 0
-  // 一个 handler 抛错不影响其余（真实浏览器逐 listener 隔离），错误挂到事件上
-  // 由入口记进 diag——吞掉的话「点了没反应」永远查不出方向。
-  const fire = (fn) => {
-    try {
-      fn.call(el, e)
-      fired += 1
-    } catch (err) {
-      if (!e.__vlineErrors) e.__vlineErrors = []
-      e.__vlineErrors.push(String((err && err.stack) || err))
+}
+
+function eventProp(key) {
+  const options = { capture: false, once: false, passive: false }
+  let match
+  while ((match = key.match(/(Once|Passive|Capture)$/)) && !/^on:?(Once|Passive|Capture)$/.test(key)) {
+    options[match[1].toLowerCase()] = true
+    key = key.slice(0, -match[1].length)
+  }
+  const type = key[2] === ':' ? key.slice(3) : key.slice(2).replace(/\B([A-Z])/g, '-$1').toLowerCase()
+  return { type, ...options }
+}
+
+let eventSequence = 0
+
+/** 元素监听器与 Vue invoker 共享一个有序列表；once 消费后更新 value 不重新注册。 */
+export function attachEventTarget(target, handlers, changed = () => {}, onError) {
+  target.__listeners = Object.create(null)
+  target.__propListeners = Object.create(null)
+  const direct = type => target.__listeners[type]?.some(record => !record.capture) || false
+  const append = record => {
+    const list = target.__listeners[record.type] || (target.__listeners[record.type] = [])
+    record.removed = false
+    record.attached = ++eventSequence
+    record.remove = (notify = true) => {
+      if (record.removed) return
+      record.removed = true
+      const index = list.indexOf(record)
+      if (index >= 0) list.splice(index, 1)
+      if (notify) changed(record.type, direct(record.type))
+    }
+    list.push(record)
+    return record
+  }
+  target.addEventListener = (type, callback, options) => {
+    if (typeof callback !== 'function' && typeof callback?.handleEvent !== 'function') return
+    type = String(type)
+    const capture = typeof options === 'boolean' ? options : !!options?.capture
+    if (target.__listeners[type]?.some(record => !record.key && record.callback === callback && record.capture === capture)) return
+    append({ type, callback, capture, once: !!options?.once, passive: !!options?.passive })
+    changed(type, direct(type))
+  }
+  target.removeEventListener = (type, callback, options) => {
+    const capture = typeof options === 'boolean' ? options : !!options?.capture
+    target.__listeners[String(type)]?.find(record => !record.key && record.callback === callback && record.capture === capture)?.remove()
+  }
+  target.__patchListener = (key, value) => {
+    const info = eventProp(key)
+    const previous = target.__propListeners[key]
+    if (handlerFns(value).length) {
+      if (previous) previous.value = value
+      else target.__propListeners[key] = append({ key, value, ...info })
+    } else if (previous) {
+      previous.remove(false)
+      delete target.__propListeners[key]
+    }
+    changed(info.type, direct(info.type))
+  }
+  target.dispatchEvent = event => {
+    dispatchDomEvent(target, event, handlers, onError)
+    return !event?.defaultPrevented
+  }
+}
+
+const eventStates = new WeakMap()
+export function eventCurrentTarget(event) { return eventStates.get(event)?.currentTarget ?? event.__currentTarget ?? null }
+export function stopNativeEvent(event, immediate = false) {
+  const state = eventStates.get(event)
+  if (state) { state.stopped = true; state.immediate ||= immediate }
+}
+export function preventNativeDefault(event) {
+  if (!event.cancelable || eventStates.get(event)?.passive) return
+  eventField(event, 'defaultPrevented', true)
+}
+const eventField = (event, name, value) => Object.defineProperty(event, name, { configurable: true, enumerable: true, writable: true, value })
+
+const tagOf = node => String(node?.__tag || node?.tagName || '').toLowerCase()
+const inputType = node => String(node?.getAttribute?.('type') || node?.type || 'text').toLowerCase()
+const controlDisabled = node => !!node?.disabled || node?.getAttribute?.('disabled') === '' || node?.getAttribute?.('disabled') === 'true'
+function elementRoot(node) {
+  const seen = new Set()
+  while (node?.__parent && node.__parent.nodeType !== 9 && !seen.has(node.__parent)) {
+    seen.add(node)
+    node = node.__parent
+  }
+  return node
+}
+function elements(root) {
+  const out = [], pending = [root], seen = new Set()
+  while (pending.length) {
+    const node = pending.pop()
+    if (!node || seen.has(node)) continue
+    seen.add(node)
+    if (node.nodeType === 1) out.push(node)
+    pending.push(...(node.__children || []).slice().reverse())
+  }
+  return out
+}
+function formOwner(node, nodes) {
+  const name = node.getAttribute?.('form')
+  if (name != null) return nodes.find(el => tagOf(el) === 'form' && el.getAttribute?.('id') === name) || null
+  const seen = new Set()
+  for (let parent = node.__parent; parent && !seen.has(parent); parent = parent.__parent) {
+    if (tagOf(parent) === 'form') return parent
+    seen.add(parent)
+  }
+  return null
+}
+function checkableActivation(el, event) {
+  if (event.type !== 'click' || Number(event.button || 0) !== 0 || controlDisabled(el)
+    || tagOf(el) !== 'input' || !['checkbox', 'radio'].includes(inputType(el))) return null
+  const type = inputType(el), checked = !!el.checked, indeterminate = !!el.indeterminate
+  const previous = [[el, checked, indeterminate]]
+  if (type === 'radio' && !checked) {
+    const nodes = elements(elementRoot(el)), name = el.getAttribute?.('name') || el.name || ''
+    const owner = formOwner(el, nodes)
+    if (name) for (const node of nodes) {
+      if (node !== el && tagOf(node) === 'input' && inputType(node) === 'radio' && node.checked
+        && (node.getAttribute?.('name') || node.name || '') === name && formOwner(node, nodes) === owner) {
+        previous.push([node, !!node.checked, !!node.indeterminate])
+        node.checked = false
+      }
     }
   }
-  for (const fn of ((el.__listeners ? el.__listeners[e.type] : null) || []).slice()) {
-    if (typeof fn === 'function') fire(fn)
+  el.checked = type === 'checkbox' ? !checked : true
+  if (type === 'checkbox') el.indeterminate = false
+  return { previous, changed: type === 'checkbox' || !checked }
+}
+const labelActivations = new WeakSet()
+function activateLabel(path, event, handlers, onError) {
+  if (event.type !== 'click' || event.defaultPrevented || Number(event.button || 0) !== 0) return 0
+  const label = path.find(node => tagOf(node) === 'label')
+  if (!label || labelActivations.has(label)) return 0
+  const labelable = node => ['button', 'select', 'textarea', 'meter', 'output', 'progress'].includes(tagOf(node))
+    || tagOf(node) === 'input' && inputType(node) !== 'hidden'
+  // Clicking another interactive descendant is not clicking the label surface.
+  if (path.slice(0, path.indexOf(label)).some(node => labelable(node) || tagOf(node) === 'label'
+    || tagOf(node) === 'a' && node.hasAttribute?.('href'))) return 0
+  const name = label.getAttribute?.('for')
+  const control = name == null ? elements(label).find(node => node !== label && labelable(node))
+    : elements(elementRoot(label)).find(node => node.getAttribute?.('id') === name)
+  if (!control || !labelable(control) || controlDisabled(control)) return 0
+  labelActivations.add(label)
+  try {
+    return dispatchDomEvent(control, { type: 'click', bubbles: true, cancelable: true,
+      button: 0, buttons: Number(event.buttons) || 0, detail: Number(event.detail) || 0,
+      clientX: Number(event.clientX) || 0, clientY: Number(event.clientY) || 0,
+      ctrlKey: !!event.ctrlKey, shiftKey: !!event.shiftKey, altKey: !!event.altKey, metaKey: !!event.metaKey,
+    }, handlers, onError)
+  } finally { labelActivations.delete(label) }
+}
+
+/** 一条事件路径：capture → target → bubble。监听器/模板 props 共用注册顺序；
+ *  每个 listener 独立捕获异常，异步拒绝仍回到同一诊断通道。 */
+export function dispatchDomEvent(el, e, handlers, onError) {
+  if (!el || !e || !e.type) return 0
+  if (eventStates.has(e)) throw new Error('Event is already being dispatched')
+  const path = []
+  const visited = new Set()
+  for (let current = el; current && !visited.has(current); current = current.__parent || null) {
+    visited.add(current)
+    path.push(current)
   }
-  const props = handlers && handlers.get(el.__id)
-  if (props) {
-    const key = 'on' + e.type.charAt(0).toUpperCase() + e.type.slice(1)
-    for (const fn of handlerFns(props[key])) fire(fn)
+  const started = ++eventSequence
+  const state = { stopped: false, immediate: false, passive: false, currentTarget: null }
+  const originals = new Map(['preventDefault', 'stopPropagation', 'stopImmediatePropagation', 'composedPath'].map(name => [name, {
+    descriptor: Object.getOwnPropertyDescriptor(e, name), value: e[name],
+  }]))
+  eventField(e, 'target', el)
+  eventField(e, 'currentTarget', null)
+  eventField(e, 'eventPhase', 0)
+  eventField(e, 'defaultPrevented', !!e.defaultPrevented)
+  eventField(e, 'preventDefault', function () {
+    if (state.passive || !e.cancelable) return
+    originals.get('preventDefault').value?.call(e)
+    eventField(e, 'defaultPrevented', true)
+  })
+  eventField(e, 'stopPropagation', function () {
+    state.stopped = true
+    originals.get('stopPropagation').value?.call(e)
+  })
+  eventField(e, 'stopImmediatePropagation', function () {
+    state.stopped = state.immediate = true
+    originals.get('stopImmediatePropagation').value?.call(e)
+  })
+  eventField(e, 'composedPath', () => path.slice())
+  eventStates.set(e, state)
+  const activation = checkableActivation(el, e)
+  let fired = 0
+  const report = err => {
+    if (!e.__vlineErrors) e.__vlineErrors = []
+    e.__vlineErrors.push(formatError(err))
+    if (onError) onError(e.__vlineErrors)
   }
-  return fired
+  const fire = (callback, current) => {
+    try {
+      const result = typeof callback === 'function' ? callback.call(current, e) : callback.handleEvent(e)
+      if (result && typeof result.then === 'function') Promise.resolve(result).then(undefined, report)
+      fired++
+    } catch (error) { report(error) }
+  }
+  const invoke = (current, capture, phase) => {
+    state.currentTarget = current
+    eventField(e, 'currentTarget', current)
+    eventField(e, 'eventPhase', phase)
+    const records = (current.__listeners?.[e.type] || []).slice()
+    for (const record of records) {
+      if (state.immediate) break
+      if (record.removed || record.capture !== capture || (record.key && record.attached >= started)) continue
+      if (record.once) record.remove()
+      state.passive = record.passive
+      const callbacks = record.key ? handlerFns(record.value) : [record.callback]
+      for (const callback of callbacks) {
+        if (state.immediate) break
+        fire(callback, current)
+      }
+      state.passive = false
+    }
+    // Compatibility for hand-registered handler tables without a DOM registration.
+    if (!capture && !state.immediate && !current.__propListeners) {
+      const props = handlers?.get(current.__id)
+      for (const key of Object.keys(props || {})) {
+        const info = eventProp(key)
+        if (info.type !== e.type || info.capture) continue
+        for (const callback of handlerFns(props[key])) {
+          if (state.immediate) break
+          fire(callback, current)
+        }
+      }
+    }
+  }
+  try {
+    for (let index = path.length - 1; index > 0 && !state.stopped; index--) invoke(path[index], true, 1)
+    if (!state.stopped) {
+      invoke(el, true, 2)
+      if (!state.immediate) invoke(el, false, 2)
+    }
+    if (e.bubbles) {
+      for (let index = 1; index < path.length && !state.stopped; index++) invoke(path[index], false, 3)
+    }
+  } finally {
+    eventStates.delete(e)
+    state.passive = false
+    eventField(e, 'currentTarget', null)
+    eventField(e, 'eventPhase', 0)
+    for (const [name, original] of originals) {
+      if (original.descriptor) Object.defineProperty(e, name, original.descriptor)
+      else delete e[name]
+    }
+  }
+  if (activation) {
+    if (e.defaultPrevented) {
+      for (const [node, checked, indeterminate] of activation.previous) {
+        node.checked = checked
+        node.indeterminate = indeterminate
+      }
+    } else if (activation.changed) {
+      for (const type of ['input', 'change']) fired += dispatchDomEvent(el, {
+        type, bubbles: true, cancelable: false,
+      }, handlers, onError)
+    }
+  }
+  const labeled = activateLabel(path, e, handlers, onError)
+  if (e.type === 'click' && !e.defaultPrevented && Number(e.button || 0) === 0) el.__activateFilePicker?.()
+  return fired + labeled
 }
 
 /** 单条样式值 → ops 线形（数字补 px；分隔符换成空格，ops 靠 \x1e/\x1f 切分） */
@@ -306,6 +551,15 @@ export function normalizeStyleValue(input, out) {
   return out
 }
 
+/** attributes 只是读回镜像；样式真源仍是元素既有的 __styleStore。 */
+function syncStyleAttribute(node) {
+  if (!node.attributes) return
+  const store = node.__styleStore
+  const value = Object.keys(store).map((k) => `${k}:${store[k]}`).join(';')
+  if (value) node.attributes.style = value
+  else delete node.attributes.style
+}
+
 /** Vue patchProp（各入口共用的一份，替代此前四份内联实现）。
  *
  * 与 runtime-dom 的语义差都在「假 DOM 没有的东西」上：
@@ -314,11 +568,16 @@ export function normalizeStyleValue(input, out) {
  * · class 在元素面留一份 `__className`，宿主探针（VLINE.inputs 按 className
  *   定位）才找得到动态绑定的控件。
  * · style 逐声明 diff：Vue 传下来的可能是对象/字符串/数组混合，一律归一成
- *   kebab 映射后与元素当前样式表比对，缺席的撤（`-`）、变化的写。
+ *   kebab 映射后写入当前样式表；对象只撤旧 vnode 声明，cssText/移除 style 才整表替换。
  */
 export function createPatchProp(opts) {
   const { SEP_F, pushOp, handlers, fmt } = opts
   return (node, key, prev, next) => {
+    if (key === 'src' && node.__resetImageSource) {
+      if (next == null) node.removeAttribute('src')
+      else node.setAttribute('src', String(next))
+      return
+    }
     if (key === 'value') {
       node._value = next
       node.value = next == null ? '' : String(next)
@@ -336,30 +595,56 @@ export function createPatchProp(opts) {
       node.disabled = next === true || next === ''
     }
     if (key === 'class') {
+      const transition = [...(node.__transitionClasses || [])]
+      if (transition.length) next = [next, ...transition].filter(Boolean).join(' ')
       node.__className = next == null ? '' : String(next)
       node.__class = node.__className
     }
     if (key === 'style') {
       const map = normalizeStyleValue(next)
-      const current = node.__styleStore || {}
-      for (const k in current) {
-        if (!(k in map)) pushOp(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}-`)
+      if ('__vShowOld' in node) {
+        node.__vShowOld = 'display' in map ? styleString('display', map.display) : ''
+        if (node.__vShowHidden) map.display = 'none'
+      }
+      const current = node.__styleStore || (node.__styleStore = Object.create(null))
+      // Object patches own only previous vnode keys. Directives/followers may
+      // write other inline values; only cssText/style removal replaces all owners.
+      const removed = next && typeof next !== 'string' ? normalizeStyleValue(prev) : current
+      for (const k in removed) {
+        if (!(k in map) && k in current) {
+          delete current[k]
+          pushOp(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}-`)
+        }
       }
       for (const k in map) {
         const v = styleString(k, map[k])
-        if (v === '' || v === current[k]) continue
-        pushOp(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}${v}`)
+        if (v === '') {
+          if (k in current) {
+            delete current[k]
+            pushOp(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}-`)
+          }
+        } else if (v !== current[k]) {
+          current[k] = v
+          pushOp(`y${SEP_F}${node.__id}${SEP_F}${k}${SEP_F}${v}`)
+        }
       }
+      syncStyleAttribute(node)
     } else if (key.startsWith('on')) {
       if (!handlers.has(node.__id)) handlers.set(node.__id, {})
       handlers.get(node.__id)[key] = next
-      pushOp(`p${SEP_F}${node.__id}${SEP_F}${key}${SEP_F}-`)
+      // 后缀选项在监听器里解析；宿主命中位按同类型全部注册的并集输出。
+      if (node.__patchListener) node.__patchListener(key, next)
+      else pushOp(`p${SEP_F}${node.__id}${SEP_F}${key}${SEP_F}${handlerFns(next).length ? '-' : '0'}`)
     } else {
-      pushOp(`p${SEP_F}${node.__id}${SEP_F}${key}${SEP_F}${fmt(next)}`)
+      const value = fmt(next)
+      if (node.attributes) {
+        if (value === '-') delete node.attributes[key]
+        else node.attributes[key] = value
+      }
+      pushOp(`p${SEP_F}${node.__id}${SEP_F}${key}${SEP_F}${value}`)
     }
-    // prev 只用于 Vue 的调用契约；本实现以元素当前样式表为 diff 基准（更准：
-    // el.style 直写（v-show/vueuc Follower）不经过这里，prev 会漏掉它们）。
-    void prev
+    // prev identifies vnode-owned style removals; values converge against the
+    // shared inline store so directive writes do not cause duplicate operations.
   }
 }
 
@@ -379,6 +664,7 @@ export function createDomOps(opts) {
   const { SEP_F, pushOp, handlers, fmt } = opts
   const getRoot = typeof opts.getRoot === 'function' ? opts.getRoot : null
   let nodeId = typeof opts.startId === 'number' ? opts.startId : 0
+  let pointerRequestSequence = 0
   /** M3.2：id → 元素（select 控件寻址用）。id 不复用，摘除也不删——
    *  Vue 可能先 remove 再 insert 同一元素（move），删表会让它「隐身」。 */
   const byId = new Map()
@@ -400,17 +686,18 @@ export function createDomOps(opts) {
     // 落在同一张表里，两侧口径才不会分叉）。
     el.__styleStore = store
     const write = (key, value) => {
-      const name = cssName(String(key))
-      if (name === 'cssText') {
-        for (const part of String(value || '').split(';')) {
-          const i = part.indexOf(':')
-          if (i > 0) write(part.slice(0, i).trim(), part.slice(i + 1).trim())
-        }
+      // cssText 是整表替换入口，须在 camelCase → kebab 转换前识别。
+      if (key === 'cssText') {
+        const map = Object.fromEntries(parseStyleDecls(value || ''))
+        for (const name in store) if (!(name in map)) write(name, '')
+        for (const name in map) write(name, map[name])
         return
       }
+      const name = cssName(String(key))
       if (value == null || value === '') {
         if (!(name in store)) return
         delete store[name]
+        syncStyleAttribute(el)
         pushOp(`y${SEP_F}${el.__id}${SEP_F}${name}${SEP_F}-`)
         return
       }
@@ -418,6 +705,7 @@ export function createDomOps(opts) {
       if (v === '') return
       if (store[name] === v) return
       store[name] = v
+      syncStyleAttribute(el)
       pushOp(`y${SEP_F}${el.__id}${SEP_F}${name}${SEP_F}${v}`)
     }
     const target = {
@@ -473,7 +761,67 @@ export function createDomOps(opts) {
    *    nodeOps 侧映射，元素级查询恒 null（组件都有 `if (!el) return` 守卫）。
    */
   function attachDomFace(el) {
+    // Browser nodes are opaque host objects, not reactive plain objects.
+    const svgTag = ['svg','g','path','rect','circle','ellipse','line','polyline','polygon','defs','clipPath'].includes(el.__tag)
+    const identity = globalThis[svgTag ? 'SVGElement' : 'HTMLElement']
+    if (identity?.prototype) Object.setPrototypeOf(el,identity.prototype)
+    Object.defineProperty(el, Symbol.toStringTag, { value: svgTag ? 'SVGElement' : 'HTMLElement', configurable: true })
     el.__rect = null
+    // Presented bounds and content size are independent channels. Deliver a
+    // geometry signal only after the shell has published the whole native frame.
+    el.__nativeGeometryObservers = new Set()
+    el.__observeNativeGeometry = callback => {
+      if (typeof callback !== 'function') throw new TypeError('Native geometry callback must be a function')
+      const observer = { callback, rect: null }
+      el.__nativeGeometryObservers.add(observer)
+      return () => { el.__nativeGeometryObservers.delete(observer) }
+    }
+    el.__flushNativeGeometry = notified => {
+      if (!el.__nativeGeometryObservers.size || !el.__rect || !scrollConnected()) return
+      const report = error => {
+        if (opts.onError) opts.onError([formatError(error)])
+        else globalThis.console?.error(error)
+      }
+      for (const observer of [...el.__nativeGeometryObservers]) {
+        if (!el.__nativeGeometryObservers.has(observer)) continue
+        const previous = observer.rect
+        if (previous && previous.every((value, index) => value === el.__rect[index])) continue
+        observer.rect = el.__rect.slice()
+        if (notified.has(observer.callback)) continue
+        notified.add(observer.callback)
+        try {
+          const result = observer.callback()
+          if (result && typeof result.then === 'function') Promise.resolve(result).catch(report)
+        } catch (error) { report(error) }
+      }
+    }
+    el.__nativeFrames = new Set()
+    el.__observeNativeFrame = callback => {
+      el.__nativeFrames.add(callback)
+      if (el.__nativeFrames.size === 1) el.setAttribute('__nativeFrameObserver', 'true')
+      return () => {
+        el.__nativeFrames.delete(callback)
+        if (!el.__nativeFrames.size) el.removeAttribute('__nativeFrameObserver')
+      }
+    }
+    el.__setNativeFrame = frame => {
+      if (!frame || !Array.isArray(frame.transitions) || !Array.isArray(frame.animations)
+        || [...frame.transitions, ...frame.animations].some(motion => typeof motion?.name !== 'string'
+          || motion.remainingMs !== null && (!Number.isFinite(motion.remainingMs) || motion.remainingMs < 0))) return
+      el.__nativeFrame = frame
+      for (const callback of [...el.__nativeFrames]) {
+        if (el.__nativeFrames.has(callback)) callback(frame)
+      }
+    }
+    el.__layoutSize = null
+    el.__setLayoutSize = size => {
+      el.__layoutSize = Array.isArray(size) && size.length === 8 && size.every(Number.isFinite) ? size : null
+    }
+    el.__resizeContentRect = () => {
+      const s = el.__layoutSize
+      if (!s) return el.getBoundingClientRect()
+      return { x: s[4], y: s[5], left: s[4], top: s[5], width: s[6], height: s[7], right: s[4] + s[6], bottom: s[5] + s[7] }
+    }
     el.querySelector = () => null
     el.querySelectorAll = () => []
     el.getBoundingClientRect = () => {
@@ -488,26 +836,93 @@ export function createDomOps(opts) {
         toJSON() { return this },
       }
     }
-    el.scrollTo = () => {}
+    el.__scrollState = null
+    let pendingScroll = {}
+    const scrollConnected = () => {
+      const root = getRoot?.(), seen = new Set()
+      let current = el
+      while (current && current !== root && !seen.has(current)) {
+        seen.add(current)
+        const parent = current.__parent
+        current = parent?.__children?.includes(current) ? parent : null
+      }
+      return !!root && current === root
+    }
+    const requestScroll = (options, relative = false) => {
+      if (!scrollConnected()) return
+      if (options.behavior === 'smooth') throw new Error('smooth scrolling is not supported')
+      if (options.behavior != null && !['auto', 'instant'].includes(options.behavior)) throw new Error('unsupported scroll behavior')
+      const next = { ...pendingScroll }
+      for (const axis of ['top', 'left']) {
+        if (options[axis] === undefined) continue
+        const value = Number(options[axis])
+        if (!Number.isFinite(value)) throw new Error('expected a finite scroll offset')
+        const offset = relative ? (next[axis] ?? (axis === 'top' ? el.scrollTop : el.scrollLeft)) + value : value
+        if (!Number.isFinite(offset)) throw new Error('expected a finite scroll offset')
+        next[axis] = offset
+      }
+      if (!Object.keys(next).length || JSON.stringify(next) === JSON.stringify(pendingScroll)) return
+      pendingScroll = next
+      pushOp(`p${SEP_F}${el.__id}${SEP_F}__scrollRequest${SEP_F}${JSON.stringify(next)}`)
+    }
+    el.__setScrollState = state => {
+      const changed = state[0] !== el.scrollLeft || state[1] !== el.scrollTop
+      el.__scrollState = state.slice()
+      pendingScroll = {}
+      return changed
+    }
+    el.scrollTo = (options, y) => requestScroll(typeof options === 'object' && options !== null ? options : { left: options, top: y ?? 0 })
+    el.scrollBy = (options, y) => requestScroll(typeof options === 'object' && options !== null ? options : { left: options, top: y ?? 0 }, true)
     // 程序性聚焦 = 一条 q op（宿主在下一帧激活表单焦点/光标）。真实 DOM 的
     // focus 不在 DOM 树上，用 op 通道送出去，语义等价且不污染节点 diff。
     el.focus = () => {
-      if (el.__tag === 'input' || el.__tag === 'textarea' || el.__tag === 'select') {
-        pushOp(`q${SEP_F}${el.__id}`)
+      if (!scrollConnected()) return
+      let current=el
+      const seen=new Set()
+      while(current && !seen.has(current)) {
+        seen.add(current)
+        if (current.disabled || current.hasAttribute?.('disabled') && current.getAttribute('disabled')!=='false'
+          || current.hasAttribute?.('hidden') || current.hasAttribute?.('inert') || current.style?.display==='none') return
+        current=current.__parent
       }
+      if (el.__tag==='input' && el.getAttribute('type')==='hidden' || el.style?.visibility==='hidden') return
+      if (!['input','textarea','button','select'].includes(el.__tag) && !(el.__tag==='a' && el.hasAttribute('href'))
+        && !el.hasAttribute('tabindex') && !el.hasAttribute('tabIndex')) return
+      globalThis.__vlinePendingFocus=el
+      pushOp(`q${SEP_F}${el.__id}`)
     }
-    el.blur = () => {}
+    el.blur = () => {
+      if (globalThis.document?.activeElement === el) pushOp(`p${SEP_F}${el.__id}${SEP_F}__blurRequest${SEP_F}1`)
+    }
+    el.__activateFilePicker = () => {
+      if (el.__tag !== 'input' || inputType(el) !== 'file' || controlDisabled(el) || !scrollConnected()) return
+      if (!opts.requestFilePicker) {
+        const error = new Error('File picking is not available in this host')
+        error.name = 'NotSupportedError'
+        throw error
+      }
+      opts.requestFilePicker(el)
+    }
+    let clicking = false
+    el.click = () => {
+      if (clicking || controlDisabled(el)) return
+      clicking = true
+      try {
+        const event = { type: 'click', bubbles: true, cancelable: true, button: 0, buttons: 0, detail: 0, isTrusted: false }
+        dispatchDomEvent(el, event, handlers, opts.onError)
+      } finally { clicking = false }
+    }
     el.classList = {
-      // 类名真源是 patchProp 的 `class` 属性（规则表吃它）；这里只服务
-      // naive/vueuc 的运行时类名（滚动禁用态等），不参与 CSS。
+      // 与 patchProp/attribute 共用类名镜像，运行时 token 改动也进入同一 p 通道。
       add(...cs) {
-        for (const c of cs) {
-          if (!c) continue
-          if (!el.__class.split(/\s+/).includes(c)) el.__class += (el.__class ? ' ' : '') + c
-        }
+        const classes = el.__class.split(/\s+/).filter(Boolean)
+        for (const c of cs) if (c && !classes.includes(c)) classes.push(c)
+        const value = classes.join(' ')
+        if (value !== el.__class) el.setAttribute('class', value)
       },
       remove(...cs) {
-        el.__class = el.__class.split(/\s+/).filter((x) => x && !cs.includes(x)).join(' ')
+        const value = el.__class.split(/\s+/).filter((x) => x && !cs.includes(x)).join(' ')
+        if (value !== el.__class) el.setAttribute('class', value)
       },
       toggle(c, force) {
         const has = el.__class.split(/\s+/).includes(c)
@@ -520,10 +935,15 @@ export function createDomOps(opts) {
     }
     el.setAttribute = (k, v) => {
       const value = v == null ? '' : String(v)
+      if (k === 'style') {
+        el.style.cssText = value
+        return
+      }
       // 按值去重（见文件头：不去重则浮层收敛循环永不结束）。空串也要落 op——
       // `[v-overlap]` 这类「存在性」属性选择器靠它判定，`-` 才是移除。
       if (el.attributes[k] === value) return
       el.attributes[k] = value
+      if (k === 'src') el.__resetImageSource?.(value)
       if (k === 'class') {
         el.__className = value
         el.__class = value
@@ -531,12 +951,27 @@ export function createDomOps(opts) {
       pushOp(`p${SEP_F}${el.__id}${SEP_F}${k}${SEP_F}${fmt(value)}`)
     }
     el.removeAttribute = (k) => {
+      if (k === 'style') {
+        el.style.cssText = ''
+        delete el.attributes.style
+        return
+      }
       if (!(k in el.attributes)) return
       delete el.attributes[k]
+      if (k === 'src') el.__resetImageSource?.('')
+      if (k === 'class') {
+        el.__className = ''
+        el.__class = ''
+      }
       pushOp(`p${SEP_F}${el.__id}${SEP_F}${k}${SEP_F}-`)
     }
-    el.getAttribute = (k) => (k in el.attributes ? el.attributes[k] : null)
-    el.hasAttribute = (k) => k in el.attributes
+    const attributeName = name => el.__namespace === 'svg' || svgTag ? String(name) : String(name).toLowerCase()
+    el.getAttribute = (k) => {
+      const name=attributeName(k)
+      const key=Object.keys(el.attributes).find(key=>attributeName(key)===name)
+      return key===undefined ? null : el.attributes[key]
+    }
+    el.hasAttribute = (k) => el.getAttribute(k)!==null
     el.appendChild = (c) => {
       el.__children.push(c)
       c.__parent = el
@@ -545,26 +980,10 @@ export function createDomOps(opts) {
       const i = el.__children.indexOf(c)
       if (i >= 0) el.__children.splice(i, 1)
     }
-    // M3.2：真实监听器登记。Vue 的 vModelSelect 在指令 created 里用
-    // addEventListener(el,'change',…) 注册（不走 props），selectPick 必须能
-    // 合成 change 事件把它叫醒，否则选中项永远回不到 model。
-    el.__listeners = {}
-    el.addEventListener = (key, fn) => {
-      if (typeof fn !== 'function') return
-      const list = el.__listeners[key] || (el.__listeners[key] = [])
-      if (!list.includes(fn)) list.push(fn)
-    }
-    el.removeEventListener = (key, fn) => {
-      const list = el.__listeners[key]
-      if (!list) return
-      const i = list.indexOf(fn)
-      if (i >= 0) list.splice(i, 1)
-    }
-    el.dispatchEvent = (ev) => {
-      const e = ev || {}
-      dispatchDomEvent(el, e, handlers)
-      return !e.defaultPrevented
-    }
+    attachEventTarget(el, handlers, (type, present) => {
+      const key = 'on' + type.charAt(0).toUpperCase() + type.slice(1)
+      pushOp(`p${SEP_F}${el.__id}${SEP_F}${key}${SEP_F}${present ? '-' : '0'}`)
+    }, opts.onError)
     el.contains = (node) => {
       let c = node
       while (c) {
@@ -576,46 +995,151 @@ export function createDomOps(opts) {
     el.closest = () => null
     el.matches = () => false
     el.scrollIntoView = () => {}
-    el.setSelectionRange = () => {}
-    el.select = () => {}
-    // 尺寸读 `__rect`（Follower 的 flip/宽度对齐判定要用）；`scrollLeft/scrollTop`
-    // 保持可写数据属性——滚动权威在 Rust（M3.4），JS 写它只是暂存。
+    const pointerRequest = (pointerId, capture) => {
+      pointerId = Number(pointerId)
+      if (pointerId !== 1 || !globalThis.__vlineActivePointers?.has(pointerId)) {
+        const error = new Error('No active mouse pointer for capture')
+        error.name = 'NotFoundError'
+        throw error
+      }
+      if (capture) {
+        const root = getRoot?.(), seen = new Set()
+        let current = el
+        while (current && current !== root && !seen.has(current)) {
+          seen.add(current)
+          const parent = current.__parent
+          current = parent?.__children?.includes(current) ? parent : null
+        }
+        if (!root || current !== root) {
+          const error = new Error('Cannot capture a pointer on a detached element')
+          error.name = 'InvalidStateError'
+          throw error
+        }
+      } else {
+        const pending = globalThis.__vlinePendingPointerCapture
+        const owner = pending?.has(pointerId) ? pending.get(pointerId) : globalThis.__vlinePointerCapture?.get(pointerId)
+        if (owner !== el) return
+      }
+      globalThis.__vlinePendingPointerCapture?.set(pointerId, capture ? el : null)
+      pushOp(`p${SEP_F}${el.__id}${SEP_F}__pointerCaptureRequest${SEP_F}${JSON.stringify({ pointerId, capture, sequence: ++pointerRequestSequence })}`)
+    }
+    el.setPointerCapture = pointerId => pointerRequest(pointerId, true)
+    el.releasePointerCapture = pointerId => pointerRequest(pointerId, false)
+    el.hasPointerCapture = pointerId => globalThis.__vlinePointerCapture?.get(Number(pointerId)) === el
+    const textControl = () => el.__tag === 'textarea' || el.__tag === 'input'
+      && ['text', 'search', 'password', 'tel', 'url'].includes(inputType(el))
+    el.__selection = { start: 0, end: 0, direction: 'none' }
+    el.__setSelection = (start, end, direction = 'none') => {
+      const length = String(el.value ?? '').length
+      const offset = value => Math.min(length, Math.max(0, Math.trunc(Number(value)) || 0))
+      end = offset(end)
+      start = Math.min(offset(start), end)
+      el.__selection = { start, end, direction: start === end ? 'none' : ['forward', 'backward'].includes(direction) ? direction : 'none' }
+    }
+    el.setSelectionRange = (start, end, direction) => {
+      if (!textControl()) return
+      el.__setSelection(start, end, direction)
+      pushOp(`p${SEP_F}${el.__id}${SEP_F}__selectionRequest${SEP_F}${JSON.stringify(el.__selection)}`)
+    }
+    el.select = () => { if (textControl()) el.setSelectionRange(0, String(el.value ?? '').length) }
+    Object.defineProperties(el, {
+      selectionStart: { get: () => textControl() ? el.__selection.start : null,
+        set: value => el.setSelectionRange(value, Math.max(Number(value) || 0, el.__selection.end), el.__selection.direction) },
+      selectionEnd: { get: () => textControl() ? el.__selection.end : null,
+        set: value => el.setSelectionRange(el.__selection.start, value, el.__selection.direction) },
+      selectionDirection: { get: () => textControl() ? el.__selection.direction : null,
+        set: value => el.setSelectionRange(el.__selection.start, el.__selection.end, value) },
+    })
+    // 滚动写入仅请求宿主；读回与尺寸均来自同一真实布局/滚动帧。
     Object.defineProperties(el, {
       nodeType: { get: () => 1 },
+      nodeName: { get: () => el.tagName },
+      childNodes: { get: () => el.__children },
+      tabIndex: { get: () => {
+        const declared=el.getAttribute('tabindex') ?? el.getAttribute('tabIndex')
+        if (declared !== null) { const value=Number(declared); return Number.isInteger(value) ? value : -1 }
+        return ['input','textarea','button','select'].includes(el.__tag) || el.__tag==='a' && el.hasAttribute('href') ? 0 : -1
+      }, set: value => el.setAttribute('tabindex',String(value)) },
       parentNode: { get: () => el.__parent || null },
       parentElement: {
         get: () => (isElementNode(el.__parent) ? el.__parent : null),
       },
       nextSibling: { get: () => siblingOf(el, false) },
       nextElementSibling: { get: () => siblingOf(el, true) },
-      offsetWidth: { get: () => (el.__rect ? el.__rect[2] : 0) },
-      offsetHeight: { get: () => (el.__rect ? el.__rect[3] : 0) },
-      clientWidth: { get: () => (el.__rect ? el.__rect[2] : 0) },
-      clientHeight: { get: () => (el.__rect ? el.__rect[3] : 0) },
-      scrollWidth: { get: () => (el.__rect ? el.__rect[2] : 0) },
-      scrollHeight: { get: () => (el.__rect ? el.__rect[3] : 0) },
+      offsetWidth: { get: () => Math.round(el.__layoutSize?.[0] ?? el.__rect?.[2] ?? 0) },
+      offsetHeight: { get: () => Math.round(el.__layoutSize?.[1] ?? el.__rect?.[3] ?? 0) },
+      clientWidth: { get: () => Math.round(el.__layoutSize?.[2] ?? el.__rect?.[2] ?? 0) },
+      clientHeight: { get: () => Math.round(el.__layoutSize?.[3] ?? el.__rect?.[3] ?? 0) },
+      scrollWidth: { get: () => el.__scrollState?.[2] ?? el.clientWidth },
+      scrollHeight: { get: () => el.__scrollState?.[3] ?? el.clientHeight },
+      scrollLeft: { get: () => el.__scrollState?.[0] ?? 0, set: value => requestScroll({ left:value }) },
+      scrollTop: { get: () => el.__scrollState?.[1] ?? 0, set: value => requestScroll({ top:value }) },
     })
-    el.scrollLeft = 0
-    el.scrollTop = 0
     el.__class = ''
     el.__className = ''
     el.style = createStyleFace(el)
     el.options = []
     el.selectedIndex = -1
     el.value = ''
+    if (el.__tag === 'input') {
+      const emptyFiles = Object.freeze(Object.defineProperty([], 'item', { value: () => null }))
+      let value = '', files = emptyFiles
+      el.__setNativeFiles = next => { files = next }
+      Object.defineProperties(el, {
+        files: { get: () => inputType(el) === 'file' ? files : null },
+        value: { get: () => inputType(el) === 'file' ? (files.length ? 'C:\\fakepath\\' + files[0].name : '') : value,
+          set: next => {
+            next = String(next ?? '')
+            if (inputType(el) !== 'file') { value = next; return }
+            if (next !== '') {
+              const error = new Error('A file input value can only be cleared, not assigned a path')
+              error.name = 'InvalidStateError'
+              throw error
+            }
+            files = emptyFiles
+          } },
+      })
+    }
     el.valueAsNumber = 0
     el.checked = false
     el.disabled = false
     el.textContent = ''
     el.innerHTML = ''
-    el.tabIndex = 0
     el.dataset = {}
     el.attributes = {}
     el.tagName = String(el.__tag || '').toUpperCase()
-    // v-model 的 beforeUpdate 钩子会读 getRootNode（判断 activeElement 是否在
-    // 文档内）。假 DOM 没有 document，返回自身即可：后续 instanceof 桩类为
-    // false，directive 跳过焦点分支正常回写 value。
-    el.getRootNode = () => el
+    if (el.tagName === 'IMG') {
+      el.__imageRequest = 0
+      el.__imageState = { status: 'empty', width: 0, height: 0, generation: null }
+      el.__resetImageSource = source => {
+        el.__imageRequest++
+        el.__imageState = { status: source ? 'pending' : 'empty', width: 0, height: 0, generation: null }
+        pushOp(`p${SEP_F}${el.__id}${SEP_F}__imageRequest${SEP_F}${el.__imageRequest}`)
+      }
+      Object.defineProperties(el, {
+        src: { get: () => el.getAttribute('src') || '', set: value => el.setAttribute('src', String(value)) },
+        currentSrc: { get: () => el.__imageState.status === 'empty' ? '' : el.src },
+        complete: { get: () => el.__imageState.status !== 'pending' },
+        naturalWidth: { get: () => el.__imageState.width },
+        naturalHeight: { get: () => el.__imageState.height },
+      })
+      for (const type of ['load', 'error']) {
+        let callback = null
+        Object.defineProperty(el, `on${type}`, {
+          get: () => callback,
+          set: value => {
+            callback = typeof value === 'function' ? value : null
+            el.__patchListener(`on:${type}`, callback)
+          },
+        })
+      }
+    }
+    // getRootNode 沿真实父链取文档；不越过 document 去 window。
+    el.getRootNode = () => {
+      let current = el
+      while (current.__parent && current.nodeType !== 9) current = current.__parent
+      return current
+    }
     return el
   }
 
@@ -633,7 +1157,7 @@ export function createDomOps(opts) {
     if (attrSrc) {
       for (const [k, v] of parseAttrs(attrSrc)) {
         el.attributes[k] = v
-        if (k === 'class') el.__className = v
+        if (k === 'class') el.__class = el.__className = v
         if (k === 'style') el.__styleSrc = v
         // 静态 <option value=…>／<input value=…> 不走 patchProp：DOM 值面须
         // 同步到位（vModelSelect 的 getValue 读 `_value` 优先于 `value`）
@@ -652,11 +1176,12 @@ export function createDomOps(opts) {
       el.value = ''
     }
     pushOp(`c${SEP_F}${id}${SEP_F}${tag}`)
+    if ('src' in el.attributes) el.__resetImageSource?.(el.attributes.src)
     if (el.__className) pushOp(`p${SEP_F}${id}${SEP_F}class${SEP_F}${el.__className}`)
     if (el.__styleSrc) {
       // 静态 style 必须逐声明走 y op：p style 只会存成无意义的属性串，样式不生效。
       for (const [k, v] of parseStyleDecls(el.__styleSrc)) {
-        pushOp(`y${SEP_F}${id}${SEP_F}${k}${SEP_F}${v}`)
+        el.style.setProperty(k, v)
       }
     }
     // 其余静态属性全部进 props：SVG 的 viewBox/d/stroke* 只在这里到达控件层
@@ -677,7 +1202,9 @@ export function createDomOps(opts) {
    */
   function makeRoot(tag) {
     nodeId = 0
-    return makeElement(tag, '')
+    const root = makeElement(tag, '')
+    if (globalThis.document?.__vlineDocument) root.__parent = globalThis.document
+    return root
   }
 
   /** 建文本节点（推 t op）。`nodeType`/`parentNode` 给到第三方库的节点判定
@@ -690,6 +1217,7 @@ export function createDomOps(opts) {
       __id: id,
       __text: text,
       __tag: '#text',
+      [Symbol.toStringTag]: 'Text',
       __parent: null,
       nodeType: 3,
       textContent: String(text == null ? '' : text),
@@ -698,6 +1226,15 @@ export function createDomOps(opts) {
       },
       get nextSibling() {
         return siblingOf(this, false)
+      },
+      // 真浏览器语义（2026-10-31 naive select 补）：生产 Vue 的 Fragment 锚点是
+      // **空文本节点**，vueuc 的 VResizeObserver 在 onMounted 里观察
+      // `$el.nextElementSibling`（slot 内容的元素）——缺这个键会拿到 undefined，
+      // `undefined !== null` 恒真 ⇒ 注册到 undefined ⇒ ResizeObserver 永不回调
+      // ⇒ 虚拟列表量不到容器高、naive 下拉菜单永远渲染 0 行（真机症状：
+      // 菜单白面板开出、选项整片缺席）。
+      get nextElementSibling() {
+        return siblingOf(this, true)
       },
     }
   }
@@ -710,6 +1247,7 @@ export function createDomOps(opts) {
       __id: id,
       __text: text == null ? '' : String(text),
       __tag: '#comment',
+      [Symbol.toStringTag]: 'Comment',
       __parent: null,
       nodeType: 8,
       textContent: '',
@@ -719,11 +1257,20 @@ export function createDomOps(opts) {
       get nextSibling() {
         return siblingOf(this, false)
       },
+      // 同 makeText：注释锚点也可能充当 Fragment 锚（v-if 关闭分支），VResizeObserver
+      // 从 `$el.nextElementSibling` 找观察目标，缺键 = 注册到 undefined
+      get nextElementSibling() {
+        return siblingOf(this, true)
+      },
     }
   }
 
   /** 把 child 插到 parent（anchor 之前），并推 insert op */
   function insertChild(child, parent, anchor) {
+    if (child === anchor) return
+    // runtime-core keyed move 直接调用 insert；先摘除再定位 anchor，同批 r→i
+    // 也让原生 Tree::apply（Insert 不自动摘除）保持同一份父子顺序。
+    if (child.__parent) removeChild(child)
     const idx = anchor ? parent.__children.indexOf(anchor) : -1
     if (idx >= 0) parent.__children.splice(idx, 0, child)
     else parent.__children.push(child)
@@ -755,6 +1302,17 @@ export function createDomOps(opts) {
     pushOp(`r${SEP_F}${child.__id}`)
   }
 
+  function clearNativeGeometry(node) {
+    const pending = [node], seen = new Set()
+    while (pending.length) {
+      const current = pending.pop()
+      if (!current || seen.has(current)) continue
+      seen.add(current)
+      current.__nativeGeometryObservers?.clear()
+      pending.push(...(current.__children || []))
+    }
+  }
+
   /** 深拷贝节点（含子树）并推对应 ops；cloneNode 契约用。
    *  用闭包而非 this：Vue 会把 nodeOps 摊平后调用，this 绑定不可依赖。 */
   function cloneNodeInner(node) {
@@ -763,6 +1321,7 @@ export function createDomOps(opts) {
     if (node.__tag === '#comment') return makeComment(node.__text)
     const el = makeElement(node.__tag, '')
     for (const [k, v] of Object.entries(node.attributes || {})) {
+      if (k === 'src' && el.__resetImageSource) { el.setAttribute(k, v); continue }
       el.attributes[k] = v
       if (k === 'class') pushOp(`p${SEP_F}${el.__id}${SEP_F}class${SEP_F}${v}`)
     }
@@ -804,6 +1363,7 @@ export function createDomOps(opts) {
 
     // ⑤ setElementText(node, text)  —— 覆盖式（清子后设文本）
     setElementText(el, text) {
+      for (const child of el.__children) clearNativeGeometry(child)
       el.__children.length = 0
       el.textContent = text == null ? '' : String(text)
       pushOp(`s${SEP_F}${el.__id}${SEP_F}${text}`)
@@ -816,6 +1376,7 @@ export function createDomOps(opts) {
 
     // ⑦ remove(child)
     remove(child) {
+      clearNativeGeometry(child)
       removeChild(child)
     },
 
@@ -843,9 +1404,9 @@ export function createDomOps(opts) {
       return null
     },
 
-    // ⑪ setScopeId?(el, id) —— SFC scope 属性（新架构无 CSS 作用域，仅登记）
+    // Scope attributes must reach the Rust tree as well as the DOM mirror.
     setScopeId(el, id) {
-      if (el && el.attributes) el.attributes[id] = ''
+      if (el && el.setAttribute) el.setAttribute(id, '')
     },
 
     // ⑫ cloneNode?(node) —— insertStaticContent 的 start/end 复用快路径需要
@@ -883,7 +1444,7 @@ export function createDomOps(opts) {
           insertChild(k, parent, anchor || null)
         }
         removeChild(first)
-        return [first.__children[0] || null, last]
+        return [kids[0] || null, kids[kids.length - 1] || null]
       }
       return [first, last]
     },

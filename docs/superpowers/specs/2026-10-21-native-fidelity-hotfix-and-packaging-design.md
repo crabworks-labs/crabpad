@@ -480,7 +480,7 @@ G 自建的 `CrabPadVline` 目录收尾删除，机器状态复原（脚本末�
 - **键盘路由**：`ReceivedCharacter`/`KeyboardInput` 在 `focus ∈ {input,textarea}` 时
   优先路由到控件（不回放给编辑器 caret）；`Backspace/Delete/方向键/Home/End/Ctrl+A/C/C/V/X/Z`
   按控件语义处理（选区暂为整词级简化，文档如实标注）。
-- **IME**：宿主已有 `src/ime.rs`（旧架构 IME 组合链路，README 标过「中文 IME 内联组合」），
+- **IME**：宿主已有 `crates/crabpad-runtime/src/ime.rs`（旧架构 IME 组合链路，README 标过「中文 IME 内联组合」），
   复用到控件焦点：组合串经 overlay 候选窗绘制（沿用现有候选窗基建），提交后写入。
 - **值同步（select 同模式）**：JS 侧 take 前推 `__value` prop（input/textarea 的
   `el.value` 真相在 JS），布局测量用占位最宽预估（textarea 固定 rows），宿主绘制同 select
@@ -605,7 +605,7 @@ burst f04..     整壳就位，无暗带
 | `src/render/mod.rs`（`draw_to_surface` 之后） | 新增 `present_background()`：一个只有 `LoadOp::Clear(self.clear)` 的 render pass + present | 不复用 `draw_to_surface`：那条路径会把上一帧场景再画一遍，这里要的恰恰是「什么都不画」 |
 | `src/appshell.rs:5359` `resumed()` | 建 renderer 后立刻 `set_clear(chrome_background(theme_kind))` + `present_background()`，排在字体加载与 JS 孵化**之前** | 在最早可呈现时刻铺一帧可读像素；此后即便孵化再慢，用户看到的是主题底色 |
 | `src/appshell.rs` `WindowEvent::Resized` | `sched.composed == 0`（首帧之前）时，`resize()` 之后补一帧底色 | 系统纠正尺寸的新区域当场变 chrome 色，不等首帧合成 |
-| `src/vline/sheet.rs` | 新增 `chrome_background(ThemeKind)`，值即 ROOT quad 的 `background`（`palette.chrome`） | 清屏色与界面底色**同源一份**，杜绝「chrome 浅色、清屏深色」的双写口径 |
+| `crates/crabpad-runtime/src/vline/product_sheet.rs` | 新增 `chrome_background(ThemeKind)`，值即 ROOT quad 的 `background`（`palette.chrome`） | 清屏色与界面底色**同源一份**，杜绝「chrome 浅色、清屏深色」的双写口径 |
 
 回归单测 `vline::sheet::tests::chrome_background_matches_root_quad_and_is_never_black`：
 三主题逐一断言 `resolve("ROOT").background == Some(chrome_background(kind))`、
@@ -830,7 +830,7 @@ winit 0.30 的 `WindowExtWindows::set_corner_preference(CornerPreference::Round)
 ### 13.2 ⑧：点任意区域误开第一个菜单——事件模型的两处语义错位
 
 **症状链取证**：编辑区任意一点 → 第一个菜单打开。逐层剥：
-1. `src/vline/tree.rs` 里 `clickable` 的判据是「节点带**任意** `on*` 属性」。
+1. `crates/crabpad-runtime/src/vline/tree.rs` 里 `clickable` 的判据是「节点带**任意** `on*` 属性」。
    `EditorHost` 的容器 `.editor-host-split` 只挂了 `@contextmenu`（宿主右键菜单接管），
    按这个判据它也是「可点击」，而且它是编辑区**最深的大面积命中节点** →
    编辑区每一次左键都命中它。
@@ -932,9 +932,9 @@ ui/src/styles.css   --shadow-modal: 0 16px 48px rgba(0,0,0,.22)   /* 暗色 .6 *
 |---|---|
 | `src/render/scene.rs` | `QuadInstance::shadow(...)` 构造器：`uv = [-3, radius, blur, pad]`，48B 契约不变 |
 | `src/render/quad.wgsl` | 新增 `shape.x == -3.0` 分支：圆角矩形 SDF 外距离 → `(1-t)²` 衰减 |
-| `src/vline/paint.rs` | 删 4 层实心近似与 `.menu-popup` 手写光晕；`push_shadow` 改出**一个** quad，`pad = max(blur, 1)`，`spread` 只放大真矩形、不参与衰减距离（否则 `0 0 20px 6px` 会比 CSS 淡） |
-| `src/vline/style.rs` | `parse_box_shadow` 提为 `pub(crate)`（sheet.rs 要复用同一条解析，不能抄第二份） |
-| `src/vline/sheet.rs` | `Palette` 增 `shadow_menu`（三主题值逐字抄自 tbl 的 `:root` 行），`.menu-popup` 改由样式声明供阴影 |
+| `crates/crabpad-runtime/src/vline/paint.rs` | 删 4 层实心近似与 `.menu-popup` 手写光晕；`push_shadow` 改出**一个** quad，`pad = max(blur, 1)`，`spread` 只放大真矩形、不参与衰减距离（否则 `0 0 20px 6px` 会比 CSS 淡） |
+| `crates/crabpad-runtime/src/vline/style.rs` | `parse_box_shadow` 提为 `pub(crate)`（sheet.rs 要复用同一条解析，不能抄第二份） |
+| `crates/crabpad-runtime/src/vline/product_sheet.rs` | `Palette` 增 `shadow_menu`（三主题值逐字抄自 tbl 的 `:root` 行），`.menu-popup` 改由样式声明供阴影 |
 | `src/appshell.rs` | 帧像素闸门 `shadow_ramp_stats` + `card_shadow_row`，接进 `dialog` / `settings` 两臂 |
 
 **投影只认样式声明**是这一批的收口原则：CSS 的 `box-shadow`（经
@@ -991,9 +991,9 @@ ui/src/styles.css   --shadow-modal: 0 16px 48px rgba(0,0,0,.22)   /* 暗色 .6 *
 
 | 位置 | 改动 |
 |---|---|
-| `src/vline/tree.rs` | 匹配键发布 `type='…'`（只此一种属性，键值与编译器产出口径逐字一致）；回归 `css_attribute_selector_matches_find_field_input` 直接喂真实 DOM ops，断言 `border=0` / `background=transparent` / `padding-left=2px` 三项命中 |
-| `src/render/quad.wgsl` + `src/vline/paint.rs` | 新增 `-4` 解析式边框环（SDF 只保留外沿 `stroke` 宽的带）。背景与边框分开画：背景按 `stroke` 内缩、半径同减；透明底只出环。回归 `transparent_background_with_border_paints_only_ring`（透明底 + 1px 边框只许有一个环 quad），以及环几何 `外半径 6 / 宽 1` |
-| `src/vline/style.rs` + `src/vline/layout.rs` | `align-self` 收成三态 `ItemsAlign{FlexStart, FlexEnd, Stretch}` 并透传 Taffy；回归 `align_self_tri_state`（flex-start / flex-end / stretch=撤销 各就位） |
+| `crates/crabpad-runtime/src/vline/tree.rs` | 匹配键发布 `type='…'`（只此一种属性，键值与编译器产出口径逐字一致）；回归 `css_attribute_selector_matches_find_field_input` 直接喂真实 DOM ops，断言 `border=0` / `background=transparent` / `padding-left=2px` 三项命中 |
+| `src/render/quad.wgsl` + `crates/crabpad-runtime/src/vline/paint.rs` | 新增 `-4` 解析式边框环（SDF 只保留外沿 `stroke` 宽的带）。背景与边框分开画：背景按 `stroke` 内缩、半径同减；透明底只出环。回归 `transparent_background_with_border_paints_only_ring`（透明底 + 1px 边框只许有一个环 quad），以及环几何 `外半径 6 / 宽 1` |
+| `crates/crabpad-runtime/src/vline/style.rs` + `crates/crabpad-runtime/src/vline/layout.rs` | `align-self` 收成三态 `ItemsAlign{FlexStart, FlexEnd, Stretch}` 并透传 Taffy；回归 `align_self_tri_state`（flex-start / flex-end / stretch=撤销 各就位） |
 
 生成的 `native-styles.tbl` 未手改——样式仍从 `ui/src/styles.css` 编译。
 
@@ -1089,7 +1089,7 @@ bundle 是 `node tools/build-ui.cjs` 的构建产物（gitignore）。也就是�
   `stroke=currentColor`、`stroke-width=1.2`、圆头线帽，与 Fluent/Windows 系图标同构。
 - `ui/src/styles.css`：`.window-controls button svg { width:16px; height:16px; flex-shrink:0; }`，
   给 SVG 确定尺寸并在按钮内由 flex 居中；重新编译 `native-styles.tbl`（该选择器落在
-  第 32 行）。渲染器对 `<svg>` 原生支持 `viewBox` + `path/rect`（`src/vline/svg.rs`），
+  第 32 行）。渲染器对 `<svg>` 原生支持 `viewBox` + `path/rect`（`crates/crabpad-runtime/src/vline/svg.rs`），
   零新通道。
 - 悬停底仍是整槽 `var(--hover)`，关闭键悬停 `#ff5f57`（其他桌面端惯例）；改的是图标
   本身，不是把底缩小去迁就字形。
@@ -1385,11 +1385,11 @@ padding 恒 0，视口底会少算 4 物理 px（曾据此假报「末组越界�
 Impeccable 检测器报 `side-tab`（`border-left` 单边强调条）。改为安静的填充引用卡：
 `background rgba(0,122,255,0.06)` + 1px 同色系边框 + 8px 圆角，不再用左边线制造
 「标签页」观感。真源在主工作树 `ui/src/styles.css`，随后重编
-`src/vline/native-styles.tbl`（**707 条**）。
+`crates/crabpad-runtime/src/vline/native-styles.tbl`（**707 条**）。
 
 ### 21.4 SVG `fill`：扫描线填充，与描边共享几何
 
-`src/vline/svg.rs` 原先只把 path/circle/rect 变成描边线段，`fill` 非 none 的形状整个
+`crates/crabpad-runtime/src/vline/svg.rs` 原先只把 path/circle/rect 变成描边线段，`fill` 非 none 的形状整个
 不画。重写为两通道：
 
 - **几何**：`flatten_path` 把 M/L/H/V/C/Q/S/T/A/Z 展平成 `Polyline{points, closed}`
@@ -1492,7 +1492,7 @@ GPU 上屏** 的完整七环，并给出真机可验的出图断言。
 
 | 层 | 落点 | 语义 |
 |---|---|---|
-| 登记 | `src/vline/tree.rs:565-579`（`resolve_node_family`） | **唯一**登记点：解析期见到 `img[src]` 即 `note_src` 入队，同时 `intrinsic_of` 取已解码内禀尺寸补全。绝不在 paint 登记 |
+| 登记 | `crates/crabpad-runtime/src/vline/tree.rs:565-579`（`resolve_node_family`） | **唯一**登记点：解析期见到 `img[src]` 即 `note_src` 入队，同时 `intrinsic_of` 取已解码内禀尺寸补全。绝不在 paint 登记 |
 | 装载 | `ImageStore::note/take_requests/insert` src/render/image.rs:841/857/863；`ImageLoader::spawn_with`:1258 / `submit`:1295 | 后台线程解码并回填，完成时 `img_due`（`Arc<AtomicBool>`）置真 + `request_redraw`（appshell src/appshell.rs:6148 建线程、:6358 消费）→ 下一帧补齐；解码期间该图**缺席本帧**，不画黑块 |
 | 上屏 | `Scene::set_images` src/render/scene.rs:525；`take_requests`+投递 src/appshell.rs:5868；取槽 src/appshell.rs:5884 | 必须在 `set_lines` **之后**调用（`set_lines` 整份重置 `stats`）；绘制顺序里 `SceneDraw::Image` 与 quads/texts 同批重映射（src/appshell.rs:1248） |
 
@@ -1525,19 +1525,19 @@ UI 线程；活窗口（`--app-full` / `--vline`）一律走 `ImageLoader` 线�
 ### 22.5 布局与绘制口径
 
 - 本引擎 Taffy 的 box-sizing 事实是 **border-box**，故 `<img>` 绘制盒 = rect 内缩
-  padding + 2×border 的**内容盒**（src/vline/paint.rs:328-350）；跳过条件三条：`src` 空 /
+  padding + 2×border 的**内容盒**（crates/crabpad-runtime/src/vline/paint.rs:328-350）；跳过条件三条：`src` 空 /
   内容盒任一边 ≤0 / `alpha ≤ 0`。
-- **内禀补全矩阵** `apply_img_intrinsic`（src/vline/tree.rs:627）：声明缺哪边补哪边
+- **内禀补全矩阵** `apply_img_intrinsic`（crates/crabpad-runtime/src/vline/tree.rs:627）：声明缺哪边补哪边
   （只写 `width:48px` → `height` 按内禀比例补齐），两端都缺取内禀，`Percent`/`auto`
   声明**不被改写**（否则 `%` 宽被钉死成 px、响应式图失效），未解码 → 原样不动（塌 0，
   到货后第二次解析即修复）。
 - `split_raised` 摘正 z-index 子树时，`PaintOp::Image` 的索引与 quads/texts **同批重映射**
-  （src/vline/paint.rs:106-113），否则浮层里的图会串到基底层画错位置。
+  （crates/crabpad-runtime/src/vline/paint.rs:106-113），否则浮层里的图会串到基底层画错位置。
 
 ### 22.6 验收
 
 - **单测 441 → 463**（+22：`src/render/image.rs` 新模块 16、`src/render/mod.rs` 图像层 2、
-  `src/vline/paint.rs` 2、`src/vline/tree.rs` 2），**463 passed / 0 failed / 1 ignored**，
+  `crates/crabpad-runtime/src/vline/paint.rs` 2、`crates/crabpad-runtime/src/vline/tree.rs` 2），**463 passed / 0 failed / 1 ignored**，
   `cargo check --offline --all-targets` 零警告。含一条**贯通到 GPU 的 e2e**：
   `decoded_png_flows_from_data_url_to_gpu_pixels`——真 PNG 字节 → data URL → `load_asset`
   → `set_images`（`stats.images==1`、`uploads==1`）→ 上屏 → `read_offscreen` 逐像素断言
@@ -1860,7 +1860,7 @@ mouseleave 链 → 第五批那条「`<nav>` 移出立即收起」把刚点开�
 「工具用自己的数自证自己」是本项目反复收缴的同一类缺陷，改实现的当轮尤其成立。
 
 搬 `sha256-const` 时发现它原先只**打印**常量表、由人贴进 Rust：贴错一位不会有任何闸门变红，
-只会让校验恒失败。顺势升级成「推导 + 与 `src/sha256.rs` 编译期常量对账，不等即非零退出」——
+只会让校验恒失败。顺势升级成「推导 + 与 `crates/crabpad-runtime/src/sha256.rs` 编译期常量对账，不等即非零退出」——
 生成器与对账器必须同源，否则「生成」这一步永远无人验证。
 
 ### 26.4 装载预检：换执行环境 = 换判据，必须逐条对账
@@ -1893,7 +1893,7 @@ kernel 面从 6 条涨到 13 条是同一件事的反面：搬进真内核后可
    而是让断言自己证明位置对：三件套逐个缺一次，`remove_file` 的 `unwrap` 即
    「fixture 摆的位置 == 实现找的位置」的实证；再断「拒绝时批次目录还没被写出来」。
 3. **写不进自己的产物目录被当成跳过**：沙箱里 `crabpad-tools styles` 写
-   `src/vline/native-styles.tbl` 报 os error 5，`build-all.ps1` 的 ②b 步红了，
+   `crates/crabpad-runtime/src/vline/native-styles.tbl` 报 os error 5，`build-all.ps1` 的 ②b 步红了，
    但产物仍是上一代 `.tbl`——即「红的一步与错的产物可以并存」。正确处置不是 `-SkipStyles`，
    而是把表复算进 scratch 目录、`cmp` 证明在场版本确是当前 CSS 的编译产物，再刷新那一行
    provenance。管道接 `| tail` 还会把真实 exit=1 吞掉，判成败要看 `$?`/终态行，不看尾部文字。
@@ -1973,11 +1973,11 @@ kernel 面从 6 条涨到 13 条是同一件事的反面：搬进真内核后可
   | 1.25 | 500×155 | 103,49 | 275×398 | 24 帧 PASS / fails=0 |
   | 1.5 | 600×186 | 123,58 | 330×477 | 24 帧 PASS / fails=0 |
   | 2.0 | 800×248 | 163,77 | 440×636 | 24 帧 PASS / fails=0 |
-- 层叠修复落点：`src/vline/paint.rs`（`walk` 摘正 z-index 子树 + `Painted::raised_from`）、
+- 层叠修复落点：`crates/crabpad-runtime/src/vline/paint.rs`（`walk` 摘正 z-index 子树 + `Painted::raised_from`）、
   `src/render/scene.rs`（`split_raised` / `compose_layers` 四层）、
   `src/appshell.rs`（`chrome_frame_tree`、`subtree_first_with_class`、
   `shot_menu_real_defect` 四判据、`tap_menu_title` 真实点击链）。
-- 子树回收落点：`src/vline/tree.rs`（`subtree_ids` + `Tree::pending_sweep` +
+- 子树回收落点：`crates/crabpad-runtime/src/vline/tree.rs`（`subtree_ids` + `Tree::pending_sweep` +
   `sweep_detached`，`replay` 批末调用）。
 - 帧调度落点：`src/appshell.rs`（`FrameScheduler` :1014、`BlinkTicker` :987 / `blink_loop` :1050、
   `blink_gate` :980、`request_redraw` 唯一上屏入口 :4854、`RedrawRequested` 空转闸 :5575、
@@ -1988,8 +1988,8 @@ kernel 面从 6 条涨到 13 条是同一件事的反面：搬进真内核后可
   （`target/` 已被 .gitignore 排除，不入主干）。
 - 打包落点（§6.5 实施）：bundle 解析与资产对账 `src/appshell.rs`（`bundle_candidates` :799、
   `resolve_bundle` :818、`fatal_asset` :851、建窗**前**解析在 `resumed()` :5328）；
-  清单语义 `src/asset_manifest.rs`（`find` :45、`verify_bytes` :55、`verify_bundle` :89）
-  与纯 Rust `src/sha256.rs`（无新依赖）；一次性可读错误 `src/appio.rs:fatal_message_box` :149；
+  清单语义 `crates/crabpad-runtime/src/asset_manifest.rs`（`find` :45、`verify_bytes` :55、`verify_bundle` :89）
+  与纯 Rust `crates/crabpad-runtime/src/sha256.rs`（无新依赖）；一次性可读错误 `src/appio.rs:fatal_message_box` :149；
   零参 == `--app-full` `src/main.rs`（`bare_launch` :153 + 归一 :229，只认「所有实参都不带 `-`」）；
   独立数据根 `src/appstore.rs`（`APPDATA_FOLDER` :39，四处拼接 :57 / :352 / :495 / 单测 :796
   全走同一常量，不给第二份口径）；管线 `tools/build-all.ps1` → `tools/build-ui.cjs`（buildId）
@@ -2006,8 +2006,8 @@ kernel 面从 6 条涨到 13 条是同一件事的反面：搬进真内核后可
   `editor_rect_never_falls_back_to_titlebar` / `compose_layers_skips_editor_without_viewport`。
 - 窗口描边：`frame_rgb` :5363 + `window_frame_quads` :5381 + compose 尾部并入（`window`
   进一次性解构，`is_maximized()` 门控）+ 帧内像素断言 `edge_ok`（`base` 帧三边中点）。
-- 事件模型：`src/vline/tree.rs`（`Node.on` 位掩码 / `on_bit` / `ON_PRESS` /
-  `press_event` :736）、`src/vline/host.rs::tap(id,ev,x,y)`、`src/vline/mod.rs::tap_press` :90、
+- 事件模型：`crates/crabpad-runtime/src/vline/tree.rs`（`Node.on` 位掩码 / `on_bit` / `ON_PRESS` /
+  `press_event` :736）、`crates/crabpad-runtime/src/vline/host.rs::tap(id,ev,x,y)`、`crates/crabpad-runtime/src/vline/mod.rs::tap_press` :90、
   四个 JS 入口的 `tap()` 单派发、`appshell.rs` 三条命中路由 + `tap_menu_title` +
   `main.rs` 六处 legacy 调用改 `tap_press`。
 - 闸口数字：`cargo test --offline --release --lib` **417 passed / 0 failed**；
@@ -2058,10 +2058,10 @@ kernel 面从 6 条涨到 13 条是同一件事的反面：搬进真内核后可
 
 - 阴影表示法：`src/render/scene.rs::QuadInstance::shadow`（48B 契约不变，`uv` 复用为
   `shape`）+ `src/render/quad.wgsl` 的 `shape.x == -3.0` 分支 +
-  `src/vline/paint.rs::push_shadow`（单层，`pad = max(blur,1)`）。零新 crate、
+  `crates/crabpad-runtime/src/vline/paint.rs::push_shadow`（单层，`pad = max(blur,1)`）。零新 crate、
   零新 windows-sys feature。
-- 声明同源：`src/vline/style.rs::parse_box_shadow` 提 `pub(crate)`；
-  `src/vline/sheet.rs`（`Palette::shadow_menu` 三主题 + `.menu-popup` 消费）；
+- 声明同源：`crates/crabpad-runtime/src/vline/style.rs::parse_box_shadow` 提 `pub(crate)`；
+  `crates/crabpad-runtime/src/vline/product_sheet.rs`（`Palette::shadow_menu` 三主题 + `.menu-popup` 消费）；
   漂移锁 = 单测直接 `include_str!("native-styles.tbl")` 取 `--shadow-menu` 逐主题比对。
 - 像素闸门：`src/appshell.rs` 的 `card_shadow_row`（按 `--surface` 找卡片最宽行，
   取等长行的中位避开圆角）+ `shadow_ramp_stats`（缘外 4 列是 1px 边框抗锯齿，必须跳过，
@@ -2089,9 +2089,9 @@ kernel 面从 6 条涨到 13 条是同一件事的反面：搬进真内核后可
   `window_icons PASS（三钮墨迹居中 ±2px）`、`find_geometry panel=896,104 1240x243
   texts_inside=5 first_y=143`、`menu_hover PASS（悬停切换 + 移出关闭）`；
   `cargo build --offline --release` 零警告。
-- 代码落点：`src/vline/tree.rs:649`（`type='…'` 匹配键）/ `:1063`（属性选择器回归）、
-  `src/vline/paint.rs:248`（`QuadInstance::ring`）、`src/render/quad.wgsl:92`（`-4` 环）、
-  `src/vline/style.rs:415`（align-self 三态）、`src/appshell.rs:1437`（hover 链差集）、
+- 代码落点：`crates/crabpad-runtime/src/vline/tree.rs:649`（`type='…'` 匹配键）/ `:1063`（属性选择器回归）、
+  `crates/crabpad-runtime/src/vline/paint.rs:248`（`QuadInstance::ring`）、`src/render/quad.wgsl:92`（`-4` 环）、
+  `crates/crabpad-runtime/src/vline/style.rs:415`（align-self 三态）、`src/appshell.rs:1437`（hover 链差集）、
   `:4968`（`refresh_hover` 派发）、`:6968`（三钮像素闸门，按 button rect 量）、
   `:7022`（菜单链路检查）。
 - UI 落点（**主工作树** `te/ui/src`）：`App.vue` 三枚内联 SVG、`styles.css` 的

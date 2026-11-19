@@ -1,0 +1,280 @@
+{
+  "schemaVersion": 1,
+  "status": "PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK",
+  "started": "2026-11-15T17:06:32.770Z",
+  "finished": "2026-11-15T17:06:36.729Z",
+  "input": {
+    "path": "target/native-autonomous-20261115/generated-data-reproduction/resumed-observed-module-inputs-07.json",
+    "sha256": "de7b19e49e91501734bd894a5115a8bee0f968f0bd3556151609b145cbdd0de8"
+  },
+  "traceIdentity": {
+    "sha256": "42dcf5b97cf1772c2c5d90f97bb1bfba14b876485417b73ce0fa64af6ec77a64",
+    "bytes": 286136,
+    "eventCount": 744
+  },
+  "checked": 20,
+  "matched": 20,
+  "results": [
+    {
+      "path": "ui/node_modules/naive-ui/es/radio/src/styles/radio.cssr.mjs",
+      "expected": {
+        "bytes": 2306,
+        "sha256": "91d0c19e4746df07ed9ea8c8223019af3fd0f851086c23da527a66558c10f8f0"
+      },
+      "observed": {
+        "bytes": 2306,
+        "sha256": "91d0c19e4746df07ed9ea8c8223019af3fd0f851086c23da527a66558c10f8f0",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/naive-ui/es/select/src/styles/index.cssr.mjs",
+      "expected": {
+        "bytes": 612,
+        "sha256": "5368b03d3c52b8d4dd6461c919f13e8313fa9ea760d8bd4faf4a13dca40a5fac"
+      },
+      "observed": {
+        "bytes": 612,
+        "sha256": "5368b03d3c52b8d4dd6461c919f13e8313fa9ea760d8bd4faf4a13dca40a5fac",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/naive-ui/es/slider/src/styles/index.cssr.mjs",
+      "expected": {
+        "bytes": 5842,
+        "sha256": "dca39db218db97a08a823f6aeaf4d37e60a86bf4e4c9152b111a8d852a515644"
+      },
+      "observed": {
+        "bytes": 5842,
+        "sha256": "dca39db218db97a08a823f6aeaf4d37e60a86bf4e4c9152b111a8d852a515644",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/naive-ui/es/spin/src/styles/index.cssr.mjs",
+      "expected": {
+        "bytes": 1295,
+        "sha256": "3e5099732289b0a8077c5880b953bba063fbea47341d8f2c96c24870cf4c29f2"
+      },
+      "observed": {
+        "bytes": 1295,
+        "sha256": "3e5099732289b0a8077c5880b953bba063fbea47341d8f2c96c24870cf4c29f2",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/naive-ui/es/switch/src/styles/index.cssr.mjs",
+      "expected": {
+        "bytes": 3924,
+        "sha256": "76db0a4ca6a78b7fa3ed3f51b040ac07a623d0f0fca3e9e54a880bd1403ac608"
+      },
+      "observed": {
+        "bytes": 3924,
+        "sha256": "76db0a4ca6a78b7fa3ed3f51b040ac07a623d0f0fca3e9e54a880bd1403ac608",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/naive-ui/es/tag/src/styles/index.cssr.mjs",
+      "expected": {
+        "bytes": 2731,
+        "sha256": "5e02e04d2db6f7282da6043baa1074d9b36b1d321cdba6d90676d9b7d9ef3155"
+      },
+      "observed": {
+        "bytes": 2731,
+        "sha256": "5e02e04d2db6f7282da6043baa1074d9b36b1d321cdba6d90676d9b7d9ef3155",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/array-set.js",
+      "expected": {
+        "bytes": 3197,
+        "sha256": "163bb3055aaea7140167740036a83161fd912c344b14f992754b80f21477d754"
+      },
+      "observed": {
+        "bytes": 3197,
+        "sha256": "163bb3055aaea7140167740036a83161fd912c344b14f992754b80f21477d754",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/base64-vlq.js",
+      "expected": {
+        "bytes": 4714,
+        "sha256": "f3407e528f54ec0787bd0a71eeac0c99fffd98445916fcbe116dc69ca3be928b"
+      },
+      "observed": {
+        "bytes": 4714,
+        "sha256": "f3407e528f54ec0787bd0a71eeac0c99fffd98445916fcbe116dc69ca3be928b",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/base64.js",
+      "expected": {
+        "bytes": 1540,
+        "sha256": "651bf433cf05e9ec8cee0b94639483236a605d48279e83d3d5c5de81c21d6599"
+      },
+      "observed": {
+        "bytes": 1540,
+        "sha256": "651bf433cf05e9ec8cee0b94639483236a605d48279e83d3d5c5de81c21d6599",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/binary-search.js",
+      "expected": {
+        "bytes": 4249,
+        "sha256": "c7f4a47a125af0bd860443dfd71d2f412d1a97dcb53ab7038189d63b91dc32bd"
+      },
+      "observed": {
+        "bytes": 4249,
+        "sha256": "c7f4a47a125af0bd860443dfd71d2f412d1a97dcb53ab7038189d63b91dc32bd",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/mapping-list.js",
+      "expected": {
+        "bytes": 2339,
+        "sha256": "35ddb82861f11a70ab84cb47d620fcb28d7f884bb444644e06bde815b836ef9e"
+      },
+      "observed": {
+        "bytes": 2339,
+        "sha256": "35ddb82861f11a70ab84cb47d620fcb28d7f884bb444644e06bde815b836ef9e",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/quick-sort.js",
+      "expected": {
+        "bytes": 4244,
+        "sha256": "1e2857cc4f6c9c36b764ce529f39b9243bed27aed809e895d7cec04c8a869266"
+      },
+      "observed": {
+        "bytes": 4244,
+        "sha256": "1e2857cc4f6c9c36b764ce529f39b9243bed27aed809e895d7cec04c8a869266",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/source-map-consumer.js",
+      "expected": {
+        "bytes": 43611,
+        "sha256": "9ad10db386da13c1f95e6a680d6298dbb306c77f57a9a3539e4595b723a7654b"
+      },
+      "observed": {
+        "bytes": 43611,
+        "sha256": "9ad10db386da13c1f95e6a680d6298dbb306c77f57a9a3539e4595b723a7654b",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/source-map-generator.js",
+      "expected": {
+        "bytes": 15205,
+        "sha256": "07894c9ea1e674263e2e7694d43d4fb935e98549b93946205b9536c1420696c0"
+      },
+      "observed": {
+        "bytes": 15205,
+        "sha256": "07894c9ea1e674263e2e7694d43d4fb935e98549b93946205b9536c1420696c0",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/source-node.js",
+      "expected": {
+        "bytes": 14180,
+        "sha256": "d1a0ef136bf0e974ba956506c88e91fef5d8681bbf10c486ff9566a7d6d76f3c"
+      },
+      "observed": {
+        "bytes": 14180,
+        "sha256": "d1a0ef136bf0e974ba956506c88e91fef5d8681bbf10c486ff9566a7d6d76f3c",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/lib/util.js",
+      "expected": {
+        "bytes": 15403,
+        "sha256": "0629f3ae2f3049cda3a2e87ea651dcf0cc71108f4681795ab989a8ac1573fc03"
+      },
+      "observed": {
+        "bytes": 15403,
+        "sha256": "0629f3ae2f3049cda3a2e87ea651dcf0cc71108f4681795ab989a8ac1573fc03",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/source-map-js/source-map.js",
+      "expected": {
+        "bytes": 405,
+        "sha256": "dc098456c2d9ab90a4c0a17cca9be16665b9813df20906553a98b0088a157be7"
+      },
+      "observed": {
+        "bytes": 405,
+        "sha256": "dc098456c2d9ab90a4c0a17cca9be16665b9813df20906553a98b0088a157be7",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/vue/dist/vue.cjs.js",
+      "expected": {
+        "bytes": 2296,
+        "sha256": "b4398e9b6c9c0eda7f7ba096086694e1c7ab84ff959829e58246b536be3a4295"
+      },
+      "observed": {
+        "bytes": 2296,
+        "sha256": "b4398e9b6c9c0eda7f7ba096086694e1c7ab84ff959829e58246b536be3a4295",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/vue/index.js",
+      "expected": {
+        "bytes": 171,
+        "sha256": "a5287f6056bc5c2c569d318063ee043f55a0d323fa7262f64456d58fd574f928"
+      },
+      "observed": {
+        "bytes": 171,
+        "sha256": "a5287f6056bc5c2c569d318063ee043f55a0d323fa7262f64456d58fd574f928",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/vue/index.mjs",
+      "expected": {
+        "bytes": 27,
+        "sha256": "be2f35590bee45e69850d0d8d48f0b8c8f5c0ef0ecf8a7265ab12fb7add6584d"
+      },
+      "observed": {
+        "bytes": 27,
+        "sha256": "be2f35590bee45e69850d0d8d48f0b8c8f5c0ef0ecf8a7265ab12fb7add6584d",
+        "exists": true
+      },
+      "match": true
+    }
+  ],
+  "fullOSAndNonmoduleReadClosureVerified": false
+}

@@ -25,28 +25,22 @@
 // 样式纪律：边框/圆角等走 sheet.rs 受控类（app-menubar 等），行内 style 只用
 // style.rs 支持的布局/颜色/字号键——未支持键会被静默忽略（血训：不要依赖）。
 
-import '../components/host-shims.js'
-import { createRenderer, h, reactive } from 'vue'
+import { installPreviewTimers } from '../components/host-shims.js'
+import { createRenderer, h, reactive, Transition, TransitionGroup } from 'vue'
 import { createPinia } from 'pinia'
-import MessageBox from 'D:/cache/code_agent/workspace/te/ui/src/components/MessageBox.vue'
-import AboutDialog from 'D:/cache/code_agent/workspace/te/ui/src/components/AboutDialog.vue'
-import FileIcon from 'D:/cache/code_agent/workspace/te/ui/src/components/FileIcon.vue'
-import { msgState, confirmBox, settleMsgBox } from 'D:/cache/code_agent/workspace/te/ui/src/msgbox'
-import { memState } from 'D:/cache/code_agent/workspace/te/ui/src/aboutMem'
-import { useUi } from 'D:/cache/code_agent/workspace/te/ui/src/stores/ui'
+import MessageBox from '../../src/components/MessageBox.vue'
+import AboutDialog from '../../src/components/AboutDialog.vue'
+import FileIcon from '../../src/components/FileIcon.vue'
+import { msgState, confirmBox, settleMsgBox } from '../../src/msgbox'
+import { memState } from '../../src/aboutMem'
+import { useUi } from '../../src/stores/ui'
 import { createShell, createTransport, createTap } from '../components/ops-core.js'
 
 const shell = createShell()
+const timers = installPreviewTimers(shell.onError)
 const { ACTS, act } = shell
 
 const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps })
-
-const NoopTransition = {
-  props: ['name', 'mode'],
-  setup(props, { slots }) {
-    return () => (slots.default ? slots.default() : null)
-  },
-}
 
 // —— app 状态（宿主权威，setProps 推送；菜单开合 = 纯 UI 态归 JS）——
 const appState = reactive({
@@ -422,7 +416,8 @@ let overlayProps = reactive({})
 
 function makeApp(root) {
   const a = renderer.createApp(root)
-  a.component('Transition', NoopTransition)
+  a.component('Transition', Transition)
+  a.component('TransitionGroup', TransitionGroup)
   a.config.errorHandler = shell.onError
   a.config.warnHandler = shell.onWarn
   a.use(createPinia())
@@ -506,10 +501,19 @@ const VLINE = {
     })
   },
   // 热修 §13 定稿语义（按类型派发 + 带坐标 + target=命中元素），见 ops-core.js
+  imageState: shell.imageState,
+  transitionEvent: shell.transitionEvent,
+  animationEvent: shell.animationEvent,
+  pumpTimers: () => timers.pump(),
+  timerWaitMs: () => String(timers.waitMs()),
+  setRects(json) {
+    shell.setRects(JSON.parse(json))
+    return shell.join()
+  },
   tap: createTap(shell),
   take: () => shell.take(),
   unmount() {
-    app.unmount()
+    try { app.unmount() } finally { timers.dispose() }
     return shell.join()
   },
 }

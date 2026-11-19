@@ -1,0 +1,1580 @@
+{
+  "schemaVersion": 1,
+  "status": "PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK",
+  "started": "2026-11-15T17:00:59.416Z",
+  "finished": "2026-11-15T17:01:25.612Z",
+  "input": {
+    "path": "target/native-autonomous-20261115/generated-data-reproduction/resumed-observed-module-inputs-02.json",
+    "sha256": "1dce1eace9ea79500e13982d9c2f958c1f6909c00d441dadb5db3eb8ab28d032"
+  },
+  "traceIdentity": {
+    "sha256": "42dcf5b97cf1772c2c5d90f97bb1bfba14b876485417b73ce0fa64af6ec77a64",
+    "bytes": 286136,
+    "eventCount": 744
+  },
+  "checked": 120,
+  "matched": 120,
+  "results": [
+    {
+      "path": "ui/node_modules/lodash-es/_baseMatchesProperty.js",
+      "expected": {
+        "bytes": 1127,
+        "sha256": "1be880b258ae7e0620f184df11dc9c7942cfc4d248a924e6a93cbaccde74a1f6"
+      },
+      "observed": {
+        "bytes": 1127,
+        "sha256": "1be880b258ae7e0620f184df11dc9c7942cfc4d248a924e6a93cbaccde74a1f6",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseMean.js",
+      "expected": {
+        "bytes": 566,
+        "sha256": "ad1081a30035f3926d4a041dbcfce33fd0439dd2471e3c5cd70f7017b42dd98c"
+      },
+      "observed": {
+        "bytes": 566,
+        "sha256": "ad1081a30035f3926d4a041dbcfce33fd0439dd2471e3c5cd70f7017b42dd98c",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseMerge.js",
+      "expected": {
+        "bytes": 1326,
+        "sha256": "6d8fada634d2384897e591daaea777b08f0397f953cab3642a541ef9b57c3dac"
+      },
+      "observed": {
+        "bytes": 1326,
+        "sha256": "6d8fada634d2384897e591daaea777b08f0397f953cab3642a541ef9b57c3dac",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseMergeDeep.js",
+      "expected": {
+        "bytes": 3067,
+        "sha256": "eec32b72db812c61e62ab0eed2cbc13cab9f75264aa6af9f5c8e7800cf50d3b1"
+      },
+      "observed": {
+        "bytes": 3067,
+        "sha256": "eec32b72db812c61e62ab0eed2cbc13cab9f75264aa6af9f5c8e7800cf50d3b1",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseNth.js",
+      "expected": {
+        "bytes": 481,
+        "sha256": "81a7862b009adca2822495e988a70bc579fd0f373ec6fdad9274e5fd9d89500c"
+      },
+      "observed": {
+        "bytes": 481,
+        "sha256": "81a7862b009adca2822495e988a70bc579fd0f373ec6fdad9274e5fd9d89500c",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseOrderBy.js",
+      "expected": {
+        "bytes": 1557,
+        "sha256": "80d5e61fdab9bbcb33f74d9de020fd7d7d61b0eb6767524023e419a3e4142630"
+      },
+      "observed": {
+        "bytes": 1557,
+        "sha256": "80d5e61fdab9bbcb33f74d9de020fd7d7d61b0eb6767524023e419a3e4142630",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_basePick.js",
+      "expected": {
+        "bytes": 499,
+        "sha256": "be15064b2459865a0dfbdb374372aa4bf25b3fbf08e9552d5db20a665a909e79"
+      },
+      "observed": {
+        "bytes": 499,
+        "sha256": "be15064b2459865a0dfbdb374372aa4bf25b3fbf08e9552d5db20a665a909e79",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_basePickBy.js",
+      "expected": {
+        "bytes": 789,
+        "sha256": "9ebf3befcd5f6124d7e563e573b68ea6448f834543b42244e45a2b9c9369c087"
+      },
+      "observed": {
+        "bytes": 789,
+        "sha256": "9ebf3befcd5f6124d7e563e573b68ea6448f834543b42244e45a2b9c9369c087",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseProperty.js",
+      "expected": {
+        "bytes": 358,
+        "sha256": "7f3c9243eb26034d9e01553ba0e3dca6d949724355ad46f69e0e3328301277cc"
+      },
+      "observed": {
+        "bytes": 358,
+        "sha256": "7f3c9243eb26034d9e01553ba0e3dca6d949724355ad46f69e0e3328301277cc",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_basePropertyDeep.js",
+      "expected": {
+        "bytes": 389,
+        "sha256": "b1c557b398ef34577c5858e8be933a6f04003bcabb42510405e0de5149e4cc8d"
+      },
+      "observed": {
+        "bytes": 389,
+        "sha256": "b1c557b398ef34577c5858e8be933a6f04003bcabb42510405e0de5149e4cc8d",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_basePropertyOf.js",
+      "expected": {
+        "bytes": 356,
+        "sha256": "a62950da12b7236a1524bc1191d43ed2edc6e93827f1b12e903d71f9f262e15b"
+      },
+      "observed": {
+        "bytes": 356,
+        "sha256": "a62950da12b7236a1524bc1191d43ed2edc6e93827f1b12e903d71f9f262e15b",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_basePullAll.js",
+      "expected": {
+        "bytes": 1457,
+        "sha256": "3b8b7c894bd13e4c43b898f7c38e412e9fd8c6e8c8a41dcefee68ff80d34ac6b"
+      },
+      "observed": {
+        "bytes": 1457,
+        "sha256": "3b8b7c894bd13e4c43b898f7c38e412e9fd8c6e8c8a41dcefee68ff80d34ac6b",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_basePullAt.js",
+      "expected": {
+        "bytes": 937,
+        "sha256": "720daedc26a4b1b76f79dc90de66ed772b04ea8865523c4670b780a2ee39964a"
+      },
+      "observed": {
+        "bytes": 937,
+        "sha256": "720daedc26a4b1b76f79dc90de66ed772b04ea8865523c4670b780a2ee39964a",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseRandom.js",
+      "expected": {
+        "bytes": 539,
+        "sha256": "d74ff1f60fc55cfc35b5dd4eb1bb6dee5a9ef289f366b3ac8df6988a321f3e91"
+      },
+      "observed": {
+        "bytes": 539,
+        "sha256": "d74ff1f60fc55cfc35b5dd4eb1bb6dee5a9ef289f366b3ac8df6988a321f3e91",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseRange.js",
+      "expected": {
+        "bytes": 848,
+        "sha256": "c10760efec1cf5ece8a25af30455ba6254c52ea2e74b167547c5499c1b5b977a"
+      },
+      "observed": {
+        "bytes": 848,
+        "sha256": "c10760efec1cf5ece8a25af30455ba6254c52ea2e74b167547c5499c1b5b977a",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseReduce.js",
+      "expected": {
+        "bytes": 907,
+        "sha256": "e85c15d2434fbf5c925f0b277372ab2780cbe80b45905baf873b8ef0f1ef6be7"
+      },
+      "observed": {
+        "bytes": 907,
+        "sha256": "e85c15d2434fbf5c925f0b277372ab2780cbe80b45905baf873b8ef0f1ef6be7",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseRepeat.js",
+      "expected": {
+        "bytes": 950,
+        "sha256": "ca39ea92c9d7507281ba76e1eda345bc51203187c8700652c9f7965aef3a05af"
+      },
+      "observed": {
+        "bytes": 950,
+        "sha256": "ca39ea92c9d7507281ba76e1eda345bc51203187c8700652c9f7965aef3a05af",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseRest.js",
+      "expected": {
+        "bytes": 557,
+        "sha256": "f796cefb2c34daf6ad295d2af58abc96ea34348676a23a88e11789bc45f844ea"
+      },
+      "observed": {
+        "bytes": 557,
+        "sha256": "f796cefb2c34daf6ad295d2af58abc96ea34348676a23a88e11789bc45f844ea",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSample.js",
+      "expected": {
+        "bytes": 357,
+        "sha256": "032232633ae8c719d596ca7fd2c92d46b736bf58ee6c344eb6c642e8da113edf"
+      },
+      "observed": {
+        "bytes": 357,
+        "sha256": "032232633ae8c719d596ca7fd2c92d46b736bf58ee6c344eb6c642e8da113edf",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSampleSize.js",
+      "expected": {
+        "bytes": 546,
+        "sha256": "9b3a09cc73605e04106f547b3cb8303393ac2155e85a75f29be6ee4a0e255441"
+      },
+      "observed": {
+        "bytes": 546,
+        "sha256": "9b3a09cc73605e04106f547b3cb8303393ac2155e85a75f29be6ee4a0e255441",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSet.js",
+      "expected": {
+        "bytes": 1383,
+        "sha256": "11030a8c8b839be620d2233c1236d04fd08508d357edaf7c3eb3189354ee362e"
+      },
+      "observed": {
+        "bytes": 1383,
+        "sha256": "11030a8c8b839be620d2233c1236d04fd08508d357edaf7c3eb3189354ee362e",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSetData.js",
+      "expected": {
+        "bytes": 454,
+        "sha256": "3cb4bb352cada1eab70d6c3bb06f90000b9eb0c68a61c3c9b1ddecdae6e04b99"
+      },
+      "observed": {
+        "bytes": 454,
+        "sha256": "3cb4bb352cada1eab70d6c3bb06f90000b9eb0c68a61c3c9b1ddecdae6e04b99",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSetToString.js",
+      "expected": {
+        "bytes": 639,
+        "sha256": "75d18e54921591874d3d54591087f458a423eed3d7042f237753fbca692d1d7f"
+      },
+      "observed": {
+        "bytes": 639,
+        "sha256": "75d18e54921591874d3d54591087f458a423eed3d7042f237753fbca692d1d7f",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseShuffle.js",
+      "expected": {
+        "bytes": 369,
+        "sha256": "0da7ac2a693e76ae8b5827d90e88f7c53ba1bb25ee6fa0da4537449a05e42459"
+      },
+      "observed": {
+        "bytes": 369,
+        "sha256": "0da7ac2a693e76ae8b5827d90e88f7c53ba1bb25ee6fa0da4537449a05e42459",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSlice.js",
+      "expected": {
+        "bytes": 754,
+        "sha256": "01913d08224c395783d4be26f1be8db57a0c1f1c53a0e3b8fea60055726b7ced"
+      },
+      "observed": {
+        "bytes": 754,
+        "sha256": "01913d08224c395783d4be26f1be8db57a0c1f1c53a0e3b8fea60055726b7ced",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSome.js",
+      "expected": {
+        "bytes": 617,
+        "sha256": "4130846547ef5c12ff7756c00e6aad32b2ca75678e6f4c6802bd0180f8067f1b"
+      },
+      "observed": {
+        "bytes": 617,
+        "sha256": "4130846547ef5c12ff7756c00e6aad32b2ca75678e6f4c6802bd0180f8067f1b",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSortBy.js",
+      "expected": {
+        "bytes": 541,
+        "sha256": "3246812818378a65f35f2d6e3efd358380e4a30bdd143b994b673a60e6fbab76"
+      },
+      "observed": {
+        "bytes": 541,
+        "sha256": "3246812818378a65f35f2d6e3efd358380e4a30bdd143b994b673a60e6fbab76",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSortedIndex.js",
+      "expected": {
+        "bytes": 1427,
+        "sha256": "fd14ffcdbf24892594372f69f4c012aa641aed5087afc0159103605430fd3cbf"
+      },
+      "observed": {
+        "bytes": 1427,
+        "sha256": "fd14ffcdbf24892594372f69f4c012aa641aed5087afc0159103605430fd3cbf",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSortedIndexBy.js",
+      "expected": {
+        "bytes": 2257,
+        "sha256": "688adfc367439d1fb62912db83625f41f7101e30207a06ceefc634759b6da561"
+      },
+      "observed": {
+        "bytes": 2257,
+        "sha256": "688adfc367439d1fb62912db83625f41f7101e30207a06ceefc634759b6da561",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSortedUniq.js",
+      "expected": {
+        "bytes": 756,
+        "sha256": "0cb97ac908e675c379134659f8814fd244017ef0c401913c3f6bb6282feb69ef"
+      },
+      "observed": {
+        "bytes": 756,
+        "sha256": "0cb97ac908e675c379134659f8814fd244017ef0c401913c3f6bb6282feb69ef",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseSum.js",
+      "expected": {
+        "bytes": 598,
+        "sha256": "499ebff818e516c4a78e0fd5216bd63d286c48147ad05612d4ec6e9e683a51f2"
+      },
+      "observed": {
+        "bytes": 598,
+        "sha256": "499ebff818e516c4a78e0fd5216bd63d286c48147ad05612d4ec6e9e683a51f2",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseTimes.js",
+      "expected": {
+        "bytes": 502,
+        "sha256": "0d71867db092ef76aed4436956c0cf26d0990eb5d19c88f74edbe8c7ae2dfc93"
+      },
+      "observed": {
+        "bytes": 502,
+        "sha256": "0d71867db092ef76aed4436956c0cf26d0990eb5d19c88f74edbe8c7ae2dfc93",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseToNumber.js",
+      "expected": {
+        "bytes": 537,
+        "sha256": "fa0f9ea95e83fc9e9fc9949009df0b087ca987c43246ce548ac07f7b3f561467"
+      },
+      "observed": {
+        "bytes": 537,
+        "sha256": "fa0f9ea95e83fc9e9fc9949009df0b087ca987c43246ce548ac07f7b3f561467",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseToPairs.js",
+      "expected": {
+        "bytes": 535,
+        "sha256": "29bca9551ca9b9b41d42232aff6fff9d0cd6eb83550612e1d49f6f9c531950fe"
+      },
+      "observed": {
+        "bytes": 535,
+        "sha256": "29bca9551ca9b9b41d42232aff6fff9d0cd6eb83550612e1d49f6f9c531950fe",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseToString.js",
+      "expected": {
+        "bytes": 1152,
+        "sha256": "dc45840c564e75b058f8492a207d84a80629facdc33d80c4f05018aacdad675b"
+      },
+      "observed": {
+        "bytes": 1152,
+        "sha256": "dc45840c564e75b058f8492a207d84a80629facdc33d80c4f05018aacdad675b",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseTrim.js",
+      "expected": {
+        "bytes": 442,
+        "sha256": "8cce4af7b95677ab2c74cc39cac7abb359eaab9515427191974f5edd69ad5a71"
+      },
+      "observed": {
+        "bytes": 442,
+        "sha256": "8cce4af7b95677ab2c74cc39cac7abb359eaab9515427191974f5edd69ad5a71",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseUnary.js",
+      "expected": {
+        "bytes": 330,
+        "sha256": "25d6f22dcecef2d761e3059330425d1c585dfa81d50ba1dcd82d5524bfa78b53"
+      },
+      "observed": {
+        "bytes": 330,
+        "sha256": "25d6f22dcecef2d761e3059330425d1c585dfa81d50ba1dcd82d5524bfa78b53",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseUniq.js",
+      "expected": {
+        "bytes": 1907,
+        "sha256": "7fd05b3294fa6a78ef86115898480abf6c45a4e0815312c657246bf5fa7c29f2"
+      },
+      "observed": {
+        "bytes": 1907,
+        "sha256": "7fd05b3294fa6a78ef86115898480abf6c45a4e0815312c657246bf5fa7c29f2",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseUnset.js",
+      "expected": {
+        "bytes": 1535,
+        "sha256": "3a758c27cf6697e11616fd7f31ea5d77712061adfdc03be2e55f96a017dac163"
+      },
+      "observed": {
+        "bytes": 1535,
+        "sha256": "3a758c27cf6697e11616fd7f31ea5d77712061adfdc03be2e55f96a017dac163",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseUpdate.js",
+      "expected": {
+        "bytes": 603,
+        "sha256": "2fe8901b11eb7e895a37ac0aa49b80bd1e13b83ce83027f1257e7f4a4c01c103"
+      },
+      "observed": {
+        "bytes": 603,
+        "sha256": "2fe8901b11eb7e895a37ac0aa49b80bd1e13b83ce83027f1257e7f4a4c01c103",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseValues.js",
+      "expected": {
+        "bytes": 532,
+        "sha256": "5f9486150a50c0f4dc8c5ab04a7a7d58fa9bb3e8e6d6d1a6f1ce9db24349e5a6"
+      },
+      "observed": {
+        "bytes": 532,
+        "sha256": "5f9486150a50c0f4dc8c5ab04a7a7d58fa9bb3e8e6d6d1a6f1ce9db24349e5a6",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseWhile.js",
+      "expected": {
+        "bytes": 931,
+        "sha256": "a92c7d0f081d9e1b763b27ddcf386fcbfa782245105d012e4f6f44565d8b7c9e"
+      },
+      "observed": {
+        "bytes": 931,
+        "sha256": "a92c7d0f081d9e1b763b27ddcf386fcbfa782245105d012e4f6f44565d8b7c9e",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseWrapperValue.js",
+      "expected": {
+        "bytes": 855,
+        "sha256": "7e07e072a0cf891d42ef0a2c699320e09948d3e08e03474dbf946da79b7edfea"
+      },
+      "observed": {
+        "bytes": 855,
+        "sha256": "7e07e072a0cf891d42ef0a2c699320e09948d3e08e03474dbf946da79b7edfea",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseXor.js",
+      "expected": {
+        "bytes": 1097,
+        "sha256": "1abd63581ad152a5369b46bfa6cb2a407762f2ee75892bb61263e9faa2ca9ca4"
+      },
+      "observed": {
+        "bytes": 1097,
+        "sha256": "1abd63581ad152a5369b46bfa6cb2a407762f2ee75892bb61263e9faa2ca9ca4",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_baseZipObject.js",
+      "expected": {
+        "bytes": 658,
+        "sha256": "55df8ae46ca2d003681a296d1b2b0662e95c9f191f89fdc57af95b48e46b10c4"
+      },
+      "observed": {
+        "bytes": 658,
+        "sha256": "55df8ae46ca2d003681a296d1b2b0662e95c9f191f89fdc57af95b48e46b10c4",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_cacheHas.js",
+      "expected": {
+        "bytes": 335,
+        "sha256": "142cd8ff86e5e823b1262c6ae0e7843b28c3b0e806c502f7d11daddf941cbc14"
+      },
+      "observed": {
+        "bytes": 335,
+        "sha256": "142cd8ff86e5e823b1262c6ae0e7843b28c3b0e806c502f7d11daddf941cbc14",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_castArrayLikeObject.js",
+      "expected": {
+        "bytes": 379,
+        "sha256": "15614b9419ef6650e99e6a85690ba6a68fcf71a7ccf3b1841c47badc902d3814"
+      },
+      "observed": {
+        "bytes": 379,
+        "sha256": "15614b9419ef6650e99e6a85690ba6a68fcf71a7ccf3b1841c47badc902d3814",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_castFunction.js",
+      "expected": {
+        "bytes": 324,
+        "sha256": "1da66c213c6fb96a4cd9cd3cb54f8dd5ac103465425bd7bc0282e3aa5d982472"
+      },
+      "observed": {
+        "bytes": 324,
+        "sha256": "1da66c213c6fb96a4cd9cd3cb54f8dd5ac103465425bd7bc0282e3aa5d982472",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_castPath.js",
+      "expected": {
+        "bytes": 567,
+        "sha256": "375ca22e1255f6e787cfcb5e6e795f4d68595befd8aab4156b2e7fa5d1c80793"
+      },
+      "observed": {
+        "bytes": 567,
+        "sha256": "375ca22e1255f6e787cfcb5e6e795f4d68595befd8aab4156b2e7fa5d1c80793",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_castRest.js",
+      "expected": {
+        "bytes": 346,
+        "sha256": "52f39408b59d49b3cb351ec514f9372ddd8123e6545484f626fff98f47552418"
+      },
+      "observed": {
+        "bytes": 346,
+        "sha256": "52f39408b59d49b3cb351ec514f9372ddd8123e6545484f626fff98f47552418",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_castSlice.js",
+      "expected": {
+        "bytes": 515,
+        "sha256": "20de417088b7fce8a3c36ed16dace11e4f3104ce25fb38ec5e94dae0974172fe"
+      },
+      "observed": {
+        "bytes": 515,
+        "sha256": "20de417088b7fce8a3c36ed16dace11e4f3104ce25fb38ec5e94dae0974172fe",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_charsEndIndex.js",
+      "expected": {
+        "bytes": 598,
+        "sha256": "140b7d08336cb375b598d7af5846613633f0ee6b61ee64ae79a4b2fd8d7e4bd1"
+      },
+      "observed": {
+        "bytes": 598,
+        "sha256": "140b7d08336cb375b598d7af5846613633f0ee6b61ee64ae79a4b2fd8d7e4bd1",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_charsStartIndex.js",
+      "expected": {
+        "bytes": 634,
+        "sha256": "af53bd64f21d7526ffe8aec7dcb8f038ba7d4215612eca7791a14323366f906c"
+      },
+      "observed": {
+        "bytes": 634,
+        "sha256": "af53bd64f21d7526ffe8aec7dcb8f038ba7d4215612eca7791a14323366f906c",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_cloneArrayBuffer.js",
+      "expected": {
+        "bytes": 447,
+        "sha256": "04c06ac0667c7681872950fefa3d82af988cbb2f45e7ac94ad30a1a7fbca760e"
+      },
+      "observed": {
+        "bytes": 447,
+        "sha256": "04c06ac0667c7681872950fefa3d82af988cbb2f45e7ac94ad30a1a7fbca760e",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_cloneBuffer.js",
+      "expected": {
+        "bytes": 1054,
+        "sha256": "879343bd3fe02c37cbd8691dfb7d2b3599a069bc646bc415d49b347b06e7f801"
+      },
+      "observed": {
+        "bytes": 1054,
+        "sha256": "879343bd3fe02c37cbd8691dfb7d2b3599a069bc646bc415d49b347b06e7f801",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_cloneDataView.js",
+      "expected": {
+        "bytes": 505,
+        "sha256": "b9a868e7012cd534c7f01d0d65173b005f0252fbd6c5b607423998c2d33f968d"
+      },
+      "observed": {
+        "bytes": 505,
+        "sha256": "b9a868e7012cd534c7f01d0d65173b005f0252fbd6c5b607423998c2d33f968d",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_cloneRegExp.js",
+      "expected": {
+        "bytes": 437,
+        "sha256": "683f8e1bd6e13beb3cc33858eb9d38da573df4aa6a2e02f035a2723ba05c21c4"
+      },
+      "observed": {
+        "bytes": 437,
+        "sha256": "683f8e1bd6e13beb3cc33858eb9d38da573df4aa6a2e02f035a2723ba05c21c4",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_cloneSymbol.js",
+      "expected": {
+        "bytes": 522,
+        "sha256": "6be913cb0962aa51be9588bd01e02b3db72443a574b7d65ecf8036c78ddf4d4b"
+      },
+      "observed": {
+        "bytes": 522,
+        "sha256": "6be913cb0962aa51be9588bd01e02b3db72443a574b7d65ecf8036c78ddf4d4b",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_cloneTypedArray.js",
+      "expected": {
+        "bytes": 525,
+        "sha256": "40396608091618700dc31a89b5e3a70d8a77158134bbe85ca0a33f42061cf90f"
+      },
+      "observed": {
+        "bytes": 525,
+        "sha256": "40396608091618700dc31a89b5e3a70d8a77158134bbe85ca0a33f42061cf90f",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_compareAscending.js",
+      "expected": {
+        "bytes": 1341,
+        "sha256": "1e22b628978cdcc121df44e8884e4b518f4c8cf20bc8e8b1961248d815bdd4a7"
+      },
+      "observed": {
+        "bytes": 1341,
+        "sha256": "1e22b628978cdcc121df44e8884e4b518f4c8cf20bc8e8b1961248d815bdd4a7",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_compareMultiple.js",
+      "expected": {
+        "bytes": 1597,
+        "sha256": "25f532223b2f85f82938c245f9c5d5fa1acd918f2e1c088798f0711dd8be6d93"
+      },
+      "observed": {
+        "bytes": 1597,
+        "sha256": "25f532223b2f85f82938c245f9c5d5fa1acd918f2e1c088798f0711dd8be6d93",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_composeArgs.js",
+      "expected": {
+        "bytes": 1321,
+        "sha256": "521e8326c11e4ff1e25fe82ad7cfebe7924da55ad8dd972ae2431fd203b22d97"
+      },
+      "observed": {
+        "bytes": 1321,
+        "sha256": "521e8326c11e4ff1e25fe82ad7cfebe7924da55ad8dd972ae2431fd203b22d97",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_composeArgsRight.js",
+      "expected": {
+        "bytes": 1386,
+        "sha256": "38de3210a1b3246983a106e13e9dc671f00f03e5ff474c7c54231e6df5c46dd5"
+      },
+      "observed": {
+        "bytes": 1386,
+        "sha256": "38de3210a1b3246983a106e13e9dc671f00f03e5ff474c7c54231e6df5c46dd5",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_copyArray.js",
+      "expected": {
+        "bytes": 452,
+        "sha256": "66e841eb36a87af2b6bd8d7a21651d2f6c65ee11186ba8c0cd8a5f7856aa626c"
+      },
+      "observed": {
+        "bytes": 452,
+        "sha256": "66e841eb36a87af2b6bd8d7a21651d2f6c65ee11186ba8c0cd8a5f7856aa626c",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_copyObject.js",
+      "expected": {
+        "bytes": 1042,
+        "sha256": "f348153f6d3fb121b2c2afe79ae0484fa12e5732772720aa44e128badf42b63e"
+      },
+      "observed": {
+        "bytes": 1042,
+        "sha256": "f348153f6d3fb121b2c2afe79ae0484fa12e5732772720aa44e128badf42b63e",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_copySymbols.js",
+      "expected": {
+        "bytes": 444,
+        "sha256": "4895deb1d808c6234457aeab3b06cc9cac80f6b79a0190fef8fd65d78ae91dc2"
+      },
+      "observed": {
+        "bytes": 444,
+        "sha256": "4895deb1d808c6234457aeab3b06cc9cac80f6b79a0190fef8fd65d78ae91dc2",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_copySymbolsIn.js",
+      "expected": {
+        "bytes": 468,
+        "sha256": "589716ac9ef018b9c3ebb65d8f1aa8bb18b1cda819b5309a6374564cc3e370b6"
+      },
+      "observed": {
+        "bytes": 468,
+        "sha256": "589716ac9ef018b9c3ebb65d8f1aa8bb18b1cda819b5309a6374564cc3e370b6",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_coreJsData.js",
+      "expected": {
+        "bytes": 155,
+        "sha256": "020778ed390efefeb8ea3cf88873e9e2818784b3e26fa001ec51fa81c71d0392"
+      },
+      "observed": {
+        "bytes": 155,
+        "sha256": "020778ed390efefeb8ea3cf88873e9e2818784b3e26fa001ec51fa81c71d0392",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_countHolders.js",
+      "expected": {
+        "bytes": 467,
+        "sha256": "eace52eb448ca61b6a6eb44a6f08a7e8a5c85284a9ed0b8cfa42308a7de7e56f"
+      },
+      "observed": {
+        "bytes": 467,
+        "sha256": "eace52eb448ca61b6a6eb44a6f08a7e8a5c85284a9ed0b8cfa42308a7de7e56f",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createAggregator.js",
+      "expected": {
+        "bytes": 787,
+        "sha256": "97daf6720a06695fc9df1e6ea4435cee8d6f5374684ad3803bd05fca54fba8dc"
+      },
+      "observed": {
+        "bytes": 787,
+        "sha256": "97daf6720a06695fc9df1e6ea4435cee8d6f5374684ad3803bd05fca54fba8dc",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createAssigner.js",
+      "expected": {
+        "bytes": 1040,
+        "sha256": "6c238f9cd9247a342da1557fd97d501928cf7ded1d5b1d8646fd279bcc68b921"
+      },
+      "observed": {
+        "bytes": 1040,
+        "sha256": "6c238f9cd9247a342da1557fd97d501928cf7ded1d5b1d8646fd279bcc68b921",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createBaseEach.js",
+      "expected": {
+        "bytes": 884,
+        "sha256": "7d72f767d47d7392b3decad9c127e84b1f6b689d501d400a3960e2bad2551ae5"
+      },
+      "observed": {
+        "bytes": 884,
+        "sha256": "7d72f767d47d7392b3decad9c127e84b1f6b689d501d400a3960e2bad2551ae5",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createBaseFor.js",
+      "expected": {
+        "bytes": 646,
+        "sha256": "ce5bfd3ffa87788ae4edf6764fe3abc6cc75c18cddb71fb65d6de562fbebb511"
+      },
+      "observed": {
+        "bytes": 646,
+        "sha256": "ce5bfd3ffa87788ae4edf6764fe3abc6cc75c18cddb71fb65d6de562fbebb511",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createBind.js",
+      "expected": {
+        "bytes": 851,
+        "sha256": "2ae658584f4a9b38711a6a8040a63becd360d96fd08b64a1214bcfe35c36da2c"
+      },
+      "observed": {
+        "bytes": 851,
+        "sha256": "2ae658584f4a9b38711a6a8040a63becd360d96fd08b64a1214bcfe35c36da2c",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createCaseFirst.js",
+      "expected": {
+        "bytes": 809,
+        "sha256": "26d8ee22d1f47b7028884569c6151b2adc88b71d50178e7fa5e2659d0af37aa3"
+      },
+      "observed": {
+        "bytes": 809,
+        "sha256": "26d8ee22d1f47b7028884569c6151b2adc88b71d50178e7fa5e2659d0af37aa3",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createCompounder.js",
+      "expected": {
+        "bytes": 633,
+        "sha256": "f8257824694137bf865deaea983c8e746b6b10c11618dcea2ed3ff4318a43586"
+      },
+      "observed": {
+        "bytes": 633,
+        "sha256": "f8257824694137bf865deaea983c8e746b6b10c11618dcea2ed3ff4318a43586",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createCtor.js",
+      "expected": {
+        "bytes": 1480,
+        "sha256": "adb78b514d254baca36870f300b311640b43b407b31a091787c97fbb4bd43727"
+      },
+      "observed": {
+        "bytes": 1480,
+        "sha256": "adb78b514d254baca36870f300b311640b43b407b31a091787c97fbb4bd43727",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createCurry.js",
+      "expected": {
+        "bytes": 1445,
+        "sha256": "bb7d9ba55c2c4dd8be56de1c9f2d069523bfe2884bae0e2973dc88a31083d89f"
+      },
+      "observed": {
+        "bytes": 1445,
+        "sha256": "bb7d9ba55c2c4dd8be56de1c9f2d069523bfe2884bae0e2973dc88a31083d89f",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createFind.js",
+      "expected": {
+        "bytes": 851,
+        "sha256": "e0c3a84aa167ae148ad6f7c72713c4905c0f7a3fb4f30b126cc1f1f496c38695"
+      },
+      "observed": {
+        "bytes": 851,
+        "sha256": "e0c3a84aa167ae148ad6f7c72713c4905c0f7a3fb4f30b126cc1f1f496c38695",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createFlow.js",
+      "expected": {
+        "bytes": 2247,
+        "sha256": "289828ad2da44c6e98907303ffacb39502a4edd2e2fce27066b9d584c3827cf9"
+      },
+      "observed": {
+        "bytes": 2247,
+        "sha256": "289828ad2da44c6e98907303ffacb39502a4edd2e2fce27066b9d584c3827cf9",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createHybrid.js",
+      "expected": {
+        "bytes": 3250,
+        "sha256": "0ae49480f4aee16f3409cb1b9c47d61aa766cff35dde323d19e2fa1733c97eff"
+      },
+      "observed": {
+        "bytes": 3250,
+        "sha256": "0ae49480f4aee16f3409cb1b9c47d61aa766cff35dde323d19e2fa1733c97eff",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createInverter.js",
+      "expected": {
+        "bytes": 495,
+        "sha256": "76c69af2e66b6fb402472541b230033a658f4b2af323759c9c8e026384171fff"
+      },
+      "observed": {
+        "bytes": 495,
+        "sha256": "76c69af2e66b6fb402472541b230033a658f4b2af323759c9c8e026384171fff",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createMathOperation.js",
+      "expected": {
+        "bytes": 1102,
+        "sha256": "a93a24069bddedd4b858e9f5392da394d8c60ced87c8ff653144972a0ba7ddd8"
+      },
+      "observed": {
+        "bytes": 1102,
+        "sha256": "a93a24069bddedd4b858e9f5392da394d8c60ced87c8ff653144972a0ba7ddd8",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createOver.js",
+      "expected": {
+        "bytes": 778,
+        "sha256": "643dff9445a0e6b169a6eb058a6545560ccf9cb2879c4fc30286c538a8edf332"
+      },
+      "observed": {
+        "bytes": 778,
+        "sha256": "643dff9445a0e6b169a6eb058a6545560ccf9cb2879c4fc30286c538a8edf332",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createPadding.js",
+      "expected": {
+        "bytes": 1151,
+        "sha256": "c73c2d0ef0bebe351d2b0ee048ac7273e90a60cec0666c3c298f8c169c57e274"
+      },
+      "observed": {
+        "bytes": 1151,
+        "sha256": "c73c2d0ef0bebe351d2b0ee048ac7273e90a60cec0666c3c298f8c169c57e274",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createPartial.js",
+      "expected": {
+        "bytes": 1380,
+        "sha256": "e8c8f8c0c51465d491f238aeda7873dfff377917724a92c022bdca85ee915a8e"
+      },
+      "observed": {
+        "bytes": 1380,
+        "sha256": "e8c8f8c0c51465d491f238aeda7873dfff377917724a92c022bdca85ee915a8e",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createRange.js",
+      "expected": {
+        "bytes": 862,
+        "sha256": "4ff416b91a379f927b8a640b844114ef9622c5ad781f8cd5b2aac6124dba3c40"
+      },
+      "observed": {
+        "bytes": 862,
+        "sha256": "4ff416b91a379f927b8a640b844114ef9622c5ad781f8cd5b2aac6124dba3c40",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createRecurry.js",
+      "expected": {
+        "bytes": 2115,
+        "sha256": "edfa939883788e0aa8f0bf12c96a07281c51e6a29dd3f81c52681444bbfef489"
+      },
+      "observed": {
+        "bytes": 2115,
+        "sha256": "edfa939883788e0aa8f0bf12c96a07281c51e6a29dd3f81c52681444bbfef489",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createRelationalOperation.js",
+      "expected": {
+        "bytes": 576,
+        "sha256": "64e620c96989f0bbd9486c21fc5456b75111c191b90114a344e88d5302d05b0f"
+      },
+      "observed": {
+        "bytes": 576,
+        "sha256": "64e620c96989f0bbd9486c21fc5456b75111c191b90114a344e88d5302d05b0f",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createRound.js",
+      "expected": {
+        "bytes": 1191,
+        "sha256": "374c5b97c9c6d553a82a23679ce36fc3fc8a1f82b81e4a6044d8bba1a0e8e1e5"
+      },
+      "observed": {
+        "bytes": 1191,
+        "sha256": "374c5b97c9c6d553a82a23679ce36fc3fc8a1f82b81e4a6044d8bba1a0e8e1e5",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createSet.js",
+      "expected": {
+        "bytes": 499,
+        "sha256": "01a8a6101f7e424e34dda54fce6a3d2a9f5791a1112512c8c4ae46dfcc3b0a19"
+      },
+      "observed": {
+        "bytes": 499,
+        "sha256": "01a8a6101f7e424e34dda54fce6a3d2a9f5791a1112512c8c4ae46dfcc3b0a19",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createToPairs.js",
+      "expected": {
+        "bytes": 787,
+        "sha256": "ce8fd24fb7ab8764930686c63f2db3625b40e00b2b30f60097475b874f0cf588"
+      },
+      "observed": {
+        "bytes": 787,
+        "sha256": "ce8fd24fb7ab8764930686c63f2db3625b40e00b2b30f60097475b874f0cf588",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_createWrap.js",
+      "expected": {
+        "bytes": 3712,
+        "sha256": "447640e62372c3dfb5d6b455acf1e99dd25f1ad9eb2a10d078ef97afd6bbd45e"
+      },
+      "observed": {
+        "bytes": 3712,
+        "sha256": "447640e62372c3dfb5d6b455acf1e99dd25f1ad9eb2a10d078ef97afd6bbd45e",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_customDefaultsAssignIn.js",
+      "expected": {
+        "bytes": 932,
+        "sha256": "1ce2ff74a29bbef1fb3efcdb6940d3194189c647d0609bd590c2a52092a71b53"
+      },
+      "observed": {
+        "bytes": 932,
+        "sha256": "1ce2ff74a29bbef1fb3efcdb6940d3194189c647d0609bd590c2a52092a71b53",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_customDefaultsMerge.js",
+      "expected": {
+        "bytes": 1047,
+        "sha256": "45a5654f3ed4c3281034c96f3b5a8e5b03e8006c3448673c09de460fd1cc8bb8"
+      },
+      "observed": {
+        "bytes": 1047,
+        "sha256": "45a5654f3ed4c3281034c96f3b5a8e5b03e8006c3448673c09de460fd1cc8bb8",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_customOmitClone.js",
+      "expected": {
+        "bytes": 473,
+        "sha256": "a60feb9a5c28d976f4740c3c22edc2ca8a728d4bb83e0c5bc25586ec1dbf2ac8"
+      },
+      "observed": {
+        "bytes": 473,
+        "sha256": "a60feb9a5c28d976f4740c3c22edc2ca8a728d4bb83e0c5bc25586ec1dbf2ac8",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_DataView.js",
+      "expected": {
+        "bytes": 208,
+        "sha256": "0c4811491cd0c415553118f42f9b31112ed58bdb3941358a99deec9347e7a829"
+      },
+      "observed": {
+        "bytes": 208,
+        "sha256": "0c4811491cd0c415553118f42f9b31112ed58bdb3941358a99deec9347e7a829",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_deburrLetter.js",
+      "expected": {
+        "bytes": 3409,
+        "sha256": "acc04cf0abe0b871f287a1360daafd3c0201ad8aac7d618576142fc9a989e21a"
+      },
+      "observed": {
+        "bytes": 3409,
+        "sha256": "acc04cf0abe0b871f287a1360daafd3c0201ad8aac7d618576142fc9a989e21a",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_defineProperty.js",
+      "expected": {
+        "bytes": 231,
+        "sha256": "08fe1a52a602829f143cf1a1dd4a133533b1a9cda8ef2071563dcb21750c7517"
+      },
+      "observed": {
+        "bytes": 231,
+        "sha256": "08fe1a52a602829f143cf1a1dd4a133533b1a9cda8ef2071563dcb21750c7517",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_equalArrays.js",
+      "expected": {
+        "bytes": 2660,
+        "sha256": "ef1ec1ba10240336affff703995642b5f44f9b9278fa81559e4f7ca231877413"
+      },
+      "observed": {
+        "bytes": 2660,
+        "sha256": "ef1ec1ba10240336affff703995642b5f44f9b9278fa81559e4f7ca231877413",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_equalByTag.js",
+      "expected": {
+        "bytes": 3744,
+        "sha256": "72a492144060bc60415836aa1f8dc60949a75923f26d47c6007f16da092ef8b0"
+      },
+      "observed": {
+        "bytes": 3744,
+        "sha256": "72a492144060bc60415836aa1f8dc60949a75923f26d47c6007f16da092ef8b0",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_equalObjects.js",
+      "expected": {
+        "bytes": 2969,
+        "sha256": "c386d0f1a6cb4d2a8b2803ef06cd69199b2e00c7d3062a6ea8ab9b0308bac243"
+      },
+      "observed": {
+        "bytes": 2969,
+        "sha256": "c386d0f1a6cb4d2a8b2803ef06cd69199b2e00c7d3062a6ea8ab9b0308bac243",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_escapeHtmlChar.js",
+      "expected": {
+        "bytes": 477,
+        "sha256": "96451046e1ca9a2e38dafdd0635f163976631bea1a32688bfbed105f1c224940"
+      },
+      "observed": {
+        "bytes": 477,
+        "sha256": "96451046e1ca9a2e38dafdd0635f163976631bea1a32688bfbed105f1c224940",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_escapeStringChar.js",
+      "expected": {
+        "bytes": 519,
+        "sha256": "b6dacd270ee946173123a15ceb308d67b58bf15ec57fba31a7ed70a51f4f4a6a"
+      },
+      "observed": {
+        "bytes": 519,
+        "sha256": "b6dacd270ee946173123a15ceb308d67b58bf15ec57fba31a7ed70a51f4f4a6a",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_flatRest.js",
+      "expected": {
+        "bytes": 455,
+        "sha256": "366430a7a0db893ad22e3412c7bc3d6a27ac71f332cc27303cf9e5cb524c0b24"
+      },
+      "observed": {
+        "bytes": 455,
+        "sha256": "366430a7a0db893ad22e3412c7bc3d6a27ac71f332cc27303cf9e5cb524c0b24",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_freeGlobal.js",
+      "expected": {
+        "bytes": 171,
+        "sha256": "0b65c37b3c1ce6d1800cb59a330dde73f1009f0d10eeaf8fd45f7607b87db4c5"
+      },
+      "observed": {
+        "bytes": 171,
+        "sha256": "0b65c37b3c1ce6d1800cb59a330dde73f1009f0d10eeaf8fd45f7607b87db4c5",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getAllKeys.js",
+      "expected": {
+        "bytes": 453,
+        "sha256": "01e917e05dd9a3dce40c4b68fe47fe57b6b5a349074e00a4a60768b95fada6e5"
+      },
+      "observed": {
+        "bytes": 453,
+        "sha256": "01e917e05dd9a3dce40c4b68fe47fe57b6b5a349074e00a4a60768b95fada6e5",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getAllKeysIn.js",
+      "expected": {
+        "bytes": 486,
+        "sha256": "9609ec06ed5e1229cc9e6cc156be0806b9108483ae8bb2e45092c764ea011a71"
+      },
+      "observed": {
+        "bytes": 486,
+        "sha256": "9609ec06ed5e1229cc9e6cc156be0806b9108483ae8bb2e45092c764ea011a71",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getData.js",
+      "expected": {
+        "bytes": 323,
+        "sha256": "3548841b9b3df2daa0177abfce4c0a19dab91852b2f8cd05894e690cbc36a6b1"
+      },
+      "observed": {
+        "bytes": 323,
+        "sha256": "3548841b9b3df2daa0177abfce4c0a19dab91852b2f8cd05894e690cbc36a6b1",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getFuncName.js",
+      "expected": {
+        "bytes": 754,
+        "sha256": "ae247589c0407dbcc62a1ee3911b8561c9dbb2bb0b83dd8b7e15e59714da0eaa"
+      },
+      "observed": {
+        "bytes": 754,
+        "sha256": "ae247589c0407dbcc62a1ee3911b8561c9dbb2bb0b83dd8b7e15e59714da0eaa",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getHolder.js",
+      "expected": {
+        "bytes": 278,
+        "sha256": "0e3c1a5eaaa7bca69cd5d0f17b452e6e0444a55dacca036ebca04ffdd48fcbb6"
+      },
+      "observed": {
+        "bytes": 278,
+        "sha256": "0e3c1a5eaaa7bca69cd5d0f17b452e6e0444a55dacca036ebca04ffdd48fcbb6",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getMapData.js",
+      "expected": {
+        "bytes": 398,
+        "sha256": "4ab0307467b45546bd3d8146d67f0e123f2049e6934722653803fe90b3484374"
+      },
+      "observed": {
+        "bytes": 398,
+        "sha256": "4ab0307467b45546bd3d8146d67f0e123f2049e6934722653803fe90b3484374",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getMatchData.js",
+      "expected": {
+        "bytes": 571,
+        "sha256": "fbb4e029c9ad497872f30f15691e319807214aaa074b6a272c1d01d0ee319645"
+      },
+      "observed": {
+        "bytes": 571,
+        "sha256": "fbb4e029c9ad497872f30f15691e319807214aaa074b6a272c1d01d0ee319645",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getNative.js",
+      "expected": {
+        "bytes": 481,
+        "sha256": "b93d64fd14cab48b0ad9b0f1b896ee8dcd74d8d5a20ca9cae6f34aa4a68ae9ef"
+      },
+      "observed": {
+        "bytes": 481,
+        "sha256": "b93d64fd14cab48b0ad9b0f1b896ee8dcd74d8d5a20ca9cae6f34aa4a68ae9ef",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getPrototype.js",
+      "expected": {
+        "bytes": 161,
+        "sha256": "0d28834baa350bc2ff483720439732052e2695a44b52cce790c99677fc733cf4"
+      },
+      "observed": {
+        "bytes": 161,
+        "sha256": "0d28834baa350bc2ff483720439732052e2695a44b52cce790c99677fc733cf4",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getRawTag.js",
+      "expected": {
+        "bytes": 1137,
+        "sha256": "0023dec54160317b70d52df1d7918638bc16a2869b1bf355f0a4f3e755aa6faf"
+      },
+      "observed": {
+        "bytes": 1137,
+        "sha256": "0023dec54160317b70d52df1d7918638bc16a2869b1bf355f0a4f3e755aa6faf",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getSymbols.js",
+      "expected": {
+        "bytes": 884,
+        "sha256": "34d1bb981fb74a7c1193363e21f8d2634aca05436151bc2297bd9bbf0cd8080c"
+      },
+      "observed": {
+        "bytes": 884,
+        "sha256": "34d1bb981fb74a7c1193363e21f8d2634aca05436151bc2297bd9bbf0cd8080c",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getSymbolsIn.js",
+      "expected": {
+        "bytes": 752,
+        "sha256": "beb7a439db355b7f133a0460747b072bcf57f5f85f999b0e03262d2b409206c7"
+      },
+      "observed": {
+        "bytes": 752,
+        "sha256": "beb7a439db355b7f133a0460747b072bcf57f5f85f999b0e03262d2b409206c7",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getTag.js",
+      "expected": {
+        "bytes": 1836,
+        "sha256": "86877c73f440b311c85b96f32a5e05995f0e247ef86091bc3d5f4e585439f8c6"
+      },
+      "observed": {
+        "bytes": 1836,
+        "sha256": "86877c73f440b311c85b96f32a5e05995f0e247ef86091bc3d5f4e585439f8c6",
+        "exists": true
+      },
+      "match": true
+    },
+    {
+      "path": "ui/node_modules/lodash-es/_getValue.js",
+      "expected": {
+        "bytes": 323,
+        "sha256": "afff70502a4a536f971f961811013811c177e6f885d1e7e4e41c48c08ea6d6c7"
+      },
+      "observed": {
+        "bytes": 323,
+        "sha256": "afff70502a4a536f971f961811013811c177e6f885d1e7e4e41c48c08ea6d6c7",
+        "exists": true
+      },
+      "match": true
+    }
+  ],
+  "fullOSAndNonmoduleReadClosureVerified": false
+}

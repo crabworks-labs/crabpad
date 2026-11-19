@@ -392,11 +392,10 @@ name = "crabpad"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "crabpad-runtime",
+ "crabpad-stylec",
  "encoding_rs",
- "etagere",
  "fancy-regex",
- "gif",
- "image-webp",
  "imara-diff",
  "png",
  "pollster",
@@ -410,8 +409,31 @@ dependencies = [
  "wgpu",
  "windows-sys 0.60.2",
  "winit",
+]
+
+[[package]]
+name = "crabpad-runtime"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "etagere",
+ "gif",
+ "image-webp",
+ "png",
+ "pollster",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "taffy",
+ "wgpu",
+ "windows-sys 0.60.2",
+ "winit",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "crabpad-stylec"
+version = "0.1.0"
 
 [[package]]
 name = "crc32fast"

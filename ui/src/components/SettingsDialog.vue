@@ -22,8 +22,7 @@ import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifi
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
 import { usePlugins } from '../stores/plugins'
 import { useUi } from '../stores/ui'
-import AppSelect from './AppSelect.vue'
-import { AppButton, AppSwitch } from './native'
+import { AppButton, AppSelect, AppSwitch } from './native'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -146,6 +145,12 @@ function withCurrent(options: { value: string; label: string }[], current: strin
   if (options.some((f) => f.value === current)) return options
   return [{ value: current, label: current }, ...options]
 }
+
+/** 界面语言下拉（naive NSelect 的 options 形态；标签不走 i18n——两种语言各自原样展示） */
+const LOCALE_OPTIONS = [
+  { value: 'zh', label: '中文' },
+  { value: 'en', label: 'English' },
+]
 
 const fontOptions = computed(() => withCurrent(FONT_OPTIONS, draft.fontFamily))
 const cjkFontOptions = computed(() => withCurrent(CJK_FONT_OPTIONS, draft.cjkFontFamily))
@@ -561,15 +566,11 @@ onBeforeUnmount(() => {
           <h3>{{ t('st.editor') }}</h3>
           <div class="field-row">
             <label>{{ t('st.font') }}</label>
-            <AppSelect v-model="draft.fontFamily">
-              <option v-for="f in fontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
-            </AppSelect>
+            <AppSelect v-model:value="draft.fontFamily" :options="fontOptions" />
           </div>
           <div class="field-row">
             <label>{{ t('st.cjkFont') }}</label>
-            <AppSelect v-model="draft.cjkFontFamily">
-              <option v-for="f in cjkFontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
-            </AppSelect>
+            <AppSelect v-model:value="draft.cjkFontFamily" :options="cjkFontOptions" />
             <span class="hint">{{ t('st.cjkFontHint') }}</span>
           </div>
           <div class="field-row">
@@ -621,9 +622,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="field-row">
             <label>{{ t('st.uiFont') }}</label>
-            <AppSelect v-model="draft.uiFontFamily">
-              <option v-for="f in uiFontOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
-            </AppSelect>
+            <AppSelect v-model:value="draft.uiFontFamily" :options="uiFontOptions" />
             <span class="hint">{{ t('st.uiFontHint') }}</span>
           </div>
           <div class="field-row">
@@ -653,10 +652,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="field-row">
             <label>{{ t('st.lang') }}</label>
-            <AppSelect v-model="draft.locale">
-              <option value="zh">中文</option>
-              <option value="en">English</option>
-            </AppSelect>
+            <AppSelect v-model:value="draft.locale" :options="LOCALE_OPTIONS" />
           </div>
           <div class="field-row">
             <label>{{ t('st.remoteImages') }}</label>

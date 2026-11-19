@@ -2,7 +2,7 @@
 //
 // 只做重命名导出，因此 API、props、插槽与类名（n-card / n-button / …）与
 // naive 完全一致；外观由构建期从 naive 样式模块提取的
-// src/vline/native-naive.tbl 供给 V 线 CSS 规则表，组件根节点的 inline
+// crates/crabpad-runtime/src/vline/native-naive.tbl 供给 V 线 CSS 规则表，组件根节点的 inline
 // --n-* 变量经元素级级联求值。
 //
 // 用组件级深路径而非包根入口：包根 `export *` 会带上 discrete 等依赖
@@ -20,6 +20,13 @@ export { NConfigProvider as AppConfigProvider } from 'naive-ui/es/config-provide
 export { NDataTable as AppTable } from 'naive-ui/es/data-table'
 export { NDropdown as AppDropdown } from 'naive-ui/es/dropdown'
 export { NForm as AppForm } from 'naive-ui/es/form'
+export { NInput as AppInput } from 'naive-ui/es/input'
+export { NModal as AppModal } from 'naive-ui/es/modal'
+export { NRadio as AppRadio } from 'naive-ui/es/radio'
+export { NRadioGroup as AppRadioGroup } from 'naive-ui/es/radio'
+export { NSlider as AppSlider } from 'naive-ui/es/slider'
+export { NMessageProvider as AppMessageProvider, useMessage as useAppMessage } from 'naive-ui/es/message'
+export { NNotificationProvider as AppNotificationProvider, useNotification as useAppNotification } from 'naive-ui/es/notification'
 export { NPopover as AppPopover } from 'naive-ui/es/popover'
 export { NSelect as AppSelect } from 'naive-ui/es/select'
 export { NSwitch as AppSwitch } from 'naive-ui/es/switch'

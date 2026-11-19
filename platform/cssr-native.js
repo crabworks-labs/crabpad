@@ -10,7 +10,7 @@
 // 空适配器，mount 走 SSR 早退路径。
 //
 // 样式真源不在这里：naive 的规则表由 `tools/vue-nativec/extract-naive.mjs` 在
-// Node 里用同一 SSR 通道提取成 `src/vline/native-naive.tbl`，由 Rust 引擎消费。
+// Node 里用同一 SSR 通道提取成 `crates/crabpad-runtime/src/vline/native-naive.tbl`，由 Rust 引擎消费。
 // 运行时再挂一份 CSS 既无消费者也无处可放，所以 adapter 是 no-op。
 
 const context = { ids: new Set(), styles: [] }

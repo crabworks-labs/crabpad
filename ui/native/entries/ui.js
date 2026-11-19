@@ -10,7 +10,7 @@
 // 组件工装协议（与 Rust 侧 VlineApp::new_scene / --shot-ui 场景表镜像）：
 //   VLINE.mount(name, propsJson) —— 装载组件（Rust 每场景独立 QuickJS runtime）
 //   场景动作（openConfirm 等）—— 按组件场景自定；带参动作走 setProps/memTick 等
-//   VLINE.tap(id)/take()/diag()/unmount()
+//   VLINE.tap(id)/setRects(json)/take()/diag()/unmount()
 //
 // 根组件 = 薄包装（render 返回 h(Component, {...sceneProps})）：props 经响应式
 // 对象注入——场景可用 setProps() 换 props 触发重渲染（FileIcon 换扩展名等）。
@@ -21,38 +21,54 @@
 // 第十五批 B：nodeOps / patchProp / tap / take 全部交给 ops-core.js（本档曾内联
 // 一份缺 setScopeId/cloneNode/insertStaticContent 的旧渲染器，见 renderer-ops.js 头）。
 
-import '../components/host-shims.js'
-import { createRenderer, nextTick, h, reactive } from 'vue'
+import { installPreviewTimers } from '../components/host-shims.js'
+import { createRenderer, nextTick, h, reactive, Transition, TransitionGroup } from 'vue'
 import { createPinia } from 'pinia'
 import { createShell, createTap } from '../components/ops-core.js'
-import AboutDialog from 'D:/cache/code_agent/workspace/te/ui/src/components/AboutDialog.vue'
-import FileIcon from 'D:/cache/code_agent/workspace/te/ui/src/components/FileIcon.vue'
-import MessageBox from 'D:/cache/code_agent/workspace/te/ui/src/components/MessageBox.vue'
-import RecoveryBanner from 'D:/cache/code_agent/workspace/te/ui/src/components/RecoveryBanner.vue'
-import { memState } from 'D:/cache/code_agent/workspace/te/ui/src/aboutMem'
-import { msgState, confirmBox } from 'D:/cache/code_agent/workspace/te/ui/src/msgbox'
-import { useDocuments } from 'D:/cache/code_agent/workspace/te/ui/src/stores/documents'
-import { useUi } from 'D:/cache/code_agent/workspace/te/ui/src/stores/ui'
+import AboutDialog from '../../src/components/AboutDialog.vue'
+import FileIcon from '../../src/components/FileIcon.vue'
+import MessageBox from '../../src/components/MessageBox.vue'
+import RecoveryBanner from '../../src/components/RecoveryBanner.vue'
+import ScaffoldApp from '../../src/scaffold/App.vue'
+import LayoutFixture from '../../src/scaffold/LayoutFixture.vue'
+import { memState } from '../../src/aboutMem'
+import { msgState, confirmBox } from '../../src/msgbox'
+import { useDocuments } from '../../src/stores/documents'
+import { useUi } from '../../src/stores/ui'
+import {
+  AppConfigProvider as NaiveConfigProvider,
+  AppSelect as NaiveNSelect,
+  appDarkTheme,
+} from '../../src/components/native'
 
 const shell = createShell()
+const timers = installPreviewTimers(shell.onError)
 
 const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps })
 
-// 控件层适配：DOM Transition（依赖 transitionend/style 计算）退化为直通——
-// v-if 切换语义保留、过渡动画类名忽略（控件层第一批不实现动画）。
-// app.component 注册覆盖内置同名组件（配合 build-ui.cjs
-// isBuiltInComponent:()=>false 让 isProd 编译也走注册表）。
-// name/mode 声明为 props 消除「不可继承属性传给 fragment 根」告警；
-// 后续组件用到更多 Transition 属性（appear/duration/class*）时在此补齐。
-const NoopTransition = {
-  props: ['name', 'mode'],
-  setup(props, { slots }) {
-    return () => (slots.default ? slots.default() : null)
+// —— 组件注册表（每批适配新增；name 与 Rust 侧 --shot-ui 场景表镜像）——
+// NaiveSelect = naive 下拉（2026-10-31 AppSelect 迁 NSelect 后的 parity 基准场景；
+// 与 tools/webref/entries/harness.js 的同名包装逐字节同构——dark 主题 Provider +
+// 固定 options，webref 对照按「选中标签亮字带 + 几何 parity」双侧断言）。
+const NaiveSelect = {
+  render() {
+    return h(NaiveConfigProvider, { theme: appDarkTheme }, {
+      default: () =>
+        h('div', { style: 'padding:60px' }, [
+          h(NaiveNSelect, {
+            value: 'consolas',
+            options: [
+              { label: 'Cascadia Mono', value: 'cascadia' },
+              { label: 'Consolas', value: 'consolas' },
+              { label: '微软雅黑', value: 'yahei' },
+            ],
+            style: 'width:260px',
+          }),
+        ]),
+    })
   },
 }
-
-// —— 组件注册表（每批适配新增；name 与 Rust 侧 --shot-ui 场景表镜像）——
-const COMPONENTS = { AboutDialog, FileIcon, MessageBox, RecoveryBanner }
+const COMPONENTS = { AboutDialog, FileIcon, MessageBox, RecoveryBanner, NaiveSelect, ScaffoldApp, LayoutFixture }
 
 let app = null
 let componentName = ''
@@ -91,6 +107,14 @@ function memSnapshot(hostWS, hostPriv, webWS, webPriv, webProcCount) {
 }
 
 const VLINE = {
+  // 布局验收私有读回：只读构建器封在实际组件上的源码指纹，不从磁盘/请求补值。
+  __layoutSourceHash() {
+    const hash = LayoutFixture.__crabpadLayoutSourceHash
+    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
+      throw new Error('layout fixture source seal missing or invalid')
+    }
+    return hash
+  },
   mount(name, propsJson) {
     componentName = name || 'MessageBox'
     const Component = COMPONENTS[componentName]
@@ -98,10 +122,13 @@ const VLINE = {
     sceneProps = reactive(parseProps(propsJson))
     // 根包一层「props 转发器」：换 props（setProps）→ 重渲染走真实响应式路径
     const Root = {
-      render: () => h(Component, { ...sceneProps }),
+      render: () => componentName === 'AboutDialog'
+        ? h(NaiveConfigProvider, { abstract: true, theme: appDarkTheme }, { default: () => h(Component, { ...sceneProps }) })
+        : h(Component, { ...sceneProps }),
     }
     app = renderer.createApp(Root)
-    app.component('Transition', NoopTransition)
+    app.component('Transition', Transition)
+    app.component('TransitionGroup', TransitionGroup)
     // 渲染期错误收集（QuickJS 无 stderr 观感，经 diag 暴露给 Rust 冒烟断言）
     app.config.errorHandler = shell.onError
     app.config.warnHandler = shell.onWarn
@@ -121,6 +148,18 @@ const VLINE = {
   openAndFlush() {
     confirmBox('确定要删除所选文件吗？', { danger: true })
     return nextTick().then(() => shell.join())
+  },
+  // 布局回传（逻辑 CSS px）：整帧落定后按位置/视口/内容尺寸分别通知。
+  // join 不清空 ops；Rust 随后的 sync/take 仍须消费本轮回调产生的变更。
+  setRects(json) {
+    let data = {}
+    try {
+      data = JSON.parse(String(json || '{}')) || {}
+    } catch (e) {
+      shell.errs.error = String(e)
+    }
+    shell.setRects(data)
+    return shell.join()
   },
   // 换 props（响应式）：只传要改的键（setProps({name:'README'})）
   setProps(json) {
@@ -143,16 +182,22 @@ const VLINE = {
       title: msgState.current ? (msgState.current.title || '') : '',
       message: msgState.current ? msgState.current.message : '',
       timers: globalThis.__vlineTimers,
+      timerRuntime: timers.stats(),
       scene: sceneDiag(),
       error: shell.errs.error,
       warn: shell.errs.warn,
     })
   },
   // 热修 §13 定稿语义（按类型派发 + 带坐标 + target=命中元素），见 ops-core.js
+  imageState: shell.imageState,
+  transitionEvent: shell.transitionEvent,
+  animationEvent: shell.animationEvent,
   tap: createTap(shell),
   take: () => shell.take(),
+  pumpTimers: () => timers.pump(),
+  timerWaitMs: () => String(timers.waitMs()),
   unmount() {
-    app.unmount()
+    try { app.unmount() } finally { timers.dispose() }
     return shell.join()
   },
 }

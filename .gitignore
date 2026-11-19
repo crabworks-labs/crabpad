@@ -27,6 +27,7 @@ docs
 .mimosa
 .tmp
 .dsh
+.dsh-ops/
 .dsh-acl-recovery/
 
 # 本地 ASR 资产树（2026-10-24 D1 放行）：approved/v1 白名单逐层放行（gitignore

@@ -106,15 +106,84 @@ const gateShotVline = (out, res) => {
   }
 }
 
-// --shot-ui 是全场景表：终态行 `failed=[] ALL PASS` 才算收口，
-// 任一场景的 `FAIL(...)` 行即使被终态行盖掉也单独列出来。
+// --shot-ui 必须恰好一条终态，六个所需场景各出现一次且 failed=[] ALL PASS。
+// 不能从多条（甚至互相矛盾的）终态里挑一条绿的；场景的 FAIL token（含裸 FAIL）
+// 即使未进入 failed 账目，也必须独立翻红并保留原始归因行。
 const gateShotUi = (out, res) => {
-  const all = /shot-ui: scenes=\[[^\]]*\] failed=\[\] ALL PASS/.test(out)
-  const bad = (out.match(/^[^\n]*FAIL\([^\n]*$/gm) || []).concat(all ? [] : ['终态行缺失或 failed 非空'])
+  const wants = ['mbox', 'banner', 'fileicon', 'about', 'naiveselect', 'scaffold']
+  const lines = out.split(/\r?\n/)
+  const terminals = lines.filter((line) => /^\s*shot-ui:/.test(line))
+  const done = terminals.length === 1
+    ? /^shot-ui: scenes=\[([^\]]*)\] failed=\[([^\]]*)\] (ALL PASS|FAIL)$/.exec(terminals[0])
+    : null
+  const scenes = done ? done[1].split(',') : []
+  const missing = wants.filter((name) => !scenes.includes(name))
+  const duplicates = scenes.filter((name, i) => scenes.indexOf(name) !== i)
+  const unexpected = scenes.filter((name) => !wants.includes(name))
+  const bad = lines.filter((line) => /^\s*shot-[\w-]+:/.test(line) && /\bFAIL\b/.test(line))
+  if (terminals.length !== 1) {
+    bad.push(`终态行数=${terminals.length}，期望恰好 1 条`)
+  } else if (!done) {
+    bad.push(`终态行格式无效：${terminals[0]}`)
+  } else {
+    if (missing.length || duplicates.length || unexpected.length) {
+      bad.push(
+        `场景表=[${done[1]}] 期望=[${wants.join(',')}] ` +
+        `缺失=${JSON.stringify(missing)} 重复=${JSON.stringify(duplicates)} 非预期=${JSON.stringify(unexpected)}`,
+      )
+    }
+    if (done[2] !== '' || done[3] !== 'ALL PASS') {
+      bad.push(`终态 failed=[${done[2]}] verdict=${done[3]}，期望 failed=[] ALL PASS`)
+    }
+  }
+  const all = !!done && bad.length === 0
   return {
-    ok: !res.error && res.status === 0 && all && bad.length === 0,
-    detail: `exit=${res.status} ${all ? 'ALL PASS' : '未见 ALL PASS'}`,
+    ok: !res.error && res.status === 0 && all,
+    detail: `exit=${res.status} 终态=${terminals.length}/1 场景=${scenes.length}/${wants.length} ${all ? 'ALL PASS' : '未通过全场景终态校验'}`,
     badLines: bad.length ? bad : tailLines(out, 4),
+  }
+}
+
+// CSS 布局数学/双引擎：34 case × DPI 1/1.5/2 = 102 pair。唯一完整终态与
+// 逐 pair 记录一起对账；失败标记不能被绿色终态覆盖，也不能只看退出码。
+const gateLayout = (out, res) => {
+  const lines = out.split(/\r?\n/)
+  const terminals = lines.filter((line) => /^\s*layout:\s*verdict\b/.test(line))
+  const terminalTokens = (out.match(/\blayout:\s*verdict\b/g) || []).length
+  const done = terminals.length === 1 && terminalTokens === 1
+    ? /^layout: verdict: (PASS|FAIL) pairs=(\d+)\/(\d+) failures=(\d+)(?: output=.+)?$/.exec(terminals[0])
+    : null
+  const bad = lines.filter((line) => /^\s*layout(?:-json)?:/.test(line) && /\bFAIL\b/.test(line))
+  if (terminals.length !== 1 || terminalTokens !== 1) {
+    bad.push(`布局终态行数=${terminals.length} token=${terminalTokens}，期望恰好 1 条`)
+  } else if (!done) {
+    bad.push(`布局终态行格式无效：${terminals[0]}`)
+  } else if (done[1] !== 'PASS' || done[2] !== '102' || done[3] !== '102' || done[4] !== '0') {
+    bad.push(`布局终态 verdict=${done[1]} pairs=${done[2]}/${done[3]} failures=${done[4]}，期望 PASS pairs=102/102 failures=0`)
+  }
+  const pairLines = lines.filter((line) => /^\s*layout:\s*PASS\b/.test(line))
+  const pairs = new Set()
+  const cases = new Map()
+  for (const line of pairLines) {
+    const pair = /^layout: PASS case=([a-z][a-z0-9-]*) dpi=(1|1\.5|2) checks=([1-9]\d*) failures=0$/.exec(line)
+    if (!pair) {
+      bad.push(`布局配对行无效：${line}`)
+      continue
+    }
+    const key = `${pair[1]}@${pair[2]}`
+    if (pairs.has(key)) bad.push(`布局配对重复：${line}`)
+    pairs.add(key)
+    if (!cases.has(pair[1])) cases.set(pair[1], new Set())
+    cases.get(pair[1]).add(pair[2])
+  }
+  if (pairLines.length !== 102 || pairs.size !== 102 || cases.size !== 34 || [...cases.values()].some((dpis) => dpis.size !== 3)) {
+    bad.push(`布局配对记录=${pairLines.length} 唯一配对=${pairs.size} case=${cases.size}，期望 102 条 / 34 case 各含 DPI 1/1.5/2`)
+  }
+  if (res.status !== 0 || res.error) bad.push(`布局进程 exit=${res.status}${res.error ? ` error=${res.error.message}` : ''}，期望 exit=0 且无启动错误`)
+  return {
+    ok: bad.length === 0,
+    detail: `exit=${res.status} 终态=${terminals.length}/1 pairs=${done ? `${done[2]}/${done[3]}` : '无有效终态'} failures=${done ? done[4] : '未知'} 配对行=${pairs.size}/102`,
+    badLines: bad,
   }
 }
 
@@ -145,11 +214,20 @@ const steps = [
     '--expect', '乡村振兴',
   ], exitOnly, true),
   TOOL('check-coverage-tools 口径锁', 'python', [path.join('tools', 'check-coverage-tools.py')]),
-  TOOL('node --test tools/tests', 'node', ['--test', 'tools/tests/*.test.cjs']),
+  // Native examples create GPU devices and invoke the installed process loader;
+  // run every file serially instead of racing dozens of launches for the same host.
+  TOOL('node --test tools/tests', 'node', ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs']),
   // 三套截图档缺 exe 也**照记一条 FAIL**：缺件不能是静默绿。
   { ...TOOL('shot-app-full 全帧表', EXE, ['--shot-app-full', path.join(SHOT_DIR, 'app-full')], gateShotAppFull), needsExe: true },
   { ...TOOL('shot-vline V 线点击/图像', EXE, ['--shot-vline', path.join(SHOT_DIR, 'shot-vline')], gateShotVline), needsExe: true },
   { ...TOOL('shot-ui 组件场景表', EXE, ['--shot-ui', path.join(SHOT_DIR, 'shot-ui')], gateShotUi), needsExe: true },
+  // 跨引擎保真：V 线与官方 Browser Use 采集的同源六帧，双侧不变量 + 几何 parity。
+  // 经 CRABPAD_WEBREF_BROWSER_RESULTS 导入封印结果；缺采集/缺 exe 照记 FAIL，
+  // 不从 shell 启动浏览器；工具在本轮新目录重新执行 crabpad --shot-ui。
+  { ...TOOL('webref 跨引擎保真', 'node', [path.join('tools', 'check-webref.cjs')]), needsExe: true },
+  // 第18档：同源空盒数学期望 + native/Edge 逐轴对照（物理容差仍为工具内的 1px）。
+  // 工具负责缺 Edge/bundle/表等输入失败；verify 缺产品 exe 也照记 FAIL，不跳档。
+  { ...TOOL('layout CSS 布局数学/双引擎', 'node', [path.join('tools', 'check-layout.cjs'), '--exe', EXE], gateLayout), needsExe: true },
 ]
 
 const haveExe = fs.existsSync(EXE)
@@ -215,6 +293,6 @@ function slug(name) {
 }
 
 // 闸门自身可被 tools/tests/verify-gates.test.cjs 直接喂日志断言（判据必须有区分力）。
-module.exports = { exitOnly, gateShotAppFull, gateShotVline, gateShotUi, steps, slug }
+module.exports = { exitOnly, gateShotAppFull, gateShotVline, gateShotUi, gateLayout, steps, slug }
 
 if (require.main === module) runAll()

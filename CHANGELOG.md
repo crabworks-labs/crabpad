@@ -4,6 +4,50 @@
 
 ## [未发布] - 2026-10-19
 
+### 原生脚手架批次（2026-11-18/19 隔夜收口）
+
+- **独立 starter 全链打通（真实物料）**：`tools/create-scaffold.cjs` 生成 starter
+  （模板 + native 运行时/编码器二进制 + 生成物料继承 + 许可捕获）→ starter 内
+  `npm install --prefer-offline`（46 包，纯离线缓存）→ `native/cli.cjs build`
+  生产构建 PASS（esbuild + SFC + CSS 审计 + stylec + 原生 --check）→
+  `native/cli.cjs package` = build + writeDistribution v2 + packageStandalone
+  ⇒ CANDIDATE_ONLY 228 文件 / 36.6 MB。候选自曝未验证边界（干净机器、
+  独立依赖分发、再分发许可终审）
+- **生成物料真实捕获与提升**：`assets/licenses/generated-components/`（80 文件）
+  由封存 checkpoint（`target/native-autonomous-20261115/`，只读）经
+  `prepare → captureGeneratedMaterials 唯一授权提升口` 落地；
+  component = 活表 166657/683e3b2a，A/B 封存原件 byteEqual。捕获工具要求
+  ordinary 单链文件 ⇒ nvm4w 硬链接 node.exe 需字节级单链副本（身份由
+  size+sha256 钉住）；record 自指钉住当前校验器身份 ⇒ 校验器再改动必须
+  重跑 prepare+promote
+- **闸门补修（全部 RED→绿留痕）**：① build 入口消费门控 `STARTER_INCOMPLETE`
+  （失败 marker 此前无消费端拒绝）；② `scaffold-project.cjs` 错误行补
+  `componentPath`（同族唯一缺者）；③ followup 三族：重复 `--tools` 单次钉死、
+  保留名大小写别名折叠拒绝（公共读口的 INCOMPLETE.txt 标记改精确拼写判定，
+  精确名 pending 语义保持）、原始标量校验先于缺声明；④ raw trace `coverage`
+  自曝键两处放行（夹具没有、真机 checkpoint 有）；⑤ capability-snapshot
+  竞态单测的依赖白名单补物料预检桩（create-scaffold 新增
+  generated-materials 依赖后该单测「Unexpected generator dependency」红）；
+  ⑥ 手动重打 bundle 后必须重写 `target/bundles/assets.manifest.json`
+  （`crabpad.exe --write-manifest`，build-id/banner/manifest 三处同一值——
+  verify 全量闸门抓到 11-14 旧清单 vs 11-18 新 build-id 的真实违约）；
+  ⑦ followup 子进程探针迁入 `tools/tests/helpers/`，隐藏旧 `target/` 脚本
+  复跑 25/25，清空构建目录不再丢失测试依赖；遗留 UI 诊断副本已移出工作树；
+  ⑧ 哈希物料/规则表/捕获校验器与钉住的输入源码禁 Git 文本转换，真实
+  add→write-tree→checkout-index 负控：无保护 84/110 文件变字节而 Git 报干净，
+  有保护 0/110；独立新增往返测试 4/4（不冒充封存的全量 1083 条结果）
+- **验收终态**：`cargo test --lib --workspace` **771/0/1**（拆分后裸 `--lib`
+  只测根包 430，必须 `--workspace`）；五套物料回归 **253/253**；ui **434/434**
+  + vue-tsc 干净；`verify.cjs` **16/18**（门 13 全量 tools/tests 1083/1083；
+  webref 跨引擎保真与 layout 布局数学两门为设计上的 fail-closed——缺官方
+  Browser Use 采集结果即 FAIL，属目标明示保留的浏览器边界，冻结采集目录
+  已备好 `target/webref-capture-20261119/`）；smoke **7/7**（含新增 scaffold
+  活窗例）
+- **本地证据**：[批次索引](docs/test-evidence/2026-11-19-scaffold-chain-real/README.md)
+  与 `checksums.json` 留在本机，不随源码提交。逐文件复核 72,950 个文件，零差异。
+  Rust、vue-tsc 和七例 smoke 的本轮原始日志未找回；上述三项为运行记录，旧批次
+  日志不替代本轮证据。
+
 ### 会议语音整改（2026-10-25）
 
 - **语种透传**：`asrLang` 默认改 `zh` 并一路传到引擎实例；引擎复用键加入 language
@@ -268,8 +312,8 @@
   bundle 解析序新增第 0 候选 `CRABPAD_BUNDLE_DIR`；资产对账在**建窗之前**完成
   （错位资产不再先给用户一个空白窗）。
 - **资产对账（§6.3）**：`assets.manifest.json`（每文件 sha256 + size + 整包 buildId）由
-  `tools/package-app.ps1` 生成；exe 侧纯 Rust `src/sha256.rs`（FIPS 180-4，**零新增依赖**）+
-  `src/asset_manifest.rs` 校验，不符走一次性 MessageBoxW 可读错误并 exit 2，**不静默加载**；
+  `tools/package-app.ps1` 生成；exe 侧纯 Rust `crates/crabpad-runtime/src/sha256.rs`（FIPS 180-4，**零新增依赖**）+
+  `crates/crabpad-runtime/src/asset_manifest.rs` 校验，不符走一次性 MessageBoxW 可读错误并 exit 2，**不静默加载**；
   清单缺席 = 源码树/开发布局，跳过校验。
 - **一键编译管线**：`tools/build-all.ps1 [-Installer] [-Test] [-SkipUi|-SkipStyles|-SkipPackage]`
   固化「bundle → CSS 规则表 → cargo release → 组包 → ISCC」五步，任一步非零即中止；
@@ -405,7 +449,7 @@
   `gui_poc::tools` 因此被 `cargo test --lib` 直接覆盖（原 py/mjs 自带零测试，靠外部脚本起子进程代跑）。
   **验收口径 = 与旧工具产物 `cmp` 逐字节相同**：`native-styles.tbl` 707 条规则与 node 版只差
   第一行 provenance 注释。搬 `sha256-const` 时顺手把「打印常量表由人贴进 Rust」升级成
-  「推导 + 与 `src/sha256.rs` 编译期常量对账，不等即非零退出」——原形态里「贴错一位」只会让
+  「推导 + 与 `crates/crabpad-runtime/src/sha256.rs` 编译期常量对账，不等即非零退出」——原形态里「贴错一位」只会让
   校验恒失败且没有任何闸门会发现。
 - **D｜装载预检五档从 Node V8 搬进产品真正跑的 QuickJS**（`src/tools/check.rs`，
   `crabpad-tools check-{bridge,app,chrome,kernel,stores}`）：同一个 rquickjs、同一份
@@ -432,7 +476,7 @@
     一类：测试 fixture 把 zip 摆在了同一个错位置，于是「缺 zip 必须拒」那条断言对着一个
     从不存在的路径空过——fixture 与实现共谋的错，单测永远抓不住。现在三件套逐个缺一次，
     且断言「拒绝时必须还没有写出批次目录」。
-  ③ 沙箱里 `crabpad-tools styles` 写 `src/vline/native-styles.tbl` 被拒（os error 5），
+  ③ 沙箱里 `crabpad-tools styles` 写 `crates/crabpad-runtime/src/vline/native-styles.tbl` 被拒（os error 5），
     `build-all.ps1` 的 ②b 步红而**产物仍是上一代**：这类「工具写不进自己的产物目录」必须用
     scratch-root 复算 + `cmp` 证明在场版本仍是当前 CSS 的编译产物，而不是靠 `-SkipStyles` 跳过。
     同一条写过滤也挡住 `archive-evidence` 写 `docs/`（90 个目标文件逐个「拒绝访问」+ exit=1，

@@ -505,7 +505,8 @@
   // 宿主逐帧 pump 走墙钟，观感与浏览器一致。
   var clockOffset = 0
   var nowFn = function () {
-    return (typeof G.__nowMs === 'function' ? G.__nowMs() : Date.now()) + clockOffset
+    return (typeof G.__vlineNowMs === 'function' ? G.__vlineNowMs()
+      : typeof G.__nowMs === 'function' ? G.__nowMs() : Date.now()) + clockOffset
   }
   G.setTimeout = function (fn, delay) {
     var id = nextTimerId++
@@ -528,6 +529,11 @@
   G.clearInterval = function (id) {
     G.clearTimeout(id)
   }
+  // CSS phases must wait for a later host pump, not host-shims' synchronous rAF.
+  G.requestAnimationFrame = function (fn) {
+    return G.setTimeout(function () { fn(nowFn()) }, 16)
+  }
+  G.cancelAnimationFrame = function (id) { G.clearTimeout(id) }
   /** 宿主 pump 每帧调用：执行到期回调（回调内可再排定时器） */
   G.__editorShimTick = function () {
     var now = nowFn()
@@ -745,6 +751,7 @@
     }
     if (G.document) {
       for (var key in richDocument) {
+        if (G.document.__vlineDocument && (key === 'addEventListener' || key === 'removeEventListener')) continue
         if (Object.prototype.hasOwnProperty.call(richDocument, key)) G.document[key] = richDocument[key]
       }
     } else {
@@ -760,6 +767,7 @@
     }
     /** 宿主派发文档级事件（点外部收起菜单/Escape 等；控件层命中后调用） */
     G.__editorShimDispatchDoc = function (type, ev) {
+      if (G.document.__vlineDocument) return G.__vlineDispatchDocument(type, ev || {})
       var arr = docListeners[type]
       if (!arr) return 0
       var n = 0

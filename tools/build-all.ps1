@@ -12,7 +12,7 @@
 #                                                 一并没掉——要留底请在发起编译前自行拷出
 #   ① node tools/build-ui.cjs                  → 五档 bundle（target/bundles/*.cjs，首部戳 buildId）+ build-id.txt
 #   ② cargo build --release --bin crabpad-tools → target/release/crabpad-tools.exe（工具壳，不进包）
-#   ②b crabpad-tools.exe styles                → src/vline/native-styles.tbl（CSS 规则表，编译期内嵌）
+#   ②b crabpad-tools.exe styles                → crates/crabpad-runtime/src/vline/native-styles.tbl（CSS 规则表，编译期内嵌）
 #   ③ cargo build --release --bin crabpad      → target/release/crabpad.exe
 #   ④ node tools/verify.cjs（仅 -Checks）      → 14 条闸门逐条退出码/verdict 汇总，任一红即中止
 #   ⑤ tools/package-app.ps1                   → target/dist-app/crabpad-vline/（外置资产 +
@@ -80,9 +80,10 @@ if (-not $SkipStyles) {
     }
 }
 if ($Test) {
-    Invoke-Step '单测（-Test）' { cargo test --offline }
+    Invoke-Step '单测（-Test）' { cargo test --offline --release --workspace --lib }
 }
-Invoke-Step '3 Rust release' { cargo build --offline --release --bin crabpad }
+Invoke-Step '3 Rust release' { cargo build --offline --release --workspace }
+Invoke-Step '3b Bundle 清单（seal-bundles.cjs）' { node tools/seal-bundles.cjs }
 if ($Checks) {
     # verify.cjs 自己逐条打印退出码/verdict 并以「失败项数」决定退出码；这里只认它的终态退出码。
     Invoke-Step '4 全套闸门（verify.cjs）' { node tools/verify.cjs }

@@ -14,6 +14,17 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 /// 文件大小上限（MVP：rope 全量装载；大文件虚拟化属 K5 会话批次）
 pub const MAX_OPEN_BYTES: u64 = 32 * 1024 * 1024;
 
+/// 资源根拒绝符号链接；Windows junction/mount point 同属 reparse point。
+pub fn is_link_metadata(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    { metadata.file_type().is_symlink() }
+}
+
 /// 编码探测 + 解码。返回 (文本, 编码名)。
 /// UTF-16BE BOM 文件极少见，MVP 按容错解码（lossy）不单列编码名。
 pub fn detect_and_decode(bytes: &[u8]) -> (String, &'static str) {
@@ -363,67 +374,14 @@ pub fn reveal_in_explorer(path: &str) {
     }
 }
 
-const CF_UNICODETEXT: u32 = 13;
-
-/// 读剪贴板（CF_UNICODETEXT；非文本/占用 = None）
+/// Product compatibility surface over the shared platform clipboard.
 pub fn clipboard_get() -> Option<String> {
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, OpenClipboard,
-    };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return None;
-        }
-        let out = (|| {
-            let h = GetClipboardData(CF_UNICODETEXT);
-            if h.is_null() {
-                return None;
-            }
-            let ptr = GlobalLock(h as HANDLE) as *const u16;
-            if ptr.is_null() {
-                return None;
-            }
-            let mut len = 0usize;
-            while *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
-            GlobalUnlock(h as HANDLE);
-            Some(s)
-        })();
-        CloseClipboard();
-        out
-    }
+    crabpad_runtime::platform::clipboard_get().ok()
 }
 
-/// 写剪贴板（CF_UNICODETEXT；失败静默——MVP 无错误弹层通道时不动 UI）
 pub fn clipboard_set(text: &str) {
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-    };
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
-    wide.push(0);
-    let bytes = wide.len() * 2;
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return;
-        }
-        EmptyClipboard();
-        let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if !h.is_null() {
-            let ptr = GlobalLock(h as HANDLE) as *mut u16;
-            if !ptr.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-                GlobalUnlock(h as HANDLE);
-                SetClipboardData(CF_UNICODETEXT, h as HANDLE);
-                // 所有权移交剪贴板（成功时不 GlobalFree）
-            }
-        }
-        CloseClipboard();
+    if let Err(error) = crabpad_runtime::platform::clipboard_set(text) {
+        eprintln!("clipboard: {error}");
     }
 }
 

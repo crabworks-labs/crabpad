@@ -3,3 +3,24 @@
 # （比对前先做了同一转换）——后果是 checksums.json 对不上，真机 ASR 用例
 # 报「tokens.txt 哈希不符」，看起来像引擎/模型坏了，实际是检出动作改写了字节。
 assets/asr/** -text
+
+# 脚手架物料及捕获记录钉住的源码身份也按字节校验；保留原件的 LF/CRLF，
+# 不让 add/checkout 在 Git 仍报干净时悄悄改写。行为负控见 material-git-roundtrip.test.cjs。
+assets/licenses/** -text
+# Captured source and upstream license text keep their original trailing spaces.
+assets/licenses/generated-components/sources/** whitespace=-blank-at-eol,cr-at-eol
+assets/licenses/rquickjs-sys-0.14.0-QUICKJS-LICENSE.txt whitespace=-blank-at-eol
+crates/crabpad-runtime/src/vline/native-*.tbl -text
+tools/lib/generated-materials.cjs -text
+tools/capture-generated-components.cjs -text
+tools/vue-nativec/*.mjs -text whitespace=cr-at-eol
+Cargo.toml -text whitespace=cr-at-eol
+Cargo.lock -text
+build.rs -text whitespace=cr-at-eol
+ui/package-lock.json -text whitespace=cr-at-eol
+src/tools/styles.rs -text
+src/bin/crabpad-tools.rs -text
+crates/crabpad-stylec/src/css.rs -text
+crates/crabpad-stylec/src/table.rs -text
+crates/crabpad-runtime/src/vline/style.rs -text
+crates/crabpad-runtime/src/vline/animation.rs -text

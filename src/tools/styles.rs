@@ -2,96 +2,28 @@
 //!
 //! 产物两份，职责不同：
 //! 1. `target/native-styles.json` —— 覆盖率报告（`coverage-sheet` 子命令读它做对账）；
-//! 2. `src/vline/native-styles.tbl` —— 运行期真源，`cssrules.rs` 用 `include_str!` 烘进
+//! 2. `crates/crabpad-runtime/src/vline/native-styles.tbl` —— 运行期真源，`cssrules.rs` 用 `include_str!` 烘进
 //!    exe，32 帧像素回归按它出图。
 //!
 //! **移植验收口径 = `.tbl` 与 node 版逐字节相同**（先 `cmp` 过才接调用方）。
 //! 因此这里刻意保留若干「看起来像 bug」的照抄行为（清单见 `css.rs` 头部），
-//! 而把真正的缺口变成**可枚举的记账**：`!important` 取位与媒体条件规则原本被静默丢弃，
-//! 现在计数打印并写进 JSON 的 `dropped`——「静默」才是缺陷，改运行期语义不是本轮范围。
+//! 编码委托 crabpad-stylec：保留 !important 优先级与有界 @media 条件，
+//! 不支持的条件可读拒编；其它报告字段继续保留原解析来源和覆盖口径。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use super::css::{self, Compound};
+use super::css;
+#[cfg(test)]
+use super::css::Compound;
+#[cfg(test)]
+use crabpad_stylec::table::comb_code;
 use super::{fail, read_lenient, walk_files, Repo};
 
-/// chain 段首字段：组合符编码（`''|d|c|a|s`，与 `cssrules.rs::parse_chain` 同表）
-fn comb_code(c: &str) -> &'static str {
-    match c {
-        "" => "",
-        " " => "d",
-        ">" => "c",
-        "+" => "a",
-        "~" => "s",
-        // JS 侧 `combCode[c.combinator] ?? 'd'`：首段是 `''` 已在表内，落到这里的只有未知值
-        _ => "d",
-    }
-}
-
-/// 对应 `clean(s)`：`replace(/[\t\r\n]+/g, ' ').trim()`
-fn clean(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut run = false;
-    for c in s.chars() {
-        if c == '\t' || c == '\r' || c == '\n' {
-            run = true;
-            continue;
-        }
-        if run {
-            out.push(' ');
-            run = false;
-        }
-        out.push(c);
-    }
-    if run {
-        out.push(' ');
-    }
-    css::trim(&out).to_string()
-}
-
-fn attr_code(a: &str) -> String {
-    clean(a).replace(',', "%2C")
-}
-
-/// 特异性 = ids·10^6 + classes·10^3 + tags。用 `u64`：JS 侧是双精度数（安全到 2^53），
-/// `u32` 在极端选择器（≥4295 个 id）上会回绕成负数语义外的假序，`i32` 更不必说。
-fn spec_of(chain: &[Compound]) -> u64 {
-    let mut ids = 0u64;
-    let mut clss = 0u64;
-    let mut tags = 0u64;
-    for c in chain {
-        if !c.id.is_empty() {
-            ids += 1;
-        }
-        clss += c.classes.len() as u64;
-        if !c.tag.is_empty() {
-            tags += 1;
-        }
-    }
-    ids * 1_000_000 + clss * 1_000 + tags
-}
-
-fn chain_code(chain: &[Compound]) -> String {
-    chain
-        .iter()
-        .map(|c| {
-            format!(
-                "{},{},{},{},{},{},{}",
-                comb_code(&c.combinator),
-                c.tag,
-                c.id,
-                c.classes.join(" "),
-                c.pseudos.join(" "),
-                c.pseudo_elements.join(" "),
-                c.attrs.iter().map(|a| attr_code(a)).collect::<Vec<_>>().join(" ")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("|")
-}
+#[cfg(test)]
+use crabpad_stylec::table::{chain_code, clean, spec_of};
 
 /// `<style …>…</style>` 块（保序、可多块）。
 ///
@@ -207,6 +139,13 @@ struct JsonRule<'a> {
     media: &'a str,
     decls: &'a [JsonDecl],
     src: &'a str,
+    table: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonKeyframe {
+    progress: u32,
+    decls: Vec<JsonDecl>,
 }
 
 #[derive(serde::Serialize)]
@@ -215,6 +154,9 @@ struct JsonAt<'a> {
     prelude: &'a str,
     media: &'a str,
     src: &'a str,
+    keyframes: Vec<JsonKeyframe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -326,6 +268,23 @@ pub fn run(repo: &Repo, args: &[String]) -> i32 {
         }
     }
 
+    let mut keyframe_tables = Vec::new();
+    for at in &at_rules {
+        if at.name == "@keyframes" {
+            if keyframe_tables.iter().filter(|table: &&Option<String>| table.is_some()).count() >= 128 {
+                return fail("keyframes 超过 128 定义上限");
+            }
+            match crabpad_stylec::keyframe_rows(at).and_then(|table|crabpad_stylec::conditional_rows(&at.media,&table)) {
+                Ok(table) => keyframe_tables.push(Some(table)),
+                Err(error) => return fail(error),
+            }
+        } else if at.name=="@media" {
+            let condition=if at.media.is_empty() {at.prelude.clone()} else {format!("{} && {}",at.media,at.prelude)};
+            if let Err(error)=crabpad_stylec::media::encode(&condition) {return fail(error);}
+            keyframe_tables.push(None);
+        } else { keyframe_tables.push(None); }
+    }
+
     let stats = css::summarize(&rules, &at_rules);
     let declared: BTreeSet<String> = stats.classes.iter().map(|(c, _)| c.clone()).collect();
 
@@ -348,8 +307,16 @@ pub fn run(repo: &Repo, args: &[String]) -> i32 {
                 .collect()
         })
         .collect();
-    let dropped_important: usize = rules.iter().flat_map(|r| r.decls.iter()).filter(|d| d.important).count();
-    let dropped_media: usize = rules.iter().filter(|r| !r.media.is_empty()).count();
+    let mut rule_tables=Vec::new();
+    for rule in &rules {
+        let table=crabpad_stylec::table::rule_row(rule).map(|row|format!("{row}\n"));
+        let table=match table.map(|table|crabpad_stylec::conditional_rows(&rule.media,&table)).transpose() {
+            Ok(table)=>table,Err(error)=>return fail(error),
+        };
+        rule_tables.push(table);
+    }
+    let dropped_important: usize = 0;
+    let dropped_media: usize = 0;
     let dropped_empty: usize = rules.iter().filter(|r| r.decls.is_empty()).count();
 
     let report = Report {
@@ -376,12 +343,17 @@ pub fn run(repo: &Repo, args: &[String]) -> i32 {
                 media: &r.media,
                 decls: &decl_index[i],
                 src: &rule_src[i],
+                table: rule_tables[i].clone(),
             })
             .collect(),
         at_rules: at_rules
             .iter()
             .enumerate()
-            .map(|(i, a)| JsonAt { name: &a.name, prelude: &a.prelude, media: &a.media, src: &at_src[i] })
+            .map(|(i, a)| JsonAt { name: &a.name, prelude: &a.prelude, media: &a.media, src: &at_src[i],
+                keyframes: a.keyframes.iter().map(|stop| JsonKeyframe { progress: stop.progress,
+                    decls: stop.decls.iter().map(|decl| JsonDecl { prop: decl.prop.clone(), value: decl.value.clone(), important: decl.important }).collect(),
+                }).collect(), table: keyframe_tables[i].clone(),
+            })
             .collect(),
         stats: StatsJson {
             rules: stats.rules,
@@ -414,7 +386,7 @@ pub fn run(repo: &Repo, args: &[String]) -> i32 {
     }
 
     // ---- 产物 ②：Rust 侧消费的规则表（TSV，零依赖、确定性）----
-    let tbl = root.join("src").join("vline").join("native-styles.tbl");
+    let tbl = root.join("crates/crabpad-runtime/src/vline/native-styles.tbl");
     let mut lines: Vec<String> = vec![
         "# native-styles.tbl — 由 crabpad-tools styles（原 tools/vue-nativec/compile-styles.mjs）生成，请勿手改".to_string(),
         format!("# 源: {}", report.sources.join(", ")),
@@ -422,28 +394,10 @@ pub fn run(repo: &Repo, args: &[String]) -> i32 {
         "# chain 段: comb,tag,id,classes,pseudos,pseudoElements,attrs（comb: \"\"|d|c|a|s）；段间 |".to_string(),
         "# 值可能是 var(--x) / calc() / clamp()：消费方须先按主题解 :root 变量再求值".to_string(),
     ];
-    let mut tbl_rules = 0usize;
-    let mut tbl_skipped_media = 0usize;
-    let mut tbl_skipped_empty = 0usize;
-    for r in &rules {
-        // 媒体条件规则跳过：原生框架无媒体查询语义（记录在 JSON 报告里）
-        if !r.media.is_empty() {
-            tbl_skipped_media += 1;
-            continue;
-        }
-        let mut row = vec![spec_of(&r.chain).to_string(), chain_code(&r.chain)];
-        for d in &r.decls {
-            row.push(clean(&d.prop));
-            row.push(clean(&d.value));
-        }
-        // JS 侧 `if (!decls.length) continue`：只有「声明数为 0」才跳，值全空不跳
-        if row.len() <= 2 {
-            tbl_skipped_empty += 1;
-            continue;
-        }
-        lines.push(row.join("\t"));
-        tbl_rules += 1;
-    }
+    for table in keyframe_tables.iter().flatten() { lines.push(table.trim_end().to_string()); }
+    let tbl_rules=rule_tables.iter().flatten().count();
+    let tbl_skipped_empty=rule_tables.iter().filter(|table|table.is_none()).count();
+    for table in rule_tables.iter().flatten() { lines.push(table.trim_end().to_string()); }
     if let Err(e) = std::fs::write(&tbl, format!("{}\n", lines.join("\n"))) {
         return fail(format!("写 {} 失败: {e}", tbl.display()));
     }
@@ -477,11 +431,11 @@ pub fn run(repo: &Repo, args: &[String]) -> i32 {
         head2.join(" "),
         if unused_declared.len() > 20 { " …" } else { "" }
     );
-    println!("  规则表      {tbl_rules} 条（跳过媒体条件规则）→ {}", tbl.display());
+    println!("  规则表      {tbl_rules} 条 / 关键帧 {} 定义（含有界媒体条件）→ {}", keyframe_tables.iter().flatten().count(), tbl.display());
     println!("  产物        {}", out_json.display());
     println!(
-        "  · 静默丢弃记账（移植新增；运行期语义未改）: !important 声明 {dropped_important} 条 / \
-         媒体条件规则 {tbl_skipped_media} 条不进表 / 空声明块 {tbl_skipped_empty} 条"
+        "  · 丢弃记账: !important 声明 {dropped_important} 条 / \
+         媒体条件规则 {dropped_media} 条不进表 / 空声明块 {tbl_skipped_empty} 条"
     );
     0
 }
@@ -544,6 +498,76 @@ mod tests {
         assert_eq!(spec_of(&chain(".x")), 1_000);
     }
 
+    fn test_table(src: &str) -> String {
+        css::parse_css(src).rules.iter()
+            .filter(|r| r.media.is_empty() && !r.decls.is_empty())
+            .map(|r| {
+                let mut row = vec![spec_of(&r.chain).to_string(), chain_code(&r.chain)];
+                for d in &r.decls {
+                    row.push(clean(&d.prop));
+                    row.push(clean(&d.value));
+                }
+                row.join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn universal_selector_encodes_explicitly_with_zero_specificity() {
+        assert_eq!(chain_code(&chain("*")), ",*,,,,,");
+        for (selector, expected) in [("*", 0), ("*.foo", 1_000), (".foo *", 1_000), ("div *", 1)] {
+            assert_eq!(spec_of(&chain(selector)), expected, "{selector}");
+        }
+        assert_eq!(chain_code(&chain(".foo *")), ",,,foo,,,|d,*,,,,,");
+    }
+
+    #[test]
+    fn universal_selector_real_app_reset_round_trips_into_runtime_style() {
+        use crate::vline::{cssrules::{Key, StyleSheet}, style::{BoxSizing, Style}};
+        let parsed = css::parse_css(include_str!("../../ui/src/styles.css"));
+        let reset = parsed.rules.iter().find(|r| r.selector == "*")
+            .expect("真实全局 reset 必须被 CSS 解析器保留");
+        assert_eq!(reset.chain.len(), 1);
+        assert_eq!(reset.chain[0].tag, "*");
+        let table = test_table(include_str!("../../ui/src/styles.css"));
+        assert!(table.lines().any(|row| row.starts_with("0\t,*,,,,,\tmargin\t0\tpadding\t0\tbox-sizing\tborder-box")));
+        let sheet = StyleSheet::parse(&table);
+        for path in [vec![Key::root("light")], vec![Key::root("dark"), Key::new("section", &[])]] {
+            let mut style = Style::default();
+            style.apply("box-sizing", "content-box");
+            style.apply("margin", "9px");
+            style.apply("padding", "7px");
+            assert!(sheet.apply_path(&sheet.theme_vars("light"), &path, &mut style) >= 3);
+            assert_eq!(style.box_sizing, Some(BoxSizing::BorderBox));
+            assert_eq!([style.margin.top, style.margin.right, style.margin.bottom, style.margin.left], [0.0; 4]);
+            assert_eq!([style.padding.top, style.padding.right, style.padding.bottom, style.padding.left], [0.0; 4]);
+        }
+    }
+
+    #[test]
+    fn universal_selector_descendant_round_trip_does_not_match_foo_itself() {
+        use crate::vline::cssrules::{Key, StyleSheet};
+        let sheet = StyleSheet::parse(&test_table(".foo * { padding: 3px }"));
+        assert_eq!(sheet.len(), 1);
+        assert_eq!(sheet.match_count(&[Key::new("div", &["foo"])]), 0, ".foo 自身不是后代");
+        assert_eq!(sheet.match_count(&[Key::new("div", &[]), Key::new("span", &[])]), 0, "不可越出 .foo 子树");
+        assert_eq!(sheet.match_count(&[Key::new("div", &["foo"]), Key::new("span", &[])]), 1);
+        assert_eq!(sheet.match_count(&[Key::new("div", &["foo"]), Key::new("i", &[]), Key::new("span", &[])]), 1);
+    }
+
+    #[test]
+    fn universal_selector_zero_specificity_does_not_override_tag_or_class() {
+        use crate::vline::{cssrules::{Key, StyleSheet}, style::Style};
+        let sheet = StyleSheet::parse(&test_table("div { padding: 4px } .foo { padding: 5px } * { padding: 0 }"));
+        for (key, expected) in [(Key::new("div", &[]), 4.0), (Key::new("div", &["foo"]), 5.0), (Key::new("span", &[]), 0.0)] {
+            let mut style = Style::default();
+            style.apply("padding", "9px");
+            sheet.apply_path(&std::collections::HashMap::new(), &[key], &mut style);
+            assert_eq!(style.padding.top, expected);
+        }
+    }
+
     #[test]
     fn chain_encodes_attrs_with_percent_comma_and_first_combinator_empty() {
         // 段字段序 = comb,tag,id,classes,pseudos,pseudoElements,attrs；首段 comb 恒空。
@@ -588,6 +612,23 @@ mod tests {
     #[test]
     fn split_ws_keeps_boundary_empty_tokens_like_js() {
         assert_eq!(split_ws(" a b "), vec!["", "a", "b", ""]);
+    }
+
+    #[test]
+    fn product_styles_emits_keyframe_bodies_and_boundaries_into_the_consumable_table() {
+        let tmp = std::env::temp_dir().join(format!("product-keyframes-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("ui/src")).unwrap();
+        std::fs::create_dir_all(tmp.join("crates/crabpad-runtime/src/vline")).unwrap();
+        std::fs::write(tmp.join("ui/src/styles.css"), "@keyframes Pulse { from { opacity: 0 } to { opacity: 1 } } .a { animation: Pulse 100ms }").unwrap();
+        let repo = Repo { root: tmp.clone(), target: tmp.join("target"), bundles: tmp.join("target/bundles"),
+            appshell: tmp.join("src/appshell.rs"), ui_src: tmp.join("ui/src"), ledger: tmp.join("ledger.md") };
+        let report = tmp.join("report.json");
+        assert_eq!(run(&repo, &[tmp.to_string_lossy().into_owned(), report.to_string_lossy().into_owned()]), 0);
+        let table = std::fs::read_to_string(tmp.join("crates/crabpad-runtime/src/vline/native-styles.tbl")).unwrap();
+        assert!(table.contains("@keyframes\tPulse\n@Pulse\t0\topacity\t0\n@Pulse\t10000\topacity\t1\n"));
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(report).unwrap()).unwrap();
+        assert_eq!(json["atRules"][0]["keyframes"][1]["progress"], 10000);
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

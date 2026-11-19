@@ -68,7 +68,7 @@ foreach ($b in $bundles) {
 # 旧口径 `if (Test-Path $fontsSrc)` 静默跳过 ⇒ 「包里没有 CJK 兜底字体」这件事永不报错，
 # 而它正是 prepare-fonts.ps1 被融合提交 e647f32 连带删掉后静默降级好几轮的原因。
 # 2026-10-23 第十五批 C：对账器由 tools\prepare-fonts.ps1 改为 crabpad-tools.exe prepare-fonts
-# （哈希与主程序 src/sha256.rs 同源，不再有两套实现漂移的空间；缺 exe 直接中止，不回退旧脚本）。
+# （哈希与主程序 crates/crabpad-runtime/src/sha256.rs 同源，不再有两套实现漂移的空间；缺 exe 直接中止，不回退旧脚本）。
 $toolsExe = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'release\crabpad-tools.exe' } else { Join-Path $repoRoot 'target\release\crabpad-tools.exe' }
 if (-not (Test-Path $toolsExe)) { throw "工具壳缺失：$toolsExe（先 cargo build --release --bin crabpad-tools）——字体对账不能跳过" }
 & $toolsExe prepare-fonts
@@ -247,7 +247,7 @@ asr\models\sensevoice-small\licenses\SENSEVOICE_MODEL_LICENSE.txt（FunASR 模�
 $buildId = 'unknown'
 $idFile = Join-Path $bundleDir 'build-id.txt'
 if (Test-Path $idFile) { $buildId = (Get-Content -LiteralPath $idFile -Raw).Trim() }
-# 清单交给**刚组好的包内 exe** 自己算：生成端与判定端从此共用 `src/sha256.rs` 一份实现。
+# 清单交给**刚组好的包内 exe** 自己算：生成端与判定端从此共用 `crates/crabpad-runtime/src/sha256.rs` 一份实现。
 # 旧口径在这里用 Get-FileHash 逐文件算哈希、再手写 JSON 拼接，与运行期 `sha256_hex`
 # 是两套实现——换机器/换 PowerShell 版本就可能「清单说自己是对的、程序读不懂」，
 # 而这正是 §6.3 要拦的那类错位；目录遍历、排序、跳过清单自身都挪进了 Rust（含单测）。

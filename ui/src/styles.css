@@ -13,7 +13,8 @@
   --border: #e8e8ed;
   --hover: #e8e8ed;
   --hover2: #dcdce1;
-  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --shadow-menu: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 6px rgba(0, 0, 0, 0.10),
+    0 8px 24px rgba(0, 0, 0, 0.16);
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.22);
   --scrollbar-thumb: #c2c2c7;
   --scrollbar-thumb-hover: #a2a2a8;
@@ -54,7 +55,8 @@
   --border: #b5d6bc;
   --hover: #b5d6bc;
   --hover2: #a9ccb1;
-  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --shadow-menu: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 6px rgba(0, 0, 0, 0.10),
+    0 8px 24px rgba(0, 0, 0, 0.16);
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.22);
   --scrollbar-thumb: #9cc4a4;
   --scrollbar-thumb-hover: #7fb089;
@@ -576,14 +578,10 @@ button, input, select, textarea { font-family: inherit; }
   box-shadow: var(--shadow-menu);
 }
 .find-cond { display: flex; align-items: center; gap: 4px; min-width: 0; }
-/* 下拉统一走 AppSelect：外壳吃固定宽度，内层控件沿用查找面板的紧凑字号与 chrome 底 */
+/* 下拉统一走 naive AppSelect（components/native 的 NSelect）：调用方类名落在
+ * .n-select 根上（Vue fallthrough），固定宽度/弹性仍由父级作用域给 */
 .find-cond .find-conn { width: 50px; flex-shrink: 0; }
 .find-cond .find-rule { width: 82px; flex-shrink: 0; }
-.find-cond .app-select__control {
-  padding: 0 3px;
-  background: var(--chrome); color: var(--text);
-  font-size: var(--fs-s);
-}
 /* 查找字段（IDEA 输入框形）：外框 + 内部无边框输入 + 内嵌控件（计数/Aa） */
 .find-field {
   flex: 1; min-width: 120px;
@@ -1325,23 +1323,39 @@ button, input, select, textarea { font-family: inherit; }
 .app-input__clear { cursor: pointer; }
 .app-input__clear:hover { color: var(--text); }
 .app-input__error { margin-top: 4px; color: #e06c75; font-size: var(--fs-s); user-select: text; }
-/* AppSelect（ui/src/components/AppSelect.vue）：项目统一下拉，原生 <select> 薄壳。
- * 选中标签与右侧 ▾ 由宿主绘制（option 不进布局，标签按 __selectedLabel 测量），
- * 点击由宿主开 Picker 浮层——组件只统一外观与取值。布局壳同 AppInput：
- * 宽度由父级 flex 决定（.ai-grow / .ai-block），固定宽度写在父级作用域。 */
-.app-select { display: block; min-width: 0; }
-.app-select.ai-block { width: 100%; }
-.app-select.ai-grow { flex: 1 1 200px; min-width: 0; width: auto; }
-.app-select.ai-block .app-select__control,
-.app-select.ai-grow .app-select__control { width: 100%; }
-.app-select__control {
-  display: block; min-width: 0; min-height: 28px; padding: 0 9px;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--surface); color: var(--text);
-  font-family: inherit; font-size: var(--ui-font-size); user-select: text;
+/* AppSelect = naive NSelect（components/native 出口，2026-10-31 起全仓无原生
+ * <select>）：盒度量/配色由 naive 的 --n-* 变量供给（native-naive.tbl），这里
+ * 只保留布局壳语义——弹性行内由调用方类 .ai-grow 锁 basis，固定宽度写在父级
+ * 作用域（.find-cond .find-conn/.find-rule）。 */
+.n-select.ai-grow { flex: 1 1 200px; min-width: 0; width: auto; }
+
+/* 浮层悬浮阴影（2026-10-31 菜单批）：naive 缺省的 popover 阴影（多层黑）在
+ * 暗色壳上弱到不可见（实测面板右缘外仅 ~3% 压暗），select 菜单族更是一条
+ * box-shadow 声明都没有。作者层按应用自己的悬浮设计令牌 --shadow-menu 统一
+ * 两族（与查找面板同 elevation），dark/light 各自走 token 值。 */
+.n-dropdown-menu,
+.n-base-select-menu {
+  box-shadow: var(--shadow-menu);
 }
-.app-select__control:focus {
-  border-color: rgba(0, 122, 255, 0.55);
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18);
+
+/* 选项悬浮/选中高亮（2026-10-31 菜单批）：naive 的这些底色画在 **::before**
+ * （inset 圆角胶囊），伪元素规则在提取期被剔除 ⇒ tbl 只有文字色规则、
+ * --pending/--selected 类挂上后底色无从渲染（用户报「鼠标悬浮变色未实现」的
+ * 根因）。作者层以元素底色等价兜底，变量仍随 naive 主题走；变量名按组件族
+ * 各自的口径（dropdown 用 -hover/-active，select-menu 用 -pending/-active/
+ * -active-pending）。 */
+.n-dropdown-menu .n-dropdown-option-body--pending {
+  background-color: var(--n-option-color-hover);
 }
-.app-select.is-disabled .app-select__control { background: var(--chrome); color: var(--text2); }
+.n-dropdown-menu .n-dropdown-option-body--active {
+  background-color: var(--n-option-color-active);
+}
+.n-base-select-menu .n-base-select-option--pending {
+  background-color: var(--n-option-color-pending);
+}
+.n-base-select-menu .n-base-select-option--selected {
+  background-color: var(--n-option-color-active);
+}
+.n-base-select-menu .n-base-select-option--selected.n-base-select-option--pending {
+  background-color: var(--n-option-color-active-pending);
+}

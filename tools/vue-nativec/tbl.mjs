@@ -9,17 +9,67 @@ export const combCode = { '': '', ' ': 'd', '>': 'c', '+': 'a', '~': 's' }
 
 export const clean = (s) => String(s).replace(/[\t\r\n]+/g, ' ').trim()
 
-/** specificity = id×1e6 + class×1e3 + tag（CSS b/c/d 权重） */
-export function specOf(chain) {
-  let ids = 0
-  let clss = 0
-  let tags = 0
+/** specificity = id×1e6 + (类+属性+伪类)×1e3 + (标签+伪元素)（CSS b/c/d 权重）。
+ *  属性选择器与类同权——组件 `.a.b` 与作者 `.c[attr]` 必须平手（源序决胜负）。 */
+export function specOf(chain, depth = 0) {
+  if (depth > 16) return 0
+  let score = 0
   for (const c of chain) {
-    if (c.id) ids += 1
-    clss += c.classes.length
-    if (c.tag) tags += 1
+    score += (c.id ? 1_000_000 : 0) + (c.classes.length + (c.attrs || []).length) * 1_000
+    for (const pseudo of c.pseudos || []) {
+      if (pseudo.startsWith(':where(')) continue
+      const match = /^:(?:not|is)\((.*)\)$/.exec(pseudo)
+      score += match ? Math.max(0, ...selectorArguments(match[1]).map(argument => selectorScore(argument, depth + 1))) : 1_000
+    }
+    score += (c.pseudoElements || []).length + (c.tag && c.tag !== '*' ? 1 : 0)
   }
-  return ids * 1_000_000 + clss * 1_000 + tags
+  return score
+}
+
+function selectorArguments(value) {
+  let depth = 0, quote = '', start = 0
+  const result = []
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]
+    if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = ''; continue }
+    if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (ch === '(' || ch === '[') depth++
+    else if (ch === ')' || ch === ']') depth--
+    else if (ch === ',' && depth === 0) { result.push(value.slice(start, i)); start = i + 1 }
+  }
+  result.push(value.slice(start))
+  return result
+}
+
+function selectorScore(value, depth) {
+  if (depth > 16 || value.length > 2048) return 0
+  let score = 0
+  for (let i = 0; i < value.length;) {
+    const rest = value.slice(i)
+    const token = /^(?:([.#])([\w-]+)|([a-zA-Z_][\w-]*))/.exec(rest)
+    if (token) { score += token[1] === '#' ? 1_000_000 : token[1] === '.' ? 1_000 : 1; i += token[0].length; continue }
+    if (value[i] === '[') {
+      const end = value.indexOf(']', i + 1)
+      if (end < 0) return 0
+      score += 1_000; i = end + 1; continue
+    }
+    if (value[i] === ':') {
+      const name = /^::?([\w-]+)/.exec(rest)
+      if (!name) return 0
+      let end = i + name[0].length
+      let pseudo = name[0]
+      if (value[end] === '(') {
+        let nesting = 1, cursor = end + 1
+        while (cursor < value.length && nesting) { if (value[cursor] === '(') nesting++; else if (value[cursor] === ')') nesting--; cursor++ }
+        if (nesting) return 0
+        pseudo = value.slice(i, cursor); end = cursor
+      }
+      score += name[0].startsWith('::') ? 1 : specOf([{tag:'',id:'',classes:[],attrs:[],pseudos:[pseudo],pseudoElements:[]}], depth)
+      i = end; continue
+    }
+    i++
+  }
+  return score
 }
 
 // 段字段：comb,tag,id,classes,pseudos,pseudoElements,attrs
@@ -33,7 +83,7 @@ export function chainCode(chain) {
     .map(
       (c) =>
         `${combCode[c.combinator] ?? 'd'},${c.tag || ''},${c.id || ''},${c.classes.join(' ')},` +
-        `${(c.pseudos || []).join(' ')},${(c.pseudoElements || []).join(' ')}` +
+        `${(c.pseudos || []).map(pseudo => pseudo.replace(/,/g, '%2C')).join(' ')},${(c.pseudoElements || []).join(' ')}` +
         `,${(c.attrs || []).map(attrCode).join(' ')}`,
     )
     .join('|')
@@ -55,7 +105,7 @@ export function ruleFields(rule) {
   for (const d of rule.decls) {
     const prop = clean(d.prop)
     const value = clean(d.value)
-    if (prop && value) decls.push(prop, value)
+    if (prop && value) decls.push((d.important ? '!' : '') + prop, value)
   }
   if (!decls.length) return null
   return [specOf(rule.chain), chainCode(rule.chain), ...decls]

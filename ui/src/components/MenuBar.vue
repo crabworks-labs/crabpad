@@ -35,6 +35,11 @@ import type { VNodeChild } from 'vue'
 import { sendDiffPick, sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
 import { AppButton, AppDropdown } from './native'
+// naive 的下拉 props 类型与本文件的本地选项 interface（key 必选 + 自定义列）
+// 不一致：props 侧按 naive 的 *Impl 回调助手收口，运行时对象仍是本地形状
+// （toOptions 产出，回调里窄化回本地类型）。本批之前 vue-tsc 对这四处一直红
+// （此前把链式命令的 npm test 退出码误读成了类型检查干净）。
+import type { DropdownMixedOption, OnUpdateValueImpl } from 'naive-ui/es/dropdown/src/interface'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { executePluginCommand, pluginCommandDefs, pluginThemes } from '../plugins/registry'
@@ -520,19 +525,22 @@ function recentWorkspaceOptions(key: string): DropdownOption[] {
   }))
 }
 
-/** 六个菜单的选项树（与 `menus` 同序） */
-const dropdownOptions = computed<DropdownOption[][]>(() =>
-  menus.value.map((m) => toOptions(m.entries, m.id))
+/** 六个菜单的选项树（与 `menus` 同序）。本地形状与 naive 联合的差别只在
+ * `type?: 'divider'` 这个**可选**判别式——TS 证不了分支归属（运行时 naive 按
+ * 字段判定，形状实兼容），此处显式收窄；回调侧再窄化回本地类型。 */
+const dropdownOptions = computed<DropdownMixedOption[][]>(() =>
+  menus.value.map((m) => toOptions(m.entries, m.id)) as unknown as DropdownMixedOption[][]
 )
 
 /** 条目文案：快捷键/删记录 ✕ 都是「naive 没有的列」，用 renderLabel 补，
  * 容器 `.mi-row` 与两个子 span 的样式在 chrome 层（styles.css） */
-function renderMenuLabel(option: DropdownOption): VNodeChild {
-  const label = option.label ?? ''
-  if (!option.shortcut && !option.removePath) return label
+function renderMenuLabel(option: DropdownMixedOption): VNodeChild {
+  const option2 = option as DropdownOption
+  const label = option2.label ?? ''
+  if (!option2.shortcut && !option2.removePath) return label
   const children = [h('span', { class: 'mi-label' }, label)]
-  if (option.removePath) {
-    const path = option.removePath
+  if (option2.removePath) {
+    const path = option2.removePath
     children.push(
       h(
         'span',
@@ -548,20 +556,20 @@ function renderMenuLabel(option: DropdownOption): VNodeChild {
       )
     )
   }
-  if (option.shortcut) {
-    children.push(h('span', { class: 'mi-shortcut' }, option.shortcut))
+  if (option2.shortcut) {
+    children.push(h('span', { class: 'mi-shortcut' }, option2.shortcut))
   }
   return h('span', { class: 'mi-row' }, children)
 }
 
-function renderMenuIcon(option: DropdownOption): VNodeChild {
-  return option.checked ? h('span', { class: 'mi-tick' }, '✓') : null
+function renderMenuIcon(option: DropdownMixedOption): VNodeChild {
+  return (option as DropdownOption).checked ? h('span', { class: 'mi-tick' }, '✓') : null
 }
 
 /** 选中叶子项：跑动作 + 收起。子菜单父项不会走到这里（naive 只在无子且未禁用
  * 时回调），分隔线同理。 */
-function onMenuSelect(_key: string | number, option: DropdownOption): void {
-  option.action?.()
+const onMenuSelect: OnUpdateValueImpl = (_key, option) => {
+  ;(option as DropdownOption).action?.()
   closeMenu()
 }
 

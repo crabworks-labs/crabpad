@@ -1,0 +1,43 @@
+[package]
+name = "crabpad-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[example]]
+name = "runtime-isolation"
+path = "examples/runtime-isolation.rs"
+
+[[example]]
+name = "native-events"
+path = "examples/native-events.rs"
+
+[features]
+default = []
+trace = []
+product-compat = []
+
+[dependencies]
+rquickjs = "0.14"
+cosmic-text = "0.19.0"
+etagere = "0.3.0"
+pollster = "0.4"
+png = "0.18.1"
+zune-jpeg = "0.5.15"
+image-webp = "0.2.4"
+gif = "0.14.2"
+wgpu = { version = "30.0.1", default-features = false, features = [
+    "std",
+    "wgpu-core",
+    "wgsl",
+    "vulkan",
+] }
+winit = "0.30.13"
+taffy = "0.14.0"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60.2", features = [
+    "Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory",
+] }

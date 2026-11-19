@@ -99,7 +99,7 @@ impl Mount {
                 VlineHost::new_degraded(&path, None, Some(props))
             };
             let raw = host.take();
-            let mut tree = Tree::new();
+            let mut tree = Tree::product();
             tree.replay(&parse_ops(&raw));
             Mount {
                 host,
@@ -153,7 +153,7 @@ impl Mount {
     }
 }
 
-fn bundle_path(repo: &Repo, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn bundle_path(repo: &Repo, name: &str) -> Result<PathBuf, String> {
     let p = repo.bundles.join(name);
     if p.is_file() {
         Ok(p)
@@ -204,7 +204,7 @@ fn json_str(s: &str) -> String {
 /// `VlineHost` 的装载路径以 `panic!` 报错（产品里崩=该重启，是对的），但预检工具
 /// 必须把它折成一条 `FAIL` + 退出码 1——否则「bundle 坏了」表现为 Rust 栈回溯，
 /// 而闸门只看到非零退出，等于没有归因。
-fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     let prev = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let r = panic::catch_unwind(AssertUnwindSafe(f));

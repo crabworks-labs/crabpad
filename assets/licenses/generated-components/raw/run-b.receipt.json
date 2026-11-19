@@ -1,0 +1,79 @@
+{
+  "status": "GENERATION_AND_TRACE_SHAPE_PASS",
+  "attempt": 1,
+  "run": "b",
+  "exe": "D:\\ProgramFiles\\nvm4w\\nodejs\\node.exe",
+  "args": [
+    "--require",
+    "D:\\cache\\code_agent\\workspace\\te\\target\\native-autonomous-20261115\\generated-data-reproduction\\load-v2-preload.cjs",
+    "D:\\cache\\code_agent\\workspace\\te\\tools\\vue-nativec\\extract-naive.mjs",
+    "D:\\cache\\code_agent\\workspace\\te",
+    "--out-root",
+    "D:\\cache\\code_agent\\workspace\\te\\target\\native-autonomous-20261115\\generated-data-reproduction\\run-b",
+    "--tools",
+    "D:\\cache\\code_agent\\workspace\\te\\target\\native-autonomous-20261115\\current-runtime\\release\\crabpad-tools.exe"
+  ],
+  "cwd": "D:\\cache\\code_agent\\workspace\\te",
+  "TEMP": "D:\\cache\\code_agent\\workspace\\te\\target\\native-autonomous-20261115\\generated-data-reproduction\\run-b\\target\\tmp",
+  "TMP": "D:\\cache\\code_agent\\workspace\\te\\target\\native-autonomous-20261115\\generated-data-reproduction\\run-b\\target\\tmp",
+  "explicitRoots": {
+    "uiRoot": "D:\\cache\\code_agent\\workspace\\te\\ui",
+    "naiveRoot": "D:\\cache\\code_agent\\workspace\\te\\ui\\node_modules\\naive-ui",
+    "outRoot": "D:\\cache\\code_agent\\workspace\\te\\target\\native-autonomous-20261115\\generated-data-reproduction\\run-b"
+  },
+  "trace": {
+    "path": "target\\native-autonomous-20261115\\generated-data-reproduction\\run-b\\module-loads-v2.json",
+    "bytes": 286136,
+    "sha256": "42dcf5b97cf1772c2c5d90f97bb1bfba14b876485417b73ce0fa64af6ec77a64",
+    "node": "v22.23.1",
+    "eventCount": 744,
+    "closedNormally": true,
+    "dropped": 0,
+    "expectedEntryCount": 36,
+    "missingExpectedModuleEntries": [],
+    "uncoveredFileLoads": [],
+    "error": null,
+    "traceShapeHealthy": true,
+    "returnedSourceVsDiskVerification": "pending independent OPS hash checks",
+    "allOSAndNonmoduleReadClosureVerified": false
+  },
+  "started": "2026-11-15T16:51:06.107Z",
+  "noRetry": true,
+  "finished": "2026-11-15T16:51:07.713Z",
+  "generatorInvocations": 1,
+  "exitCode": 0,
+  "signal": null,
+  "error": null,
+  "stdout": {
+    "path": "target\\native-autonomous-20261115\\generated-data-reproduction\\run-b\\generator.stdout.log",
+    "bytes": 3337,
+    "sha256": "d3a6d30abf6ff5430d3f92dc3fdf98d301c043d40e5f2b4457af79d77a4fe20b"
+  },
+  "stderr": {
+    "path": "target\\native-autonomous-20261115\\generated-data-reproduction\\run-b\\generator.stderr.log",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "artifact": {
+    "path": "target\\native-autonomous-20261115\\generated-data-reproduction\\run-b\\crates\\crabpad-runtime\\src\\vline\\native-naive.tbl",
+    "bytes": 166657,
+    "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
+  },
+  "diagnostic": {
+    "path": "target\\native-autonomous-20261115\\generated-data-reproduction\\run-b\\target\\native-naive.json",
+    "bytes": 13230,
+    "sha256": "f9baa4f75e6c350409c92ca3cc98bd9f01962230171b1c25c113005165389757"
+  },
+  "compilerBefore": {
+    "bytes": 7468032,
+    "sha256": "84c25a992e2e1899fdd3bad39c3f13a4b1784e27b2c2f626686189e1dd1b452d"
+  },
+  "compilerAfter": {
+    "bytes": 7468032,
+    "sha256": "84c25a992e2e1899fdd3bad39c3f13a4b1784e27b2c2f626686189e1dd1b452d"
+  },
+  "inputChanges": [],
+  "artifactMatchesInherited": true,
+  "legalOrHistoricGenerationClearanceClaimed": false,
+  "noInheritedTableOverwrite": true
+}

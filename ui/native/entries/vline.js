@@ -1,6 +1,6 @@
 // V 线控件工具包入口（E5 议题 2.3）：Vue3 createRenderer → 结构化 ops。
 //
-// ops 协议（与 src/vline/tree.rs 严格镜像）：
+// ops 协议（与 crates/crabpad-runtime/src/vline/tree.rs 严格镜像）：
 //   \x1e 分隔 op，\x1f 分隔字段；第一字段为操作码：
 //   c  <id> <tag>       createElement
 //   t  <id> <text>      createText
@@ -84,6 +84,9 @@ const VLINE = {
     app.mount(shell.makeRoot('ROOT'))
     return shell.join() // 首帧（宿主丢弃返回值、随后 take 消费同一队列）
   },
+  imageState: shell.imageState,
+  transitionEvent: shell.transitionEvent,
+  animationEvent: shell.animationEvent,
   tap: createTap(shell),
   take: () => shell.take(),
   unmount() {

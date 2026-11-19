@@ -1,0 +1,20 @@
+{
+  "name": "native-vue-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node native/cli.cjs dev",
+    "build": "node native/cli.cjs build",
+    "run": "node native/cli.cjs run",
+    "package": "node native/cli.cjs package"
+  },
+  "dependencies": {
+    "vue": "3.5.42",
+    "naive-ui": "2.45.3"
+  },
+  "devDependencies": {
+    "@vue/compiler-sfc": "3.5.42",
+    "esbuild": "0.28.2"
+  }
+}

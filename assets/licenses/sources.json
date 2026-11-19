@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "packages": [
+    {
+      "ecosystem": "cargo",
+      "name": "harfrust",
+      "version": "0.5.2",
+      "expression": "MIT",
+      "manifestSha256": "54f471a97dda129f825d84c381533e099c799725ea181a706e043fce0b8359de",
+      "revision": "efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca",
+      "files": [
+        { "path": "harfrust-0.5.2-LICENSE.txt", "size": 1117, "sha256": "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2", "source": "https://raw.githubusercontent.com/harfbuzz/harfrust/efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca/LICENSE" }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "profiling",
+      "version": "1.0.18",
+      "expression": "MIT OR Apache-2.0",
+      "manifestSha256": "00c84a390cdb283f2fea80bb6ccbfef8af8cd2005e79309057af1b5030d3e6a5",
+      "revision": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "files": [
+        { "path": "profiling-1.0.18-LICENSE-MIT.txt", "size": 1093, "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333", "source": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT" },
+        { "path": "profiling-1.0.18-LICENSE-APACHE.txt", "size": 10818, "sha256": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551", "source": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE" }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "rquickjs-core",
+      "version": "0.14.0",
+      "expression": "MIT",
+      "manifestSha256": "a496d9302ac21dbb9415d7bb64e0f3e46e0a14ff748c15bd18275c3cba5d54f3",
+      "revision": "d7ef5eeae702fea24c03643064de454f1c1dd4b0",
+      "files": [
+        { "path": "rquickjs-0.14.0-LICENSE.txt", "size": 1111, "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70", "source": "https://raw.githubusercontent.com/DelSkayn/rquickjs/d7ef5eeae702fea24c03643064de454f1c1dd4b0/LICENSE" }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "rquickjs-sys",
+      "version": "0.14.0",
+      "expression": "MIT",
+      "manifestSha256": "e127f802730c72074e34db76bd24ebbec3d7fa15cbb6da81b034d02b372452e3",
+      "revision": "d7ef5eeae702fea24c03643064de454f1c1dd4b0",
+      "files": [
+        { "path": "rquickjs-0.14.0-LICENSE.txt", "size": 1111, "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70", "source": "https://raw.githubusercontent.com/DelSkayn/rquickjs/d7ef5eeae702fea24c03643064de454f1c1dd4b0/LICENSE" },
+        { "path": "rquickjs-sys-0.14.0-QUICKJS-LICENSE.txt", "size": 1212, "sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171", "source": "https://raw.githubusercontent.com/quickjs-ng/quickjs/0fdea21ff1090084e91dad812b343d92e79ba9d9/LICENSE", "revision": "0fdea21ff1090084e91dad812b343d92e79ba9d9", "installed": { "path": "quickjs/LICENSE", "sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171" } },
+        { "path": "rquickjs-sys-0.14.0-ATOMICS-LICENSE.txt", "size": 1087, "sha256": "f44cc892c033c0657748213d3800b3a9d4a77d42948180c396886e8d46763a0f", "source": "https://raw.githubusercontent.com/quickjs-ng/quickjs/0fdea21ff1090084e91dad812b343d92e79ba9d9/quickjs-c-atomics.h", "revision": "0fdea21ff1090084e91dad812b343d92e79ba9d9", "installed": { "path": "quickjs/quickjs-c-atomics.h", "sha256": "29883c742a5c512278fce54d19b1b9af949006e1d7dfc9ffa2e0946b184d8c5c" }, "extraction": "Complete original license comment; removed only C comment delimiters and line prefixes." },
+        { "path": "rquickjs-sys-0.14.0-UNICODE-LICENSE.txt", "size": 1995, "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96", "source": "https://raw.githubusercontent.com/quickjs-ng/quickjs/0fdea21ff1090084e91dad812b343d92e79ba9d9/libunicode-table.h", "revision": "0fdea21ff1090084e91dad812b343d92e79ba9d9", "installed": { "path": "quickjs/libunicode-table.h", "sha256": "5840a921ac11664b505ee37b1219f518fff2a04972fe848b4bdf1e85c5a0bd83" }, "extraction": "Complete original Unicode license comment; removed only C comment delimiters." }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "spirv",
+      "version": "0.4.0+sdk-1.4.341.0",
+      "expression": "Apache-2.0",
+      "manifestSha256": "ccfb331b7ceec409f22af871472a4421fadc2bc37cd3b7b79416e0136d56a00d",
+      "revision": "8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4",
+      "files": [
+        { "path": "spirv-0.4.0-LICENSE.txt", "size": 11358, "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", "source": "https://raw.githubusercontent.com/gfx-rs/rspirv/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/LICENSE" }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "taffy",
+      "version": "0.14.0",
+      "expression": "MIT",
+      "manifestSha256": "347991fd6bf4b3dab55f5a0bfb62134e78562c5dc35bbed8b47b9d1c493a49b1",
+      "revision": "77f385683c1d698c91a23a259f87fdddf26925fb",
+      "files": [
+        { "path": "taffy-0.14.0-LICENSE.txt", "size": 1100, "sha256": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a", "source": "https://raw.githubusercontent.com/DioxusLabs/taffy/77f385683c1d698c91a23a259f87fdddf26925fb/LICENSE" }
+      ]
+    },
+    {
+      "ecosystem": "npm",
+      "name": "css-render",
+      "version": "0.15.14",
+      "expression": "MIT",
+      "manifestSha256": "4320b6090ca828eb68a5dfde7ee55b826e970c130ea8d4452e9538d0cde7811b",
+      "revision": "9345145da71707d1d05a99c1d3a6e89315ac0574",
+      "release": { "path": "css-render-0.15.14-release.json", "sha256": "bad0e859e1b0811e62af79d29e804643dfe0878316c8391571c313a9bd2b5093" },
+      "files": [
+        { "path": "css-render-0.15.14-LICENSE.txt", "size": 1065, "sha256": "306f57de421d7ef77f7dc145e1234f9c0ec76b710d28769b4d98ef3c4f8a64bd", "source": "https://raw.githubusercontent.com/07akioni/css-render/9345145da71707d1d05a99c1d3a6e89315ac0574/LICENSE" }
+      ]
+    },
+    {
+      "ecosystem": "npm",
+      "name": "@css-render/plugin-bem",
+      "version": "0.15.14",
+      "expression": "MIT",
+      "manifestSha256": "8b6ccc57fb556df87935f9ebacf7a9eb2f87ee15e866e11cac035f53e10cd4f2",
+      "revision": "9345145da71707d1d05a99c1d3a6e89315ac0574",
+      "release": { "path": "plugin-bem-0.15.14-release.json", "sha256": "0dc18625e2b82ec37fe4cbf6a22e895dcd4cb8fe7e70343683f2f8519cefb64c" },
+      "files": [
+        { "path": "css-render-0.15.14-LICENSE.txt", "size": 1065, "sha256": "306f57de421d7ef77f7dc145e1234f9c0ec76b710d28769b4d98ef3c4f8a64bd", "source": "https://raw.githubusercontent.com/07akioni/css-render/9345145da71707d1d05a99c1d3a6e89315ac0574/LICENSE" }
+      ]
+    }
+  ]
+}

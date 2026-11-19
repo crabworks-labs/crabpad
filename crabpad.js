@@ -15,7 +15,7 @@
 
 import './ui/native/components/host-shims.js'
 import './ui/native/components/editor-shim.js'
-import { createRenderer, h } from 'vue'
+import { createRenderer, h, Transition, TransitionGroup } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 // 机制壳（假 DOM + prop 通道 + 事件派发）：第十五批 B 起五个入口共用一份
 import { SEP_F, createShell, createTransport, createTap } from './ui/native/components/ops-core.js'
@@ -24,18 +24,18 @@ import { SEP_F, createShell, createTransport, createTap } from './ui/native/comp
 import { dispatchDomEvent } from './ui/native/components/renderer-ops.js'
 
 // —— 真实整壳（源码零改动）——
-import App from 'D:/cache/code_agent/workspace/te/ui/src/App.vue'
-import MessageBox from 'D:/cache/code_agent/workspace/te/ui/src/components/MessageBox.vue'
+import App from './ui/src/App.vue'
+import MessageBox from './ui/src/components/MessageBox.vue'
 // 真实查找引擎（与宿主 src/find.rs 同语义；探针直接调它，不复制实现）
-import { matchLines as matchLinesInText } from 'D:/cache/code_agent/workspace/te/ui/src/find/engine'
+import { matchLines as matchLinesInText } from './ui/src/find/engine'
 // 真实桥发送面（探针验出站命令用）
-import { sendSearchFile as sendSearchFileRaw } from 'D:/cache/code_agent/workspace/te/ui/src/bridge/client'
+import { sendSearchFile as sendSearchFileRaw } from './ui/src/bridge/client'
 
-import { msgState, confirmBox, settleMsgBox } from 'D:/cache/code_agent/workspace/te/ui/src/msgbox'
-import { useDocuments, basename } from 'D:/cache/code_agent/workspace/te/ui/src/stores/documents'
-import { useSettings } from 'D:/cache/code_agent/workspace/te/ui/src/stores/settings'
-import { useUi } from 'D:/cache/code_agent/workspace/te/ui/src/stores/ui'
-import { useMeeting } from 'D:/cache/code_agent/workspace/te/ui/src/meeting/store'
+import { msgState, confirmBox, settleMsgBox } from './ui/src/msgbox'
+import { useDocuments, basename } from './ui/src/stores/documents'
+import { useSettings } from './ui/src/stores/settings'
+import { useUi } from './ui/src/stores/ui'
+import { useMeeting } from './ui/src/meeting/store'
 
 // 机制壳（nodeOps / patchProp / tap / transport）全在 ops-core.js → renderer-ops.js：
 // 全量对齐 @vue/runtime-core 的 RendererOptions（11 必需 + 3 可选）。此前本文件与
@@ -152,22 +152,14 @@ function syncSelects() {
 
 const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps })
 
-/** Transition 空实现（sheet 层不做动画；build 侧 isBuiltInComponent 恒 false
- *  把 <Transition> 编译为 resolveComponent 走此注册表） */
-const NoopTransition = {
-  props: ['name', 'mode'],
-  setup(props, { slots }) {
-    return () => (slots.default ? slots.default() : null)
-  },
-}
-
 let app = null
 let mode = ''
 let pinia = null
 
 function makeApp(root) {
   const a = renderer.createApp(root)
-  a.component('Transition', NoopTransition)
+  a.component('Transition', Transition)
+  a.component('TransitionGroup', TransitionGroup)
   a.config.errorHandler = shell.onError
   a.config.warnHandler = shell.onWarn
   if (!pinia) {
@@ -255,8 +247,8 @@ const VLINE = {
   },
   /** 浮层收敛（vueuc Follower / Teleport）：Rust 把本帧 layout 的 rect 表回传
    *  `{w,h,rects:{id:[x,y,w,h]}}`（**逻辑 CSS px**，与 `transform: translate(…px)`
-   *  同口径——宿主下一轮 resolve 还会按 DPI 放大），按 id 落回假 DOM，随后合成
-   *  一次 `window` resize（Follower 在其上 syncPosition）+ flush ResizeObserver。
+   *  同口径——宿主下一轮 resolve 还会按 DPI 放大），整帧落定后分别通知位置变化、
+   *  真实 viewport resize 和内容尺寸 ResizeObserver；稳定帧不制造回调。
    *  返回 void：Rust 以之后 sync 取到的 ops 数判收敛（0 = 浮层已落位）。 */
   setRects(json) {
     let data = {}
@@ -265,33 +257,23 @@ const VLINE = {
     } catch (e) {
       shell.errs.error = String(e)
     }
-    globalThis.__vlineViewport = { w: Number(data.w) || 0, h: Number(data.h) || 0 }
-    const rects = data.rects || {}
-    for (const id in rects) {
-      const el = byId.get(Number(id))
-      const r = rects[id]
-      if (!el || !Array.isArray(r) || r.length !== 4) continue
-      const x = Number(r[0]) || 0
-      const y = Number(r[1]) || 0
-      const w = Number(r[2]) || 0
-      const h = Number(r[3]) || 0
-      // 同值不写：Follower 每帧重写同一 rect，写满会导致「重渲染→布局」永不收敛
-      const prev = el.__rect
-      if (prev && prev[0] === x && prev[1] === y && prev[2] === w && prev[3] === h) continue
-      el.__rect = [x, y, w, h]
-    }
-    if (typeof globalThis.__vlineDispatchWindow === 'function') {
-      globalThis.__vlineDispatchWindow('resize')
-    }
-    if (typeof globalThis.__vlineFlushResizeObservers === 'function') {
-      globalThis.__vlineFlushResizeObservers()
-    }
+    shell.setRects(data)
   },
   probeStore(what) {
     try {
       const docs = useDocuments()
       const ui = useUi()
       const settings = useSettings()
+      // setTheme（2026-10-31 菜单批）：宿主约定单字符串参数，带参走 JSON——
+      // probeStore('{"op":"setTheme","theme":"dark"}')。截图档的主题帧经宿主
+      // settings_put 直写落盘/应用链，但前端 store 不感知 ⇒ naiveTheme 的
+      // watchEffect 永远等不到播种（真实对话框保存会经 store.$patch 走到这）。
+      // 本探针补齐 store 侧链路，与真实路径同语义。
+      if (what && what.startsWith('{"op":"setTheme"')) {
+        const o = JSON.parse(what)
+        settings.setTheme(String(o.theme || 'light'))
+        return String(settings.editor.theme)
+      }
       switch (what) {
         case 'tabs':
           return JSON.stringify(docs.tabs.map((t) => ({ id: t.id, title: t.title, dirty: t.dirty })))
@@ -575,8 +557,8 @@ const VLINE = {
       const v = optionValueOf(opts[idx])
       el.value = v == null ? '' : String(v)
       el.valueAsNumber = Number(el.value)
-      el.dispatchEvent({ type: 'input' })
-      el.dispatchEvent({ type: 'change' })
+      el.dispatchEvent({ type: 'input', bubbles: true, cancelable: false })
+      el.dispatchEvent({ type: 'change', bubbles: true, cancelable: false })
       return 'ok'
     } catch (e) {
       return 'ERR: ' + String((e && e.message) || e)
@@ -596,51 +578,35 @@ const VLINE = {
       el.value = v
       el._value = v
       el.valueAsNumber = Number(v)
-      el.dispatchEvent({ type: 'input' })
+      el.dispatchEvent({ type: 'input', bubbles: true, cancelable: false })
       return 'ok'
     } catch (e) {
       return 'ERR: ' + String((e && e.message) || e)
     }
   },
-  /** M3.3：keydown 派发（含祖先冒泡——假 DOM 无事件系统，组件把 @keydown
-   *  挂在面板根上，输入框里的 Enter 必须能到达它）。返回 '1' = preventDefault。 */
+  /** M3.3：keydown 经统一捕获/冒泡路径派发，输入框的 Enter 能到面板根。
+   *  返回 '1' = preventDefault。 */
   key(json) {
     try {
       const o = JSON.parse(String(json || '{}'))
-      let cur = byId.get(Number(o.id)) || null
+      const cur = byId.get(Number(o.id)) || null
       if (!cur) return '0'
-      let prevented = false
-      let stopped = false
       const ev = {
         type: 'keydown',
+        bubbles: true,
+        cancelable: true,
         key: String(o.key || ''),
         code: String(o.code || ''),
         ctrlKey: !!o.ctrl,
         shiftKey: !!o.shift,
         altKey: !!o.alt,
-        metaKey: false,
-        isComposing: false,
-        target: cur,
-        currentTarget: cur,
-        defaultPrevented: false,
-        preventDefault() { prevented = true; ev.defaultPrevented = true },
-        stopPropagation() { stopped = true },
-        stopImmediatePropagation() { stopped = true },
+        metaKey: !!o.meta,
+        isComposing: !!o.composing,
       }
-      // target → 根：每节点的 onKeydown 可能是**数组**（naive 组件根自带同名
-      // handler，Vue mergeProps 收成 [内部, 外部]），且指令注册的 keydown 在
-      // `__listeners` 里——两条通道都要叫醒，一律经 dispatchDomEvent。
-      while (cur) {
-        ev.currentTarget = cur
-        dispatchDomEvent(cur, ev, HANDLERS)
-        const parent = cur.__parent
-        if (stopped) break
-        cur = parent && parent.__tag !== 'ROOT' ? parent : null
-      }
-      if (ev.__vlineErrors) {
-        shell.errs.error = ev.__vlineErrors.join(' ;; ') + ' | in-keydown key=' + String(o.key)
-      }
-      return prevented ? '1' : '0'
+      dispatchDomEvent(cur, ev, HANDLERS, errors => {
+        shell.errs.error = errors.join(' ;; ') + ' | in-keydown key=' + String(o.key)
+      })
+      return ev.defaultPrevented ? '1' : '0'
     } catch (e) {
       return 'ERR: ' + String((e && e.message) || e)
     }
@@ -681,6 +647,9 @@ const VLINE = {
     })
   },
   // 热修 §13 定稿语义（按类型派发 + 带坐标 + target=命中元素），见 ops-core.js
+  imageState: shell.imageState,
+  transitionEvent: shell.transitionEvent,
+  animationEvent: shell.animationEvent,
   tap: createTap(shell),
   take() {
     syncInputs()

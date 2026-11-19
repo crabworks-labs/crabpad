@@ -862,10 +862,10 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
 
 > **口径校正（2026-10-19 复核）**：下表是**目标架构的四项决策**（设计规格
 > `docs/superpowers/specs/2026-10-13-vue-to-native-compiler-design.md` §1），**不是当前运行期现状**。
-> 当前实现处于编译器阶段 A 已完成、B/C 未做：`src/vline/host.rs` 仍用 `rquickjs` 加载
+> 当前实现处于编译器阶段 A 已完成、B/C 未做：`crates/crabpad-runtime/src/vline/host.rs` 仍用 `rquickjs` 加载
 > `app-full-bundle.cjs`（实测该 bundle 内含 `@vue/runtime-core v3.5.42` 代码与 `vnode`/`isVNode`/
 > `suspense` 等符号），即**运行期仍在跑 QuickJS + Vue runtime**；已落地的只是阶段 A——
-> CSS 规则表编译（`src/vline/cssrules.rs:84` `StyleSheet::parse(include_str!("native-styles.tbl"))`，
+> CSS 规则表编译（`crates/crabpad-runtime/src/vline/cssrules.rs:84` `StyleSheet::parse(include_str!("native-styles.tbl"))`，
 > 673 条规则，取代 `sheet.rs` 手写注册表作默认样式源）。因此「WebView2」「Vue 运行期」
 > 两行的准确含义是「**不在目标架构里，但当前仍在跑**」，不是「已经从产物里消失了」。
 
@@ -1513,9 +1513,9 @@ gui-poc --shot-app-full <dir>
 ```
 
 - **影响面**：`src/appshell.rs`（主题/度量/族/帧序列/断言 + 15 测试）、`src/render/theme.rs`
-  （light/green/from_setting + 3 测试）、`src/vline/style.rs`（font-family 解析）、
-  `src/vline/tree.rs`（根→body CSS key）、`src/vline/paint.rs`/`src/render/scene.rs`
-  （绘制族）、`src/view.rs`（测量族 + 2 测试）、`src/surface.rs`（视口测量/绘制同族）、
+  （light/green/from_setting + 3 测试）、`crates/crabpad-runtime/src/vline/style.rs`（font-family 解析）、
+  `crates/crabpad-runtime/src/vline/tree.rs`（根→body CSS key）、`crates/crabpad-runtime/src/vline/paint.rs`/`src/render/scene.rs`
+  （绘制族）、`crates/crabpad-runtime/src/view.rs`（测量族 + 2 测试）、`src/surface.rs`（视口测量/绘制同族）、
   `src/main.rs`（未改，传统演示路径残余 Dark 已登记）。
 - **设计文档同步**：`2026-10-20-native-plan-v2.md` §4/§6/§6.1、
   `2026-10-20-native-baseline-gap-and-plan.md` §0–§3。D1–D6 仍待用户拍板，M1 为下一步。
@@ -1643,7 +1643,7 @@ gui-poc --shot-app-full <dir>
 - **C｜八个纯计算工具进 `src/tools/` + 一个控制台壳**：`styles`/`css`/`coverage`/`assets`/`check`/
   `evidence`，零新增 crate 依赖。**验收口径 = 产物 `cmp` 逐字节相同**（`native-styles.tbl`
   707 条规则与 node 版只差首行 provenance 注释）；`sha256-const` 从「打印常量表由人贴」升级成
-  「推导 + 与 `src/sha256.rs` 编译期常量对账，不等即非零」——贴错一位原形态没有任何闸门会发现。
+  「推导 + 与 `crates/crabpad-runtime/src/sha256.rs` 编译期常量对账，不等即非零」——贴错一位原形态没有任何闸门会发现。
   搬完 `cargo test --lib` 直接覆盖解析函数（原 py/mjs 零自带测试，靠外部脚本起子进程代跑）。
 - **D｜装载预检五档换引擎**：`tools/check-{bridge,app,chrome,kernel,stores}.cjs`（Node V8 替身）
   → `crabpad-tools check-<面>`（**产品真正使用的 rquickjs + 同一份 `VlineHost` 装载代码**）。
@@ -1666,7 +1666,7 @@ gui-poc --shot-app-full <dir>
   对着一个从不存在的路径空过——单测永远抓不住这类错，只有真跑会。修正后三件套逐个缺一次，
   并断言「拒绝时必须还没有写出批次目录」。
 - **环境事实两条（不是缺陷，但会让判据说谎）**：① 沙箱里**新构建的 exe 只能写 `target/`**：
-  `crabpad-tools styles` 写 `src/vline/native-styles.tbl` 被拒（os error 5），
+  `crabpad-tools styles` 写 `crates/crabpad-runtime/src/vline/native-styles.tbl` 被拒（os error 5），
   `archive-evidence` 写 `docs/test-evidence/` 同样被拒（同一进程级写过滤；git-bash 的 `cp`
   进得去）——`-SkipStyles` 跳过等于默认「在场版本仍是当前 CSS 的产物」，须用 scratch-root
   复算 + `cmp` 证明；归档的跑法见 AGENTS「agent 沙箱里新构建的 exe 只能写 `target/`」条
@@ -1742,3 +1742,503 @@ gui-poc --shot-app-full <dir>
 插件代码按完全信任模型执行（等同用户安装的程序）；插件 `enabled` 变更对语言映射仍要重启生效
 （与老架构一致）；`file:` 形态插件图标在开发态缺 `ui/public` 候选根（当前 16 个插件全用内建
 glyph，不触发）。
+
+### A.37 —— webref 跨引擎保真对照：native-ui 展示 = web 端（已完成 2026-10-31）
+
+**诉求**：用户「继续深化改造，保证 native-ui 的展示不变样，与 web 端保持一致」。
+naive 集成（② 系列）落地后，V 线渲染 naive 组件的保真只有「自身截图回归」没有
+「与 web 端对照」的判据——本批补上这一层：**同一个不变量集施加在 V 线截图与
+Edge headless 截图（渲染同一份 ui/src 组件源）两侧**，两侧都过才算「与 web 一致」。
+
+**工具链**（全部入库）：
+
+- `tools/lib/ui-build-plugins.cjs` —— build-ui.cjs 的 SFC 编译链 / naive ESM 解析 /
+  运行时闸门插件**原样迁出**为共享库（webref 构建复用；五档产物逐字节同量级）。
+- `tools/webref/entries/` —— web 孪生四场景（mbox/banner/about/fileicon）+ harness：
+  与 `ui/native/entries/ui.js` 的场景协议逐点镜像（同组件、同 props、同动作序列、
+  同 NoopTransition），跑在真浏览器（runtime-dom + naive cssr 运行时样式）上；
+  场景契约差异三处且都有注释：dataset.theme='dark'（对应 frame_vline 硬编码
+  ThemeKind::Dark）、无动画、桥命令可选链短路。
+- `tools/build-webref.cjs` —— 四场景打包到 `target/webref/`（iife + 真 vue +
+  真 cssr；**不**走 platform 别名；反向闸门：引 naive 却缺 runtime-dom = 配置错误）。
+- `tools/check-webref.cjs` —— 对照器：零依赖 PNG 解码（Node zlib + 反滤波，色型
+  2/6 双支持）+ Edge headless 截图（gen-icon.py 同一套防坑旗标）+ 双侧同一不变量集
+  + 几何逐轴 parity；缺 exe/缺 Edge/缺帧照记 FAIL。已接入 verify.cjs 第 17 档。
+
+**不变量集（值全部来自 CSS/主题常量，不从任一侧截图抄阈值）**：
+danger 色块 #d03050±14 ≥300px（naive errorColor）；卡片/弹窗盒 #252528±3 的
+bbox（mbox 宽=400、about 宽=460，CSS 固定宽）；遮罩压暗（0.36 黑罩叠
+--chrome #1e1e20，采样点 (5,5)）；横幅底色 #fff3cd±10 ≥20000px + 贴顶带；
+FileIcon 蓝/灰 glyph 判据（与 scene_fileicon 同谓词）；about 数字表格亮文字带。
+**几何 parity**：x/y/w ≤12px（CSS 驱动轴）；h ≤24px（内容驱动轴——文字行高随
+光栅器差，是「不做逐像素 diff」边界在几何上的落实）。
+
+**终态数字**（10 条不变量 / 双侧 20 次断言全过）：
+
+| 帧 | 不变量 | native（V 线） | web（Edge） |
+|---|---|---|---|
+| mbox#1 | danger 色块 | 1753 px | 1674 px |
+| mbox#1 | 卡片盒 | (280,78,400×132) | (280,78,400×142) |
+| mbox#1 | 遮罩采样 | rgb(19,19,20) | rgb(19,19,20) |
+| banner#0 | 横幅盒 | (0,0,960×46) | (0,0,960×46) |
+| about#2 | 弹窗盒 | (251,78,458×339) | (250,79,460×359) |
+| fileicon#0 | TS 蓝 glyph | 70 px | 70 px |
+| fileicon#1 | 灰 glyph | 55 px | 52 px |
+
+**三血训（调试 web 孪生空屏所得）**：
+
+1. 孪生侧 `h()` 拿到**字符串**组件名 → Vue 当未知自定义元素静默渲染成
+   `<recoverybanner></recoverybanner>`（生产构建无 warn、无异常、画面纯背景）——
+   组件表必须映射到组件对象。取证手法：把 `#app.innerHTML` 画进画面横幅再截图看图。
+2. Vue 生产构建把渲染错误经 `app.config.errorHandler` 吞进 console（headless 里
+   console 无人听，window.onerror 也收不到）⇒ 孪生必须挂 errorHandler/warnHandler
+   把错误画进画面。
+3. webref 页面**不得**覆盖 body background：native 场景的可见底是 body 的 CSS
+   背景（--chrome，dark #1e1e20），模板写死清屏色 #101617 会抢级联——遮罩不变量
+   当场假红（0.36 黑罩叠 #101617=(10,14,14) ≠ native 的叠 --chrome=(19,19,20)）。
+   归因靠混合算术反推（见 A.26「判据必须有归因」精神）。
+
+**顺手收口**：`tools/port-fns.py` 补 UTF-8 输出守卫（②-d 把它挪进 tools/ 时
+口径锁断言 B 抓到的真遗漏，口径锁因此回绿）。
+
+**边界如实**：对照面 = 四个自包含组件场景的 5 帧；菜单下拉/整壳 chrome 不在
+webref 内（需完整宿主桥环境，浏览器孪生成本另计）；文字字形光栅跨引擎必然
+不同（cosmic-text vs DirectWrite），判据取色块/容器几何/文字亮像素带，不做逐像素 diff；
+Edge headless 依赖本机 Edge（gen-icon.py 同依赖）。
+
+**判据与证据**：`node tools/check-webref.cjs` 10/10 PASS；`node tools/verify.cjs`
+**17 项 / 失败 0**；`cargo test --offline --release --lib` 617 passed / 0 failed /
+1 ignored；`ui` 侧 vue-tsc 干净 + `npm test` 92 passed。
+
+### A.38 —— AppSelect 迁 naive NSelect（薄壳推翻，用户拍板 2026-10-31）
+
+**决策**：用户推翻 3d3e304 的「按设计保留 AppInput/AppSelect 薄壳」——下拉全部
+迁 naive NSelect。AppInput（IME 契约）**不在本批范围**，保持薄壳。
+
+**迁移面**：
+
+- 消费者 ×8：SettingsDialog（fontFamily/cjkFontFamily/uiFontFamily/locale）、
+  FindPanel（每条件行 connector/rule，`:value` + `@update:value` 受控用法）、
+  MeetingSettingsDialog（asrFormat/asrLang）。选项源本来就是 `{value,label}[]`
+  （naive options 原生形状）；i18n 标签改 computed 重算。
+- 删除 `components/AppSelect.vue` 薄壳 + `.app-select*` 样式族；
+  `.n-select.ai-grow` 保留布局壳语义（调用方类经 Vue fallthrough 落 naive 根）。
+- `ui/tests/app-select.test.mjs` 守卫翻转：全仓**禁止**原生 `<select>` +
+  三消费面必须走 native 出口（v-model:value / :options / @update:value 通道）。
+- M3.2 遗产处置：`selectInfo` 探针 / `open_picker` / `Overlay::Picker` /
+  `selectPick` 桥命令**保留未达**（桥面 75/75 不动，AGENTS 规则 3）。
+
+**pick 三帧改口（naive 全链路）**：帧 16 点 `.n-base-selection`（press_chain
+全链：handleMouseDown 焦点态 + handleTriggerClick openMenu）→ 帧 17 选
+`.n-base-select-option` 行（带 `--selected` 类的行跳过，option_label 归一 ✓
+勾选格）→ on-select → `on-update:value` → v-model:value → 树。帧序要害：
+**行选择必须在帧 17**（菜单内容走 VVirtualList，选项行要等 compose 收敛环
+喂了 ResizeObserver 才进树——tap 后立即查 = 永远 0 行）。
+
+**两处引擎/适配层修复（naive 集成后首次真实页面暴露）**：
+
+1. **假 DOM 文本/注释锚点缺 `nextElementSibling`**（renderer-ops.js）：生产
+   Vue 的 Fragment 锚 = 空文本节点；vueuc `VResizeObserver`（slot-only 组件）
+   的 `$el` 就是锚本身，观察目标 = `$el.nextElementSibling`。缺键 → `undefined
+   !== null` 恒真 → `registerHandler(undefined, cb)` → 回调永不触发 →
+   VVirtualList 量不到容器高 → **菜单永久 0 行**（白面板、选项整片缺席、
+   diag 干净——三无症状）。取证链：shot_assert FAIL 归因（menu_text 空 +
+   无 n-empty）→ CRABPAD_OPS_DIAG 转储 ops 流（结构 ops 全在、class/text
+   patch 缺）→ 读 VResizeObserver 源定位锚点解析。
+2. **「菜单收起」语义 = v-show**：naive SelectMenu 带 `withDirectives([[vShow]])`，
+   选后 `display:none` **元素仍在树上**（与真浏览器逐字节同语义）。断言从
+   「节点消失」改为「节点缺失或 `style.display == none`」——查节点在不在会把
+   关得好的一帧读成假红（实测：画面已无菜单、树里还有）。
+
+**MenuBar 存量类型错修复**（顺手）：3d3e304 起 `vue-tsc` 对 MenuBar 四处一直红
+（本地 `DropdownOption` 与 naive 联合的可选判别式 `type?: 'divider'` 证不了
+分支归属 + 回调参数逆变）——此前批次把链式命令的 npm test 退出码误读成 tsc
+干净。修法：props 侧按 naive 的 `DropdownMixedOption`/`OnUpdateValueImpl`
+收口、回调内窄化回本地形状，options 计算处显式收窄一处（运行时 naive 按
+字段判定，形状实兼容）。
+
+**webref 第 5 场景 `select`**：NaiveSelect 包装（dark Provider + 固定 options，
+与 ui.js 逐字节同构）——新增 pred `bright`（dark 主题亮字）与 `predBbox`
+不变量种类；终态 native 标签 bbox (73,71,58×11) vs web (73,72,58×11)，
+parity Δ(0,1,0,0)。check-webref 的 stage 诊断横幅改深底暗字（白条曾把
+bright 计数顶到 68k 污染不变量——诊断输出不得污染判据）。
+
+**终态数字**：cargo test --lib 617/0/1；ui 91 passed + vue-tsc 干净；
+verify 17/17（shot-app-full 46 帧 fails=0 含 pick 三帧 naive 链路、shot-ui
+五场景 ALL PASS、webref 12 条不变量双侧全过）；smoke-window 六例 PASS。
+
+### A.39 —— 菜单 naive 化收口：主题接线 + em 域修正 + svg 回退（2026-10-31）
+
+**诉求**：用户报「菜单文字布局怪、二级菜单『〉』难看，菜单完整用 native-ui 了吗」。
+分析结论：结构已是 NDropdown（37 条规则在效），三个缺口 = ① naive 主题从未接线
+（`useNaiveTheme` 写好了 Provider 绑定但全仓没人挂它 → 暗色壳白面板）；② 子菜单
+箭头 SVG 尺寸失控；③ 行内 label 是手写列（by design，快捷键/删记录 ✕）。
+
+**修复一：naive 主题接线**。App.vue 挂 `<AppConfigProvider abstract :theme="naiveTheme">`
+（abstract 零包装元素，V 线树形不变；green 走 light 的既定口径不变）。
+**harness 侧缺口**：帧 11-13 的主题帧走**宿主 settings_put 直写**（真实落盘/应用链），
+前端 store 不感知 ⇒ naiveTheme 的 watchEffect 永远等不到播种（真实对话框保存经
+store.$patch 走到）。补 `probeStore('{"op":"setTheme","theme":…}')` 探针（crabpad.js，
+与真实路径同语义），帧 11-13 双写。**调试插曲**：探针初版引用了声明之前的
+`settings` ⇒ QuickJS TDZ「n is not initialized」——回包直接可见，一挪即好。
+
+**修复二（真引擎缺陷）：em 尺寸的量纲域混乱**。A.30 之后 `inherited_font_size`
+走**物理域**（根 = --ui-font-size × dpi；父级字号 = scale_all 后的值），而
+`resolve_em` 的结果还要再过一次 `scale_all` ⇒「节点无自身 font-size 时」的
+`width:1em`（naive 图标 svg）被 dpi 放大**两次**（实测 200% 屏箭头盒 33 逻辑 px，
+应 16；文字未坏是因为字号链在 scale_all **之后**经 `font_size = inherited` 落地）。
+修法：`resolve_em(inherited, scale)` —— 两个分支的基准先除回逻辑域，font-size
+分支同改（父级字号的逻辑值）。取证链：像素量墨迹（20 逻辑 px ≈ 0.606 × 33 盒）→
+svg_diag18（箭头父级 = n-icon ⇒ `n-icon>svg{width:1em}` 命中）→ 读 Dropdown.mjs
+（--n-option-icon-size=16px）→ 对账 2× → 读 resolve_em/scale_all/inherited 链。
+
+**修复三：无尺寸 svg 的浏览器回退**。naive 图标 SVG 只有 viewBox 无宽高属性
+（Chrome/Edge 解析为 viewBox 量级小盒再由 flex 收缩，Edge 实测对照）；V 线尺寸链
+只认 width/height 属性 ⇒ 盒被拉到行高。`resolve_node_family` 的 svg 分支补：
+无属性且 CSS 未给尺寸时按 viewBox 像素落盒（img 不需要，已有内禀链）。
+单测 ×3：viewBox 落盒 / 属性胜回退 / 解析拒绝。
+
+**终态观感**（帧表目检）：暗色菜单面板与壳一体、子菜单小箭头右对齐不压线、
+二级 chip 干净；46 帧 fails=0（连跑两轮）。
+**回归**：cargo test --lib 620/0/1（+3 svg 单测）；ui 91 + vue-tsc 干净；
+verify 17/17；smoke-window 6/6。
+
+**追加（同批，用户报「菜单的悬浮阴影还没看到」）**：像素实测阴影**在画**——
+面板右缘外 22→30（bg）的渐变 = naive 多层 popover 阴影生效，但黑影叠近黑底弱到
+不可见（~3% 压暗）；且 `.n-base-select-menu` 族**一条 box-shadow 声明都没有**。
+修法：作者层用应用自己的悬浮设计令牌统一两族——styles.css 加
+`.n-dropdown-menu, .n-base-select-menu { box-shadow: var(--shadow-menu) }`
+（dark 0 8px 24px rgba(0,0,0,.5) / light .14，与查找面板同 elevation）。
+像素复测：边缘压暗 50%（15 vs bg 30）、扩散 ~20 逻辑 px，悬浮感肉眼可见。
+帧表 46 帧 fails=0 不回退。
+
+**追加二（同批，用户复测「阴影还是不对」+「主题要与 nativeui 一起切换」）**：
+新写 `tools/probe-menu-live.ps1`（活窗诊断工具，入库）——启动真实 exe → 分步移入
+产生真实 mousemove 流 → 点击「文件」标题 → BitBlt 桌面真值抓窗 → 双时刻抓拍 →
+WM_CLOSE 收尾（血训：Get-CrabPadWindow 返回 IntPtr、Send-WmClose 收 -Hwnd 非 PID、
+finally 里的 throw 会吞真实错误、PS5.1 中文要 BOM）。两 findings：
+① **用户真实环境是 light 主题**（此前所有暗色帧参照都偏了）——`--shadow-menu`
+的 light 值（0 8px 24px α0.14）在白面板叠浅灰底上不可见；② 合成单击有
+「悬停开+点击收」竞态（分步移入+先等 350ms 再单击解决）。
+修法：light/green 的 `--shadow-menu` 改三层「1px 定义环 + 2px 贴合 + 24px 悬浮」
+（dark 保持已验证的单层 0.5 不动）；活窗复测 light 阴影清晰可见（1px 环 +
+柔投影贴圆角）。
+**主题联动确认**：视图菜单 → setTheme → store → watchEffect → naiveTheme →
+Provider 全链已通（帧 13→18-24 暗、37→38 明即端到端证据）；设置对话框的
+「编辑即预览」watch 不含 theme（主题只在视图菜单），无第二缺口；overlay 弹窗
+都在 chrome 树内（crabpad.js 无 mountOverlay 面），无第三缺口。
+
+### A.40 —— naive-ui 样式面系统审计 + 悬停/光标两项收口（2026-10-31）
+
+**诉求**：用户「希望你自己发现 native-ui 还有哪些样式没调好，不是我一条条报」。
+新工具 `tools/audit-naive-styles.cjs`（入库，零依赖）：把 native-naive.tbl 的
+830 条规则按七维全量分类——A 属性消费 / B 伪元素 / C 媒体 / D !important /
+E 变量闭环 / F 组合符 / G 值形态。
+
+**审计结论（修复前基线）**：
+
+- **A**：「登记不消费」清单里被 naive 实际使用的有 transition×158（无动画
+  时间轴，by design）、outline×20（focus 环走 box-shadow，无碍）、
+  user-select×13（无文本选择，无碍）、word-break×9、**cursor（本轮转出）**、
+  animation×2（loading 旋转不动，轻微）、text-decoration×2（link 下划线，轻微）。
+- **B**：伪元素 ::before/::after 共 13 组件面；**在用组件族 = dropdown×4 与
+  select-menu×4**（选项 hover/选中底色的胶囊容器与状态着色）——其余（tabs/
+  badge/date-picker/tree…）均未消费组件，缓办。
+- **C/D**：@media 2 块（打印视图，本就直写）、!important×3（编译期剥除，无碍）。
+- **E**：`--n-merged-*` ×7 = data-table 的运行期合并变量（AppTable 未被任何
+  .vue 消费，缓办）。**工具血训**：定义集正则须同时匹配字面量键与成员赋值
+  （`"--x":` 与 `"--x"] =`），且捕获组含 `--` 前缀——前缀不归一会假报全量缺失。
+- **F**：组合符 a(21)/c(215)/d(785)/s(3) 全在 parse_chain 支持集内，无缺口。
+- **G**：sticky/gradient 仅在未消费组件；**ellipsis 在用**（select 选项，
+  引擎 TextOverflowKind 已消费，省略号字符未绘制 = 长标签截断，轻微）。
+
+**修复一（悬停高亮）**：naive 的选项 hover/选中底色画在 **::before 胶囊**
+（提取期整类剔除）⇒ `--pending/--selected` 类挂上后底色无从渲染。作者层
+按组件族补全状态：dropdown `-pending→--n-option-color-hover` /
+`-active→--n-option-color-active`；select-menu `-pending→--n-option-color-pending`
+（**变量名与 dropdown 不同**，首版误用 -hover）/`-selected→-active`/
+组合态 `-active-pending`。闸门两层：类闸（menu_real idx=0 断言
+`--pending` 在场）+ **像素闸**（menu_hover_pixel：hovered 行中心 vs 第二行
+中心任一通道差 ≥3）。
+
+**修复二（悬浮小手）**：CSS `cursor` 此前在「登记不消费」清单——naive 交互面
+大量 `cursor: pointer` 全部塌成默认箭头。全链打通：`CursorKind` 枚举 +
+`Style.cursor` 字段 + apply 解析（pointer/text/其余→Default）+ VLayout
+`cursors` 映射（显式声明收集）+ 活窗 refresh_hover **沿祖先取最近声明** →
+winit `set_cursor`（os_cursor 去重防抖）。单测：cursor_parses_to_kind +
+unknown_key_ignored 改判（cursor 转出后 animation/transition 仍应全弃）。
+
+**活窗证据**（tools/probe-menu-live.ps1 抓真值）：新建行悬停底色清晰可见 +
+面板悬浮阴影同框；光标形状为 OS 级（截图不可见，由解析单测 + 映射链保证）。
+**环境血训**：用户真实环境是 light 主题——一切观感调参照必须先确认用户的
+主题/环境，暗色帧参照会系统性偏航。
+
+**终态**：cargo test --lib 620/0/1（+cursor 解析测试）；ui 91 + vue-tsc 干净；
+verify 17/17（含 menu_hover_pixel 新闸）；smoke 6/6。审计剩余登记：
+transition/animation（动画面，by design）、::before 其余（未消费组件）、
+--n-merged-*（data-table 未消费）、ellipsis 字符（轻微）——均记台账缓办。
+
+**追加三（用户「文字不在阴影中间、不居中」）**：量测坐实——菜单行盒 34 逻辑 px，
+但文字墨迹中心比行中心**高 6.5 逻辑 px**（偏上，非居中）。根因：**CSS
+`line-height` 是继承属性，而引擎只在「本节点有声明」时用它**——naive 把
+`line-height: var(--n-option-height)` 声明在选项行（`.n-dropdown-option-body`）
+上，文字实际由**孙级文本叶**绘制，文本叶自身无声明 ⇒ 测量与绘制双双退回
+`字号×1.4`（13×1.4=18.2），叶高 18 顶在行首而非占满 34。
+修法：`Tree::inherited_line_height(id)`（沿祖先取最近显式声明，CSS 继承语义）
++ 布局测量闭包与 paint 文本分支同口径调用（测量/绘制必须同源）。
+复测：墨迹中心 vs 行盒中心偏差 **0.5 物理 px**（原 13）。四帧目检：文字垂直居中、
+快捷键列同步居中。
+**工具血训（本次踩到）**：`menu_hover_pixel` 像素闸首版把 `AbsRect`（**已是
+物理 px**）又乘了一次 dpi，采样点跑到面板外 ⇒ 好帧读成「底色没变」假红。
+凡是「rect → 像素坐标」一律不再乘 dpi，只在「逻辑值 → 物理」时才乘。
+
+### A.40 会议模式下菜单被遮住（提升层语义修正 + 绘制区间判据）2026-11-03
+
+**用户报障**：「打开会议模式 再点击菜单 菜单被遮住了」。
+
+**先纠正一个前提**：会议模式**不是路由**——`App.vue` 里是
+`<MeetingMode v-if="ui.meetingModeVisible">`，组件根 `.meeting-mode`
+（`position:absolute; inset:0; z-index:30`）铺在 `.editor-area` 上，是**覆盖层**。
+所以菜单与它是**两棵子树的层叠竞争**，不是同一页内的元素遮挡。
+
+**根因（引擎级，非样式）**：`paint` 的提升层是**排空式批次**——单轮内按 `(z, seq)`
+排序，新摘出的项留到下一轮。真实节点 z 值：
+
+- `.meeting-mode` **z=30**（会议层）
+- `.meeting-home` **z=30**（会议层**子节点**，同为 30）
+- `.v-binder-follower-container` **z=2024**（菜单壳）
+
+第一轮画 `[meeting-mode(30), 菜单壳(2024)]`；walk(meeting-mode) 时把子节点
+`meeting-home(30)` 摘进**第二轮**批次 ⇒ 它在菜单之后才画，整片盖住菜单
+（绘制区间实证：菜单 `[694,702)`、会议首页 `[766,802)`；像素实证：面板 rect 内
+墨迹 2181→修复后 11480）。
+
+**修法**：`walk` 增加 `in_raised`——**已进入提升层的子树，其后代的 z-index 只在
+本子树内部排序（layer=3，z 升序），不逃逸到全局层级** = CSS stacking context 语义。
+批处理入口一律 `in_raised=true`。单测锁
+`nested_z_inside_raised_subtree_does_not_escape_to_global`（红样：`menu #1 ≤ home #2`）。
+
+**判据（本批新增，可复用）**：`paint_with_form_traced` 回填
+`PaintRanges = Vec<(node_id, start, end)>`——回答「谁盖住了谁」必须用**节点身份**，
+不能按 rect 反查：同帧 `.meeting-mode` 与 `.meeting-home` 的 rect **完全相同**
+（本轮按 rect 猜，把结论带偏过一次）。`trace_range_of` 取节点最后一次落笔区间。
+新帧 `app-meeting-menu`（帧 46）= 关掉会议设置弹窗（模态遮罩会挡住点击，那是弹窗语义）
+→ 点真实文件菜单 → 断言「面板 start ≥ raised_from **且** > 会议内容 start」+
+像素墨迹 ≥300 旁证。
+
+**假绿血训**：首版判据是「面板中心单点比色 = --surface」，而 light 主题下会议首页
+与 naive 面板**都是 #ffffff** ⇒ 面板被整片盖掉时仍判绿，截图目视才发现「菜单根本没画」。
+**单点比色无法证明"内容可见"**——要找"只有在内容画出来时才存在"的量（墨迹/字形像素）。
+
+**红/绿双样**：把 `if !in_raised && stacks_above` 退回 `if stacks_above` 重跑，
+新帧即红并自带归因（`菜单 start=694 ≤ 会议内容 start=766`），恢复后绿。
+
+**终态**：cargo test --lib **622/0/1**；ui 91 + vue-tsc 干净；verify **17/17**
+（shot-app-full **47 帧 fails=0**）；smoke-window **6/6**。
+
+### A.41 层叠从「单层近似」升级为 stacking context 树 2026-11-03
+
+**动机**：A.40 用 `in_raised`（已提升子树内部不逃逸）修掉了会议模式菜单遮挡，但那是
+单层提升模型上的补丁。单层模型有两处结构性错误：
+
+1. **只有「提升」没有「容纳」**：任何 `z>0` 的节点都被摘到全局顶层，其 z 与**整棵树**
+   比较。CSS 里 z-index 只在所属上下文内比较——`z-index:0`+定位、`opacity<1`、
+   `transform` 都会建上下文，其后代的高 z 必须被围住。
+2. **绘制与命中各写一套**：命中侧 `raised_topmost` 用「最外层根沿子树传播」的独立
+   口径，与绘制侧的批次排序是两份实现，迟早分叉（历史血训同理）。
+
+**新模型**（`crates/crabpad-runtime/src/vline/paint.rs`）：
+
+- `creates_stacking_context(node)`：`z-index` 已声明且（非 0 **或** 已定位）／
+  `opacity < 1`／有 `transform`。根节点恒为上下文。`z-index:auto` 解析为 `None` 不建上下文。
+- `frame_contexts(tree, frame_id)`：一个 frame **直接拥有**的子上下文（DFS 遇到第一个
+  上下文即收下、不再深入），`seq` = 文档序。**绘制与命中都只调这一个函数**。
+- `paint_frame`：先画本 frame 的常规流（`walk_flow` 跳过**正 z** 子上下文），
+  再按 `(z, seq)` 递归画正 z 子上下文。根 frame 的常规流结束时登记 `raised_from`
+  （`split_raised` 的浮层分界）。
+- `flow_children(tree, node, skip)`：frame 内非上下文子节点的绘制顺序（负 z <
+  常规流 < 绝对定位，同层树序）。命中取其**逆序**。
+- 命中侧 `hit_test`/`hit_test_deep`：每个 frame 先试正 z 子上下文（z 降序），
+  再走常规流逆序；非正 z 的上下文原位递归成新 frame。`raised_topmost` 删除。
+
+**两条实测踩出来的语义**（都有单测锁）：
+
+1. **建上下文 ≠ 提升**。`opacity:0.5` 的普通元素只「围住后代」，自己仍按常规流位置
+   绘制。首版把内联上下文也延后到浮层层，`split_raised` 的 base 层直接空掉
+   （`split_raised_remaps_image_indices` 抓到：`base.images.len()==0`）。
+   修法 = `paint_frame` 只延后 `z > 0`；非正 z 上下文由 `walk_inner` 原位调
+   `paint_frame`（围住后代，但位置不变）。
+2. **路径累积不能含自身**。`frame_path_state` 给被摘出的上下文算 ancestors 的
+   opacity/clip 时，若把上下文自己也乘进去，`walk` 里再乘一次 ⇒ **透明度被平方**
+   （`native_paint_consumes_border_radius_and_opacity` 实测：0.5 画成 0.25）。
+   修法 = `chain.iter().rev().take(chain.len()-1)`（去掉末尾的 ctx），
+   `frame_path_pe_none` 同口径。
+
+**红/绿双样**：先写三条单测 `z_zero_positioned_*` / `opacity_*` / `transform_*`
+（场景：容器内 z=5000 vs 外层浮层 z=2024），旧实现三条全红
+（`内部 z=5000 逃逸出了容器`），新实现全绿。
+
+**夹具血训**：测试 ops 必须 **create → insert → 样式**。反序（insert 在 create 之前）
+时 `Op::Create` 重建节点会清掉 `parent`，而 `frame_path_state` 依赖父链——症状是
+「透明度/裁剪路径算不全」，不是编译错。生产 JS op 流本就是 create 在前，故只影响夹具。
+
+**绘制与命中同源验证**：三条新单测同时断言 `hit_test_deep` 的落点（重叠区必须命中
+外层浮层子树）；`layout.rs` 的 `zero_size_raised_shell_still_hits_overlay_child` 等
+既有命中单测全绿。
+
+**已知边界**（登记，勿当已完成）：`isolation`/`filter`/`clip-path`/`mix-blend-mode`
+未纳入建上下文判据；`position: sticky` 无 `PositionKind` 变体；负 z 上下文与正 z
+同组在常规流之后绘制（CSS 要求负 z 在常规流内容之下）——本项目两份样式源均无
+负 z-index，故按可读性优先。
+
+**终态**：cargo test --lib **625/0/1**（vline 155）；ui 91 + vue-tsc 干净；
+verify **17/17**（shot-app-full **47 帧 fails=0**，含 A.40 的 meeting-menu 帧）；
+smoke-window **6/6**。
+
+**A.41 追补（性能修正）**：首版 `frame_contexts` 在 `paint_frame` 里**每次现算**——
+先 DFS 一遍收集子上下文、再由 `walk` 遍历一遍，根 frame 等于把整棵树走两趟，上下文
+嵌套几层再乘几趟。实测闸门耗时 shot-app-full **9.9s → 22.8s**（2.3×），shot-ui
+2.2→3.3s，webref 8.7→13.2s。修法 = **布局期一次遍历**建好「frame → 直接子上下文」
+表（`paint::build_frame_contexts`，按 `(z, 文档序)` 预排序）缓存进
+`VLayout::frame_ctx`，绘制与命中都查这份（`paint::contexts_of`），单趟完成。
+复测：shot-app-full **10.7s**、shot-ui 2.4s、webref 7.4s —— 相对重构前 +8%（多出的
+就是那一次布局期遍历），webref 反而更快。
+**教训**：递归结构里「每层再扫一遍子树」是隐蔽的 O(深度×节点数)；共享表要放在
+同时被绘制与命中消费的**布局产物**里，而不是各调用点现算。
+
+### A.42 层叠诊断 devtool：`crabpad-tools stacking-report` 2026-11-03
+
+**动机**：层叠缺陷在像素上只表现为「东西不见了」，而 rect 反查会歧义（同帧多层全屏
+底色矩形完全相同——A.40 排查时按 rect 猜把结论带偏过一次）。唯一可靠的身份是
+**节点 id + 绘制区间**，这两个只有引擎内部有。脚手架方向下，这是组件开发者最省
+时间的一环（「这个元素被谁盖住 / 它属于哪个上下文 / 点下去会命中谁」）。
+
+**为什么是 tools 子命令而不是主 exe 的 flag**：主 exe `windows_subsystem = "windows"`，
+stdout 不挂控制台——判据写进去等于静默（`src/bin/crabpad-tools.rs` 头注释同因）。
+
+**实现**（`src/tools/stacking.rs`，复用 `check::bundle_path`/`guard` 与 `VlineHost`）：
+
+- `--bundle/--theme/--dpi/--width/--height`：装载真实 bundle 后按同一套
+  `resolve_native_styles_scaled_vars_state` + `VLayout::build_with_font` 建树。
+- `--probe name[:arg]`：先调一个 `VLINE` 探针（如 `probeMeeting:open`）。
+- `--tap <class>`：按类名找到节点、发 **mousedown + click**（菜单标题的展开挂在
+  `@mousedown`，只发 click 树不动——本轮实测踩到），再 settle 重解析。
+- 报告三段：① 概要（节点/上下文/frame/绘制项/`raised_from`）；② **上下文树**
+  （缩进 + z + class + rect，标 `[浮层]`（z>0 延后绘制）或 `[内联]`（opacity/
+  transform/z:0 建上下文但原位绘制））；③ 目标报告 = frame 链 + 绘制区间 +
+  **后画且严格相交**的节点清单 + 中心点 `hit_test_deep` 归属。
+
+**判据口径**（纯函数，`#[cfg(test)]` 覆盖三条）：遮挡候选用**绘制区间**而不是 z
+（区间是实际落笔顺序，跨 frame 也成立；拿 z 跨 frame 比就是错的）；排除目标自己的
+后代（它们本就该画在目标之上，不排除会淹没真候选）；排除零面积盒（`height:0` 的
+定位壳不画东西）；严格相交（仅接触边不算盖住）。
+
+**实测两幕**（工具输出即证据）：
+- 菜单：`--tap menu-title --class n-dropdown-menu` → 目标 `[31,51)`、
+  「后画且相交: （无）」、中心点命中在目标子树内 ✓。
+- 会议模式 + 菜单：`--probe probeMeeting:open --tap menu-title` → 上下文树直接显示出
+  `.meeting-mode`(z30) → `.meeting-home`(z30) 的**嵌套**关系（A.40 的根因形态），
+  菜单面板 `[70,90)` 无后画遮挡 ✓。
+
+**终态**：cargo test --lib **628/0/1**（新增 3 条 stacking 单测）；ui 91 + vue-tsc 干净；
+verify **17/17**（47 帧 fails=0）；smoke **6/6**。
+
+### A.43 窗口内层叠 HUD（F12 / `CRABPAD_DIAG_STACKING=1`）2026-11-03
+
+**动机**：A.42 的 `stacking-report` 只能在**离线装载**时回答一次性问题；真机问题
+往往要边操作边看（悬停、点开菜单后的瞬间状态）。补一个运行期 HUD。
+
+**实现**：
+- `AppShell::diag_stacking`（默认 `std::env::var("CRABPAD_DIAG_STACKING") == "1"`），
+  **F12 切换**（`on_key` 最前，不被 overlay/表单焦点拦）。
+- 开启时 `compose` 走 `paint_with_form_traced` 取节点绘制区间（关闭时保持原
+  `paint_with_form` 零开销路径），并构建一个 `Painted` 作为**第六层**并入
+  `compose_layers`（在 chrome/编辑器/浮层/overlay 之后 = 最上层）。
+- HUD 内容：hover 节点 id/tag/class/rect、**frame 链**（沿父链收集
+  `creates_stacking_context` 祖先）、`paint [start,end) · raised_from`、
+  `later∩` 最多 3 条、指针中心 `hit_test_deep` 归属（不在子树内标 ⚠）；
+  另给 hover 矩形描青框、给嫌疑遮挡者描红框。
+- 判据与工具**同源**：把「后画且严格相交」的实现从 `tools/stacking.rs` 上移为
+  `paint::later_overlappers`（+ `paint::rects_overlap`），tools 与 HUD 都调它
+  ——离线报告与在线 HUD 不可能给出不同结论。
+
+**截图档隔离（必须保住）**：`diag_on = diag_stacking && shot.is_none()`。
+否则某个 shell 里残留 `CRABPAD_DIAG_STACKING=1` 会把 HUD 画进 `--shot*` 帧，
+像素判据随之假红——同一条命令在不同环境得出不同 verdict 是闸门大忌。
+实测：带该环境变量跑 `--shot-app-full` 仍 **47 帧 fails=0**（HUD 被抑制）。
+
+**活窗口验证**（`tools/probe-menu-live.ps1` + 环境变量，BitBlt 真值）：
+HUD 显示 `hover #228 <span> .mi-label @191,82 150x68`、
+frame 链 `#211.v-binder-follower-container → #212.v-binder-follower-content →
+#224.n-dropdown-option-body__label`、`paint [52,55) · raised_from 24`、
+`later∩: （无）`、`hit #228 .mi-label（目标子树内）`，并给「新建」行描了青框。
+
+**终态**：cargo test --lib **628/0/1**；ui 91 + vue-tsc 干净；verify **17/17**；
+smoke **6/6**。
+
+### A.44 组件作者脚手架首个切片（源码 API + 单页预览 + 行为闸门）2026-11-04
+
+**作者入口**：`ui/src/index.ts` + `ui/package.json` 包自引用 `crabpad-ui`，显式六项
+`AppButton` / `AppCard` / `AppSwitch` / `AppSelect` / `AppConfigProvider` / `appDarkTheme`。
+示例 `ui/src/scaffold/App.vue` 只引用 Vue 与公开包入口，计数/开关/选择/同树遮罩均为本地
+UI 状态；没有桥、文件、会议或持久化副作用。不新增宿主模块、crate 或桥命令。
+当前 App* **仍是 naive 原始组件运行时**，沿用 props/slots（Switch/Select 用
+`v-model:value`），不是自研控件库完成或可独立发布 SDK 的声明；单页示例不等于禁路由。
+
+**复用与补缺**：登记在既有 `ui-bundle.cjs`，独立窗走
+`crabpad.exe --vline-ui scaffold` → `VlineWindowApp`，不启动产品 AppShell。
+`ui.js::setRects` 补假 DOM rect/resize/RO 回馈；`main::settle_vline` 统一离屏与活窗
+的解析副本、同源 FontSystem 测量与最多六轮收敛。只有无新 ops 的快照才能绘制/命中；
+耗尽轮数报失败，活窗清空命中快照，禁止拿旧 layout 继续点击。`hit_tree` 与绘制同源。
+
+**行为判据**：`scene_scaffold_inner` 为六场景表新增 `scaffold`，35 子判据，包括：
+- 非零且在视口内的几何；计数 0→1 的实际坐标命中与读数区域像素变化；
+- Switch `aria-checked` 与可见读数、圆点右移 18px 和白色像素一起成立；
+- Select 真开菜单 → RO 后两个选项行 → 坐标选 Web → 标签/读数同步，收起允许 v-show；
+- 遮罩挡背景坐标并真实派发该点击（计数不增），内部按钮关闭、背景计数恢复到 2；
+  重开后点遮罩关闭；卡片和遮罩均必须缺失或显式 display:none，最终背景命中恢复；
+- 所有失败进入计数并返回 false，渲染/布局 panic 捕获后场景判红；打印实际值/期望/帧尺寸。
+
+`gateShotUi` 要求恰好一条合法终态，六个场景各一次；空/漏/重复名单、重复或矛盾终态、
+场景裸 FAIL 即使终态绿色也判红。顶层 verify 仍 17 项，不重复记账。
+
+**同批 RED**：临时把 `@click="count++"` 改为空回调，保留文字/类名。
+原生探针实际输出 Count:0（期望 1）、像素变化 0、`failed=[scaffold] FAIL`，exit=1。
+源与 bundle 已恢复；完整 stdout、退出码和构建日志在批次证据 `batch29-context/pre-fix/`。
+
+**主动看图抓到的引擎缺口**：选中态绿色但 Switch 圆点还在左侧。
+naive 的 `left:calc(100% - var(--n-button-width) - var(--n-offset))` 被旧 CSS 求值器
+丢弃，回落到基础 `left:2px`；不是状态或 transform 问题。新增 `CalcInset` 保存 px/%
+仿射项，DPI 只缩放 px；布局拿真实包含块后回填 Taffy 并重算，按祖先深度处理尺寸传播。
+无 viewport 近似、无组件类名特例、无示例 CSS 绕过。只支持空白分隔的加减项，
+乘除/嵌套/其它单位不在新增能力内。新增解析/级联/DPI/四边/嵌套父盒回归。
+实测修后圆点 x=34→52（宽18），右中心=[255,255,255]、旧中心=[42,148,125]；
+修前红样左中心白、右中心绿，已单独封存。
+
+**验证**：从清空 target 开始的最终构建，cargo lib **634 passed / 0 failed / 1 ignored**，
+主二进制 **5/5**，UI **99/99**、vue-tsc exit=0、工具 Node **84/84**（含收尾新增的3条探针防假绿回归）；verify **17/17**
+（整壳47帧 fails=0、组件六场景、scaffold35条、既有webref），活窗生命周期 **7/7**。
+2026-11-05 补活窗真实输入与客户区 BitBlt：`probe-scaffold-live.ps1` 连续三轮
+**43/43**（r5/r6/r7），七状态下四个小 ROI（计数/开关读数/选择读数/开关控件）
+均 changed=0；遮罩及关闭/恢复的整帧差异仅在系统圆角处，最多112/614400像素。
+初轮 C# 引用缺失已修；r2/r3 指针漂移显式中止、r4 省掉 move 消费等待后
+出现 Count2/开关no，43条中18条红（大ROI仍绿），红样日志和截图全部保留。
+恢复 mousemove 消费等待并加逐次输入抓拍后连续三轮绿，不据单次绿宣称所有输入环境可靠。
+收尾 review 再补两处验收缺口：`run.claim` 用 CreateNew 原子预留证据目录，第二次打开遮罩
+先核对可见性再点击背景；补强版连续三轮 **45/45**（r8/r9/r10，8状态）。在内存副本中把
+CreateNew 换 Create、或短路第二次遮罩检查，分别实测得到「claimed=2/rejected=0」及
+「stopped=false/clicks=[open,increment]」两条 FAIL、exit=1；恢复后两条 PASS、exit=0。
+权威旧侧补核：从 Git `e19fb49:src/bridge.rs` 取原文到仓库外临时目录，148321字节，
+SHA-256=`705641e7cfb54489dfcbda03667339a136d0c06796270e64a0cc817a7f9033dc` 与 Git 原始流一致。
+`ledger-complete` 实跑为 **75/75**，非默认缺旧源的降级态；带旧源重跑 verify 仍17/17。
+必须保留的存量警告：reach 显示当前分派 **80**、其 EXPECT_NEW 仍75；75条旧命令宿主臂/
+发送函数/调用点齐，额外5条为音频导入、取消转写、播放/停播/跳转。本切片未新增这些桥命令，
+也未改旧分母常量；工具 exit=0 **不等于** 分母已同步，不能写成当前桥面75/75。
+最终证据已封存于 `docs/test-evidence/2026-11-04-batch29/`（11月5日完成补证）：
+305文件、304条checksum记录，搬动后逐文件大小/SHA-256复核 **0 mismatch**，17条闸门结论
+与17份原始日志配平；批次结论在 `batch29-context/README.md`。不用生命周期通过代替真实交互验证。
+
+**边界**：组件预览仍是点击驱动，不保证键盘/IME/滚轮/拖动/完整定时器或 HUD；本页没有
+新增浏览器孪生场景，因此既有 webref 通过不外推为 scaffold 的浏览器 parity。样式用
+普通 `<style>` + `scaffold-*` 前缀，当前不承诺 scoped CSS；操作说明在
+`ui/src/scaffold/README.md`。没有提交或推送。

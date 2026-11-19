@@ -2,44 +2,27 @@
 //
 // 链路：@vue/compiler-sfc（script setup + template → render 函数）→ esbuild
 // （CJS + minify，血训：未 minify 的 228KB bundle 在 QuickJS 报空 eval 异常）。
-// 依赖直接取 te/ui/node_modules 绝对路径（离线、无 npm install）；vue/@vue/*
-// 经 nodePaths 解析（worktree 内 symlink 仅作编辑器提示用）。
+// 依赖取当前仓库 ui/node_modules（离线、无 npm install）；vue/@vue/*
+// 经 nodePaths 解析，复制仓库或从其它 cwd 调用时仍只读取当前仓库。
 //
 // 运行：node tools/build-ui.cjs（Node 22+）
 
 const path = require('path')
 const fs = require('fs')
 
-const UI_ROOT = 'D:/cache/code_agent/workspace/te/ui'
+const ROOT = path.resolve(__dirname, '..')
+const UI_ROOT = path.join(ROOT, 'ui')
 const esbuild = require(path.join(UI_ROOT, 'node_modules', 'esbuild'))
-const { parse, compileScript, compileTemplate } = require(
-  path.join(UI_ROOT, 'node_modules', '@vue', 'compiler-sfc'),
-)
+// SFC 编译链 / naive ESM 解析 / 运行时闸门插件：与 build-webref.cjs（web 孪生
+// 参照）共用，住 tools/lib/ui-build-plugins.cjs（2026-10-31 原样迁出）
+const { NATIVE_VUE, CSSR_NATIVE, vueSfcPlugin, createVueSfcPlugin, naiveEsmPlugin, nativeVuePlugin, templateTsPlugin } =
+  require(path.join(__dirname, 'lib', 'ui-build-plugins.cjs'))
 
 // 产物一律落 target/bundles（仓库根只留一个入口 crabpad.js）：
 // 目录每次编译前由 build-all.ps1 ⓪ 步清空，故构建顺序固定为 bundle → cargo。
-const ROOT = path.join(__dirname, '..')
-const BUNDLE_DIR = path.join(ROOT, 'target', 'bundles')
+const BUNDLE_DIR = path.join(path.resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target'), 'bundles')
 fs.mkdirSync(BUNDLE_DIR, { recursive: true })
 const OUT = path.join(BUNDLE_DIR, 'ui-bundle.cjs')
-const NATIVE_VUE = path.join(ROOT, 'platform', 'vue-native.js')
-const CSSR_NATIVE = path.join(ROOT, 'platform', 'cssr-native.js')
-
-/** 原生 bundle 的 Vue 运行时闸门：`vue` 一律解析到 platform/vue-native.js
- *  （runtime-core + 原生指令）。任何依赖直接 import '@vue/runtime-dom' 都在
- *  构建期失败——runtime-dom 会把 document/window 的真实 DOM 实现拖回包内。 */
-const nativeVuePlugin = {
-  name: 'native-vue-guard',
-  setup(build) {
-    build.onResolve({ filter: /^@vue\/runtime-dom($|\/)/ }, (args) => ({
-      errors: [
-        {
-          text: `禁止 ${args.path} 进入原生 bundle：Vue 必须走 platform/vue-native.js（runtime-core + 原生指令）`,
-        },
-      ],
-    }))
-  },
-}
 
 /**
  * 构建标识（热修 §6.4）：git 短 sha + UTC 时间戳。写进每个 bundle 的首部注释，
@@ -62,121 +45,8 @@ const BUILD_ID = (() => {
   return `${git}+${new Date().toISOString().replace(/[:.]/g, '-')}`
 })()
 
-/** 稳定短 id（compileScript/compileTemplate 的 scope id 与 hmr key 用） */
-function hash(str) {
-  let h = 5381
-  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0
-  return 'x' + h.toString(36)
-}
-
-const vueSfcPlugin = {
-  name: 'vue-sfc',
-  setup(build) {
-    // esbuild 的 onLoad path 不含 query（query 只在 onResolve 可见）——
-    // 用 namespace 分流 script/template 虚拟模块（官方推荐手法）
-    build.onResolve({ filter: /\.vue\?vue&type=(script|template)$/ }, (args) => {
-      const ns = args.path.includes('type=script') ? 'vue-script' : 'vue-template'
-      // 绝对化（namespace 内 onLoad 拿不到 resolveDir）
-      return { path: path.resolve(args.resolveDir, args.path), namespace: ns }
-    })
-
-    const parseSfc = (p, resolveDir) => {
-      const rel = p.split('?')[0]
-      const file = path.isAbsolute(rel) ? rel : path.resolve(resolveDir || '.', rel)
-      const source = fs.readFileSync(file, 'utf8')
-      const { descriptor, errors } = parse(source, { filename: file })
-      if (errors.length) {
-        return { errors: errors.map((e) => ({ text: String(e.message || e) })) }
-      }
-      return { file, descriptor, id: hash(file) }
-    }
-
-    build.onLoad({ filter: /\.vue\?.*$/, namespace: 'vue-script' }, (args) => {
-      const r = parseSfc(args.path, args.resolveDir)
-      if (r.errors) return { errors: r.errors }
-      if (!r.descriptor.script && !r.descriptor.scriptSetup) {
-        return { contents: 'export default {}', loader: 'js', resolveDir: path.dirname(r.file) }
-      }
-      const sc = compileScript(r.descriptor, { id: r.id })
-      return { contents: sc.content, loader: 'ts', resolveDir: path.dirname(r.file) }
-    })
-
-    build.onLoad({ filter: /\.vue\?.*$/, namespace: 'vue-template' }, (args) => {
-      const r = parseSfc(args.path, args.resolveDir)
-      if (r.errors) return { errors: r.errors }
-      if (!r.descriptor.template) {
-        return {
-          contents: 'export function render() { return null }',
-          loader: 'js',
-          resolveDir: path.dirname(r.file),
-        }
-      }
-      // bindingMetadata：模板变量绑定判定（script setup 的 import 变量必须
-      // 经 compileScript.bindings 告知编译器，否则按 _ctx 查找 → undefined）
-      const sc = compileScript(r.descriptor, { id: r.id })
-      const tr = compileTemplate({
-        source: r.descriptor.template.content,
-        filename: r.file,
-        id: r.id,
-        isProd: true,
-        compilerOptions: {
-          mode: 'module',
-          bindingMetadata: sc.bindings,
-          // 血训：isProd 编译把 <Transition> 编译为 'vue' 的内置直连导入
-          // （_Transition），绕过 app.component('Transition', NoopTransition)
-          // 注册表 → DOM Transition 在自定义渲染器元素上跑 classList 动画 crash。
-          // isBuiltInComponent 恒 false = Transition 走 resolveComponent →
-          // entries/ui.js 注册的 NoopTransition（v-if 语义保留、动画类名忽略，
-          // 控件层第一批不实现动画）。
-          isBuiltInComponent: () => false,
-        },
-      })
-      if (tr.errors.length) {
-        return { errors: tr.errors.map((e) => ({ text: String(e.message || e) })) }
-      }
-      return { contents: tr.code, loader: 'js', resolveDir: path.dirname(r.file) }
-    })
-
-    // 主模块：粘合 script default + template render（vite 官方同构）
-    build.onLoad({ filter: /\.vue$/ }, (args) => {
-      const r = parseSfc(args.path, args.resolveDir)
-      if (r.errors) return { errors: r.errors }
-      const rel = './' + path.basename(r.file)
-      const glue = [
-        `import script from ${JSON.stringify(rel + '?vue&type=script')}`,
-        `import { render } from ${JSON.stringify(rel + '?vue&type=template')}`,
-        `script.render = render`,
-        `script.__file = ${JSON.stringify(path.basename(r.file))}`,
-        `export default script`,
-      ].join('\n')
-      return { contents: glue, loader: 'js', resolveDir: path.dirname(r.file) }
-    })
-  },
-}
-
-/**
- * naive-ui 组件级 ESM 解析：包内 main 是 CJS（lib/index.js），在 conditions
- * ['require','default'] 下会把全套组件（含 highlight.js/date-fns）拖进包；
- * 包根 es/index.mjs 又会拉进 discrete（依赖 runtime-dom 的 createApp）。
- * 故只允许 `naive-ui/es/**` 深路径，映射到 .mjs 文件后按 named export 做
- * tree-shaking（naive-ui package.json sideEffects:false）。
- *
- * 解析顺序：`<p>.mjs`（单文件模块，如 es/themes/dark）→ `<p>/index.mjs`；
- * 目录与同名文件都存在时（如 es/theme 目录 + 无同名文件）以 index 为准——
- * 先试文件再试目录，两者都不存在则报错让 esbuild 显式失败。
- */
-const NAIVE_ES_DIR = path.join(UI_ROOT, 'node_modules', 'naive-ui', 'es')
-const naiveEsmPlugin = {
-  name: 'naive-esm',
-  setup(build) {
-    build.onResolve({ filter: /^naive-ui\/es\/[a-z][a-z/-]*$/ }, (args) => {
-      const rel = args.path.slice('naive-ui/es/'.length)
-      const base = path.join(NAIVE_ES_DIR, rel)
-      if (fs.existsSync(base + '.mjs')) return { path: base + '.mjs' }
-      return { path: path.join(base, 'index.mjs') }
-    })
-  },
-}
+/** 稳定短 id（compileScript/compileTemplate 的 scope id 与 hmr key 用）——已随
+ *  SFC 插件迁往 tools/lib/ui-build-plugins.cjs */
 
 const buildOnce = (entry, outfile, label, extraPlugins) =>
   esbuild
@@ -208,7 +78,10 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
       metafile: true,
       alias: { vue: NATIVE_VUE, '@css-render/vue3-ssr': CSSR_NATIVE },
       nodePaths: [path.join(UI_ROOT, 'node_modules')],
-      plugins: [naiveEsmPlugin, nativeVuePlugin, ...(extraPlugins || []), vueSfcPlugin],
+      plugins: [naiveEsmPlugin, nativeVuePlugin, ...(extraPlugins || []),
+        label === 'ui-bundle.cjs'
+          ? createVueSfcPlugin({ sourceSeal: path.join(ROOT, 'ui/src/scaffold/LayoutFixture.vue') })
+          : vueSfcPlugin],
       logLevel: 'info',
     })
     .then((result) => {
@@ -240,37 +113,6 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
       console.error(`${label} 编译失败：`, err)
       process.exit(1)
     })
-
-/**
- * R1-D 血训：真实模板含 TypeScript 语法（`as` 断言、非空 `!`），模板产物必须走
- * ts loader——用 build-ui 默认的 js loader 会报 "Unexpected !"。本插件覆盖
- * vue-template namespace 的 loader 为 ts（与主 vueSfcPlugin 同 namespace，
- * 后注册者优先）。
- */
-const templateTsPlugin = {
-  name: 'vue-template-ts',
-  setup(build) {
-    build.onLoad({ filter: /.*/, namespace: 'vue-template' }, (args) => {
-      const file = args.path.split('?')[0]
-      const source = fs.readFileSync(file, 'utf8')
-      const { descriptor } = parse(source, { filename: file })
-      if (!descriptor.template) {
-        return { contents: 'export function render() { return null }', loader: 'ts', resolveDir: path.dirname(file) }
-      }
-      const id = hash(file)
-      const sc = compileScript(descriptor, { id })
-      const tr = compileTemplate({
-        source: descriptor.template.content,
-        filename: file,
-        id,
-        isProd: true,
-        compilerOptions: { mode: 'module', bindingMetadata: sc.bindings, isBuiltInComponent: () => false },
-      })
-      if (tr.errors.length) return { errors: tr.errors.map((e) => ({ text: String(e.message || e) })) }
-      return { contents: tr.code, loader: 'ts', resolveDir: path.dirname(file) }
-    })
-  },
-}
 
 // crabpad.js = 产品入口（缺省整壳）；其余四档为开发/中间态对照，住 ui/native/entries/
 // entries/ui.js = 组件适配工装；entries/app.js = App 骨架（chrome + overlay 层）

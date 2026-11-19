@@ -6,7 +6,7 @@
 //! · [`fonts`]：随包 CJK 兜底字体的在场 + 哈希闸门。第十二批的血训是「打包脚本里
 //!   凡『缺了就跳过』的都是随机项」——所以这里缺文件与哈希不符都必须非零退出，
 //!   且**逐个文件**把期望/实得两个哈希打出来（只说「不匹配」会让人去猜是哪一个字节变了）。
-//! · [`sha_const`]：`src/sha256.rs` 的 K/H 常量表由素数根的小数位**推导**而非手抄。
+//! · [`sha_const`]：`crates/crabpad-runtime/src/sha256.rs` 的 K/H 常量表由素数根的小数位**推导**而非手抄。
 //!   原 mjs 只打印表、由人贴进 Rust——「贴错一位」只会让校验恒失败，且没有任何闸门
 //!   会发现。搬进 Rust 后顺手把它从「生成器」升级成「生成器 + 对账闸」：
 //!   推导值与编译期常量不相等即非零退出（并有 `cargo test` 的同一条断言）。
@@ -189,7 +189,7 @@ pub fn derive_k() -> [u32; 64] {
     out
 }
 
-/// 原 `tools/sha256-const.mjs`：打印推导表并与 `src/sha256.rs` 的编译期常量对账。
+/// 原 `tools/sha256-const.mjs`：打印推导表并与 `crates/crabpad-runtime/src/sha256.rs` 的编译期常量对账。
 pub fn sha_const(_repo: &Repo, _args: &[String]) -> i32 {
     let h = derive_h0();
     let k = derive_k();
@@ -214,13 +214,13 @@ pub fn sha_const(_repo: &Repo, _args: &[String]) -> i32 {
         }
     }
     if diffs.is_empty() {
-        println!("sha256-const: 推导 == src/sha256.rs 常量表（H 8 + K 64），来源可复核");
+        println!("sha256-const: 推导 == crates/crabpad-runtime/src/sha256.rs 常量表（H 8 + K 64），来源可复核");
         return 0;
     }
     for d in &diffs {
         println!("  ✗ {d}");
     }
-    fail(format!("sha256-const: 常量表与推导不符（{} 处）——src/sha256.rs 需按上面重贴", diffs.len()))
+    fail(format!("sha256-const: 常量表与推导不符（{} 处）——crates/crabpad-runtime/src/sha256.rs 需按上面重贴", diffs.len()))
 }
 
 #[cfg(test)]

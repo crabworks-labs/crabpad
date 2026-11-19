@@ -37,9 +37,9 @@
 
 | 层 | 状态 | 证据 |
 |---|---|---|
-| 样式表三套色板 | ✅ **100% 就绪** | `src/vline/native-styles.tbl:6-8` 三个 `:root` 块：裸 `:root`（浅色 `--chrome #f5f5f7` / `--surface #ffffff` / `--text #1d1d1f`）、`data-theme='dark'`（`#1e1e20` / `#252528` / `#e8e8ea`）、`data-theme='green'`（护眼 `#cfedd4` / `#c7edcc`） |
-| 变量解析链 | ✅ 就绪 | `src/vline/cssrules.rs:135 theme_vars(&self, theme)` 按 (specificity, 源序) 覆盖；`cssrules.rs:390 resolve_value` 支持 `var()` + `calc()`/`clamp()`；单测 `cssrules.rs:597-605 three_themes_resolve_distinctly` |
-| 主题名映射 | ✅ 就绪 | `src/vline/tree.rs:321-328 theme_name()`：`Light→"light"` / `Dark→"dark"` / `Green→"green"` |
+| 样式表三套色板 | ✅ **100% 就绪** | `crates/crabpad-runtime/src/vline/native-styles.tbl:6-8` 三个 `:root` 块：裸 `:root`（浅色 `--chrome #f5f5f7` / `--surface #ffffff` / `--text #1d1d1f`）、`data-theme='dark'`（`#1e1e20` / `#252528` / `#e8e8ea`）、`data-theme='green'`（护眼 `#cfedd4` / `#c7edcc`） |
+| 变量解析链 | ✅ 就绪 | `crates/crabpad-runtime/src/vline/cssrules.rs:135 theme_vars(&self, theme)` 按 (specificity, 源序) 覆盖；`cssrules.rs:390 resolve_value` 支持 `var()` + `calc()`/`clamp()`；单测 `cssrules.rs:597-605 three_themes_resolve_distinctly` |
+| 主题名映射 | ✅ 就绪 | `crates/crabpad-runtime/src/vline/tree.rs:321-328 theme_name()`：`Light→"light"` / `Dark→"dark"` / `Green→"green"` |
 | **设置值 → ThemeKind** | ✅ **已接线（A.29）** | `appshell.rs::theme_kind()` / `editor_theme()` 从 `effective_settings().theme` 同源解析，未知值回退 Dark；`a29_theme_kind_and_editor_theme_agree` 锁两处一致 |
 | **应用到渲染** | ✅ **已接线（A.29）** | AppShell 合成/命中/菜单浮层/`make_surface`/大文件窗口全部走 `theme_kind()`/`editor_theme()`；已开标签即时 `set_theme`。残余：传统 `--vline` 演示离屏路径（`main.rs`）仍硬编码 Dark，不承载 AppFull 验收 |
 | 编辑器 token 配色 | ✅ **三套（A.29）** | `render/theme.rs::light()/green()/dark()/from_setting()`；行号栏/选区/token 色随主题切换，三主题帧断言行号栏底色 |
@@ -66,10 +66,10 @@
 
 **机制性根因：`display` / `position` / `overflow` 三项 CSS 核心属性不支持。**
 
-- `src/vline/layout.rs:237` `display: Display::Flex` **恒定 Flex**，`flex_direction` 缺省 `Row`（`:238`）。
+- `crates/crabpad-runtime/src/vline/layout.rs:237` `display: Display::Flex` **恒定 Flex**，`flex_direction` 缺省 `Row`（`:238`）。
 - 而 `ui/src/styles.css` 387 个规则块里 **306 块没有 display 声明**（CSS 默认 block = 纵向堆叠）⇒ 这些块在原生层**全部被横排**。这就是设置面板每行元素横向串位、pill 行与标签脱节的根因。
 - 属性丢弃实测（`native-styles.tbl` 672 条含普通属性的规则）：**416 条（61.9%）至少含 1 条引擎不认识的属性**，其中 **72 条整体失效**（全部属性都不被支持）。Top 丢弃项：`display` 157、`border` 简写 99、`cursor` 58、`overflow` 51、`white-space` 49、`position` 43、`text-overflow` 29、`z-index` 19、`box-shadow` 18、`flex-wrap` 18、`font-family` 13。
-- `src/vline/style.rs` 的 `"x" =>` 分支只有 43 组属性，**无 position/display/overflow/box-shadow/white-space/font-family/z-index**。`position_absolute` 在注释里被明确说成「控件层无绝对定位，浮层用 `align_self_end` 布尔右靠」（`style.rs:77-78`）。
+- `crates/crabpad-runtime/src/vline/style.rs` 的 `"x" =>` 分支只有 43 组属性，**无 position/display/overflow/box-shadow/white-space/font-family/z-index**。`position_absolute` 在注释里被明确说成「控件层无绝对定位，浮层用 `align_self_end` 布尔右靠」（`style.rs:77-78`）。
 - `layout.rs` 遍历子节点**不过滤**（`:133/:174/:192/:224`）⇒ `display:none`（tbl 里 7 条）无效。`v-show` 在前端 4 处使用。
 - `src/**` 对 `scissor|clip_rect|set_clip` **零命中** ⇒ `overflow:hidden`（tbl 里 45 条）不可能生效，滚动容器内容溢出绘制。
 - vline 层**无容器滚动状态**（`scroll` 仅 3 处 cosmic-text 内部 `shape_until_scroll`）。

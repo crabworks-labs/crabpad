@@ -54,9 +54,7 @@ use crate::vline::VlineApp;
 /// 回写 JS 的 `el.value` 并合成 input，让 v-model 与视图同帧收敛。
 struct FormState {
     id: u32,
-    text: String,
-    /// 字节偏移（始终钳在字符边界）
-    caret: usize,
+    input: crate::input::TextInput,
 }
 
 /// range 的原生拖动状态：移动只发 input 预览，松开发一次 change。
@@ -1388,60 +1386,20 @@ const TIMER_MAX_WAIT_MS: u64 = 250;
 /// 拿不到（-1 / 空串 = entry 没装这条面，或 QuickJS 调用失败回空串）都归到这里。
 /// 已到点（0/负）钳成 [`TIMER_MIN_WAIT_MS`]；+1ms 余量：due 恰好落在边界时不早醒。
 fn timer_wait_ms(raw: &str) -> Option<u64> {
-    let v: i64 = raw.trim().parse().ok()?;
-    if v < 0 {
+    let v: f64 = raw.trim().parse().ok()?;
+    if !v.is_finite() || v < 0.0 {
         return None;
     }
-    Some((v as u64 + 1).max(TIMER_MIN_WAIT_MS))
+    Some((v.ceil().min(2147483647.0) as u64 + 1).max(TIMER_MIN_WAIT_MS))
 }
 
 /// winit 逻辑键 → DOM `KeyboardEvent.key` 口径（JS 侧 `e.key === 'Enter'` 等）。
 fn browser_key_name(key: &Key) -> String {
-    match key {
-        Key::Character(c) => c.to_string(),
-        Key::Named(NamedKey::Backspace) => "Backspace".into(),
-        Key::Named(NamedKey::Delete) => "Delete".into(),
-        Key::Named(NamedKey::Enter) => "Enter".into(),
-        Key::Named(NamedKey::Tab) => "Tab".into(),
-        Key::Named(NamedKey::Escape) => "Escape".into(),
-        Key::Named(NamedKey::ArrowLeft) => "ArrowLeft".into(),
-        Key::Named(NamedKey::ArrowRight) => "ArrowRight".into(),
-        Key::Named(NamedKey::ArrowUp) => "ArrowUp".into(),
-        Key::Named(NamedKey::ArrowDown) => "ArrowDown".into(),
-        Key::Named(NamedKey::Home) => "Home".into(),
-        Key::Named(NamedKey::End) => "End".into(),
-        Key::Named(NamedKey::PageUp) => "PageUp".into(),
-        Key::Named(NamedKey::PageDown) => "PageDown".into(),
-        Key::Named(NamedKey::Space) => " ".into(),
-        other => format!("{other:?}"),
-    }
+    crate::input::key_name(key)
 }
 
-/// UTF-8 前一个字符边界（caret/退格共用）。
-fn prev_char_boundary(s: &str, i: usize) -> usize {
-    let mut idx = i.min(s.len());
-    if idx == 0 {
-        return 0;
-    }
-    idx -= 1;
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
-/// UTF-8 后一个字符边界（Delete/右移共用）。
-fn next_char_boundary(s: &str, i: usize) -> usize {
-    let mut idx = i.min(s.len());
-    if idx >= s.len() {
-        return s.len();
-    }
-    idx += 1;
-    while idx < s.len() && !s.is_char_boundary(idx) {
-        idx += 1;
-    }
-    idx
-}
+#[cfg(test)]
+use crate::input::{prev_char_boundary, next_char_boundary};
 
 /// 相位翻转检测器（blink 线程的记账状态，纯函数化便于单测）。
 /// 返回 true = 本拍与上拍相位不同，值得请求一次重绘。
@@ -1701,6 +1659,7 @@ fn drain(app: &VlineApp) -> Vec<(String, String)> {
 /// 已 painted 层并入合成缓冲（quad/text/image 槽位偏移续排）
 fn merge_painted<'a>(
     bg: &mut Vec<QuadInstance>,
+    shadows: &mut Vec<crate::render::ShadowInstance>,
     specs: &mut Vec<LineSpec<'a>>,
     imgs: &mut Vec<ImageDraw>,
     order: &mut Vec<SceneDraw>,
@@ -1708,6 +1667,8 @@ fn merge_painted<'a>(
     stage: &mut (usize, usize, usize),
 ) {
     let (nq, nt, ni) = *stage;
+    let ns = shadows.len();
+    shadows.extend_from_slice(&painted.shadows);
     for q in &painted.quads {
         bg.push(*q);
     }
@@ -1721,6 +1682,7 @@ fn merge_painted<'a>(
             line_height: td.line_height,
             weight: if td.bold { Weight::BOLD } else { Weight::NORMAL },
             family: &td.family,
+            shaped: td.shaped.as_ref(),
         });
     }
     for im in &painted.images {
@@ -1729,6 +1691,13 @@ fn merge_painted<'a>(
     for op in &painted.order {
         order.push(match *op {
             PaintOp::Quad(i) => SceneDraw::Quad(nq + i as usize),
+            PaintOp::Shadow(i) => SceneDraw::Shadow(ns + i),
+            PaintOp::PushOpacity(alpha) => SceneDraw::PushOpacity(alpha),
+            PaintOp::PopOpacity => SceneDraw::PopOpacity,
+            PaintOp::PushTransform(matrix) => SceneDraw::PushTransform(matrix),
+            PaintOp::PopTransform => SceneDraw::PopTransform,
+            PaintOp::PushRoundedClip(clip) => SceneDraw::PushRoundedClip(clip),
+            PaintOp::PopRoundedClip => SceneDraw::PopRoundedClip,
             PaintOp::Text(i) => SceneDraw::Text(nt + i as usize),
             PaintOp::Image(i) => SceneDraw::Image(ni + i as usize),
             PaintOp::Clip(c) => SceneDraw::Clip(c),
@@ -1871,6 +1840,11 @@ pub struct AppShell {
     hover: Option<u32>,
     /// 上一帧 chrome hover 的祖先链（根→叶，§17 的 enter/leave 对账基准）
     hover_chain: Vec<u32>,
+    /// 当前 OS 窗口光标（2026-10-31 菜单批：CSS `cursor` → winit，去重防抖）
+    os_cursor: Option<winit::window::CursorIcon>,
+    /// 层叠诊断 HUD 开关（devtool，F12 切换；`CRABPAD_DIAG_STACKING=1` 开机即开）。
+    /// 关断时零开销：不跑 traced paint，也不建 HUD 的绘制表。
+    diag_stacking: bool,
     /// overlay 树当前悬停节点（接层优先时 chrome 侧清空）
     hover_overlay: Option<u32>,
     /// chrome 树当前聚焦控件（input/select/textarea）
@@ -1883,8 +1857,10 @@ pub struct AppShell {
     overlay_hit_tree: Option<Tree>,
     // —— M3.4 容器滚动（节点 id → 像素偏移；逐帧钳位并回写）——
     chrome_scroll: HashMap<u32, f32>,
+    chrome_scroll_x: HashMap<u32, f32>,
     chrome_scroll_ranges: HashMap<u32, ScrollRange>,
     overlay_scroll: HashMap<u32, f32>,
+    overlay_scroll_x: HashMap<u32, f32>,
     overlay_scroll_ranges: HashMap<u32, ScrollRange>,
     // —— 帧调度（热修 §4） ——
     /// 脏标记/空转闸（见 [`FrameScheduler`]）
@@ -1912,6 +1888,8 @@ pub struct AppShell {
     img_due: Arc<std::sync::atomic::AtomicBool>,
     /// UI → 图像装载线程。None = 未启动（shot 模式按步出图，走同帧同步解码）
     img_loader: Option<crate::render::ImageLoader>,
+    animation_visible: bool,
+    animation_visibility: crate::render::image::AnimationVisibility,
     /// 门控诊断（`CRABPAD_DIAG_BLINK=1`）：无视窗口前台状态强制「该闪」，
     /// 用于 headless 测量 blink 链（线程置位 → 唤醒 → 合成）的实际帧率。
     /// 未设置该变量时行为与主干完全一致。
@@ -1989,9 +1967,9 @@ struct ShotState {
     dir: String,
     step: usize,
     failures: Vec<String>,
-    /// M3.2 picker 帧：待回写的 select id / 目标选项下标 / 期望新标签
-    pick_select: Option<u32>,
-    pick_index: Option<u64>,
+    /// M3.2 pick 帧（naive 改口 2026-10-31）：期望新标签（帧 17 选行时记录）。
+    /// 旧「宿主 Picker 接层」的 select id / 下标随薄壳下线（selectInfo/selectPick
+    /// 桥命令保留未达）。
     pick_expect: Option<String>,
     /// #62 字号增减菜单路径帧：点击前的前端 store fontSize（期望值 = 它 ±1）
     font_before: Option<f64>,
@@ -2092,13 +2070,19 @@ impl AppShell {
             hover: None,
             hover_overlay: None,
             hover_chain: Vec::new(),
+            os_cursor: None,
+            diag_stacking: std::env::var("CRABPAD_DIAG_STACKING")
+                .map(|v| v == "1")
+                .unwrap_or(false),
             focus: None,
             form: None,
             overlay_layout: None,
             overlay_hit_tree: None,
             chrome_scroll: HashMap::new(),
+            chrome_scroll_x: HashMap::new(),
             chrome_scroll_ranges: HashMap::new(),
             overlay_scroll: HashMap::new(),
+            overlay_scroll_x: HashMap::new(),
             overlay_scroll_ranges: HashMap::new(),
             sched: FrameScheduler::default(),
             editor_focus: false,
@@ -2111,6 +2095,8 @@ impl AppShell {
             timer_tx: None,
             img_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             img_loader: None,
+            animation_visible: true,
+            animation_visibility: Default::default(),
             blink_force: std::env::var("CRABPAD_DIAG_BLINK").is_ok(),
             store: match &shot_dir {
                 // 截图回归隔离：数据根落在 shot 目录（否则 R4 的工作区/最近文件/
@@ -2137,8 +2123,6 @@ impl AppShell {
                 dir,
                 step: 0,
                 failures: Vec::new(),
-                pick_select: None,
-                pick_index: None,
                 pick_expect: None,
                 font_before: None,
             }),
@@ -2810,6 +2794,7 @@ impl AppShell {
     /// 不清会把旧偏移套到同号新节点上，表现为新弹窗一开就「凭空滚动」）。
     fn reset_overlay_scroll(&mut self) {
         self.overlay_scroll.clear();
+        self.overlay_scroll_x.clear();
         self.overlay_scroll_ranges.clear();
         self.overlay_hit_tree = None;
     }
@@ -6345,6 +6330,35 @@ impl AppShell {
             self.dispatch_hover_chain(&old_chain, &new_chain);
         }
         self.hover_chain = new_chain;
+        // OS 光标（2026-10-31 菜单批）：命中节点沿祖先取最近 CSS `cursor` 声明，
+        // 变化时映射到 winit CursorIcon（naive 交互面声明 pointer —— 用户报
+        // 「悬浮变小手未实现」）。只覆盖 chrome 树（菜单/弹窗全在主树内）。
+        if self.overlay.is_none() {
+            let want = hover.and_then(|id| {
+                let tree = self.chrome_hit_tree.as_ref()?;
+                let layout = self.chrome_layout.as_ref()?;
+                let mut cur = id;
+                for _ in 0..64 {
+                    if let Some(c) = layout.cursors.get(&cur) {
+                        return Some(match c {
+                            crate::vline::style::CursorKind::Pointer => winit::window::CursorIcon::Pointer,
+                            crate::vline::style::CursorKind::Text => winit::window::CursorIcon::Text,
+                            crate::vline::style::CursorKind::Default => winit::window::CursorIcon::Default,
+                        });
+                    }
+                    let parent = tree.get(cur).and_then(|n| n.parent);
+                    cur = parent?;
+                }
+                None
+            });
+            let icon = want.unwrap_or(winit::window::CursorIcon::Default);
+            if self.os_cursor != Some(icon) {
+                if let Some(w) = self.window.as_ref() {
+                    w.set_cursor(winit::window::Cursor::Icon(icon));
+                }
+                self.os_cursor = Some(icon);
+            }
+        }
         changed
     }
 
@@ -6363,9 +6377,9 @@ impl AppShell {
     /// 当前层的解析期指针状态。
     fn pointer_state(&self, overlay: bool) -> crate::vline::tree::PointerState {
         if overlay {
-            crate::vline::tree::PointerState { hover: self.hover_overlay, focus: None }
+            crate::vline::tree::PointerState { hover: self.hover_overlay, focus: None, active: None }
         } else {
-            crate::vline::tree::PointerState { hover: self.hover, focus: self.focus }
+            crate::vline::tree::PointerState { hover: self.hover, focus: self.focus, active: None }
         }
     }
 
@@ -6456,11 +6470,11 @@ impl AppShell {
     /// IME 候选窗锚定（表单控件 / 编辑区偏移 + 组合段内偏移）
     fn sync_ime_area(&mut self) {
         // M3.3：输入框有焦点时候选窗跟着 input caret 走（不能钉在编辑区）
-        if let Some([cx, cy, _, ch]) = self.form_caret_rect() {
+        if let Some([cx, cy, cw, ch]) = self.form_caret_rect() {
             if let Some(w) = &self.window {
                 w.set_ime_cursor_area(
-                    winit::dpi::PhysicalPosition::new(cx as i32, cy as i32),
-                    winit::dpi::PhysicalSize::new(2u32, ch.max(1.0) as u32),
+                    winit::dpi::PhysicalPosition::new(cx.floor() as i32, cy.floor() as i32),
+                    winit::dpi::PhysicalSize::new(cw.ceil().max(1.0) as u32, ch.ceil().max(1.0) as u32),
                 );
             }
             return;
@@ -6534,52 +6548,23 @@ impl AppShell {
     }
 
     /// 表单控件 caret 的物理矩形（x, y, w, h）；无焦点/节点失效 → None。
-    /// 与 paint.rs 的 input 绘制同式（内容盒 + caret 锚定横向卷动）。
+    /// 与 paint.rs 使用同一内容盒、呈现文本和文字布局。
     fn form_caret_rect(&mut self) -> Option<[f32; 4]> {
-        let form = self.form.as_ref()?;
+        let form = self.form.as_mut()?;
         let tree = self.chrome_hit_tree.as_ref()?;
-        let layout = self.chrome_layout.as_ref()?;
         let node = tree.get(form.id)?;
-        let rect = layout.rects.get(&form.id)?;
-        let stroke = node
-            .style
-            .border_width
-            .max(0.0)
-            .min(rect.w.min(rect.h) / 2.0);
-        let font_size = node.style.font_size.unwrap_or(24.0).max(1.0);
-        let line_height = node
-            .style
-            .line_height
-            .unwrap_or(font_size * 1.4)
-            .max(font_size);
-        let family = node.style.font_family.clone().unwrap_or_default();
-        let content_x = rect.x + node.style.padding.left + stroke;
-        let content_y = rect.y + node.style.padding.top + stroke;
-        let content_w =
-            (rect.w - node.style.padding.left - node.style.padding.right - 2.0 * stroke).max(0.0);
-        let content_h =
-            (rect.h - node.style.padding.top - node.style.padding.bottom - 2.0 * stroke).max(0.0);
-        if content_w <= 0.0 || content_h <= 0.0 {
-            return None;
-        }
-        let f = self.font.as_mut()?;
-        let caret_w = crate::view::caret_x_family(
-            f,
-            &form.text,
-            form.caret.min(form.text.len()),
-            0.0,
-            font_size,
-            line_height,
-            &family,
-        );
-        let scroll = (caret_w - (content_w - 2.0)).max(0.0);
-        let caret_h = line_height.min(content_h).max(1.0);
-        Some([
-            content_x - scroll + caret_w,
-            content_y + ((content_h - caret_h) / 2.0).max(0.0),
-            2.0,
-            caret_h,
-        ])
+        let content = self.chrome_layout.as_ref()?.content_rect(form.id)?;
+        if content.w <= 0.0 || content.h <= 0.0 { return None; }
+        let mut value = crate::input::TextPresentation::new(form.input.text(), form.input.selection(), &self.preedit, self.preedit_cursor);
+        if value.composition.is_none() { value.affinity = form.input.affinity(); }
+        let line_height = tree.text_line_height(form.id);
+        let mut geometry = crate::input::TextGeometry::with_tracking(self.font.as_mut()?, &value.text,
+            [content.x, content.y, content.w, content.h], node.style.font_size.unwrap_or(24.0), line_height,
+            node.style.bold, node.style.font_family.as_deref().unwrap_or(&[]), node.tag == "textarea", None, value.affinity,
+                node.style.letter_spacing.unwrap_or(0.0));
+        form.input.reveal(&mut geometry, &value);
+        let [x, y] = geometry.caret_with_affinity(value.caret, value.affinity);
+        Some(self.chrome_layout.as_ref()?.transform(form.id).bounds([x,y,2.0,line_height.min(content.h).max(1.0)]))
     }
 
     /// 激活表单焦点（程序性 `el.focus()`）：文本取 JS 已同步的 `__inputValue`，
@@ -6594,9 +6579,8 @@ impl AppShell {
             }
             node.prop("__inputValue").unwrap_or("").to_string()
         };
-        let caret = text.len();
         self.focus = Some(id);
-        self.form = Some(FormState { id, text, caret });
+        self.form = Some(FormState { id, input: crate::input::TextInput::new(text) });
         self.set_editor_focus(false);
         self.reset_form_blink();
         self.request_redraw();
@@ -6613,67 +6597,28 @@ impl AppShell {
 
     /// 表单插入（textarea 的 Enter / IME 提交 / 字符）；返回是否改动。
     fn form_insert(&mut self, text: &str) -> bool {
-        let Some(f) = self.form.as_mut() else { return false };
-        if text.is_empty() {
-            return false;
-        }
-        f.text.insert_str(f.caret, text);
-        f.caret += text.len();
-        true
+        self.form.as_mut().is_some_and(|f| f.input.insert(text))
     }
 
     fn form_delete_backward(&mut self) -> bool {
-        let Some(f) = self.form.as_mut() else { return false };
-        if f.caret == 0 {
-            return false;
-        }
-        let prev = prev_char_boundary(&f.text, f.caret);
-        f.text.replace_range(prev..f.caret, "");
-        f.caret = prev;
-        true
+        self.form.as_mut().is_some_and(|f| f.input.delete_backward())
     }
 
     fn form_delete_forward(&mut self) -> bool {
-        let Some(f) = self.form.as_mut() else { return false };
-        if f.caret >= f.text.len() {
-            return false;
-        }
-        let next = next_char_boundary(&f.text, f.caret);
-        f.text.replace_range(f.caret..next, "");
-        true
+        self.form.as_mut().is_some_and(|f| f.input.delete_forward())
     }
 
     fn form_move_caret(&mut self, dir: i32) -> bool {
-        let Some(f) = self.form.as_mut() else { return false };
-        let next = if dir < 0 {
-            prev_char_boundary(&f.text, f.caret)
-        } else {
-            next_char_boundary(&f.text, f.caret)
-        };
-        if next == f.caret {
-            return false;
-        }
-        f.caret = next;
-        true
+        self.form.as_mut().is_some_and(|f| f.input.move_caret(
+            if dir < 0 { crate::input::Movement::Left } else { crate::input::Movement::Right }, false))
     }
 
     fn form_caret_home(&mut self) -> bool {
-        let Some(f) = self.form.as_mut() else { return false };
-        if f.caret == 0 {
-            return false;
-        }
-        f.caret = 0;
-        true
+        self.form.as_mut().is_some_and(|f| f.input.move_caret(crate::input::Movement::DocumentHome, false))
     }
 
     fn form_caret_end(&mut self) -> bool {
-        let Some(f) = self.form.as_mut() else { return false };
-        let end = f.text.len();
-        if f.caret == end {
-            return false;
-        }
-        f.caret = end;
-        true
+        self.form.as_mut().is_some_and(|f| f.input.move_caret(crate::input::Movement::DocumentEnd, false))
     }
 
     fn form_is_textarea(&self) -> bool {
@@ -6688,7 +6633,7 @@ impl AppShell {
     /// 编辑后把文本回写 JS（v-model）并同步树，随下一帧重绘。
     fn commit_form_text(&mut self) {
         let Some(payload) = self.form.as_ref().map(|f| {
-            serde_json::json!({ "id": f.id, "text": f.text }).to_string()
+            serde_json::json!({ "id": f.id, "text": f.input.text() }).to_string()
         }) else {
             return;
         };
@@ -6881,15 +6826,51 @@ impl AppShell {
 
     // ---------- 帧合成 ----------
 
+    fn set_animation_visible(&mut self, visible: bool, now: Instant) {
+        self.animation_visible = visible;
+        if self.shot.is_none() {
+            if let Some(chrome) = &self.chrome { chrome.set_animation_visible(visible, now); }
+            if let Some(overlay) = &self.overlay { overlay.app().set_animation_visible(visible, now); }
+        }
+        if !visible { crate::render::image::legacy_context().present_at(&[], Some(now)); }
+    }
+
     /// `sync_decode` = 装载请求在本线程解完（仅离屏单帧工具：帧序按步出图、每帧即
     /// 断言，异步到货会插帧）。窗口态传 `false`，解码归装载线程。
     fn compose(&mut self, sync_decode: bool) {
+        if self.shot.is_some() {
+            for _ in 0..128 {
+                let clock = self.chrome.as_ref().map(|app| app.host().frame_clock());
+                if let Some(clock) = &clock { if !clock.is_frozen() { clock.freeze(); } }
+                if let Some(overlay) = &self.overlay {
+                    let clock = overlay.app().host().frame_clock();
+                    if !clock.is_frozen() { clock.freeze(); }
+                }
+                self.compose_at(sync_decode, clock.as_ref().map(|clock| clock.now()));
+                let pending = self.chrome.as_ref().is_some_and(|app| app.frame_pending())
+                    || self.overlay.as_ref().is_some_and(|overlay| overlay.app().frame_pending());
+                if !pending { return; }
+                if let Some(clock) = &clock { clock.advance(std::time::Duration::from_millis(16)); }
+                if let Some(overlay) = &self.overlay { overlay.app().host().frame_clock().advance(std::time::Duration::from_millis(16)); }
+            }
+            if let Some(shot) = &mut self.shot {
+                let reason = "transition phase did not finish in 128 driven frames".to_string();
+                println!("shot-app: transition_phase FAIL {reason}");
+                shot.failures.push(reason);
+            }
+            return;
+        }
+        let now = (!sync_decode).then(Instant::now);
+        self.compose_at(sync_decode, now);
+    }
+
+    fn compose_at(&mut self, sync_decode: bool, now: Option<Instant>) {
         // JS 定时器泵：必须在 clone/resolve **之前**——到期回调改的是假 DOM 状态，
         // 本帧就要看见（否则子菜单展开永远晚一帧，与浏览器观感不符）。
         // **截图档不泵墙钟**：帧间真实间隔不可控，同一序列跑快跑慢会出两种画面
         // （§21 `menu-sub` 偶发即这一类）——回归要展开定时器，闸门显式
         // `advanceTimers(ms)` 前跳虚拟时钟，帧序确定可复现。
-        let live_frames = self.shot.is_none();
+        let live_frames = now.is_some();
         if live_frames {
             if let Some(c) = self.chrome.as_mut() {
                 if c.has_pump_timers() {
@@ -6927,9 +6908,8 @@ impl AppShell {
                 }
                 Some(v) => {
                     if let Some(f) = self.form.as_mut() {
-                        if f.text != v {
-                            f.text = v;
-                            f.caret = f.text.len();
+                        if f.input.text() != v {
+                            f.input = crate::input::TextInput::new(v);
                         }
                     }
                 }
@@ -6949,7 +6929,7 @@ impl AppShell {
         let form_snapshot = self
             .form
             .as_ref()
-            .map(|f| (f.id, f.text.clone(), f.caret));
+            .map(|f| (f.id, f.input.text().to_string(), f.input.caret()));
         let form_caret_on = form_snapshot.is_some()
             && (self.shot.is_some()
                 || blink_phase_on(
@@ -6957,6 +6937,8 @@ impl AppShell {
                     blink_now_ms(),
                 ));
         let preedit_text = self.preedit.clone();
+        let form_selection = self.form.as_ref().map(|form| (form.id, form.input.selection(), form.input.affinity()));
+        let form_preedit_caret = self.preedit_cursor;
         // 热修 §13（问题1）：窗口描边两端色（同 shot_assert 口径，从规则表主题变量
         // 行解出，与 chrome 渲染同源——写死常量会在切主题时把边框画成异色块）
         let frame_border = self.theme_var_rgb("--border");
@@ -6975,13 +6957,22 @@ impl AppShell {
             overlay_layout,
             overlay_hit_tree,
             chrome_scroll,
+            chrome_scroll_x,
             chrome_scroll_ranges,
             overlay_scroll,
+            overlay_scroll_x,
             overlay_scroll_ranges,
             tabs,
             active,
             scale,
             timer_tx,
+            diag_stacking,
+            hover,
+            shot,
+            form,
+            focus,
+            preedit,
+            preedit_cursor,
             ..
         } = self;
         let Some(renderer) = renderer else { return };
@@ -6990,39 +6981,42 @@ impl AppShell {
         let Some(chrome) = chrome else { return };
         let (w, h) = renderer.size();
         let mut scene = Scene::new(font);
+        let overlay_now = if shot.is_some() {
+            overlay.as_ref().map(|overlay| overlay.app().host().frame_clock().now())
+        } else { now };
+        if shot.is_some() {
+            if let Some(Overlay::Menu { app } | Overlay::Picker { app, .. } | Overlay::Dialog { app, .. }) = overlay.as_mut() {
+                app.pump_timers();
+            }
+        }
 
         // 1) chrome：解析副本 → layout → paint
         // DPI：样式表 Px 是逻辑值，视口是物理像素——按 scale 换算，否则整个
         // chrome 在 200% 缩放下只有一半大小（R5 根因，见 Style::scale_all）
         let dpi = scale.dpi.max(0.25);
         let (lw, lh) = (w as f32 / dpi, h as f32 / dpi);
-        let mut tree = chrome.tree().clone();
-        tree.resolve_native_styles_scaled_vars_state(theme, lw, lh, dpi, &cvars, chrome_pointer);
-        let mut layout = match VLayout::build_with_font(&tree, w as f32, h as f32, Some(font)) {
-            Some(l) => l,
-            None => return,
-        };
-        // 边界 8（浮层）：vueuc 的 Follower 按「目标/容器的 DOM rect」算位移，
-        // 而 rect 的权威在 Rust 布局——把本帧 rects 回传给 JS，JS 重算定位后产新
-        // ops，再解析/布局，直到 JS 不再变化（≤6 轮，防病态振荡）。entry 未装
-        // `setRects`（--vline/--app 档的 entry 即如此）时整段跳过，单趟路径行为零变化。
-        // **逻辑像素**口径（`dpi`）：Follower 把位移写成行内 `translate(Npx)`，
-        // 下一轮解析会 `scale_all(dpi)` 再乘一次——给物理像素等于放大两次。
-        if chrome.has_set_rects() {
-            for _ in 0..6 {
-                if chrome.set_rects(&layout.rects_json_at(w as f32, h as f32, dpi)) == 0 {
-                    break;
-                }
-                tree = chrome.tree().clone();
-                tree.resolve_native_styles_scaled_vars_state(
-                    theme, lw, lh, dpi, &cvars, chrome_pointer,
-                );
-                match VLayout::build_with_font(&tree, w as f32, h as f32, Some(font)) {
-                    Some(l) => layout = l,
-                    None => return,
-                }
+        let (mut tree, layout) = match settle_component_frame(chrome, font, theme, (lw, lh), dpi, &cvars, chrome_pointer, now, chrome_scroll_x, chrome_scroll, chrome_scroll_ranges) {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("compose chrome: {error}");
+                *chrome_layout = None; *chrome_hit_tree = None;
+                renderer.set_draw_order(Vec::new());
+                renderer.draw_to_surface();
+                return;
             }
+        };
+        let form_valid = form.as_ref().is_some_and(|form| crate::input::PointerTracker::connected(chrome.tree(), form.id)
+            && layout.rects.contains_key(&form.id));
+        if form.is_some() && !form_valid {
+            *form = None;
+            *focus = None;
+            preedit.clear();
+            *preedit_cursor = None;
         }
+        let form_snapshot = form_snapshot.filter(|_| form_valid);
+        let form_selection = form_selection.filter(|_| form_valid);
+        let form_preedit_caret = form_preedit_caret.filter(|_| form_valid);
+        let preedit_text = if form_valid { preedit_text } else { String::new() };
         // 到点唤醒（JS 定时器）：本帧 DOM 已定（定时器泵过了、浮层也收敛了），
         // 问一次「下一个定时器还有多久到」，换算成**绝对截止时刻**下发。
         // 用绝对值而不是剩余量：剩余量会被后续每一帧重置，鼠标持续移动时
@@ -7036,7 +7030,29 @@ impl AppShell {
             }
         }
         // M3.4：滚动偏移改 rects（容器内后代上移），绘制与命中同源。
-        *chrome_scroll_ranges = layout.apply_scroll(&tree, chrome_scroll);
+        if let Some((id, (start, end), affinity)) = form_selection {
+            if let Some(node) = tree.nodes.get_mut(id as usize).and_then(Option::as_mut) {
+                node.props.insert("__selectionStart".into(), Some(start.to_string()));
+                node.props.insert("__selectionEnd".into(), Some(end.to_string()));
+                node.props.insert("__caretAffinity".into(), Some(if affinity == cosmic_text::Affinity::Before { "before" } else { "after" }.into()));
+                if let Some(caret) = form_preedit_caret { node.props.insert("__preeditCaret".into(), Some(caret.to_string())); }
+            }
+        }
+        if let Some(form) = form.as_mut() {
+            if let (Some(node), Some(rect)) = (tree.get(form.id), layout.content_rect(form.id)) {
+                let mut value = crate::input::TextPresentation::new(form.input.text(), form.input.selection(), &preedit_text, form_preedit_caret);
+                if value.composition.is_none() { value.affinity = form.input.affinity(); }
+                let mut geometry = crate::input::TextGeometry::with_tracking(font, &value.text, [rect.x, rect.y, rect.w, rect.h],
+                    node.style.font_size.unwrap_or(24.0), tree.text_line_height(form.id), node.style.bold,
+                    node.style.font_family.as_deref().unwrap_or(&[]), node.tag == "textarea", None, value.affinity,
+                node.style.letter_spacing.unwrap_or(0.0));
+                form.input.reveal(&mut geometry, &value);
+                if let Some(node) = tree.nodes.get_mut(form.id as usize).and_then(Option::as_mut) {
+                    node.props.insert("__inputScrollX".into(), Some(geometry.scroll()[0].to_string()));
+                    node.props.insert("__inputScrollY".into(), Some(geometry.scroll()[1].to_string()));
+                }
+            }
+        }
         *chrome_layout = Some(layout.clone());
         let form_paint = form_snapshot.as_ref().map(|(id, text, caret)| {
             crate::vline::paint::FormPaint {
@@ -7047,12 +7063,32 @@ impl AppShell {
                 caret_on: form_caret_on,
             }
         });
-        let chrome_painted =
-            crate::vline::paint::paint_with_form(&tree, &layout, font, form_paint.as_ref());
+        // 层叠诊断 HUD（devtool，F12 开）：开启时走 traced paint 拿**节点绘制区间**，
+        // 否则保持零开销路径（多一个 Option 判空而已）。
+        let mut paint_ranges: Option<crate::vline::paint::PaintRanges> = None;
+        // 截图档**强制关掉** HUD：闸门像素判据不能因环境里残留 CRABPAD_DIAG_STACKING
+        // 被污染（否则同一条命令在不同 shell 里得出不同 verdict）。
+        let diag_on = *diag_stacking && shot.is_none();
+        let chrome_painted = if diag_on {
+            let mut ranges: crate::vline::paint::PaintRanges = Vec::new();
+            let p = crate::vline::paint::paint_with_form_traced(
+                &tree,
+                &layout,
+                font,
+                form_paint.as_ref(),
+                Some(&mut ranges),
+            );
+            paint_ranges = Some(ranges);
+            p
+        } else {
+            crate::vline::paint::paint_with_form(&tree, &layout, font, form_paint.as_ref())
+        };
         // hover 命中的权威副本：CSS z-index/display 只在解析结果里（live 树只有
         // 内联样式），下拉/子菜单越过 nav 矩形后必须靠解析出的 raised 层命中。
         *chrome_hit_tree = Some(tree);
         // 热修 §3：DOM 浮层（正 z-index）拆出来，合成时落在编辑器层之后
+        // （`split_raised` 消费 `Painted`，HUD 需要的 raised_from 先取出来）
+        let chrome_raised_from = chrome_painted.raised_from;
         let (chrome_base, chrome_floats) = chrome_painted.split_raised();
 
         // 2) overlay
@@ -7063,22 +7099,20 @@ impl AppShell {
                 Overlay::Picker { app, .. } => app,
                 Overlay::Dialog { app, .. } => app,
             };
-            let mut otree = app.tree().clone();
-            otree.resolve_native_styles_scaled_vars_state(theme, lw, lh, dpi, &cvars, overlay_pointer);
-            if let Some(mut olayout) =
-                VLayout::build_with_font(&otree, w as f32, h as f32, Some(font))
-            {
-                *overlay_scroll_ranges = olayout.apply_scroll(&otree, overlay_scroll);
+            if let Ok((otree, olayout)) = settle_component_frame(app, font, theme, (lw, lh), dpi, &cvars, overlay_pointer, overlay_now, overlay_scroll_x, overlay_scroll, overlay_scroll_ranges) {
                 // M3.1：缓存给 CursorMoved 做 hover 深命中（下一帧前有效）
                 *overlay_layout = Some(olayout.clone());
                 // 滚轮路由要读解析后的 overflow-y（live 树只有内联样式）
                 *overlay_hit_tree = Some(otree.clone());
                 overlay_painted = Some(vpaint(&otree, &olayout, font));
+            } else {
+                *overlay_layout = None; *overlay_hit_tree = None;
             }
         } else {
             *overlay_layout = None;
             *overlay_hit_tree = None;
             overlay_scroll.clear();
+            overlay_scroll_x.clear();
             overlay_scroll_ranges.clear();
         }
 
@@ -7104,12 +7138,26 @@ impl AppShell {
         // 4) 合并：bg/lines/order = chrome（含 ROOT 全屏底垫）→ 编辑器（平移）→ overlay。
         // 顺序要害：chrome ROOT quad 不透明铺满整窗，必须垫底；编辑器内容只在
         // 自己的 rect 内（与三带不重叠）；overlay 最后（遮罩须盖住一切）。
-        let (mut bg, specs, imgs, mut order) = compose_layers(
+        // 层叠诊断 HUD：**最上层**（连窗口描边都在它下面），且只在开关打开时构建。
+        // 它自己也是 `Painted`（quads+texts 自带索引），复用手写的 merge 通道。
+        let diag_hud = paint_ranges.as_ref().and_then(|ranges| {
+            diag_stacking_hud(
+                chrome_hit_tree.as_ref(),
+                &layout,
+                ranges,
+                chrome_raised_from,
+                *hover,
+                w as f32,
+                dpi,
+            )
+        });
+        let (mut bg, shadows, specs, imgs, mut order) = compose_layers(
             &chrome_base,
             &chrome_floats,
             plan.as_ref(),
             overlay_painted.as_ref(),
             editor,
+            diag_hud.as_ref(),
         );
         // 热修 §13（问题1「不知道 app 的边界在哪」）：无边框窗在 Windows 上只剩
         // 一层 DWM 阴影，浅主题贴浅色桌面时边界彻底消失。补一圈 1 CSS px 描边，
@@ -7138,32 +7186,274 @@ impl AppShell {
             }
         }
         scene.set_background(&bg);
+        scene.set_shadows(&shadows);
         scene.set_lines(&renderer.queue, font, swash, &mut renderer.atlas, &specs);
         // 第十一批：图像层。必须在 `set_lines` 之后——那里会重置 `stats`。
         // 解码永远在后台线程（UI 线程只渲染），本轮还没到货的 src 以 `asset=None`
         // 缺席本帧；装载线程一回填就把 `img_due` 置真并 request_redraw，下一帧补齐。
-        if !imgs.is_empty() {
-            let slots: Vec<Option<std::sync::Arc<crate::render::Asset>>> = imgs
-                .iter()
-                .map(|im| crate::render::asset_of(&im.src))
-                .collect();
-            let ispecs: Vec<ImageSpec> = imgs
-                .iter()
-                .zip(slots.iter())
-                .map(|(im, slot)| ImageSpec {
-                    key: &im.src,
-                    rect: im.rect,
-                    alpha: im.alpha,
-                    asset: slot.as_deref(),
-                })
-                .collect();
-            scene.set_images(&renderer.queue, &mut renderer.images, &ispecs);
+        let image_context = crate::render::image::legacy_context();
+        let rects = imgs.iter().map(|image| image.rect).collect::<Vec<_>>();
+        let visible = crate::render::image_visibility(&order, &rects, (w, h)).expect("image visibility");
+        let sources = imgs.iter().zip(&visible).map(|(image, visible)| if *visible { image.src.as_str() } else { "" }).collect::<Vec<_>>();
+        let frames = image_context.present_at(&sources, now);
+        let ispecs = imgs.iter().zip(&frames).map(|(image, frame)| ImageSpec {
+            key: &frame.key, rect: image.rect, alpha: image.alpha, asset: frame.asset.as_deref(),
+        }).collect::<Vec<_>>();
+        scene.set_images(&renderer.queue, &mut renderer.images, &ispecs);
+        if live_frames {
+            let css = chrome.css_deadline().into_iter().chain(overlay.as_ref().and_then(|overlay| overlay.app().css_deadline()));
+            let deadline = image_context.animation_deadline().into_iter().chain(css).min();
+            if let (Some(deadline), Some(tx)) = (deadline, timer_tx.as_ref()) {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                let _ = tx.send(blink_now_ms() + wait.as_millis() as u64 + 1);
+            }
         }
         scene.scroll = [0.0, 0.0];
         renderer.set_draw_order(order);
         renderer.upload(&mut scene);
         renderer.draw_to_surface();
     }
+}
+
+fn current_press_target(tree: &crate::vline::Tree, id: u32) -> bool {
+    if !crate::input::PointerTracker::connected(tree, id) { return false; }
+    tree.ancestors_inclusive(id).into_iter().all(|id| tree.get(id).is_some_and(|node| {
+        !["disabled", "hidden", "inert"].iter().any(|key| node.prop(key).is_some_and(|value| value != "false"))
+            && node.style.display != Some(crate::vline::style::DisplayKind::None)
+    }))
+}
+
+/// One sampled instant across geometry and animation callbacks. Never publish a
+/// stale hit snapshot when a callback invalidates the last available round.
+fn settle_component_frame(app: &mut VlineApp, font: &mut FontSystem, theme: ThemeKind,
+    viewport: (f32, f32), dpi: f32, vars: &std::collections::HashMap<String, String>,
+    pointer: crate::vline::tree::PointerState, now: Option<Instant>,
+    scroll_x: &mut HashMap<u32,f32>, scroll_y: &mut HashMap<u32,f32>, ranges: &mut HashMap<u32,ScrollRange>) -> Result<(crate::vline::Tree, VLayout), String> {
+    let (w, h) = (viewport.0 * dpi, viewport.1 * dpi);
+    for _ in 0..8 {
+        if app.sync_images() > 0 { continue; }
+        let mut scroll = crabpad_runtime::scroll::ScrollState { x:std::mem::take(scroll_x), y:std::mem::take(scroll_y), ..Default::default() };
+        let requested = scroll.consume_requests(app.tree_mut(), dpi);
+        *scroll_x = scroll.x;
+        *scroll_y = scroll.y;
+        requested?;
+        let mut tree = app.tree().clone();
+        if app.resolve_frame_styles(&mut tree, theme, viewport.0, viewport.1, dpi, vars, pointer, now) > 0 { continue; }
+        let mut layout = VLayout::build_with_font(&tree, w, h, Some(font)).ok_or_else(|| format!("layout failed frame={w}x{h}"))?;
+        *ranges = layout.apply_scroll(&tree, scroll_y);
+        layout.apply_scroll_x(&tree, scroll_x);
+        if app.has_set_rects() {
+            let feedback = app.frame_rects_json_at(&tree, &layout, w, h, dpi, now);
+            if app.set_rects(&feedback) > 0 { continue; }
+        }
+        return Ok((tree, layout));
+    }
+    Err(format!("component callbacks did not settle after 8 rounds frame={w}x{h}"))
+}
+
+fn shot_form_caret(painted: &crate::vline::paint::Painted, ranges: &crate::vline::paint::PaintRanges, id: u32) -> Option<[f32; 4]> {
+    let (start, end) = crate::vline::paint::trace_range_of(ranges, id)?;
+    let mut candidates = painted.order.get(start..end)?.iter().filter_map(|op| {
+        let crate::vline::paint::PaintOp::Quad(index) = *op else { return None };
+        let q = painted.quads.get(index)?;
+        (q.rect[2] == 2.0 && q.rect[3] > 2.0 && q.uv == [0.0; 4] && q.color[3] >= 0.9).then_some(q.rect)
+    });
+    let caret = candidates.next()?;
+    candidates.next().is_none().then_some(caret)
+}
+
+/// 层叠诊断 HUD（devtool）：把「hover 节点属于哪个层叠上下文、谁画在它之上、
+/// 点下去命中谁」直接画在窗口右上角，并给 hover 矩形与嫌疑遮挡者描边。
+///
+/// 为什么画在 App 里而不是 tools：tools 只能在**离线装载**时回答一次性问题；
+/// 真机问题往往需要边操作边看（悬停、点开菜单后的瞬间状态）。两者共用
+/// `paint::later_overlappers` / `trace_range_of` 同一套判据。
+///
+/// 只在 `diag_stacking` 开启时构建（默认 None，零绘制开销）。
+#[allow(clippy::too_many_arguments)]
+fn diag_stacking_hud(
+    tree: Option<&crate::vline::tree::Tree>,
+    layout: &VLayout,
+    ranges: &crate::vline::paint::PaintRanges,
+    raised_from: usize,
+    hover: Option<u32>,
+    w: f32,
+    dpi: f32,
+) -> Option<Painted> {
+    let tree = tree?;
+    let mut out = Painted::default();
+    let mut lines: Vec<(String, [f32; 4])> = Vec::new();
+    let white = [0.94_f32, 0.96, 1.0, 1.0];
+    let dim = [0.72_f32, 0.76, 0.84, 1.0];
+    let warn = [1.0_f32, 0.55, 0.45, 1.0];
+    let mut cover_rects: Vec<crate::vline::AbsRect> = Vec::new();
+
+    lines.push((
+        "STACKING HUD · F12 关闭".to_string(),
+        [0.55, 0.86, 1.0, 1.0],
+    ));
+    match hover {
+        Some(id) => {
+            let cls = tree.get(id).and_then(|n| n.prop("class")).unwrap_or("");
+            let tag = tree.get(id).map(|n| n.tag.as_str()).unwrap_or("?");
+            let rect = layout.rects.get(&id).copied();
+            lines.push((
+                format!(
+                    "hover #{id} <{tag}> .{cls} @{}",
+                    rect.map(|r| format!("{:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.w, r.h))
+                        .unwrap_or_else(|| "-".into())
+                ),
+                white,
+            ));
+            // frame 链：沿父链收集建上下文的祖先（根在最后，输出时反转）
+            let mut chain: Vec<String> = Vec::new();
+            let mut cur = Some(id);
+            while let Some(nid) = cur {
+                let Some(n) = tree.get(nid) else { break };
+                if crate::vline::paint::creates_stacking_context(n) {
+                    let c = n.prop("class").unwrap_or("");
+                    chain.push(if c.is_empty() {
+                        format!("#{nid}")
+                    } else {
+                        format!("#{nid}.{c}")
+                    });
+                }
+                cur = n.parent;
+            }
+            chain.reverse();
+            lines.push((format!("frame: {}", chain.join(" → ")), dim));
+            match rect {
+                Some(r) => match crate::vline::paint::trace_range_of(ranges, id) {
+                    Some((s, e)) => {
+                        lines.push((
+                            format!("paint [{s},{e}) · raised_from {raised_from}"),
+                            dim,
+                        ));
+                        let covers = crate::vline::paint::later_overlappers(
+                            tree,
+                            ranges,
+                            &layout.rects,
+                            id,
+                            r,
+                            e,
+                            3,
+                        );
+                        if covers.is_empty() {
+                            lines.push(("later∩: （无）".to_string(), dim));
+                        } else {
+                            for (i, (cs, cid)) in covers.iter().enumerate() {
+                                let cc =
+                                    tree.get(*cid).and_then(|n| n.prop("class")).unwrap_or("");
+                                let label = if i == 0 { "later∩" } else { "      " };
+                                lines.push((format!("{label}: #{cid} .{cc} @{cs}"), warn));
+                                if let Some(cr) = layout.rects.get(cid).copied() {
+                                    cover_rects.push(cr);
+                                }
+                            }
+                        }
+                        // 指针处最深命中（判断「画在哪 / 点在哪」是否同源）
+                        let (mx, my) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                        match layout.hit_test_deep(tree, mx, my) {
+                            Some(hid) => {
+                                let mut c = Some(hid);
+                                let mut inside = false;
+                                while let Some(nid) = c {
+                                    if nid == id {
+                                        inside = true;
+                                        break;
+                                    }
+                                    c = tree.get(nid).and_then(|n| n.parent);
+                                }
+                                let hc =
+                                    tree.get(hid).and_then(|n| n.prop("class")).unwrap_or("");
+                                lines.push((
+                                    format!(
+                                        "hit #{hid} .{hc} {}",
+                                        if inside {
+                                            "（目标子树内）"
+                                        } else {
+                                            "⚠ 不在目标子树内"
+                                        }
+                                    ),
+                                    if inside { dim } else { warn },
+                                ));
+                            }
+                            None => lines.push(("hit: （无）".to_string(), dim)),
+                        }
+                        // hover 描边（青）
+                        out.order.push(crate::vline::paint::PaintOp::Quad(out.quads.len()));
+                        out.quads.push(QuadInstance::ring(
+                            r.x,
+                            r.y,
+                            r.w,
+                            r.h,
+                            0.0,
+                            2.0 * dpi,
+                            [0.30, 0.85, 1.0, 0.95],
+                        ));
+                    }
+                    None => lines.push(("paint: （未被绘制）".to_string(), warn)),
+                },
+                None => lines.push(("rect: （无布局矩形）".to_string(), warn)),
+            }
+        }
+        None => lines.push(("hover: （指针不在窗口内）".to_string(), dim)),
+    }
+
+    // 嫌疑遮挡者描边（红，1.5px）
+    for r in &cover_rects {
+        out.order.push(crate::vline::paint::PaintOp::Quad(out.quads.len()));
+        out.quads.push(QuadInstance::ring(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            0.0,
+            1.5 * dpi,
+            [1.0, 0.35, 0.32, 0.95],
+        ));
+    }
+
+    // 面板：右上角。宽度按最长行估算（ASCII 约 0.56 字宽，CJK 1 字宽）
+    let fs = 13.0 * dpi;
+    let lh = 19.0 * dpi;
+    let pad = 12.0 * dpi;
+    let text_w = |s: &str| -> f32 {
+        s.chars()
+            .map(|c| if c.is_ascii() { fs * 0.56 } else { fs })
+            .sum()
+    };
+    let panel_w = lines
+        .iter()
+        .map(|(s, _)| text_w(s))
+        .fold(0.0f32, f32::max)
+        .max(260.0 * dpi)
+        + pad * 2.0;
+    let panel_h = lines.len() as f32 * lh + pad * 2.0;
+    let px = (w - panel_w - 10.0 * dpi).max(0.0);
+    let py = 10.0 * dpi;
+    out.order.push(crate::vline::paint::PaintOp::Quad(out.quads.len()));
+    out.quads.push(QuadInstance::solid(
+        px,
+        py,
+        panel_w,
+        panel_h,
+        [0.05, 0.06, 0.08, 0.90],
+    ));
+    for (i, (text, color)) in lines.iter().enumerate() {
+        out.order.push(crate::vline::paint::PaintOp::Text(out.texts.len()));
+        out.texts.push(crate::vline::paint::TextDraw {
+            text: text.clone(),
+            origin: [px + pad, py + pad + i as f32 * lh],
+            color: *color,
+            font_size: fs,
+            line_height: lh,
+            bold: i == 0,
+            family: Vec::new(),
+            shaped: None,
+        });
+    }
+    Some(out)
 }
 
 /// 四层合成（纯函数，headless 可测）：chrome 常规流 → 编辑器 plan（平移到编辑区
@@ -7182,13 +7472,15 @@ fn compose_layers<'a>(
     plan: Option<&'a crate::surface::FramePlan>,
     overlay: Option<&'a Painted>,
     editor: Option<[f32; 4]>,
-) -> (Vec<QuadInstance>, Vec<LineSpec<'a>>, Vec<ImageDraw>, Vec<SceneDraw>) {
+    diag: Option<&'a Painted>,
+) -> (Vec<QuadInstance>, Vec<crate::render::ShadowInstance>, Vec<LineSpec<'a>>, Vec<ImageDraw>, Vec<SceneDraw>) {
     let mut bg: Vec<QuadInstance> = Vec::new();
+    let mut shadows = Vec::new();
     let mut specs: Vec<LineSpec<'a>> = Vec::new();
     let mut imgs: Vec<ImageDraw> = Vec::new();
     let mut order: Vec<SceneDraw> = Vec::new();
     let mut stage = (0usize, 0usize, 0usize);
-    merge_painted(&mut bg, &mut specs, &mut imgs, &mut order, chrome_base, &mut stage);
+    merge_painted(&mut bg, &mut shadows, &mut specs, &mut imgs, &mut order, chrome_base, &mut stage);
     // 编辑器层必须有**已知视口**才画：没有视口就不知道往哪平移，退回 (0,0) 等于
     // 把行号栏/当前行色带盖到 chrome 上（热修 §12 workspace 帧真实现场）。
     if let (Some(p), Some(ed)) = (plan, editor) {
@@ -7211,6 +7503,7 @@ fn compose_layers<'a>(
                 line_height: l.line_height,
                 weight: Weight::NORMAL,
                 family: &l.family,
+                shaped: None,
             });
         }
         for i in 0..p.bg.len() {
@@ -7221,11 +7514,15 @@ fn compose_layers<'a>(
         }
         stage = (bg.len(), specs.len(), imgs.len());
     }
-    merge_painted(&mut bg, &mut specs, &mut imgs, &mut order, &chrome_floats, &mut stage);
+    merge_painted(&mut bg, &mut shadows, &mut specs, &mut imgs, &mut order, &chrome_floats, &mut stage);
     if let Some(painted) = overlay {
-        merge_painted(&mut bg, &mut specs, &mut imgs, &mut order, painted, &mut stage);
+        merge_painted(&mut bg, &mut shadows, &mut specs, &mut imgs, &mut order, painted, &mut stage);
     }
-    (bg, specs, imgs, order)
+    // 层叠诊断 HUD：所有层之上（开发期工具；正常路径为 None）
+    if let Some(painted) = diag {
+        merge_painted(&mut bg, &mut shadows, &mut specs, &mut imgs, &mut order, painted, &mut stage);
+    }
+    (bg, shadows, specs, imgs, order)
 }
 
 /// 窗口描边色：把 `--border` 向 `--text` 混合，得到一条**对 app 与桌面都有对比**
@@ -7632,6 +7929,11 @@ impl ApplicationHandler<BgEvent> for AppShell {
                     self.request_redraw();
                 }
             }
+            WindowEvent::Occluded(hidden) => {
+                let visible = self.animation_visibility.set_occluded(hidden);
+                self.set_animation_visible(visible, Instant::now());
+                if visible { self.request_redraw(); }
+            }
             WindowEvent::Resized(size) => {
                 // 诊断（截图档自曝外部几何扰动）：实测有一轮在 base 帧之后窗口被
                 // 改成 314x50，此后 25 帧全塌——先留痕，判据不因此变化。
@@ -7644,9 +7946,9 @@ impl ApplicationHandler<BgEvent> for AppShell {
                         );
                     }
                 }
-                if size.width == 0 || size.height == 0 {
-                    return;
-                }
+                let visible = self.animation_visibility.set_size((size.width, size.height));
+                self.set_animation_visible(visible, Instant::now());
+                if size.width == 0 || size.height == 0 { return; }
                 // 热修 §7：启动早期的每一次尺寸变化都先补一帧纯底色——建窗后系统
                 // 纠正尺寸时新长出来的区域若等首帧合成（字体加载 + QuickJS/Vue
                 // 装载完才开始画），期间一直是 DWM 的黑底。
@@ -7690,6 +7992,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                if self.shot.is_none() && !self.animation_visible { return; }
                 // 热修 §4-1：空转闸。blink 线程的 request_redraw 只置 `blink_due`，
                 // 其余状态变化都经 `request_redraw()` 置 `dirty`；两者皆空说明
                 // 这一帧画出来和上一帧一模一样 → 直接 return（零 clone/零上传）。
@@ -7761,6 +8064,14 @@ impl ApplicationHandler<BgEvent> for AppShell {
 
 impl AppShell {
     fn on_key(&mut self, event: &winit::event::KeyEvent, el: &ActiveEventLoop) {
+        // 层叠诊断 HUD（devtool）：F12 切换。排在所有分支之前——诊断要能随时打开，
+        // 不被 overlay/表单焦点拦掉。
+        if matches!(event.logical_key, Key::Named(NamedKey::F12)) {
+            self.diag_stacking = !self.diag_stacking;
+            el.set_control_flow(winit::event_loop::ControlFlow::Wait);
+            self.request_redraw();
+            return;
+        }
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();
         // overlay 打开时：Escape 收层/取消弹窗
@@ -7951,11 +8262,18 @@ impl AppShell {
                         .as_ref()
                         .map(|r| r.size())
                         .unwrap_or((0, 0));
-                    let mut tree = app.tree().clone();
-                    let dpi = self.scale.dpi.max(0.25);
-                    tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, overlay_pointer);
-                    if let Some(layout) = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut()) {
+                    let snapshot = self.overlay_hit_tree.as_ref().zip(self.overlay_layout.as_ref())
+                        .map(|(tree, layout)| (tree.clone(), layout.clone()));
+                    let snapshot = snapshot.or_else(|| {
+                        let mut tree = app.tree().clone();
+                        let dpi = self.scale.dpi.max(0.25);
+                        tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, overlay_pointer);
+                        let layout = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut())?;
+                        Some((tree, layout))
+                    });
+                    if let Some((tree, layout)) = snapshot {
                         if let Some(hit) = layout.hit_test(&tree, mx, my) {
+                            if !current_press_target(app.tree(), hit) { return; }
                             app.tap_press(hit, mx, my);
                             app.sync();
                             self.drain_acts();
@@ -7980,22 +8298,21 @@ impl AppShell {
                         .as_ref()
                         .map(|r| r.size())
                         .unwrap_or((0, 0));
-                    let mut tree = chrome.tree().clone();
-                    if diag_click_on() {
-                        diag_click_log("tree cloned");
-                    }
-                    let dpi = self.scale.dpi.max(0.25);
-                    tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, chrome_pointer);
-                    if diag_click_on() {
-                        diag_click_log("tree resolved");
-                    }
-                    if let Some(layout) = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut()) {
-                        if diag_click_on() {
-                            diag_click_log("layout built");
-                        }
+                    let snapshot = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref())
+                        .map(|(tree, layout)| (tree.clone(), layout.clone()));
+                    let snapshot = snapshot.or_else(|| {
+                        let mut tree = chrome.tree().clone();
+                        let dpi = self.scale.dpi.max(0.25);
+                        tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, chrome_pointer);
+                        let layout = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut())?;
+                        Some((tree, layout))
+                    });
+                    if let Some((tree, layout)) = snapshot {
+                        if diag_click_on() { diag_click_log("using presented hit snapshot"); }
                         // M3.1：表单控件不是 clickable，hit_test 拿不到——先深命中。
                         // M3.2：select 点击展开原生下拉；input/textarea 仅置焦（M3.3）。
                         let deep = layout.hit_test_deep(&tree, mx, my);
+                        if deep.is_some_and(|id| !current_press_target(chrome.tree(), id)) { return; }
                         if let Some(id) = deep.filter(|id| {
                             tree.get(*id)
                                 .is_some_and(|n| matches!(n.tag.as_str(), "input" | "select" | "textarea"))
@@ -8041,11 +8358,7 @@ impl AppShell {
                                                 .font_size
                                                 .unwrap_or(crate::vline::paint::DEFAULT_FONT_SIZE)
                                                 .max(1.0);
-                                            let line_height = node
-                                                .style
-                                                .line_height
-                                                .unwrap_or(font_size * 1.4)
-                                                .max(font_size);
+                                            let line_height = tree.text_line_height(id);
                                             let family = node
                                                 .style
                                                 .font_family
@@ -8064,7 +8377,9 @@ impl AppShell {
                                             );
                                         }
                                     }
-                                    self.form = Some(FormState { id, text: value, caret });
+                                    let mut input = crate::input::TextInput::new(value);
+                                    input.select(caret, caret);
+                                    self.form = Some(FormState { id, input });
                                     self.reset_form_blink();
                                 }
                             }
@@ -8241,8 +8556,10 @@ impl AppShell {
             12 => "theme-green",
             13 => "theme-dark",
             14 => "fontsize-20",
-            // M3.2：下拉层两帧——pick 是接层展开画面，pick-applied 是回写后
-            // select 标签已换成新选项（宿主 selectPick → change → v-model → 树）
+            // M3.2（naive 改口）：下拉两帧——pick 是 naive 菜单展开画面（chrome
+            // 树内 follower 浮层），pick-applied 是回写后选择器标签已换成新选项
+            // （on-select → on-update:value → v-model:value → 树）。旧「宿主
+            // selectPick 接层」链路随薄壳下线，桥命令保留未达。
             15 => "pick-frame",
             16 => "pick",
             17 => "pick-applied",
@@ -8294,6 +8611,9 @@ impl AppShell {
             // 弹窗限高按窗口视口算会越过会议区可用高度，footer 被 overflow:hidden 裁掉）。
             44 => "meeting-settings",
             45 => "meeting-settings-scrolled",
+            // 2026-11-01 会议模式遮挡菜单回归帧：会议模式下点开真实菜单，菜单必须
+            // 压过会议层（z30）可见——否则真机「会议模式下点菜单看不见」。
+            46 => "meeting-menu",
             _ => "done",
         }
         .to_string();
@@ -8367,9 +8687,16 @@ impl AppShell {
                 //     `@mousedown.prevent`）——证明收紧 clickable 没把真目标一起砍掉。
                 let press_ok = match self.chrome_layout.as_ref() {
                     Some(l) => {
-                        let miss_editor = editor_rect_from(t, l, rw, rh).is_some_and(|ed| {
-                            l.hit_test(t, ed[0] + ed[2] / 2.0, ed[1] + ed[3] / 2.0).is_none()
+                        let editor_hit = editor_rect_from(t, l, rw, rh).and_then(|ed| {
+                            l.hit_test(t, ed[0] + ed[2] / 2.0, ed[1] + ed[3] / 2.0)
                         });
+                        let miss_editor = editor_rect_from(t, l, rw, rh).is_some() && editor_hit.is_none();
+                        if let Some(id) = editor_hit {
+                            println!("shot-app: press editor_hit={id} tag={} class={} events={:#x}",
+                                t.get(id).map(|n| n.tag.as_str()).unwrap_or("missing"),
+                                t.get(id).and_then(|n| n.prop("class")).unwrap_or(""),
+                                t.get(id).map(|n| n.on).unwrap_or(0));
+                        }
                         let title_press = t
                             .find_by_class("menu-title")
                             .and_then(|id| l.rects.get(&id).copied())
@@ -8410,17 +8737,18 @@ impl AppShell {
             }
         }
         if step == 16 {
-            // M3.2：下拉层结构真值——接层是独立 QuickJS runtime 的 picker 组件，
-            // 必须有面板 + 每个选项一行（只看像素分不清「空面板」和「有选项」）。
-            let (popup, rows) = match self.overlay.as_ref() {
-                Some(Overlay::Picker { app, .. }) => {
-                    let t = app.tree();
+            // M3.2（naive 改口）：下拉菜单真值——菜单是 chrome 树内 Teleport 的
+            // follower 浮层，必须有 `.n-base-select-menu` 面板 + 每个选项一行
+            // （只看像素分不清「空面板」和「有选项」）。
+            let (popup, rows) = match self.chrome.as_ref() {
+                Some(c) => {
+                    let t = c.tree();
                     (
-                        !t.node_ids_with_class("picker-popup").is_empty(),
-                        t.node_ids_with_class("menu-item").len(),
+                        !t.node_ids_with_class("n-base-select-menu").is_empty(),
+                        t.node_ids_with_class("n-base-select-option").len(),
                     )
                 }
-                _ => (false, 0),
+                None => (false, 0),
             };
             if !popup || rows < 2 {
                 println!("shot-app: picker_open FAIL popup={popup} rows={rows}");
@@ -8433,27 +8761,33 @@ impl AppShell {
             }
         }
         if step == 17 {
-            // M3.2：回写真值——select 的 __selectedLabel 必须变成所选选项标签，
-            // 且选中后接层应收起（只验像素看不出标签没换）。
-            // 注：标签真值在 **prop** 上（live 树的 node.text 要等下一次
-            // resolve 才搬运），所以这里读 props。
-            let expect = self
-                .shot
-                .as_ref()
-                .and_then(|s| s.pick_select.zip(s.pick_expect.clone()));
-            let now = match expect.as_ref() {
-                Some((id, _)) => self
-                    .chrome
-                    .as_ref()
-                    .and_then(|c| c.tree().get(*id))
-                    .and_then(|n| n.prop("__selectedLabel"))
-                    .unwrap_or_default()
-                    .to_string(),
-                None => String::new(),
+            // M3.2（naive 改口）：回写真值——`.n-base-selection` 子树文本必须变成
+            // 所选选项标签，且菜单已收起（`.n-base-select-menu` 从树上消失）。
+            // 只验像素看不出标签没换。
+            let expect = self.shot.as_ref().and_then(|s| s.pick_expect.clone());
+            let (now, open) = match self.chrome.as_ref() {
+                Some(c) => {
+                    let t = c.tree();
+                    let now = t
+                        .find_by_class("n-base-selection")
+                        .map(|id| option_label(&subtree_text(&t, id)))
+                        .unwrap_or_default();
+                    // 收起语义 = 浏览器同款：naive 的 SelectMenu 带 **v-show**（选后
+                    // 是 `display:none` 隐藏，不是卸载——元素仍在树上，与真浏览器
+                    // 逐字节同语义）。判「开着」= 节点在且 display 不是 none。
+                    let open = match t.find_by_class("n-base-select-menu") {
+                        None => false,
+                        Some(id) => t
+                            .get(id)
+                            .map(|n| n.style.display != Some(crate::vline::style::DisplayKind::None))
+                            .unwrap_or(true),
+                    };
+                    (now, open)
+                }
+                None => (String::new(), false),
             };
-            let closed = self.overlay.is_none();
-            println!("shot-app: pick_applied expect={expect:?} now='{now}' overlay_closed={closed}");
-            if expect.as_ref().map(|(_, label)| label != &now).unwrap_or(true) || !closed {
+            println!("shot-app: pick_applied expect={expect:?} now='{now}' menu_open={open}");
+            if expect.as_ref().map(|label| label != &now).unwrap_or(true) || open {
                 if let Some(shot) = self.shot.as_mut() {
                     shot.failures.push("picker-apply".to_string());
                 }
@@ -8489,6 +8823,52 @@ impl AppShell {
                 ok = false;
             } else {
                 println!("shot-app: menu_real PASS idx={idx}");
+            }
+            if idx == 0 {
+                // 悬停高亮**像素**对账（类闸在 shot_menu_real_defect）：hovered 行
+                // 中心 vs 第二行中心，任一通道差 ≥3 = 底色真变了；全平 = 没画。
+                let rows = self.chrome.as_ref().and_then(|c| {
+                    let layout = self.chrome_layout.as_ref()?;
+                    let rects: Vec<crate::vline::AbsRect> = c
+                        .tree()
+                        .node_ids_with_class("n-dropdown-option-body")
+                        .iter()
+                        .filter_map(|id| layout.rects.get(id).copied())
+                        .collect();
+                    (rects.len() >= 2).then_some(rects)
+                });
+                let dpi = self.scale.dpi.max(0.25);
+                // rects 已是物理 px（含 dpi），采样直接用，不得再乘一次 dpi
+                let _ = dpi;
+                let sample = |r: crate::vline::AbsRect| -> Option<[i32; 3]> {
+                    let xi = ((r.x + r.w / 2.0) as usize).min((rw as usize) - 1);
+                    let yi = ((r.y + r.h / 2.0) as usize).min((rh as usize) - 1);
+                    let i = (yi * rw as usize + xi) * 4;
+                    Some([data[i] as i32, data[i + 1] as i32, data[i + 2] as i32])
+                };
+                let px_ok = rows.as_ref()
+                    .and_then(|rects| match (sample(rects[0]), sample(rects[1])) {
+                        (Some(a), Some(b)) => Some([
+                            (a[0] - b[0]).abs(),
+                            (a[1] - b[1]).abs(),
+                            (a[2] - b[2]).abs(),
+                        ]),
+                        _ => None,
+                    })
+                    .map(|d| d[0] >= 3 || d[1] >= 3 || d[2] >= 3);
+                match px_ok {
+                    Some(true) => println!("shot-app: menu_hover_pixel PASS idx=0（hovered 行与非 hover 行底色已分离）"),
+                    other => {
+                        println!(
+                            "shot-app: menu_hover_pixel FAIL idx=0 rows={:?} diff={other:?}（悬停行底色没变）",
+                            rows.is_some(),
+                        );
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("menu-hover-pixel".to_string());
+                        }
+                        ok = false;
+                    }
+                }
             }
             if step == 23 {
                 // 最后一帧的画面已回读，此时改指针状态不影响本帧断言。
@@ -8734,6 +9114,23 @@ impl AppShell {
                 ),
             }
         }
+        if step == 46 {
+            // 本帧（会议模式+菜单）的画面是**上一拍**（帧 45 驱动臂）的产出；
+            // 本步只做**像素断言**（菜单压过会议层），不再做状态变更——状态变更已在
+            // 上一拍完成（probeMeeting open + tap_menu_title），与既有帧同口径。
+            match self.shot_meeting_menu_defect(&data) {
+                Some(err) => {
+                    println!("shot-app: meeting_menu FAIL {err}");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-menu".to_string());
+                    }
+                    ok = false;
+                }
+                None => println!(
+                    "shot-app: meeting_menu PASS（会议模式下菜单画在会议层之上）"
+                ),
+            }
+        }
         if !ok {
             if let Some(shot) = self.shot.as_mut() {
                 shot.failures.push(name.clone());
@@ -8791,6 +9188,27 @@ impl AppShell {
                 }
             }
             self.tap_menu_title(next - 18);
+            if next == 18 {
+                // 悬停高亮闸（2026-10-31 菜单批）：帧 18 开菜单后把指针置到
+                // **第一个选项行**中心——naive 的 hover 高亮走 JS mouseenter →
+                // `--pending` 类 → 作者层底色规则，本帧同时断言类与像素。
+                self.shot_relayout_chrome();
+                let row = self.chrome.as_ref().and_then(|c| {
+                    let layout = self.chrome_layout.as_ref()?;
+                    c.tree()
+                        .node_ids_with_class("n-dropdown-option-body")
+                        .into_iter()
+                        .find_map(|id| layout.rects.get(&id).map(|r| (id, *r)))
+                });
+                if let Some((_, r)) = row {
+                    self.shot_point(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                } else {
+                    println!("shot-app: menu_hover_row FAIL（菜单里没有带 rect 的选项行）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("menu-hover-row".to_string());
+                    }
+                }
+            }
             self.request_redraw();
             return;
         }
@@ -8908,16 +9326,34 @@ impl AppShell {
                 // apply_render_settings），不是直接改 theme 字段——帧断言因此覆盖
                 // 「设置 → 样式解析 → 像素」整条链，而不是只证明字段变了。
                 let _ = self.settings_put(&json!({"theme": "light"}));
+                // store 侧同步（2026-10-31 菜单批）：naiveTheme 的播种在前端 store，
+                // 真实对话框保存经 store.$patch 走到；settings_put 直写绕过了它 ⇒
+                // naive 组件整批停在 light。探针与真实路径同语义，补齐这条链。
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome
+                        .call_str_ret_arg("probeStore", r#"{"op":"setTheme","theme":"light"}"#);
+                    println!("shot-app: theme store-sync -> {r}");
+                }
                 println!("shot-app: theme -> light (kind={:?})", self.theme_kind());
                 self.request_redraw();
             }
             12 => {
                 let _ = self.settings_put(&json!({"theme": "green"}));
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome
+                        .call_str_ret_arg("probeStore", r#"{"op":"setTheme","theme":"green"}"#);
+                    println!("shot-app: theme store-sync -> {r}");
+                }
                 println!("shot-app: theme -> green (kind={:?})", self.theme_kind());
                 self.request_redraw();
             }
             13 => {
                 let _ = self.settings_put(&json!({"theme": "dark"}));
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let r = chrome
+                        .call_str_ret_arg("probeStore", r#"{"op":"setTheme","theme":"dark"}"#);
+                    println!("shot-app: theme store-sync -> {r}");
+                }
                 println!("shot-app: theme -> dark (kind={:?})", self.theme_kind());
                 self.request_redraw();
             }
@@ -8948,72 +9384,44 @@ impl AppShell {
                 self.request_redraw();
             }
             16 => {
-                // M3.2：按真实点击路径打开下拉接层——取设置面板里**有布局 rect** 的
-                // 第一个 select（隐藏面板的 select 在树里但没有 rect），用 rect 做锚点。
-                // 选项真值在 JS 假 DOM，宿主只读不改。
+                // M3.2（naive 改口）：按真实点击路径打开 naive 下拉——取设置面板里
+                // **有布局 rect** 的第一个 `.n-base-selection`（NSelect 触发器，
+                // handleMouseDown/handleTriggerClick 都挂它上面，press_chain 全链
+                // 派发；隐藏面板的选择器在树里但没有 rect）。菜单经 Teleport('body')
+                // 留在本 runtime 树内，出图由 compose 的 setRects 收敛环定位；旧
+                // 「宿主 Picker 接层」（open_picker/Overlay::Picker/selectInfo/
+                // selectPick）随薄壳下线为**保留未达**，桥命令面不动。
                 let found = self.chrome.as_ref().and_then(|chrome| {
                     let layout = self.chrome_layout.as_ref()?;
-                    chrome.tree().nodes.iter().enumerate().find_map(|(i, n)| {
-                        let n = n.as_ref()?;
-                        if n.tag != "select" {
-                            return None;
-                        }
-                        layout.rects.get(&(i as u32)).copied().map(|r| (i as u32, r))
-                    })
+                    chrome
+                        .tree()
+                        .node_ids_with_class("n-base-selection")
+                        .into_iter()
+                        .find_map(|id| layout.rects.get(&id).copied().map(|r| (id, r)))
                 });
-                let select_id = found.map(|(id, _)| id);
-                let rect = found.map(|(_, r)| r);
-                match (select_id, rect) {
-                    (Some(id), Some(r)) => {
-                        let info = self
-                            .chrome
-                            .as_mut()
-                            .map(|c| {
-                                c.call_str_ret_arg(
-                                    "selectInfo",
-                                    &json!({ "id": id }).to_string(),
-                                )
-                            })
-                            .unwrap_or_default();
-                        let v: serde_json::Value =
-                            serde_json::from_str(&info).unwrap_or(serde_json::Value::Null);
-                        let opts = v["options"].as_array().cloned().unwrap_or_default();
-                        let cur = v["selected"].as_i64().unwrap_or(-1);
-                        let target = opts
-                            .iter()
-                            .enumerate()
-                            .find(|(i, o)| {
-                                *i as i64 != cur && o["disabled"].as_bool() != Some(true)
-                            })
-                            .map(|(i, o)| {
-                                (i as u64, o["label"].as_str().unwrap_or("").to_string())
-                            });
-                        if let (Some((idx, label)), Some(shot)) = (target, self.shot.as_mut()) {
-                            shot.pick_select = Some(id);
-                            shot.pick_index = Some(idx);
-                            shot.pick_expect = Some(label.clone());
-                            println!(
-                                "shot-app: picker_open select={id} cur={cur} target={idx} label='{label}'"
-                            );
+                match found {
+                    Some((id, _r)) => {
+                        if let Some(chrome) = self.chrome.as_mut() {
+                            let n = chrome.tap_press(id, 0.0, 0.0).unwrap_or(0);
+                            println!("shot-app: picker_open tap selection={id} ops={n}");
                         }
-                        self.open_picker(id, (r.x, r.y, r.w, r.h));
+                        // 目标行**不在这里选**：naive 菜单的选项行走 VVirtualList，
+                        // 要等 compose 的 setRects 收敛环喂了 ResizeObserver 才进树
+                        // （本拍 tap 后立即查 = 永远 0 行）。行选择挪到帧 17 开头。
+                        self.shot_relayout_chrome();
                     }
-                    _ => {
+                    None => {
                         let scan = self.chrome.as_ref().map(|c| {
                             let t = c.tree();
-                            let selects = t
-                                .nodes
-                                .iter()
-                                .flatten()
-                                .filter(|n| n.tag == "select")
-                                .count();
                             (
-                                selects,
+                                t.node_ids_with_class("n-base-selection").len(),
                                 t.nodes.iter().flatten().count(),
                                 self.chrome_layout.as_ref().map(|l| l.rects.len()),
                             )
                         });
-                        println!("shot-app: picker_open FAIL（设置面板里没有 select）scan={scan:?} select_id={select_id:?} rect={rect:?}");
+                        println!(
+                            "shot-app: picker_open FAIL（设置面板里没有带 rect 的 .n-base-selection）scan={scan:?}"
+                        );
                         if let Some(shot) = self.shot.as_mut() {
                             shot.failures.push("picker-no-select".to_string());
                         }
@@ -9022,32 +9430,44 @@ impl AppShell {
                 self.request_redraw();
             }
             17 => {
-                // M3.2：**点接层行**走完整链路——menu-item.onClick → act('picker.pick')
-                // → drain_acts → selectPick（置 selectedIndex/option.selected + 合成
-                // input/change）→ v-model change → 设置草稿 → 接层收起。
-                // 不直接调 apply_select_pick：那会绕过 act/收层，验证不到真实点击。
-                let target = self
-                    .shot
-                    .as_ref()
-                    .and_then(|s| Some((s.pick_index?, s.pick_expect.clone())));
-                let row = self.overlay.as_ref().and_then(|ov| {
-                    if let Overlay::Picker { app, .. } = ov {
-                        let rows = app.tree().node_ids_with_class("menu-item");
-                        rows.get(target.as_ref().map(|(i, _)| *i as usize)?).copied()
-                    } else {
-                        None
-                    }
+                // M3.2（naive 改口）：**点选项行**走完整链路——NBaseSelectOption
+                // onClick → on-select → on-update:value → v-model:value → 设置草稿
+                // → 菜单收起（Teleport 内容卸载）。不直接改 draft：那会绕过组件
+                // 链路，验证不到真实点击。行在此刻才选（帧 16 的收敛环已把
+                // VVirtualList 的选项喂进树）：当前选中行带 `--selected` 类（行首
+                // 挂 ✓ 勾选格），取第一行非选中的，标签即期望真值。
+                let picked = self.chrome.as_ref().and_then(|chrome| {
+                    let t = chrome.tree();
+                    let cur_sel = t
+                        .node_ids_with_class("n-base-select-option--selected")
+                        .first()
+                        .copied()
+                        .map(|sid| option_label(&subtree_text(&t, sid)));
+                    t.node_ids_with_class("n-base-select-option")
+                        .into_iter()
+                        .find(|&row| {
+                            let label = option_label(&subtree_text(&t, row));
+                            cur_sel.as_ref().map(|cur| cur != &label).unwrap_or(true)
+                        })
+                        .map(|row| (row, option_label(&subtree_text(&t, row))))
                 });
-                if let Some(row_id) = row {
-                    if let Some(Overlay::Picker { app, .. }) = self.overlay.as_mut() {
-                        let n = app.tap_press(row_id, 0.0, 0.0).unwrap_or(0);
-                        println!("shot-app: picker_tap row={row_id} ops={n}");
+                match picked {
+                    Some((row_id, label)) => {
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.pick_expect = Some(label.clone());
+                        }
+                        if let Some(chrome) = self.chrome.as_mut() {
+                            let n = chrome.tap_press(row_id, 0.0, 0.0).unwrap_or(0);
+                            println!("shot-app: picker_tap row={row_id} label='{label}' ops={n}");
+                        }
+                        self.drain_acts();
+                        self.shot_relayout_chrome();
                     }
-                    self.drain_acts();
-                } else {
-                    println!("shot-app: picker_tap FAIL（接层里没有目标行）");
-                    if let Some(shot) = self.shot.as_mut() {
-                        shot.failures.push("picker-row".to_string());
+                    None => {
+                        println!("shot-app: picker_tap FAIL（菜单里没有可选行）");
+                        if let Some(shot) = self.shot.as_mut() {
+                            shot.failures.push("picker-row".to_string());
+                        }
                     }
                 }
                 self.request_redraw();
@@ -9102,7 +9522,7 @@ impl AppShell {
                 if self.form.is_some() && self.form_insert("tools") {
                     self.commit_form_text();
                 }
-                let text = self.form.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+                let text = self.form.as_ref().map(|f| f.input.text().to_string()).unwrap_or_default();
                 println!("shot-app: sif_type -> '{text}'");
                 self.request_redraw();
             }
@@ -9234,7 +9654,7 @@ impl AppShell {
                         if focused && self.form_insert(SHOT_MEETING_TITLE) {
                             self.commit_form_text();
                         }
-                        let now = self.form.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+                        let now = self.form.as_ref().map(|f| f.input.text().to_string()).unwrap_or_default();
                         println!("shot-app: meeting_type focused={focused} text='{now}'");
                         if !focused {
                             println!("shot-app: meeting_type FAIL（点击未激活 FormState，输入框不可输入）");
@@ -9726,6 +10146,48 @@ impl AppShell {
                 self.request_redraw();
             }
             46 => {
+                // 2026-11-01 会议模式遮挡菜单回归帧（真机「打开会议模式再点菜单，菜单被遮住」）。
+                // 场景必须**干净**：帧 45 留下的会议设置弹窗（`.ms-dialog` 的遮罩层）
+                // 会盖住菜单，那是弹窗语义（模态）而非本帧要验的层叠缺陷。故先点真实
+                // 「取消」关掉弹窗，再点开文件菜单——菜单必须画在**会议层**之上。
+                let cancel = self
+                    .shot_button_center_by_text("取消")
+                    .map(|(_, (cx, cy))| (cx, cy));
+                match cancel {
+                    Some((cx, cy)) => {
+                        self.shot_point(cx, cy);
+                        self.on_mouse(ElementState::Pressed);
+                        self.on_mouse(ElementState::Released);
+                        self.shot_relayout_chrome();
+                        let closed = self
+                            .chrome_hit_tree
+                            .as_ref()
+                            .is_none_or(|t| t.find_by_class("ms-dialog").is_none());
+                        println!("shot-app: meeting_menu_close_dialog closed={closed}");
+                    }
+                    None => println!("shot-app: meeting_menu_close_dialog FAIL（缺「取消」按钮）"),
+                }
+                // 会议层必须仍在（关的是弹窗，不是会议模式）
+                let meeting_on = self
+                    .chrome_hit_tree
+                    .as_ref()
+                    .is_some_and(|t| t.find_by_class("meeting-mode").is_some());
+                if !meeting_on {
+                    println!("shot-app: meeting_menu FAIL（关闭弹窗后会议层也没了，场景不成立）");
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-menu-scene".to_string());
+                    }
+                }
+                let tapped = self.tap_menu_title(0);
+                println!("shot-app: meeting_menu_tap tapped={tapped} meeting_on={meeting_on}");
+                if !tapped {
+                    if let Some(shot) = self.shot.as_mut() {
+                        shot.failures.push("meeting-menu-tap".to_string());
+                    }
+                }
+                self.request_redraw();
+            }
+            47 => {
                 // M4 收尾：把新建弹窗收掉，终帧回到会议首页（不影响下方启动档断言）。
                 if let Some(chrome) = self.chrome.as_mut() {
                     let _ = chrome.call_str_ret_arg("probeUi", r#"["settingsOpen",false]"#);
@@ -10096,6 +10558,18 @@ impl AppShell {
                 painted.raised_from
             ));
         }
+        // 悬停高亮类闸（2026-10-31 菜单批，仅 idx=0）：帧 18 的指针已被置到
+        // 首个选项行——naive 的 hover 高亮 = JS mouseenter → `--pending` 类 →
+        // 作者层底色规则。类缺失 = 指针派发/naive 悬停链断了。
+        if idx == 0 {
+            let hovered = tree.node_ids_with_class("n-dropdown-option-body--pending");
+            if hovered.is_empty() {
+                return Some(
+                    "悬停高亮缺失：指针已置首行但没有任何 .n-dropdown-option-body--pending（mouseenter 派发/naive 悬停链断）"
+                        .into(),
+                );
+            }
+        }
         None
     }
 
@@ -10457,9 +10931,9 @@ impl AppShell {
                     .copied()
                     .find(|id| tree.get(*id).is_some_and(|n| n.tag == "svg"))?;
                 let rect = *l.rects.get(&svg)?;
-                let mut quads = Vec::new();
-                crate::vline::svg::paint_svg(tree, svg, rect, 1.0, &mut quads);
-                if quads.is_empty() {
+                let mut painted = crate::vline::paint::Painted::default();
+                crate::vline::svg::paint_svg(tree, svg, rect, 1.0, &mut painted);
+                if painted.quads.is_empty() {
                     return Some("查找图标未绘制（静态 SVG 属性通道断裂）".into());
                 }
             }
@@ -10478,7 +10952,7 @@ impl AppShell {
                 ));
             }
         }
-        let snap = self.form.as_ref().map(|f| (f.id, f.text.clone(), f.caret))?;
+        let snap = self.form.as_ref().map(|f| (f.id, f.input.text().to_string(), f.input.caret()))?;
         let fp = crate::vline::paint::FormPaint {
             id: snap.0,
             text: &snap.1,
@@ -10486,11 +10960,12 @@ impl AppShell {
             preedit: "",
             caret_on: true,
         };
+        let mut ranges = Vec::new();
         let painted = {
             let t = self.chrome.as_ref()?.tree();
             let l = self.chrome_layout.as_ref()?;
             let f = self.font.as_mut()?;
-            crate::vline::paint::paint_with_form(t, l, f, Some(&fp))
+            crate::vline::paint::paint_with_form_traced(t, l, f, Some(&fp), Some(&mut ranges))
         };
         let inside = |x: f32, y: f32| {
             x >= panel_r.x && x <= panel_r.x + panel_r.w && y >= panel_r.y && y <= panel_r.y + panel_r.h
@@ -10499,10 +10974,8 @@ impl AppShell {
         if !text_ok {
             return Some("查找面板内没有任何文本（placeholder 未上屏）".into());
         }
-        let caret_ok = painted
-            .quads
-            .iter()
-            .any(|q| q.rect[2] == 2.0 && inside(q.rect[0], q.rect[1]));
+        let caret_ok = shot_form_caret(&painted, &ranges, pattern)
+            .is_some_and(|rect| inside(rect[0], rect[1]));
         if !caret_ok {
             return Some("查找输入框没有 caret quad".into());
         }
@@ -10515,7 +10988,7 @@ impl AppShell {
     /// M3.3：宿主键入后的三端对账——宿主 FormState / paint 文本 / JS v-model。
     fn shot_sif_typed_defect(&mut self) -> Option<String> {
         let expect = "tools";
-        let form_text = self.form.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+        let form_text = self.form.as_ref().map(|f| f.input.text().to_string()).unwrap_or_default();
         if form_text != expect {
             return Some(format!("宿主 FormState='{form_text}' ≠ '{expect}'"));
         }
@@ -10562,7 +11035,7 @@ impl AppShell {
                 _ => {}
             }
         }
-        let snap = self.form.as_ref().map(|f| (f.id, f.text.clone(), f.caret))?;
+        let snap = self.form.as_ref().map(|f| (f.id, f.input.text().to_string(), f.input.caret()))?;
         let fp = crate::vline::paint::FormPaint {
             id: snap.0,
             text: &snap.1,
@@ -10570,11 +11043,12 @@ impl AppShell {
             preedit: "",
             caret_on: true,
         };
+        let mut ranges = Vec::new();
         let painted = {
             let t = self.chrome.as_ref()?.tree();
             let l = self.chrome_layout.as_ref()?;
             let f = self.font.as_mut()?;
-            crate::vline::paint::paint_with_form(t, l, f, Some(&fp))
+            crate::vline::paint::paint_with_form_traced(t, l, f, Some(&fp), Some(&mut ranges))
         };
         if !painted.texts.iter().any(|t| t.text == expect) {
             return Some("paint 层没有画出键入文本".into());
@@ -10585,11 +11059,14 @@ impl AppShell {
             let n = t.get(snap.0)?;
             l.rects.get(&snap.0)?.x + n.style.padding.left + n.style.border_width
         };
-        let caret = painted.quads.iter().find(|q| q.rect[2] == 2.0);
+        let caret = shot_form_caret(&painted, &ranges, snap.0);
         match caret {
-            Some(q) if q.rect[0] > content_x + 10.0 => None,
-            Some(q) => Some(format!("caret x={:.1} 未跟随文本（内容左缘 {content_x:.1}）", q.rect[0])),
-            None => Some("键入后 caret 消失".into()),
+            Some(rect) if rect[0] > content_x + 10.0 => {
+                println!("shot-app: sif_caret node={} rect={rect:?} content_x={content_x:.1} range={:?}", snap.0, crate::vline::paint::trace_range_of(&ranges, snap.0));
+                None
+            }
+            Some(rect) => Some(format!("caret x={:.1} 未跟随文本（内容左缘 {content_x:.1}）", rect[0])),
+            None => Some(format!("键入后 caret 缺失或歧义（输入节点 {}）", snap.0)),
         }
     }
 
@@ -10737,6 +11214,166 @@ impl AppShell {
         }
         self.chrome_layout = Some(layout);
         self.chrome_hit_tree = Some(tree);
+    }
+
+    /// 帧 46 断言：会议模式下菜单必须**画在会议层之上**（像素级证据）。
+    /// 判据：菜单面板矩形内的采样点必须呈现**菜单底色**（naive 面板 surface），
+    /// 而不是会议层底色（meeting-mode surface）——后者盖住前者 = 用户报的「被遮住」。
+    /// 采样点取面板中心（避开边框/阴影），容差 12 通道（与菜单帧同口径）。
+    fn shot_meeting_menu_defect(&mut self, px: &[u8]) -> Option<String> {
+        let Some(tree) = self.chrome_frame_tree() else {
+            return Some("chrome 未就绪".into());
+        };
+        let Some(layout) = self.chrome_layout.clone() else {
+            return Some("chrome 布局未就绪".into());
+        };
+        // 会议层必须在场（否则帧 46 根本没复现场景，判据无意义）。
+        let meeting = tree.find_by_class("meeting-mode")?;
+        if layout.rects.get(&meeting).is_none() {
+            return Some("会议层无布局 rect（meeting-mode 未展开）".into());
+        }
+        // 菜单必须在场（否则 tap 没打开菜单）。
+        let dd_id = tree.node_ids_with_class("n-dropdown").first().copied()?;
+        let Some(dr) = layout.rects.get(&dd_id).copied() else {
+            return Some("菜单无布局 rect（tap 未展开下拉）".into());
+        };
+        // 结构判据（本帧的**主**证据）：用节点绘制区间判断「谁后画」。
+        // 不用矩形反查——同一帧里 `.meeting-mode` 与 `.meeting-home` 的 rect 完全相同
+        // （2026-11-03 实测），按 rect 猜会把结论带偏。
+        let Some(font) = self.font.as_mut() else {
+            return Some("字体未就绪".into());
+        };
+        let mut ranges: crate::vline::paint::PaintRanges = Vec::new();
+        let painted = crate::vline::paint::paint_with_form_traced(
+            &tree,
+            &layout,
+            font,
+            None,
+            Some(&mut ranges),
+        );
+        // 菜单面板节点：`.n-dropdown` 子树里带底色的那个 `.n-dropdown-menu`
+        let panel = {
+            let mut found = None;
+            let mut stack = vec![dd_id];
+            while let Some(id) = stack.pop() {
+                if let Some(n) = tree.get(id) {
+                    stack.extend(n.children.iter().copied());
+                    if n.prop("class").is_some_and(|c| c.contains("n-dropdown-menu"))
+                        && n.style.background.is_some()
+                    {
+                        found = Some(id);
+                        break;
+                    }
+                }
+            }
+            found
+        };
+        let Some(panel) = panel else {
+            return Some("菜单里找不到带底色的 `.n-dropdown-menu`（面板未进树）".into());
+        };
+        // 会议内容节点：优先 `.meeting-home`（与父同 z 的那个，正是逃逸元凶），
+        // 没有则退回 `.meeting-mode`。
+        let meeting_content = tree
+            .find_by_class("meeting-home")
+            .or_else(|| tree.find_by_class("meeting-mode"));
+        let Some(meeting_content) = meeting_content else {
+            return Some("会议层内找不到内容节点（meeting-home / meeting-mode 都缺）".into());
+        };
+        let Some((panel_start, panel_end)) =
+            crate::vline::paint::trace_range_of(&ranges, panel)
+        else {
+            return Some(format!("菜单面板 #{panel} 没有任何绘制区间（未被绘制）"));
+        };
+        let Some((content_start, content_end)) =
+            crate::vline::paint::trace_range_of(&ranges, meeting_content)
+        else {
+            return Some(format!(
+                "会议内容 #{meeting_content} 没有任何绘制区间（未被绘制）"
+            ));
+        };
+        println!(
+            "shot-app: meeting_menu 区间 菜单#{panel}=[{panel_start},{panel_end}) 会议内容#{meeting_content}=[{content_start},{content_end}) raised_from={} order_len={}",
+            painted.raised_from,
+            painted.order.len()
+        );
+        // 菜单面板必须落在提升层，且**晚于**会议内容绘制（后画者覆盖先画者）。
+        if panel_start < painted.raised_from {
+            return Some(format!(
+                "菜单面板没落进提升层（start={panel_start} < raised_from {}）",
+                painted.raised_from
+            ));
+        }
+        if panel_start <= content_start {
+            return Some(format!(
+                "菜单面板先于会议内容绘制（菜单 start={panel_start} ≤ 会议内容 start={content_start}）——后画的会议层整片盖住菜单，就是用户报的「菜单被遮住」"
+            ));
+        }
+        // 像素旁证：面板矩形内必须有足够墨迹（"看得见"）——结构对但像素空，
+        // 说明被裁剪/被后续绘制覆盖，仍然是缺陷。
+        // 会议首页底色与 naive 面板底色在 light 主题下都是 #ffffff，单点采样两侧同色
+        // ⇒ 面板整片被会议层盖掉时也会判绿（本轮实测到的假绿）。故用**墨迹计数**：
+        // 面板矩形内与面板底色偏离 >30 的像素数必须达到「至少三行菜单文字」的量级。
+        let panel_bg = tree
+            .get(panel)
+            .and_then(|n| n.style.background)
+            .map(|c| {
+                [
+                    (c[0] * 255.0).round() as i32,
+                    (c[1] * 255.0).round() as i32,
+                    (c[2] * 255.0).round() as i32,
+                ]
+            });
+        let (w, h) = self.renderer.as_ref()?.size();
+        let x0 = (dr.x.max(0.0) as u32 + 3).min(w.saturating_sub(1));
+        let x1 = ((dr.x + dr.w) as u32).saturating_sub(3).min(w.saturating_sub(1));
+        let y0 = (dr.y.max(0.0) as u32 + 3).min(h.saturating_sub(1));
+        let y1 = ((dr.y + dr.h) as u32).saturating_sub(3).min(h.saturating_sub(1));
+        let mut ink = 0u32;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let i = ((y * w + x) * 4) as usize;
+                let p = [px[i] as i32, px[i + 1] as i32, px[i + 2] as i32];
+                let far = match panel_bg {
+                    Some(bg) => {
+                        (p[0] - bg[0]).abs() > 30
+                            || (p[1] - bg[1]).abs() > 30
+                            || (p[2] - bg[2]).abs() > 30
+                    }
+                    // 取不到面板底色时退化为「与白色偏离」（light 主题基线）
+                    None => p.iter().any(|v| (v - 255).abs() > 30),
+                };
+                if far {
+                    ink += 1;
+                }
+            }
+        }
+        // 面板内文本项计数（结构侧真值：与像素互为对照）
+        let text_inside = painted
+            .order
+            .iter()
+            .filter(|op| {
+                if let PaintOp::Text(ti) = op {
+                    let t = &painted.texts[*ti];
+                    t.origin[0] >= dr.x
+                        && t.origin[0] < dr.x + dr.w
+                        && t.origin[1] >= dr.y
+                        && t.origin[1] < dr.y + dr.h
+                } else {
+                    false
+                }
+            })
+            .count();
+        println!(
+            "shot-app: meeting_menu 墨迹 面板区域 x[{x0},{x1}] y[{y0},{y1}] ink={ink} 文本项={text_inside} panel_bg={panel_bg:?}"
+        );
+        // 阈值：14 个菜单项，每项最小 2 字符（≥20×20 像素笔画量级）⇒ 300 已很宽松；
+        // 被盖时是 0，不会误判。
+        if ink < 300 {
+            return Some(format!(
+                "菜单面板区域几乎没有墨迹（ink={ink} < 300，文本项={text_inside}）——面板没画出来或被会议层盖住"
+            ));
+        }
+        None
     }
 
     /// 截图档前跳 JS 虚拟时钟：naive 子菜单的 300ms 延时（`useDeferredTrue`）
@@ -11130,10 +11767,10 @@ impl AppShell {
                 tree.get(**id).is_some_and(|n| n.tag == "svg")
             }) {
                 let Some(rect) = l.rects.get(id) else { continue };
-                let mut quads = Vec::new();
-                crate::vline::svg::paint_svg(tree, *id, *rect, 1.0, &mut quads);
+                let mut svg_paint = crate::vline::paint::Painted::default();
+                crate::vline::svg::paint_svg(tree, *id, *rect, 1.0, &mut svg_paint);
                 painted += 1;
-                if quads.is_empty() {
+                if svg_paint.quads.is_empty() {
                     blank += 1;
                 }
             }
@@ -11316,20 +11953,21 @@ impl AppShell {
                 range.content_h, range.client_h
             ));
         }
-        // AppSelect 落地实证：下拉确实经组件壳渲染（不是源码字面锁）——
-        // 同帧要求 .app-select 与内层原生 .app-select__control 在场且高度达标。
-        if tree.find_by_class("app-select").is_none() {
-            return Some("缺 .app-select 节点（会议设置下拉未走 AppSelect）".into());
+        // AppSelect（naive NSelect）落地实证：下拉确实经组件渲染（不是源码字面
+        // 锁）——同帧要求 .n-select 与内层 .n-base-selection 在场且高度达标
+        // （naive medium 尺寸 = 34 逻辑 px）。
+        if tree.find_by_class("n-select").is_none() {
+            return Some("缺 .n-select 节点（会议设置下拉未走 naive AppSelect）".into());
         }
-        let Some(ctrl) = tree.find_by_class("app-select__control") else {
-            return Some("缺 .app-select__control（AppSelect 未渲染原生 select）".into());
+        let Some(ctrl) = tree.find_by_class("n-base-selection") else {
+            return Some("缺 .n-base-selection（NSelect 未渲染选择器）".into());
         };
         let Some(cr) = layout.rects.get(&ctrl).copied() else {
-            return Some(".app-select__control 无布局 rect".into());
+            return Some(".n-base-selection 无布局 rect".into());
         };
-        if cr.h < 28.0 * dpi - 1.0 {
+        if cr.h < 30.0 * dpi - 1.0 {
             return Some(format!(
-                ".app-select__control 高 {:.1} < 28 逻辑 px（dpi {dpi:.2}，壳未接管控件尺寸）",
+                ".n-base-selection 高 {:.1} < 30 逻辑 px（dpi {dpi:.2}，壳未接管控件尺寸）",
                 cr.h
             ));
         }
@@ -11597,7 +12235,7 @@ impl AppShell {
         if v.get("create").and_then(|x| x.as_bool()) != Some(true) {
             return Some("新建弹窗意外关闭（本帧应在弹窗内显示键入文本）".into());
         }
-        let form_text = self.form.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+        let form_text = self.form.as_ref().map(|f| f.input.text().to_string()).unwrap_or_default();
         if form_text != SHOT_MEETING_TITLE {
             return Some(format!("宿主 FormState={form_text:?} ≠ 键入值（焦点被抢走？）"));
         }
@@ -12539,7 +13177,7 @@ mod tests {
 
     #[test]
     fn hover_path_is_root_first() {
-        let mut tree = crate::vline::tree::Tree::new();
+        let mut tree = crate::vline::tree::Tree::product();
         tree.replay(&crate::vline::tree::parse_ops(
             "c\x1f1\x1fROOT\x1ec\x1f2\x1fnav\x1ei\x1f2\x1f1\x1f-\x1ec\x1f3\x1fdiv\x1ei\x1f3\x1f2\x1f-",
         ));
@@ -12579,6 +13217,10 @@ mod tests {
         assert_eq!(timer_wait_ms("7"), Some(TIMER_MIN_WAIT_MS), "低于帧预算 → 钳到 16ms");
         assert_eq!(timer_wait_ms("300"), Some(301), "1ms 余量：due 恰在边界时不早醒");
         assert_eq!(timer_wait_ms(" 250 "), Some(251), "回串带空白也要认");
+        assert_eq!(timer_wait_ms("0.5"), Some(TIMER_MIN_WAIT_MS), "单调时钟的小数剩余不能被当作无任务");
+        assert_eq!(timer_wait_ms("25.25"), Some(27), "小数向上取整后保留原1ms余量");
+        assert_eq!(timer_wait_ms("Infinity"), None, "非有限截止不创建唤醒");
+        assert_eq!(timer_wait_ms("214748364700"), Some(2147483648), "超大值有界且保留余量");
     }
 
     /// 热修 §4-2：blink 两相各 500ms，且锚点重置即回到「亮」相
@@ -12614,6 +13256,241 @@ mod tests {
     /// 热修 §4-2：闪烁线程只在**相位翻转**的那一拍请求重绘 = 2 帧/秒，
     /// 而不是旧实现的 10 帧/秒（其余 4 拍全被 ticker 吞掉）。
     /// M3.3：UTF-8 边界推进不得把 caret 切进多字节字符中间。
+    #[test]
+    fn shot_caret_belongs_to_the_focused_input_not_svg() {
+        use crate::render::QuadInstance;
+        use crate::vline::paint::{Painted, PaintOp};
+        let unrelated = QuadInstance::solid(32.2, 20.0, 2.0, 1.0, [0.0; 4]);
+        let caret = QuadInstance::solid(910.0, 140.0, 2.0, 30.0, [1.0; 4]);
+        let mut painted = Painted { quads: vec![unrelated, caret], order: vec![PaintOp::Quad(0), PaintOp::Quad(1)], ..Painted::default() };
+        let ranges = vec![(1, 0, 1), (7, 1, 2)];
+        assert_eq!(shot_form_caret(&painted, &ranges, 7), Some(caret.rect), "outside SVG width=2 must not be read as input caret");
+        assert_eq!(shot_form_caret(&painted, &ranges, 8), None, "missing input range must fail closed");
+        painted.order.pop();
+        assert_eq!(shot_form_caret(&painted, &vec![(7, 0, 1)], 7), None, "scanline is not a caret");
+        painted.order = vec![PaintOp::Quad(1), PaintOp::Quad(1)];
+        assert_eq!(shot_form_caret(&painted, &vec![(7, 0, 2)], 7), None, "ambiguous caret evidence must not select the first candidate");
+    }
+
+    #[test]
+    fn product_shell_css_keyframes_reach_composed_geometry_events_and_idle() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+            app.renderer = Some(Renderer::new_offscreen(120, 80));
+            app.font = Some(FontSystem::new()); app.swash = Some(SwashCache::new());
+            let source = "let ops='',seen=[];globalThis.VLINE={mount(){return ''},take(){const value=ops;ops='';return value},animationEvent(raw){const e=JSON.parse(raw);seen.push(e);if(e.type==='animationend')ops+='y\\x1f2\\x1fwidth\\x1f60px\\x1e';return ''},probe(){return JSON.stringify(seen)},drainActs(){return '[]'},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}";
+            let mut chrome = VlineApp::from_source(source, None, None);
+            chrome.tree_mut().styles = crate::vline::cssrules::StyleSet::new("", "",
+                "@grow\t0\twidth\t20px\n@grow\t10000\twidth\t40px\n", "");
+            chrome.tree_mut().replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1fdiv\x1ei\x1f2\x1f1\x1f-\x1ey\x1f2\x1fposition\x1fabsolute\x1ey\x1f2\x1fwidth\x1f20px\x1ey\x1f2\x1fheight\x1f20px\x1ey\x1f2\x1fanimation\x1fgrow 100ms linear"));
+            app.chrome = Some(chrome);
+            let start = Instant::now();
+            // At t=100 the animationend callback applies width 60px within the same
+            // composed frame, replacing the fill-less base value.
+            for (ms, width) in [(0, 20.0), (50, 30.0), (100, 60.0), (140, 60.0)] {
+                app.compose_at(false, Some(start + std::time::Duration::from_millis(ms)));
+                let layout = app.chrome_layout.as_ref().unwrap();
+                let dpi = app.scale.dpi.max(0.25);
+                assert_eq!(layout.rects[&2].w, width * dpi, "product keyframes elapsed={ms}");
+            }
+            let seen: Vec<serde_json::Value> = serde_json::from_str(&app.chrome.as_ref().unwrap().call_str_ret("probe")).unwrap();
+            assert_eq!(seen.iter().map(|e| (e["id"].as_u64(), e["type"].as_str().unwrap())).collect::<Vec<_>>(),
+                [(Some(2), "animationstart"), (Some(2), "animationend")]);
+            assert_eq!(app.chrome.as_ref().unwrap().css_deadline(), None);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn product_mouse_uses_presented_animation_geometry_for_chrome_and_overlay() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            for overlay in [false, true] {
+                let source = "let clicks=[];globalThis.VLINE={mount(){return ''},take(){return ''},tap(id){clicks.push(id);return 1},probe(){return JSON.stringify(clicks)},drainActs(){return '[]'},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}";
+                let make_layer = || {
+                    let mut layer = VlineApp::from_source(source, None, None);
+                    layer.tree_mut().replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1fdiv\x1ei\x1f2\x1f1\x1f-\x1ep\x1f2\x1fonClick\x1f1\x1ey\x1f2\x1fposition\x1fabsolute\x1ey\x1f2\x1fleft\x1f20px\x1ey\x1f2\x1ftop\x1f20px\x1ey\x1f2\x1fwidth\x1f60px\x1ey\x1f2\x1fheight\x1f20px\x1ey\x1f2\x1ftransition\x1fwidth 100ms linear"));
+                    layer
+                };
+                let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+                app.renderer = Some(Renderer::new_offscreen(200, 100));
+                app.font = Some(FontSystem::new()); app.swash = Some(SwashCache::new());
+                app.chrome = Some(make_layer());
+                if overlay { app.overlay = Some(Overlay::Menu { app: make_layer() }); }
+                let start = Instant::now();
+                app.compose_at(false, Some(start));
+                let layer = if overlay { match app.overlay.as_mut().unwrap() { Overlay::Menu { app } => app, _ => unreachable!() } }
+                    else { app.chrome.as_mut().unwrap() };
+                layer.tree_mut().replay(&crate::vline::parse_ops("y\x1f2\x1fwidth\x1f20px"));
+                app.compose_at(false, Some(start));
+                app.compose_at(false, Some(start + std::time::Duration::from_millis(50)));
+                app.mouse = [55.0, 30.0];
+                app.on_mouse(ElementState::Pressed);
+                let layer = if overlay { app.overlay.as_ref().unwrap().app() } else { app.chrome.as_ref().unwrap() };
+                assert_eq!(layer.call_str_ret("probe"), "[2]", "visible 40px box, not target 20px box; overlay={overlay}");
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn product_mouse_rejects_a_detached_or_disabled_live_target_in_a_retained_snapshot() {
+        for remove in [false, true] {
+            let source = "let clicks=[];globalThis.VLINE={mount(){return ''},take(){return ''},tap(id){clicks.push(id);return 1},probe(){return JSON.stringify(clicks)},drainActs(){return '[]'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}";
+            let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+            let mut chrome = VlineApp::from_source(source, None, None);
+            chrome.tree_mut().replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1fbutton\x1ei\x1f2\x1f1\x1f-\x1ep\x1f2\x1fonClick\x1f1\x1ey\x1f2\x1fwidth\x1f60px\x1ey\x1f2\x1fheight\x1f20px"));
+            let mut tree = chrome.tree().clone();
+            tree.resolve_native_styles(ThemeKind::Light, 200.0, 100.0);
+            app.chrome_layout = VLayout::build(&tree, 200.0, 100.0);
+            app.chrome_hit_tree = Some(tree);
+            if remove { chrome.tree_mut().replay(&crate::vline::parse_ops("r\x1f2")); }
+            else { chrome.tree_mut().replay(&crate::vline::parse_ops("p\x1f2\x1fdisabled\x1ftrue")); }
+            app.chrome = Some(chrome); app.mouse = [10.0, 10.0];
+            app.on_mouse(ElementState::Pressed);
+            assert_eq!(app.chrome.as_ref().unwrap().call_str_ret("probe"), "[]");
+        }
+    }
+
+    #[test]
+    fn product_shell_hidden_state_pauses_chrome_and_overlay_css_together() {
+        let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+        let source = "globalThis.VLINE={mount(){return ''},take(){return ''},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}";
+        app.chrome = Some(VlineApp::from_source(source, None, None));
+        app.overlay = Some(Overlay::Menu { app: VlineApp::from_source(source, None, None) });
+        let start = Instant::now();
+        let overlay = match app.overlay.as_mut().unwrap() { Overlay::Menu { app } => app, _ => unreachable!() };
+        for layer in [app.chrome.as_mut().unwrap(), overlay] {
+            layer.tree_mut().replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1fdiv\x1ei\x1f2\x1f1\x1f-\x1ey\x1f2\x1fopacity\x1f0\x1ey\x1f2\x1ftransition\x1fopacity 100ms linear"));
+            let mut tree = layer.tree().clone();
+            layer.resolve_frame_styles(&mut tree, ThemeKind::Light, 200.0, 100.0, 1.0, &Default::default(), Default::default(), Some(start));
+            layer.tree_mut().replay(&crate::vline::parse_ops("y\x1f2\x1fopacity\x1f1"));
+            let mut tree = layer.tree().clone();
+            layer.resolve_frame_styles(&mut tree, ThemeKind::Light, 200.0, 100.0, 1.0, &Default::default(), Default::default(), Some(start));
+            assert!(layer.css_deadline().is_some());
+        }
+        app.set_animation_visible(false, start + std::time::Duration::from_millis(25));
+        assert_eq!(app.chrome.as_ref().unwrap().css_deadline(), None);
+        assert_eq!(app.overlay.as_ref().unwrap().app().css_deadline(), None);
+        let resumed = start + std::time::Duration::from_secs(60);
+        app.set_animation_visible(true, resumed);
+        let overlay = match app.overlay.as_mut().unwrap() { Overlay::Menu { app } => app, _ => unreachable!() };
+        for layer in [app.chrome.as_mut().unwrap(), overlay] {
+            let mut tree = layer.tree().clone();
+            layer.resolve_frame_styles(&mut tree, ThemeKind::Light, 200.0, 100.0, 1.0, &Default::default(), Default::default(), Some(resumed));
+            assert_eq!(tree.get(2).unwrap().style.opacity, Some(0.25));
+        }
+    }
+
+    #[test]
+    fn product_shell_css_transition_reaches_composed_geometry_and_existing_timer_channel() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+            app.renderer = Some(Renderer::new_offscreen(120, 80));
+            app.font = Some(FontSystem::new()); app.swash = Some(SwashCache::new());
+            let mut chrome = VlineApp::from_source("let ops='',seen=[];globalThis.VLINE={mount(){return ''},take(){const value=ops;ops='';return value},transitionEvent(raw){const e=JSON.parse(raw);seen.push(e);if(e.type==='transitionend'&&e.propertyName==='width')ops+='y\\x1f2\\x1fheight\\x1f30px\\x1e';return ''},probe(){return JSON.stringify(seen)},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}", None, None);
+            chrome.tree_mut().replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1fdiv\x1ei\x1f2\x1f1\x1f-\x1ey\x1f2\x1fposition\x1fabsolute\x1ey\x1f2\x1fwidth\x1f20px\x1ey\x1f2\x1fheight\x1f20px\x1ey\x1f2\x1ftransition\x1fwidth 100ms linear"));
+            app.chrome = Some(chrome);
+            let (send, receive) = std::sync::mpsc::channel();
+            app.timer_tx = Some(send);
+            let start = Instant::now();
+            app.compose_at(false, Some(start));
+            app.chrome.as_mut().unwrap().tree_mut().replay(&crate::vline::parse_ops("y\x1f2\x1fwidth\x1f60px"));
+            for (ms, width, height) in [(0, 20.0, 20.0), (50, 40.0, 20.0), (100, 60.0, 30.0)] {
+                app.compose_at(false, Some(start + std::time::Duration::from_millis(ms)));
+                let layout = app.chrome_layout.as_ref().unwrap();
+                let dpi = app.scale.dpi.max(0.25);
+                assert_eq!([layout.rects[&2].w, layout.rects[&2].h], [width * dpi, height * dpi], "product shell elapsed={ms}");
+                let notifications = receive.try_iter().collect::<Vec<_>>();
+                assert_eq!(!notifications.is_empty(), ms < 100, "CSS must use the timer channel only while running: {notifications:?}");
+            }
+            assert_eq!(app.chrome.as_ref().unwrap().css_deadline(), None);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn focused_input_removed_by_a_transition_callback_is_cleared_in_the_same_composed_frame() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+            app.renderer = Some(Renderer::new_offscreen(200, 100));
+            app.font = Some(FontSystem::new()); app.swash = Some(SwashCache::new());
+            let source = "let ops='';globalThis.VLINE={mount(){return ''},take(){const value=ops;ops='';return value},transitionEvent(raw){if(JSON.parse(raw).type==='transitionend')ops+='r\\x1f2\\x1e';return ''},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}";
+            let mut chrome = VlineApp::from_source(source, None, None);
+            chrome.tree_mut().replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1finput\x1ei\x1f2\x1f1\x1f-\x1ep\x1f2\x1f__inputValue\x1ftext\x1ey\x1f2\x1fwidth\x1f20px\x1ey\x1f2\x1fheight\x1f20px\x1ey\x1f2\x1ftransition\x1fwidth 100ms linear"));
+            app.chrome = Some(chrome);
+            app.form = Some(FormState { id: 2, input: crate::input::TextInput::new("text".into()) });
+            app.focus = Some(2);
+            app.preedit = "composition".into();
+            app.preedit_cursor = Some(1);
+            let start = Instant::now();
+            app.compose_at(false, Some(start));
+            app.chrome.as_mut().unwrap().tree_mut().replay(&crate::vline::parse_ops("y\x1f2\x1fwidth\x1f60px"));
+            app.compose_at(false, Some(start));
+            assert!(app.form.is_some(), "focus must remain during the leave phase");
+            app.compose_at(false, Some(start + std::time::Duration::from_millis(100)));
+            assert!(app.chrome.as_ref().unwrap().tree().get(2).is_none());
+            assert!(app.form.is_none(), "callback removed the owner before this frame was painted");
+            assert_eq!(app.focus, None);
+            assert!(app.preedit.is_empty());
+            assert_eq!(app.preedit_cursor, None);
+            assert!(!app.chrome_layout.as_ref().unwrap().rects.contains_key(&2));
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn product_form_caret_uses_multiline_presentation_geometry() {
+        let mut app = AppShell::new(None);
+        let mut tree = crate::vline::Tree::product();
+        tree.replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1ftextarea\x1ei\x1f2\x1f1\x1f-\x1ey\x1f2\x1fwidth\x1f180px\x1ey\x1f2\x1fheight\x1f80px\x1ey\x1f2\x1ffont-size\x1f16px\x1ey\x1f2\x1fline-height\x1f20px"));
+        let mut font = cosmic_text::FontSystem::new();
+        let layout = crate::vline::VLayout::build_with_font(&tree, 300.0, 120.0, Some(&mut font)).unwrap();
+        app.chrome_hit_tree = Some(tree);
+        app.chrome_layout = Some(layout);
+        app.font = Some(font);
+        app.form = Some(FormState { id: 2, input: crate::input::TextInput::new("ab\ncd".into()) });
+        let rect = app.form_caret_rect().unwrap();
+        assert!((rect[1] - 20.0).abs() < 0.1, "product IME caret must follow row two: {rect:?}");
+    }
+
+    #[test]
+    fn product_form_caret_maps_through_the_same_affine_as_paint() {
+        for dpi in [1.0,1.5,2.0] {
+            let mut app=AppShell::new(None);
+            let mut tree=crate::vline::Tree::product();
+            tree.replay(&crate::vline::parse_ops(concat!(
+                "c\x1f1\x1fROOT\x1ec\x1f2\x1ftextarea\x1ei\x1f2\x1f1\x1f-\x1e",
+                "y\x1f2\x1fposition\x1fabsolute\x1ey\x1f2\x1fleft\x1f100px\x1ey\x1f2\x1ftop\x1f40px\x1ey\x1f2\x1fwidth\x1f180px\x1ey\x1f2\x1fheight\x1f80px\x1ey\x1f2\x1ffont-size\x1f16px\x1ey\x1f2\x1fline-height\x1f20px\x1ey\x1f2\x1ftransform\x1frotate(90deg)\x1ey\x1f2\x1ftransform-origin\x1f0 0"
+            )));
+            tree.resolve_native_styles_scaled(crate::vline::sheet::ThemeKind::Light,400.0,300.0,dpi);
+            let mut font=cosmic_text::FontSystem::new();
+            let layout=crate::vline::VLayout::build_with_font(&tree,400.0*dpi,300.0*dpi,Some(&mut font)).unwrap();
+            let content=layout.content_rect(2).unwrap();
+            let mut input=crate::input::TextInput::new("ab\ncd".into());
+            input.select(3,3);
+            app.chrome_hit_tree=Some(tree); app.chrome_layout=Some(layout); app.font=Some(font);
+            app.form=Some(FormState {id:2,input});
+            let rect=app.form_caret_rect().unwrap();
+            let expected=[100.0*dpi-(content.y-40.0*dpi)-40.0*dpi,40.0*dpi+(content.x-100.0*dpi),20.0*dpi,2.0];
+            assert!(rect.iter().zip(expected).all(|(a,b)|(a-b).abs()<0.02),"rotated IME caret dpi={dpi} actual={rect:?} expected={expected:?}");
+        }
+    }
+
+    #[test]
+    fn product_form_caret_preserves_the_input_viewport() {
+        let mut app = AppShell::new(None);
+        let mut tree = crate::vline::Tree::product();
+        tree.replay(&crate::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1ftextarea\x1ei\x1f2\x1f1\x1f-\x1ey\x1f2\x1fwidth\x1f180px\x1ey\x1f2\x1fheight\x1f40px\x1ey\x1f2\x1ffont-size\x1f16px\x1ey\x1f2\x1fline-height\x1f20px"));
+        let mut font = cosmic_text::FontSystem::new();
+        let layout = crate::vline::VLayout::build_with_font(&tree, 300.0, 120.0, Some(&mut font)).unwrap();
+        let mut input = crate::input::TextInput::new("ab\ncd\nef".into());
+        let mut geometry = crate::input::TextGeometry::new(&mut font, input.text(), [0.0, 0.0, 180.0, 40.0], 16.0, 20.0, false, &[], true, None);
+        input.reveal(&mut geometry, &input.presentation());
+        input.select(3, 3);
+        app.chrome_hit_tree = Some(tree);
+        app.chrome_layout = Some(layout);
+        app.font = Some(font);
+        app.form = Some(FormState { id: 2, input });
+        let rect = app.form_caret_rect().unwrap();
+        assert!((rect[1] - 0.0).abs() < 0.1, "product IME must consume the same retained viewport as paint: {rect:?}");
+    }
+
     #[test]
     fn form_caret_boundaries_are_utf8_safe() {
         let s = "a中🙂b";
@@ -12772,10 +13649,44 @@ mod tests {
     /// z60）必须落在编辑器层**之后**——宿主自绘的 current_line 带会把菜单行整行涂平，
     /// 这正是真机「菜单看不见」的第二条根因。
     #[test]
+    fn compose_layers_remaps_shadows_independently_of_quad_and_text_slots() {
+        let layer = |x: f32| Painted {
+            shadows: vec![crate::render::ShadowInstance {
+                rect: [x, 0.0, 20.0, 20.0], color: [0.5; 4], caster: [x, 0.0, 10.0, 10.0],
+                clip: [x, 0.0, 10.0, 10.0], params: [0.0, 0.0, 5.0, 0.0],
+            }],
+            quads: vec![QuadInstance::solid(x, 0.0, 10.0, 10.0, [1.0; 4])],
+            order: vec![PaintOp::Shadow(0), PaintOp::Quad(0)],
+            ..Painted::default()
+        };
+        let base = layer(1.0);
+        let floats = layer(2.0);
+        let overlay = layer(3.0);
+        let hud = layer(4.0);
+        let plan = crate::surface::FramePlan {
+            lines: Vec::new(), gutter: Vec::new(),
+            bg: vec![QuadInstance::solid(0.0, 0.0, 5.0, 5.0, [0.2; 4])],
+            first_line: 1, total_lines: 1,
+        };
+        let (quads, shadows, texts, images, order) = compose_layers(
+            &base, &floats, Some(&plan), Some(&overlay), Some([0.0, 30.0, 100.0, 100.0]), Some(&hud),
+        );
+        assert_eq!(shadows.iter().map(|s| s.rect[0]).collect::<Vec<_>>(), vec![1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(quads.len(), 5);
+        assert!(texts.is_empty() && images.is_empty());
+        assert_eq!(order, vec![
+            SceneDraw::Shadow(0), SceneDraw::Quad(0), SceneDraw::Quad(1),
+            SceneDraw::Shadow(1), SceneDraw::Quad(2), SceneDraw::Shadow(2), SceneDraw::Quad(3),
+            SceneDraw::Shadow(3), SceneDraw::Quad(4),
+        ]);
+    }
+
+    #[test]
     fn compose_layers_order_mapping() {
         // chrome 底带：1 quad + 2 texts（order 交替）
         let chrome_base = Painted {
             quads: vec![QuadInstance::solid(0.0, 0.0, 100.0, 30.0, [0.1; 4])],
+            shadows: Vec::new(),
             texts: vec![
                 crate::vline::paint::TextDraw {
                     text: "文件".into(),
@@ -12785,6 +13696,7 @@ mod tests {
                     line_height: 35.0,
                     bold: false,
                     family: Vec::new(),
+                    shaped: None,
                 },
                 crate::vline::paint::TextDraw {
                     text: "编辑".into(),
@@ -12794,6 +13706,7 @@ mod tests {
                     line_height: 35.0,
                     bold: false,
                     family: Vec::new(),
+                    shaped: None,
                 },
             ],
             order: vec![PaintOp::Quad(0), PaintOp::Text(0), PaintOp::Text(1), PaintOp::Image(0)],
@@ -12807,6 +13720,7 @@ mod tests {
         // chrome 浮层（层叠提升出来的 `.dropdown`）：1 quad + 1 text
         let chrome_floats = Painted {
             quads: vec![QuadInstance::solid(10.0, 30.0, 220.0, 240.0, [0.25; 4])],
+            shadows: Vec::new(),
             texts: vec![crate::vline::paint::TextDraw {
                 text: "打开".into(),
                 origin: [20.0, 40.0],
@@ -12815,6 +13729,7 @@ mod tests {
                 line_height: 35.0,
                 bold: false,
                 family: Vec::new(),
+                shaped: None,
             }],
             order: vec![PaintOp::Quad(0), PaintOp::Text(0)],
             images: Vec::new(),
@@ -12839,6 +13754,7 @@ mod tests {
         // 宿主 overlay：1 quad + 1 text
         let overlay = Painted {
             quads: vec![QuadInstance::solid(8.0, 56.0, 180.0, 200.0, [0.3; 4])],
+            shadows: Vec::new(),
             texts: vec![crate::vline::paint::TextDraw {
                 text: "新建".into(),
                 origin: [20.0, 70.0],
@@ -12847,6 +13763,7 @@ mod tests {
                 line_height: 35.0,
                 bold: false,
                 family: Vec::new(),
+                shaped: None,
             }],
             order: vec![PaintOp::Quad(0), PaintOp::Text(0), PaintOp::Image(0)],
             images: vec![ImageDraw {
@@ -12857,12 +13774,13 @@ mod tests {
             raised_from: 2,
         };
 
-        let (bg, specs, imgs, order) = compose_layers(
+        let (bg, _, specs, imgs, order) = compose_layers(
             &chrome_base,
             &chrome_floats,
             Some(&plan),
             Some(&overlay),
             Some([0.0, 30.0, 800.0, 600.0]),
+            None,
         );
 
         // 槽位：chrome 底带 2 + 编辑器 1 + chrome 浮层 1 + overlay 1 = 5；quads 1+1+1+1 = 4
@@ -12903,6 +13821,7 @@ mod tests {
     fn compose_layers_skips_editor_without_viewport() {
         let painted = |x: f32| Painted {
             quads: vec![QuadInstance::solid(x, 0.0, 10.0, 10.0, [0.5; 4])],
+            shadows: Vec::new(),
             texts: vec![crate::vline::paint::TextDraw {
                 text: "t".into(),
                 origin: [x, 0.0],
@@ -12911,6 +13830,7 @@ mod tests {
                 line_height: 28.0,
                 bold: false,
                 family: Vec::new(),
+                shaped: None,
             }],
             order: vec![PaintOp::Quad(0), PaintOp::Text(0)],
             images: Vec::new(),
@@ -12933,8 +13853,8 @@ mod tests {
             first_line: 1,
             total_lines: 1,
         };
-        let (bg, specs, imgs, order) =
-            compose_layers(&chrome_base, &chrome_floats, Some(&plan), None, None);
+        let (bg, _, specs, imgs, order) =
+            compose_layers(&chrome_base, &chrome_floats, Some(&plan), None, None, None);
         assert_eq!(bg.len(), 2, "无视口 → 只剩 chrome 底带 + 浮层");
         assert_eq!(specs.len(), 2);
         assert!(imgs.is_empty(), "编辑器层不产图");
@@ -12946,12 +13866,13 @@ mod tests {
         ]);
 
         // 对照：视口在场时编辑器层照常平移到编辑区原点
-        let (bg2, specs2, _, _) = compose_layers(
+        let (bg2, _, specs2, _, _) = compose_layers(
             &chrome_base,
             &chrome_floats,
             Some(&plan),
             None,
             Some([480.0, 158.0, 800.0, 600.0]),
+            None,
         );
         assert_eq!(bg2.len(), 3);
         assert_eq!(specs2.len(), 3);
@@ -12966,7 +13887,7 @@ mod tests {
     #[test]
     fn editor_rect_never_falls_back_to_titlebar() {
         use crate::vline::{layout::AbsRect, tree::parse_ops};
-        let mut tree = Tree::new();
+        let mut tree = Tree::product();
         tree.replay(&parse_ops(
             &[
                 "c\x1f1\x1fROOT",
@@ -12986,7 +13907,13 @@ mod tests {
         rects.insert(2, AbsRect { x: 0.0, y: 0.0, w: 2160.0, h: 88.0 });
         rects.insert(3, AbsRect { x: 0.0, y: 88.0, w: 480.0, h: 1300.0 });
         rects.insert(4, AbsRect { x: 0.0, y: 1388.0, w: 2160.0, h: 52.0 });
-        let layout = VLayout { rects, viewport: (2160.0, 1440.0) };
+        let mut layout = VLayout::build(&tree, 2160.0, 1440.0).expect("fixture layout");
+        layout.frame_ctx = crate::vline::paint::build_frame_contexts(&tree);
+        layout.rects = rects;
+        layout.content_rects = HashMap::new();
+        layout.text_rects = HashMap::new();
+        layout.cursors = HashMap::new();
+        layout.viewport = (2160.0, 1440.0);
         assert_eq!(
             editor_rect_from(&tree, &layout, 2160, 1440),
             None,
@@ -13005,7 +13932,14 @@ mod tests {
         let layout2 = {
             let mut r = layout.rects.clone();
             r.insert(5, AbsRect { x: 480.0, y: 88.0, w: 1680.0, h: 70.0 });
-            VLayout { rects: r, viewport: layout.viewport }
+            let mut fixture = layout.clone();
+            fixture.rects = r;
+            fixture.content_rects = HashMap::new();
+            fixture.text_rects = HashMap::new();
+            fixture.cursors = layout.cursors.clone();
+            fixture.viewport = layout.viewport;
+            fixture.frame_ctx = layout.frame_ctx.clone();
+            fixture
         };
         assert_eq!(
             editor_rect_from(&tree, &layout2, 2160, 1440),
@@ -13030,7 +13964,14 @@ mod tests {
             r.insert(6, AbsRect { x: 480.0, y: 88.0, w: 1680.0, h: 212.0 });
             r.insert(5, AbsRect { x: 480.0, y: 300.0, w: 1680.0, h: 70.0 });
             r.insert(7, AbsRect { x: 480.0, y: 300.0, w: 1680.0, h: 1088.0 });
-            VLayout { rects: r, viewport: layout.viewport }
+            let mut fixture = layout.clone();
+            fixture.rects = r;
+            fixture.content_rects = HashMap::new();
+            fixture.text_rects = HashMap::new();
+            fixture.cursors = layout.cursors.clone();
+            fixture.viewport = layout.viewport;
+            fixture.frame_ctx = layout.frame_ctx.clone();
+            fixture
         };
         assert_eq!(
             editor_rect_from(&tree, &layout3, 2160, 1440),
@@ -13904,7 +14845,7 @@ mod tests {
         use crate::vline::Tree;
         // 树：ROOT(body 级) → div；用 `replay` 的 op 串构造（与真实 JS 通道同形）
         let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1es\x1f2\x1fclass\x1fwrap";
-        let mut tree = Tree::new();
+        let mut tree = Tree::product();
         tree.replay(&crate::vline::parse_ops(raw));
 
         // 缺省解析：继承字号 = --ui-font-size 13 × scale 1.0
@@ -14015,7 +14956,7 @@ mod tests {
     fn a31_css_font_family_reaches_style() {
         use crate::vline::Tree;
         let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1es\x1f2\x1fclass\x1fwrap";
-        let mut tree = Tree::new();
+        let mut tree = Tree::product();
         tree.replay(&crate::vline::parse_ops(raw));
         tree.resolve_native_styles_scaled(crate::vline::sheet::ThemeKind::Light, 800.0, 600.0, 1.0);
         // body 规则带 `font-family: var(--ui-font, 'Microsoft YaHei', ...)`，
@@ -14040,7 +14981,7 @@ mod tests {
     fn a31_ui_font_family_reaches_resolved_chrome_style() {
         use crate::vline::Tree;
         let raw = "c\x1f1\x1fROOT\x1ei\x1f2\x1f1\x1f-\x1ec\x1f2\x1fdiv\x1es\x1f2\x1fclass\x1fwrap";
-        let mut tree = Tree::new();
+        let mut tree = Tree::product();
         tree.replay(&crate::vline::parse_ops(raw));
 
         let mut vars = std::collections::HashMap::new();

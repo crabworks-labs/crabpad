@@ -889,6 +889,7 @@ pub fn apply_plan(
             line_height: l.line_height,
             weight: cosmic_text::Weight::NORMAL,
             family: &l.family,
+            shaped: None,
         });
     }
     scene.set_lines(queue, font, swash, atlas, &specs);

@@ -10,7 +10,7 @@
 # 用法：
 #   pwsh -File tools/smoke-window.ps1                  # 缺省 -Suite app-full（R1 交付档）
 #   pwsh -File tools/smoke-window.ps1 -Suite app       # App 骨架期占位三件套
-#   pwsh -File tools/smoke-window.ps1 -Suite vline     # 四例组件窗（标题逐字对账）
+#   pwsh -File tools/smoke-window.ps1 -Suite vline     # 五例组件窗（含 scaffold，标题逐字对账）
 #   pwsh -File tools/smoke-window.ps1 -Suite all       # 收口档：以上全跑
 #   pwsh -File tools/smoke-window.ps1 -Exe <打包 exe>  # 打包产物复测
 param(
@@ -42,7 +42,8 @@ if ($Suite -in @('vline', 'all')) {
         @{ Label = 'about';    Mode = @('--vline-ui', 'about');    Title = '关于 CrabPad — V 线';      Wait = 5 },
         @{ Label = 'mbox';     Mode = @('--vline-ui', 'mbox');     Title = 'MessageBox 弹窗 — CrabPad V 线'; Wait = 5 },
         @{ Label = 'banner';   Mode = @('--vline-ui', 'banner');   Title = '恢复横幅 — CrabPad V 线';  Wait = 5 },
-        @{ Label = 'fileicon'; Mode = @('--vline-ui', 'fileicon'); Title = '文件图标 — CrabPad V 线';  Wait = 5 }
+        @{ Label = 'fileicon'; Mode = @('--vline-ui', 'fileicon'); Title = '文件图标 — CrabPad V 线';  Wait = 5 },
+        @{ Label = 'scaffold'; Mode = @('--vline-ui', 'scaffold'); Title = 'CrabPad component scaffold'; Wait = 5 }
     )
 }
 

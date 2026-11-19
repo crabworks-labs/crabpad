@@ -1,0 +1,7 @@
+body { margin: 0; font-family: sans-serif; width: 960px; height: 640px; }
+.message-test-page { position: absolute; left: 0; top: 0; width: 960px; height: 640px; background: #f0f4f8; color: #20384c; }
+.message-test-dark { background: #18181c; color: #e8e8ea; }
+.message-test-actions { position: absolute; left: 32px; top: 300px; width: 896px; display: flex; flex-wrap: wrap; gap: 8px; }
+.message-test-actions > button, .message-test-toggle, .message-test-outsider { display: block; margin: 0; padding: 6px 10px; border: 1px solid #86868b; background: transparent; color: inherit; font-family: inherit; font-size: 14px; line-height: 20px; }
+.message-test-toggle { position: absolute; left: 32px; top: 440px; }
+.message-test-outsider { position: absolute; left: 200px; top: 440px; }

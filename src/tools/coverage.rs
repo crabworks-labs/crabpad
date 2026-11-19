@@ -698,7 +698,7 @@ pub fn ledger_complete(repo: &Repo, args: &[String]) -> i32 {
 /// 口径（关键）：**不是**「CSS 里没有的 class」——那在老架构同样无样式，新架构一致即
 /// parity。真正要找的是「老 CSS 有规则、新引擎没实现」的 class：那才是视觉不对齐。
 pub fn sheet(repo: &Repo, _args: &[String]) -> i32 {
-    let sheet_path = repo.root.join("src").join("vline").join("sheet.rs");
+    let sheet_path = repo.root.join("crates/crabpad-runtime/src/vline/product_sheet.rs");
     let rep_path = repo.target.join("native-styles.json");
     let sheet = match read_lenient(&sheet_path) {
         Ok(s) => s,

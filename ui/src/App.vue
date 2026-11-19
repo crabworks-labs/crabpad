@@ -54,8 +54,8 @@ import { memState } from './aboutMem'
 import { alertBox, confirmBox } from './msgbox'
 import RecoveryBanner from './components/RecoveryBanner.vue'
 import { basename, useDocuments } from './stores/documents'
-import { setChromeTheme } from './components/native/useNaiveTheme'
-import { AppButton } from './components/native'
+import { naiveTheme, setChromeTheme } from './components/native/useNaiveTheme'
+import { AppConfigProvider, AppButton } from './components/native'
 import { cjkFamilyCss, useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
 import { STATUS_POLL_MS, useMeeting } from './meeting/store'
@@ -562,6 +562,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <!-- naive 主题接线（2026-10-31 菜单批）：useNaiveTheme 的 naiveTheme 一直在等
+       这个挂载点——此前全仓没有 Provider，所有 naive 组件跑缺省 light 主题
+       （暗色应用里菜单/下拉白面板的根因）。abstract 渲染零包装元素，V 线树形
+       不变；green 走 light（chrome 变量层供底色，见 native/index.ts 口径）。 -->
+  <AppConfigProvider abstract :theme="naiveTheme">
   <div class="app-shell">
     <header class="titlebar">
       <span class="title">CrabPad</span>
@@ -658,4 +663,5 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
+  </AppConfigProvider>
 </template>

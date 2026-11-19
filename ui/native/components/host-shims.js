@@ -17,9 +17,13 @@
 // `__vlineTimerWaitMs`）——组件内延时（naive 子菜单的 useDeferredTrue、菜单宽限期
 // 收起）只在那些入口里生效。这里的守卫只保护没有 editor-shim 的入口。
 // 顺序约束：本模块必须是入口的第一个 import。
+// 2026-11-08：ui 预览入口显式调用 installPreviewTimers 启用真实调度；仅 import
+// 不改变以上旧策略，产品 editor-shim 的定时器和业务轮询策略仍由它自己维护。
 //
 // 血训：不得写 `var globalThis`（var 提升会遮蔽真正的全局 globalThis，赋值全落
 // 局部变量，shim 静默失效——node/QuickJS 恒有 globalThis，直接赋值即可）。
+
+import { attachEventTarget, dispatchDomEvent, eventCurrentTarget, stopNativeEvent, preventNativeDefault } from './renderer-ops.js'
 
 globalThis.window = globalThis
 globalThis.self = globalThis
@@ -50,9 +54,11 @@ if (!globalThis.Event) {
       this.timeStamp = 0
       this.isTrusted = false
     }
-    preventDefault() { this.defaultPrevented = true }
-    stopPropagation() {}
-    stopImmediatePropagation() {}
+    get currentTarget() { return eventCurrentTarget(this) }
+    set currentTarget(value) { this.__currentTarget = value }
+    preventDefault() { preventNativeDefault(this) }
+    stopPropagation() { stopNativeEvent(this) }
+    stopImmediatePropagation() { stopNativeEvent(this, true) }
     composedPath() { return [] }
   }
 }
@@ -190,24 +196,25 @@ if (typeof globalThis.getComputedStyle !== 'function') {
 // —— ResizeObserver（vueuc 的 delegate 在**模块求值期**构造 observer）——
 // `window.ResizeObserver` 存在时不会退回 @juggle 的 MutationObserver 实现
 // （后者要 document.createTextNode + MutationObserver，QuickJS 都没有）。
-// 宿主侧布局是同步的，没有「内容区尺寸变化」的推送源；但浮层定位**要**这个
-// 回调（naive 的 useOnResize → follower.syncPosition）：VLINE.setRects 回传
-// 新几何后由 `__vlineFlushResizeObservers()` 主动拍一拍，等价浏览器在 resize
-// 帧发出的通知。entries 只带 target（naive 侧只读 target 触发 syncPosition）。
+// ResizeObserver consumes host-confirmed content-box sizes. First observation
+// and actual width/height changes notify; translation or a CSS animation frame
+// alone is not a resize. Position feedback has its own bounded observer channel.
 if (!globalThis.ResizeObserver) {
   globalThis.__vlineResizeObservers = []
   globalThis.ResizeObserver = class ResizeObserver {
     constructor(cb) {
       this.__cb = cb
       this.__els = []
+      this.__sizes = new Map()
       globalThis.__vlineResizeObservers.push(this)
     }
-    observe(el) { if (el && !this.__els.includes(el)) this.__els.push(el) }
+    observe(el) { if (el && !this.__els.includes(el)) { this.__els.push(el); this.__sizes.delete(el) } }
     unobserve(el) {
       const i = this.__els.indexOf(el)
       if (i >= 0) this.__els.splice(i, 1)
+      this.__sizes.delete(el)
     }
-    disconnect() { this.__els.length = 0 }
+    disconnect() { this.__els.length = 0; this.__sizes.clear() }
   }
 }
 if (typeof globalThis.__vlineFlushResizeObservers !== 'function') {
@@ -217,7 +224,15 @@ if (typeof globalThis.__vlineFlushResizeObservers !== 'function') {
     for (const ro of list.slice()) {
       if (!ro.__els.length) continue
       try {
-        ro.__cb(ro.__els.map((target) => ({ target, contentRect: target.getBoundingClientRect() })))
+        const entries = []
+        for (const target of ro.__els.slice()) {
+          const contentRect = target.__resizeContentRect ? target.__resizeContentRect() : target.getBoundingClientRect()
+          const previous = ro.__sizes.get(target)
+          if (previous && previous[0] === contentRect.width && previous[1] === contentRect.height) continue
+          ro.__sizes.set(target, [contentRect.width, contentRect.height])
+          entries.push({ target, contentRect })
+        }
+        if (entries.length) ro.__cb(entries)
       } catch (e) {
         // 单个 observer 的异常不得中断其余（与 Vue errorHandler 隔离同语义）
         if (globalThis.console && globalThis.console.error) globalThis.console.error(e)
@@ -251,60 +266,63 @@ globalThis.chrome.webview = {
   },
 }
 
-// —— window 事件注册表（vueuc Binder 的 `on('resize', window, …)`）——
-// evtd 只把「window 级 handler」交给 `window.addEventListener`，且派发时要求
-// `eventPhase === 2`（真窗口事件在 window 上是 target 相位）。宿主没有 DOM
-// 事件流，故由 `__vlineDispatchWindow(type)` 合成一个 target 相位事件来触发
-// （VLINE.setRects 在写完几何后调用）。原生实现若存在仍照常转发，不改变 V8
-// 检查器语义。
-globalThis.__vlineWindowHandlers = globalThis.__vlineWindowHandlers || {}
-if (typeof globalThis.__vlineDispatchWindow !== 'function') {
-  globalThis.__vlineDispatchWindow = (type) => {
-    const set = globalThis.__vlineWindowHandlers[type]
-    if (!set || !set.size) return 0
-    const ev = {
-      type,
-      eventPhase: 2,
-      bubbles: false,
-      cancelable: false,
-      defaultPrevented: false,
-      target: null,
-      currentTarget: null,
-      composedPath() { return [] },
-      preventDefault() { this.defaultPrevented = true },
-      stopPropagation() {},
-      stopImmediatePropagation() {},
+// —— window/document 与元素共享捕获/冒泡路径；evtd 的代理监听器也走同一调度。 ——
+{
+  const nativeAdd = typeof globalThis.addEventListener === 'function' ? globalThis.addEventListener.bind(globalThis) : null
+  const nativeRemove = typeof globalThis.removeEventListener === 'function' ? globalThis.removeEventListener.bind(globalThis) : null
+  attachEventTarget(globalThis)
+  const add = globalThis.addEventListener
+  const remove = globalThis.removeEventListener
+  globalThis.addEventListener = (type, callback, options) => {
+    add(type, callback, options)
+    nativeAdd?.(type, callback, options)
+  }
+  globalThis.removeEventListener = (type, callback, options) => {
+    remove(type, callback, options)
+    nativeRemove?.(type, callback, options)
+  }
+  attachEventTarget(globalThis.document)
+  globalThis.document.__vlineDocument = true
+  globalThis.document.__parent = globalThis
+  globalThis.__vlineDispatchWindow = type => dispatchDomEvent(globalThis, {
+    type, bubbles: false, cancelable: false,
+  }, null, errors => globalThis.console?.error(errors.join('; ')))
+  globalThis.__vlineDispatchDocument = (type, event) => dispatchDomEvent(globalThis.document, {
+    type, bubbles: true, cancelable: true, ...event,
+  }, null, errors => globalThis.console?.error(errors.join('; ')))
+}
+
+// —— 标准 DOM 事件构造器族：QuickJS 没有 DOM 全局，而组件库会用
+// `e instanceof InputEvent` 等判定事件类别（naive Input 的 handleInput 第一步
+// 就会踩 ReferenceError）。桩只承诺「可实例化、可 instanceof、init 字段落位」；
+// 派发层构造的事件仍是普通对象 ⇒ instanceof 恒 false ⇒ 按「非该类事件」处理，
+// 与浏览器里「别的 Event 子类」同语义。组合/输入状态在原生侧由宿主权威跟踪。
+for (const name of ['Event', 'UIEvent', 'InputEvent', 'FocusEvent', 'MouseEvent', 'KeyboardEvent', 'CompositionEvent', 'CustomEvent']) {
+  if (globalThis[name]) continue
+  globalThis[name] = function (type, init = {}) {
+    this.type = String(type)
+    this.bubbles = !!init.bubbles
+    this.cancelable = !!init.cancelable
+    this.composed = !!init.composed
+    this.isTrusted = false
+    this.timeStamp = typeof init.timeStamp === 'number' ? init.timeStamp : 0
+    for (const key of Object.keys(init)) {
+      if (!(key in this)) this[key] = init[key]
     }
-    let n = 0
-    for (const fn of [...set]) {
-      try {
-        fn(ev)
-        n++
-      } catch (e) {
-        if (globalThis.console && globalThis.console.error) globalThis.console.error(e)
-      }
-    }
-    return n
   }
 }
-{
-  const handlers = globalThis.__vlineWindowHandlers
-  const nativeAdd = typeof globalThis.addEventListener === 'function'
-    ? globalThis.addEventListener.bind(globalThis)
-    : null
-  const nativeRemove = typeof globalThis.removeEventListener === 'function'
-    ? globalThis.removeEventListener.bind(globalThis)
-    : null
-  globalThis.addEventListener = (type, fn, opts) => {
-    if (typeof fn === 'function') {
-      ;(handlers[type] || (handlers[type] = new Set())).add(fn)
-    }
-    if (nativeAdd) nativeAdd(type, fn, opts)
-  }
-  globalThis.removeEventListener = (type, fn, opts) => {
-    if (handlers[type]) handlers[type].delete(fn)
-    if (nativeRemove) nativeRemove(type, fn, opts)
-  }
+// DOM 元素身份族：类本身不实现浏览器 DOM；真实元素的原型链由 renderer-ops
+// 按节点类型连接，文本/注释不冒充 Element。
+for (const name of ['Element', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement',
+  'HTMLAnchorElement', 'HTMLButtonElement', 'SVGElement', 'Node', 'Document', 'Window']) {
+  if (globalThis[name]) continue
+  globalThis[name] = function ElementStub() {}
+}
+// Native element identities reflect their host-backed node type. Constructors
+// remain stubs; state-changing methods still require Rust acknowledgement.
+for (const [name,parent] of [['Element','Node'],['HTMLElement','Element'],['SVGElement','Element'],
+  ['HTMLInputElement','HTMLElement'],['HTMLTextAreaElement','HTMLElement'],['HTMLAnchorElement','HTMLElement'],['HTMLButtonElement','HTMLElement']]) {
+  if (globalThis[name]?.prototype && globalThis[parent]?.prototype) Object.setPrototypeOf(globalThis[name].prototype,globalThis[parent].prototype)
 }
 if (!globalThis.requestAnimationFrame) globalThis.requestAnimationFrame = (fn) => fn()
 if (!globalThis.cancelAnimationFrame) globalThis.cancelAnimationFrame = () => {}
@@ -340,5 +358,78 @@ if (!globalThis.setTimeout) {
   }
   globalThis.clearTimeout = () => {
     globalThis.__vlineTimers.clearTimeout = (globalThis.__vlineTimers.clearTimeout || 0) + 1
+  }
+}
+
+/** 组件预览专用、由宿主 deadline 驱动的调度器；不启动线程，也不挂业务服务。 */
+export function installPreviewTimers(onError) {
+  const g = globalThis
+  const pending = new Map()
+  const counts = g.__vlineTimers
+  const origin = Date.now()
+  let lastNow = 0
+  let nextId = 0
+  let executed = 0
+  let disposed = false
+  const now = () => {
+    const value = typeof g.__vlineNowMs === 'function' ? Number(g.__vlineNowMs()) : Date.now() - origin
+    if (Number.isFinite(value)) lastNow = Math.max(lastNow, value)
+    return lastNow
+  }
+  const count = (key) => { counts[key] = (counts[key] || 0) + 1 }
+  const delayMs = (delay) => {
+    const value = Number(delay)
+    return Number.isFinite(value) ? Math.min(2147483647, Math.max(0, value)) : 0
+  }
+  const add = (kind, fn, delay, args) => {
+    if (typeof fn !== 'function') throw new TypeError('timer callback must be a function')
+    const id = ++nextId
+    if (disposed) return id
+    const start = now()
+    const interval = kind === 'interval' ? Math.max(1, delayMs(delay)) : 0
+    // 同一帧内登记的 rAF 共用下一个帧边界；回调里再登记只能进下一帧。
+    const due = kind === 'frame' ? (Math.floor(start / 16) + 1) * 16 : start + (interval || delayMs(delay))
+    pending.set(id, { id, kind, fn, args, due, interval })
+    return id
+  }
+  const cancel = (id) => { pending.delete(Number(id)) }
+  g.setTimeout = (fn, delay, ...args) => { count('setTimeout'); return add('timeout', fn, delay, args) }
+  g.clearTimeout = (id) => { count('clearTimeout'); cancel(id) }
+  g.setInterval = (fn, delay, ...args) => { count('setInterval'); return add('interval', fn, delay, args) }
+  g.clearInterval = (id) => { count('clearInterval'); cancel(id) }
+  g.requestAnimationFrame = (fn) => { count('requestAnimationFrame'); return add('frame', fn, 0, []) }
+  g.cancelAnimationFrame = (id) => { count('cancelAnimationFrame'); cancel(id) }
+  g.performance = { now }
+  const report = (error) => { if (typeof onError === 'function') onError(error) }
+  return {
+    pump() {
+      if (disposed) return 0
+      const time = now()
+      const due = [...pending.values()].filter((timer) => timer.due <= time)
+        .sort((a, b) => a.due - b.due || a.id - b.id).slice(0, 256)
+      let ran = 0
+      for (const timer of due) {
+        // earlier 回调可取消本轮后续任务，或 unmount 清空整表。
+        if (disposed || !pending.has(timer.id)) continue
+        if (timer.kind === 'interval') timer.due = time + timer.interval
+        else pending.delete(timer.id)
+        ran++
+        executed++
+        try {
+          const result = timer.fn.apply(g, timer.kind === 'frame' ? [time] : timer.args)
+          if (result && typeof result.then === 'function') Promise.resolve(result).then(undefined, report)
+        } catch (error) { report(error) }
+      }
+      return ran
+    },
+    waitMs() {
+      if (disposed || !pending.size) return -1
+      const time = now()
+      let best = Infinity
+      for (const timer of pending.values()) best = Math.min(best, Math.max(0, timer.due - time))
+      return best
+    },
+    stats: () => ({ pending: pending.size, executed }),
+    dispose() { disposed = true; pending.clear() },
   }
 }

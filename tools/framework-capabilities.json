@@ -1,0 +1,106 @@
+{
+  "kind": "crabpad-framework-capabilities",
+  "schemaVersion": 1,
+  "renderer": {
+    "id": "crabpad-vline",
+    "externalChrome": false
+  },
+  "frameworks": [
+    {
+      "id": "vue",
+      "label": "Vue 3 ordinary SFC",
+      "status": "supported",
+      "supportScope": "renderer-subset",
+      "authorFormats": [
+        ".vue"
+      ],
+      "compilerAdapter": "@vue/compiler-sfc",
+      "runtimeAdapter": "Vue 3 + QuickJS renderer adapter",
+      "evidence": [
+        "tools/tests/native-file-author.test.cjs",
+        "tools/tests/native-motion-window.test.cjs",
+        "tools/tests/ui-build-portability.test.cjs"
+      ],
+      "limitations": [
+        "Supports the bounded renderer, input, and CSS subset rather than a complete browser DOM.",
+        "External template imports are rejected by the scaffold author build."
+      ]
+    },
+    {
+      "id": "naive-ui",
+      "label": "Repository-local Naive-derived API",
+      "status": "targeted",
+      "supportScope": "adapter-scoped",
+      "authorFormats": [
+        ".vue"
+      ],
+      "compilerAdapter": "Vue 3 SFC compiler",
+      "runtimeAdapter": "Repository-local native component adapter",
+      "evidence": [
+        "tools/tests/ui-build-message-lifecycle.test.cjs",
+        "tools/tests/ui-build-notification-lifecycle.test.cjs",
+        "tools/tests/ui-build-portability.test.cjs"
+      ],
+      "limitations": [
+        "This is a repository-local rename and adapter, not a generic Naive UI compatibility guarantee.",
+        "Only the audited component and API surface is targeted; arbitrary Naive UI modules are not certified."
+      ]
+    },
+    {
+      "id": "react",
+      "label": "React",
+      "status": "unsupported",
+      "supportScope": "not-certified",
+      "authorFormats": [],
+      "compilerAdapter": null,
+      "runtimeAdapter": null,
+      "evidence": [],
+      "reason": "No React compiler/runtime adapter or direct native evidence is present.",
+      "limitations": [
+        "The esbuild JSX loader does not provide React runtime support."
+      ]
+    },
+    {
+      "id": "preact",
+      "label": "Preact",
+      "status": "unsupported",
+      "supportScope": "not-certified",
+      "authorFormats": [],
+      "compilerAdapter": null,
+      "runtimeAdapter": null,
+      "evidence": [],
+      "reason": "No Preact compiler/runtime adapter or direct native evidence is present.",
+      "limitations": [
+        "No Preact runtime adapter has been implemented or audited."
+      ]
+    },
+    {
+      "id": "svelte",
+      "label": "Svelte",
+      "status": "unsupported",
+      "supportScope": "not-certified",
+      "authorFormats": [],
+      "compilerAdapter": null,
+      "runtimeAdapter": null,
+      "evidence": [],
+      "reason": "No Svelte compiler/runtime adapter or direct native evidence is present.",
+      "limitations": [
+        "No Svelte compiler/runtime adapter has been implemented or audited."
+      ]
+    },
+    {
+      "id": "angular",
+      "label": "Angular",
+      "status": "unsupported",
+      "supportScope": "not-certified",
+      "authorFormats": [],
+      "compilerAdapter": null,
+      "runtimeAdapter": null,
+      "evidence": [],
+      "reason": "No Angular compiler/runtime adapter or direct native evidence is present.",
+      "limitations": [
+        "No Angular compiler/runtime adapter has been implemented or audited."
+      ]
+    }
+  ]
+}

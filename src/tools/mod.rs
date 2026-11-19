@@ -22,8 +22,9 @@
 pub mod asr;
 pub mod assets;
 pub mod check;
+mod stacking;
 pub mod coverage;
-pub mod css;
+pub use crabpad_stylec::css;
 pub mod evidence;
 pub mod styles;
 
@@ -67,9 +68,13 @@ impl Repo {
                 .or_else(|| std::env::current_exe().ok().and_then(|exe| find_cargo_root(&exe.parent()?.to_path_buf())))
                 .ok_or_else(|| "找不到仓库根（cwd 与 exe 目录向上都没有 Cargo.toml）；用 --root <目录> 指定".to_string())?,
         };
+        // Relative build targets belong to the discovered repo, not the caller's cwd.
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| root.join("target"), |value| root.join(PathBuf::from(value)));
         Ok(Repo {
-            target: root.join("target"),
-            bundles: root.join("target").join("bundles"),
+            bundles: target.join("bundles"),
+            target,
             appshell: root.join("src").join("appshell.rs"),
             ui_src: root.join("ui").join("src"),
             ledger: root
@@ -182,6 +187,7 @@ pub fn main<I: IntoIterator<Item = String>>(argv: I) -> i32 {
         "check-bridge" | "check-app" | "check-chrome" | "check-kernel" | "check-stores" => {
             check::run(&repo, sub)
         }
+        "stacking-report" => stacking::run(&repo, &tool_args),
         "asr-assets" => asr::assets_check(&repo, &tool_args),
         "check-asr" => asr::check_run(&repo, &tool_args),
         "archive-evidence" => evidence::archive(&repo, &tool_args),
@@ -208,6 +214,8 @@ fn usage() {
     println!("  check-kernel                 内核桥退化路径 + 真内核 rope 链路（原 check-kernel.cjs）");
     println!("  check-stores                 documents store 装载与驱动（原 check-stores.cjs）");
     println!("                               装载预检五档跑真实 bundle，缺 bundle 先跑 node tools/build-ui.cjs");
+    println!("  stacking-report [--bundle app-full] [--class <cls>] [--theme light|dark|green] [--dpi 2] [--width 1280] [--height 800]");
+    println!("                               层叠诊断：上下文树 + 指定类的「后画且相交」节点 + 中心点命中归属（devtool）");
     println!("  asr-assets [--package <id>] [--asr-root <dir>]  ASR 随包资产校验（清单/哈希/版本配对）");
     println!("  check-asr [--package <id>] [--asr-root <dir>] [--wav <file>] [--lang zh|en|auto] [--expect <substr>]");
     println!("  archive-evidence <批次标签>   把 target/verify 证据搬到 docs/test-evidence/<批次>/ 并自列哈希");
@@ -240,6 +248,180 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn repo_target_validate_child_output(case: &str, output: &std::process::Output) -> Result<(), String> {
+        if !output.status.success() {
+            return Err(format!("{case}: actual Repo::discover child exited {}", output.status));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !stdout.lines().any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;")) {
+            return Err(format!("{case}: child did not complete exactly one passing probe; stdout={stdout:?}"));
+        }
+        if !stdout.lines().any(|line| line == "REPO_TARGET_PROBE_PASS") {
+            return Err(format!("{case}: child printed no post-assert PASS receipt; stdout={stdout:?}"));
+        }
+        Ok(())
+    }
+
+    // Per-child env/cwd avoids racing other lib tests or changing the Cargo target.
+    fn repo_target_run_probe(case: &str) {
+        let fixture = std::env::temp_dir().join(format!("crabpad-repo-target-{}-{case}", std::process::id()));
+        let root = fixture.join("repo root 中文");
+        let foreign_cwd = fixture.join("foreign cwd 中文");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&foreign_cwd).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"repo-target-probe\"\nversion = \"0.0.0\"\n").unwrap();
+
+        let (target_env, expected_target) = match case {
+            "unset" => (None, root.join("target")),
+            "empty" => (Some(std::ffi::OsString::new()), root.join("target")),
+            "absolute" => {
+                let target = fixture.join("absolute target 中文");
+                (Some(target.clone().into_os_string()), target)
+            }
+            "relative-root" | "relative-foreign-cwd" => (
+                Some(std::ffi::OsString::from("selected target 中文")),
+                root.join("selected target 中文"),
+            ),
+            _ => panic!("unknown repo target case: {case}"),
+        };
+        let selected_bundle = expected_target.join("bundles").join("repo-target-probe.cjs");
+        std::fs::create_dir_all(selected_bundle.parent().unwrap()).unwrap();
+        std::fs::write(&selected_bundle, "SELECTED TARGET\n").unwrap();
+        let stale_bundle = root.join("target/bundles/repo-target-probe.cjs");
+        if stale_bundle != selected_bundle {
+            std::fs::create_dir_all(stale_bundle.parent().unwrap()).unwrap();
+            std::fs::write(&stale_bundle, "STALE ROOT TARGET\n").unwrap();
+        }
+        let cwd = if case == "relative-foreign-cwd" { &foreign_cwd } else { &root };
+        if case == "relative-foreign-cwd" {
+            let foreign_bundle = cwd.join("selected target 中文/bundles/repo-target-probe.cjs");
+            std::fs::create_dir_all(foreign_bundle.parent().unwrap()).unwrap();
+            std::fs::write(foreign_bundle, "FOREIGN CWD TARGET\n").unwrap();
+        }
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "tools::tests::repo_target_child_probe", "--test-threads=1", "--nocapture"])
+            .current_dir(cwd)
+            .env("CRABPAD_TEST_REPO_TARGET_CASE", case)
+            .env("CRABPAD_TEST_REPO_TARGET_ROOT", &root)
+            .env("CRABPAD_TEST_REPO_TARGET_EXPECTED", &expected_target);
+        match target_env {
+            Some(value) => { child.env("CARGO_TARGET_DIR", value); }
+            None => { child.env_remove("CARGO_TARGET_DIR"); }
+        }
+        let output = child.output().unwrap();
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        repo_target_validate_child_output(case, &output).unwrap_or_else(|message| panic!("{message}"));
+    }
+
+    #[test]
+    fn repo_target_oracle_rejects_zero_test_child() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tools::tests::repo_target_nonexistent_exact_probe", "--test-threads=1", "--nocapture"])
+            .env_remove("CRABPAD_TEST_REPO_TARGET_CASE")
+            .env_remove("CRABPAD_TEST_REPO_TARGET_ROOT")
+            .env_remove("CRABPAD_TEST_REPO_TARGET_EXPECTED")
+            .output().unwrap();
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "zero-test counterfactual must actually exit successfully");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.lines().any(|line| line == "running 0 tests"));
+        assert!(stdout.lines().any(|line| line.starts_with("test result: ok. 0 passed; 0 failed;")));
+        let verdict = repo_target_validate_child_output("zero-tests", &output);
+        println!("zero-test counterfactual: exit={} exit_only_accepts=true completion_oracle={verdict:?}", output.status);
+        let attribution = verdict.expect_err("zero-test exact-filter child must not be accepted");
+        assert!(attribution.contains("did not complete exactly one passing probe"), "{attribution}");
+    }
+
+    #[test]
+    fn repo_target_oracle_rejects_guard_without_case_receipt() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tools::tests::repo_target_child_probe", "--test-threads=1", "--nocapture"])
+            .env_remove("CRABPAD_TEST_REPO_TARGET_CASE")
+            .env_remove("CRABPAD_TEST_REPO_TARGET_ROOT")
+            .env_remove("CRABPAD_TEST_REPO_TARGET_EXPECTED")
+            .output().unwrap();
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "ordinary no-op guard must actually exit successfully");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.lines().any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;")));
+        assert!(!stdout.contains("REPO_TARGET_PROBE_PASS"));
+        let verdict = repo_target_validate_child_output("guard-without-case", &output);
+        println!("no-op guard counterfactual: exit={} exit_only_accepts=true completion_oracle={verdict:?}", output.status);
+        let attribution = verdict.expect_err("no-op child guard without case receipt must not be accepted");
+        assert!(attribution.contains("post-assert PASS receipt"), "{attribution}");
+    }
+
+    #[test]
+    fn repo_target_child_probe() {
+        let Some(case) = std::env::var_os("CRABPAD_TEST_REPO_TARGET_CASE") else { return; };
+        let root = PathBuf::from(std::env::var_os("CRABPAD_TEST_REPO_TARGET_ROOT").unwrap());
+        let expected_target = PathBuf::from(std::env::var_os("CRABPAD_TEST_REPO_TARGET_EXPECTED").unwrap());
+        let repo: Repo = Repo::discover(Some(root.to_str().unwrap())).unwrap();
+        // Exact pre-fix constructor, retained only as a behavioral negative control.
+        let old: Repo = Repo {
+            target: root.join("target"),
+            bundles: root.join("target").join("bundles"),
+            appshell: root.join("src").join("appshell.rs"),
+            ui_src: root.join("ui").join("src"),
+            ledger: root.join("docs").join("superpowers").join("specs")
+                .join("2026-10-14-crabpad-parity-ledger.md"),
+            root: root.clone(),
+        };
+        let cwd = std::env::current_dir().unwrap();
+        println!("repo_target case={case:?} cwd={cwd:?} CARGO_TARGET_DIR={:?} expected_target={expected_target:?}",
+            std::env::var_os("CARGO_TARGET_DIR"));
+        println!("actual fields: root={:?} target={:?} bundles={:?} appshell={:?} ui_src={:?} ledger={:?}",
+            repo.root, repo.target, repo.bundles, repo.appshell, repo.ui_src, repo.ledger);
+        println!("old-constructor fields: root={:?} target={:?} bundles={:?} appshell={:?} ui_src={:?} ledger={:?}",
+            old.root, old.target, old.bundles, old.appshell, old.ui_src, old.ledger);
+        let actual_bundle = check::bundle_path(&repo, "repo-target-probe.cjs").unwrap();
+        let actual_bytes = std::fs::read_to_string(&actual_bundle).unwrap();
+        let old_bundle = check::bundle_path(&old, "repo-target-probe.cjs").unwrap();
+        let old_bytes = std::fs::read_to_string(&old_bundle).unwrap();
+        println!("bundle consumer: actual={actual_bundle:?} bytes={actual_bytes:?}; old={old_bundle:?} bytes={old_bytes:?}");
+
+        assert_eq!(repo.root, old.root);
+        assert_eq!(repo.appshell, old.appshell);
+        assert_eq!(repo.ui_src, old.ui_src);
+        assert_eq!(repo.ledger, old.ledger);
+        assert_eq!(repo.target, expected_target, "target must follow CARGO_TARGET_DIR from the discovered root");
+        assert_eq!(repo.bundles, expected_target.join("bundles"));
+        assert_eq!(repo.bundles, repo.target.join("bundles"));
+        assert_eq!(actual_bytes, "SELECTED TARGET\n");
+        if expected_target != old.target {
+            assert_ne!(repo.target, old.target);
+            assert_ne!(repo.bundles, old.bundles);
+            assert_eq!(old_bytes, "STALE ROOT TARGET\n");
+        }
+        if case == "relative-foreign-cwd" {
+            let wrong_target = cwd.join("selected target 中文");
+            println!("foreign-cwd counterfactual target={wrong_target:?}");
+            assert_ne!(repo.target, wrong_target);
+            assert_eq!(std::fs::read_to_string(wrong_target.join("bundles/repo-target-probe.cjs")).unwrap(),
+                "FOREIGN CWD TARGET\n");
+        }
+        println!("REPO_TARGET_PROBE_PASS");
+    }
+
+    #[test]
+    fn repo_target_unset_keeps_root_target_and_bundles() { repo_target_run_probe("unset"); }
+
+    #[test]
+    fn repo_target_empty_keeps_root_target_and_bundles() { repo_target_run_probe("empty"); }
+
+    #[test]
+    fn repo_target_absolute_selects_current_bundles_not_stale_root() { repo_target_run_probe("absolute"); }
+
+    #[test]
+    fn repo_target_relative_is_discovered_root_relative() { repo_target_run_probe("relative-root"); }
+
+    #[test]
+    fn repo_target_relative_ignores_foreign_cwd() { repo_target_run_probe("relative-foreign-cwd"); }
 
     #[test]
     fn strip_flag_takes_the_value_with_the_flag() {

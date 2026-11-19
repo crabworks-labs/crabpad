@@ -9,8 +9,7 @@
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import AppInput from '../components/AppInput.vue'
-import AppSelect from '../components/AppSelect.vue'
-import { AppButton, AppSwitch } from '../components/native'
+import { AppButton, AppSelect, AppSwitch } from '../components/native'
 import { onHostMessage, sendPickFolder } from '../bridge/client'
 import type { HostMessage, MeetingSettingsPayload } from '../bridge/protocol'
 import { t, tf } from '../i18n'
@@ -38,6 +37,18 @@ function snapshotFrom(s: MeetingSettingsPayload): MeetingSettingsPayload {
 }
 const snap = snapshotFrom(config.settings)
 const draft = reactive(snapshotFrom(config.settings))
+
+/** 识别引擎格式下拉（naive NSelect options 形态；与后端引擎键一致，不走 i18n） */
+const ASR_FORMAT_OPTIONS = [
+  { value: 'openai-audio', label: 'openai-audio' },
+  { value: 'whisper-cpp', label: 'whisper-cpp' },
+]
+/** 识别语种下拉（label 走 i18n，随语言切换重算） */
+const asrLangOptions = computed(() => [
+  { value: 'auto', label: t('st.asrLangAuto') },
+  { value: 'zh', label: t('st.asrLangZh') },
+  { value: 'en', label: t('st.asrLangEn') },
+])
 
 /** 宿主回包晚于弹窗打开（首次 load）时同步快照基线 */
 watch(
@@ -244,19 +255,12 @@ onBeforeUnmount(() => {
               </label>
               <label class="ms-row">
                 <span class="ms-label">{{ t('st.asrFormat') }}</span>
-                <AppSelect v-model="draft.asrFormat" class="ai-grow">
-                  <option value="openai-audio">openai-audio</option>
-                  <option value="whisper-cpp">whisper-cpp</option>
-                </AppSelect>
+                <AppSelect v-model:value="draft.asrFormat" class="ai-grow" :options="ASR_FORMAT_OPTIONS" />
               </label>
               <p class="ms-hint">{{ t('st.asrFormatHint') }}</p>
               <label class="ms-row">
                 <span class="ms-label">{{ t('st.asrLang') }}</span>
-                <AppSelect v-model="draft.asrLang" class="ai-grow">
-                  <option value="auto">{{ t('st.asrLangAuto') }}</option>
-                  <option value="zh">{{ t('st.asrLangZh') }}</option>
-                  <option value="en">{{ t('st.asrLangEn') }}</option>
-                </AppSelect>
+                <AppSelect v-model:value="draft.asrLang" class="ai-grow" :options="asrLangOptions" />
               </label>
               <p class="ms-hint">{{ t('st.asrLangHint') }}</p>
 

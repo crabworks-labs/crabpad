@@ -41,8 +41,7 @@ import {
 import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { useDocuments } from '../stores/documents'
-import AppSelect from './AppSelect.vue'
-import { AppButton } from './native'
+import { AppButton, AppSelect } from './native'
 import { useUi } from '../stores/ui'
 
 const docs = useDocuments()
@@ -175,7 +174,15 @@ function applyHistory(h: HistoryEntry): void {
   conditions[0].connector = null
 }
 
-/* ---- 下拉取值（AppSelect 已把原生 change 归一成值） ---- */
+/* ---- 下拉取值（naive NSelect：value 单向下发 + @update:value 回写，取值即选项值） ---- */
+
+/** 附加条件行的连接词/规则选项（naive options 形态；label 走 i18n，随语言切换重算） */
+const connectorOptions = computed(() =>
+  CONNECTOR_OPTIONS.map((o) => ({ value: o.value, label: t(`conn.${o.value}`) })),
+)
+const ruleOptions = computed(() =>
+  RULE_OPTIONS.map((o) => ({ value: o.value, label: t(`rule.${o.value}`) })),
+)
 
 function onConnectorChange(c: FindCondition, value: string): void {
   c.connector = value as Connector
@@ -902,15 +909,17 @@ onBeforeUnmount(() => {
         v-if="i > 0"
         class="find-conn"
         :title="t('find.connTitle')"
-        :model-value="c.connector ?? 'and'"
-        @change="onConnectorChange(c, $event)"
-      >
-        <option v-for="o in CONNECTOR_OPTIONS" :key="o.value" :value="o.value">{{ t(`conn.${o.value}`) }}</option>
-      </AppSelect>
+        :value="c.connector ?? 'and'"
+        :options="connectorOptions"
+        @update:value="onConnectorChange(c, $event)"
+      />
 
-      <AppSelect class="find-rule" :model-value="c.rule" @change="onRuleChange(c, $event)">
-        <option v-for="o in RULE_OPTIONS" :key="o.value" :value="o.value">{{ t(`rule.${o.value}`) }}</option>
-      </AppSelect>
+      <AppSelect
+        class="find-rule"
+        :value="c.rule"
+        :options="ruleOptions"
+        @update:value="onRuleChange(c, $event)"
+      />
 
       <div class="find-field">
         <svg v-if="i === 0" class="find-glass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

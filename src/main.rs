@@ -28,7 +28,7 @@
 //!   大文档内存增量——20 万行闸 ≤50MB）
 //! - `--vline`：V 线交互窗口（demo 场景）
 //! - `--vline-ui <component>`：真实组件交互窗口——MessageBox / RecoveryBanner /
-//!   FileIcon / AboutDialog（挂真实 Vue 组件，可点击交互，--shot-ui 的窗口版）
+//!   FileIcon / AboutDialog / ScaffoldApp（挂真实 Vue 组件，--shot-ui 的窗口版）
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use crabpad::edit::nav::{self, Nav};
@@ -44,8 +44,8 @@ use crabpad::vline::sheet::ThemeKind;
 use crabpad::vline::VlineApp;
 use taffy::prelude::*;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
 #[cfg(target_os = "windows")]
 use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -143,6 +143,13 @@ fn main() {
     // 真实组件适配：--shot-mbox <png 前缀>（MessageBox 单场景）/ --shot-ui <png 前缀>（全场景表）
     let mut shot_mbox: Option<String> = None;
     let mut shot_ui: Option<String> = None;
+    // 开发验收：同源 CSS 矩阵的元素几何，不创建浏览器或产品业务服务。
+    let mut layout_json: Option<String> = None;
+    let mut layout_case = String::new();
+    let mut layout_run = String::new();
+    let mut layout_source = String::new();
+    let mut layout_width = 0u32;
+    let mut layout_height = 0u32;
     // App 骨架批次：--app 进新架构 app（chrome×Vue + EditorSurface + 宿主服务）/
     // --shot-app <dir> 三帧脚本出图（base/menu/dialog）+ 像素断言
     let mut app_mode = false;
@@ -213,6 +220,18 @@ fn main() {
             shot_mbox = args.next();
         } else if a == "--shot-ui" {
             shot_ui = args.next();
+        } else if a == "--layout-json" {
+            layout_json = Some(args.next().unwrap_or_default());
+        } else if a == "--layout-case" {
+            layout_case = args.next().unwrap_or_default();
+        } else if a == "--layout-run" {
+            layout_run = args.next().unwrap_or_default();
+        } else if a == "--layout-source" {
+            layout_source = args.next().unwrap_or_default();
+        } else if a == "--layout-width" {
+            layout_width = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        } else if a == "--layout-height" {
+            layout_height = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         } else if a == "--vline" {
             vline_mode = true;
         } else if a == "--vline-ui" {
@@ -221,7 +240,7 @@ fn main() {
                 Some(component) => vline_ui_component = Some(component.to_string()),
                 None => {
                     eprintln!(
-                        "未知 V 线组件 `{raw}`；可用：about、mbox、banner、fileicon"
+                        "未知 V 线组件 `{raw}`；可用：about、mbox、banner、fileicon、scaffold"
                     );
                     return;
                 }
@@ -268,9 +287,34 @@ fn main() {
         }
         return;
     }
+    crabpad::render::image::set_roots(crabpad::render::image::Roots {
+        data_root: crabpad::appstore::data_root(),
+        exe_dir: crabpad::appstore::exe_dir(),
+    });
     if !app_mode && bare_launch {
         app_mode = true;
         chrome_mode = 2;
+    }
+    if let Some(output) = layout_json {
+        prepare_preview_assets();
+        let dpi = dpi_arg.unwrap_or(f32::NAN);
+        let result = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .name("css-layout-matrix".into())
+            .spawn(move || layout_json_run(
+                &output, &layout_case, layout_width, layout_height,
+                dpi, &layout_run, &layout_source,
+            ))
+            .map_err(|e| format!("layout thread: {e}"))
+            .and_then(|thread| thread.join().map_err(|_| "layout thread panicked".to_string()))
+            .and_then(|result| result);
+        match result {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("layout-json: FAIL {error}");
+                std::process::exit(1);
+            }
+        }
     }
     if bench {
         bench_v2();
@@ -346,6 +390,7 @@ fn main() {
         return;
     }
     if shot_mbox.is_some() || shot_ui.is_some() {
+        prepare_preview_assets();
         // 同 vline-shot：QuickJS 栈需求 + 离屏出图在独立线程跑。
         // --shot-mbox = 只跑 MessageBox 场景（单组件回归）；--shot-ui = 全场景表。
         let only: bool = shot_mbox.is_some();
@@ -364,6 +409,7 @@ fn main() {
         // --vline-ui 挂真实 Vue 组件 = QuickJS 解析 ~170KB bundle 需 >1MB 栈
         // （血训三，与 shot-ui 同口径）；传统 --vline demo 无此需求走主线程。
         if component.is_some() {
+            prepare_preview_assets();
             let owned = component.map(|s| s.to_string());
             std::thread::Builder::new()
                 .stack_size(16 * 1024 * 1024)
@@ -586,6 +632,7 @@ fn frame_scene(
             line_height: dpi.line_h(),
             weight: Weight::NORMAL,
             family: &[],
+            shaped: None,
         });
         if controls.on {
             specs.push(LineSpec {
@@ -601,6 +648,7 @@ fn frame_scene(
                 line_height: dpi.line_h(),
                 weight: Weight::NORMAL,
                 family: &[],
+                shaped: None,
             });
         }
     }
@@ -614,6 +662,7 @@ fn frame_scene(
             line_height: dpi.line_h(),
             weight: Weight::NORMAL,
             family: &[],
+            shaped: None,
         });
     }
     scene.set_lines(queue, font, swash, atlas, &specs);
@@ -711,11 +760,158 @@ fn measure(font: &mut FontSystem, text: &str, dpi: Dpi) -> f32 {
         .sum()
 }
 
+/// 显式预览根只由目标模式在建窗/出图前初始化；开发候选与产品整壳不读它。
+static PREVIEW_ASSETS: std::sync::OnceLock<PreviewAssets> = std::sync::OnceLock::new();
+
+#[derive(Debug)]
+struct PreviewAssets {
+    root: std::path::PathBuf,
+    build_id: String,
+    bundle: String,
+    fonts: Vec<(String, Vec<u8>)>,
+}
+
+fn preview_plain_path(path: &std::path::Path) -> Result<(), String> {
+    let mut current = std::path::PathBuf::new();
+    for part in path.components() {
+        current.push(part.as_os_str());
+        if matches!(part, std::path::Component::Prefix(_)) { continue; }
+        let metadata = std::fs::symlink_metadata(&current)
+            .map_err(|e| format!("{} 读取失败: {e}", current.display()))?;
+        if crabpad::appio::is_link_metadata(&metadata) {
+            return Err(format!("不允许资源链接/link: {}", current.display()));
+        }
+    }
+    Ok(())
+}
+
+fn preview_read(root: &std::path::Path, relative: &str, limit: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let path = root.join(relative);
+    preview_plain_path(&path).map_err(|error| format!("{relative}: {error}"))?;
+    let file = std::fs::File::open(&path).map_err(|e| format!("{relative} 读取失败: {e}"))?;
+    let metadata = file.metadata().map_err(|e| format!("{relative} 读取失败: {e}"))?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > limit {
+        return Err(format!("{relative} 必须是非空普通文件，size={} limit={limit}", metadata.len()));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| format!("{relative} 读取失败: {e}"))?;
+    if bytes.is_empty() || bytes.len() as u64 > limit { return Err(format!("{relative} 读取大小超限")); }
+    Ok(bytes)
+}
+
+fn preview_relative_path(value: &str) -> bool {
+    !value.is_empty() && !value.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !value.chars().any(char::is_control)
+        && value.split('/').all(|part| !part.is_empty() && part != "." && part != ".."
+            && !part.ends_with(['.', ' ']) && !matches!(part.split('.').next().unwrap_or("").to_ascii_lowercase().as_str(),
+                "con" | "prn" | "aux" | "nul" | "com1" | "com2" | "com3" | "com4" | "com5" | "com6" | "com7" | "com8" | "com9"
+                | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9"))
+}
+
+fn preview_build_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 200 && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"+._-".contains(&b))
+}
+
+impl PreviewAssets {
+    fn load(root: &std::path::Path) -> Result<Self, String> {
+        use crabpad::asset_manifest::{Manifest, MANIFEST_FILE};
+        if !root.is_absolute() || root.as_os_str().is_empty()
+            || root.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err(format!("preview root 必须是绝对目录且不含 ..: {}", root.display()));
+        }
+        preview_plain_path(root)?;
+        if !root.is_dir() { return Err(format!("preview root 不是目录: {}", root.display())); }
+        let root = root.canonicalize().map_err(|e| format!("preview root: {e}"))?;
+        let manifest_bytes = preview_read(&root, MANIFEST_FILE, 1024 * 1024)?;
+        let text = std::str::from_utf8(&manifest_bytes).map_err(|e| format!("{MANIFEST_FILE} UTF-8: {e}"))?;
+        let manifest = Manifest::parse(text).map_err(|e| format!("{MANIFEST_FILE} 解析失败: {e}"))?;
+        if !preview_build_id(&manifest.build_id) || manifest.assets.is_empty() {
+            return Err(format!("{MANIFEST_FILE} 缺少有效build-id或资产条目"));
+        }
+        let mut paths = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for entry in &manifest.assets {
+            if !preview_relative_path(&entry.path) || entry.size == 0 || entry.size > 256 * 1024 * 1024
+                || entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("{MANIFEST_FILE} path/size/hash无效: {}", entry.path));
+            }
+            let key = entry.path.to_ascii_lowercase();
+            let name = key.rsplit('/').next().unwrap().to_string();
+            if !paths.insert(key) || !names.insert(name) {
+                return Err(format!("{MANIFEST_FILE} 重复path或basename: {}", entry.path));
+            }
+        }
+        let checked = |relative: &str, limit: u64| -> Result<Vec<u8>, String> {
+            if !manifest.assets.iter().any(|e| e.path == relative) {
+                return Err(format!("{MANIFEST_FILE} 缺少精确路径 {relative}"));
+            }
+            let bytes = preview_read(&root, relative, limit)?;
+            manifest.verify_bytes(relative, &bytes)?;
+            Ok(bytes)
+        };
+        let id = String::from_utf8(checked("build-id.txt", 1024)?).map_err(|e| format!("build-id.txt UTF-8: {e}"))?;
+        if id.trim() != manifest.build_id { return Err("build-id.txt 与manifest不一致".into()); }
+        let bundle = String::from_utf8(checked("ui-bundle.cjs", 32 * 1024 * 1024)?).map_err(|e| format!("ui-bundle.cjs UTF-8: {e}"))?;
+        let banner = format!("/*! crabpad-build-id: {} */", manifest.build_id);
+        if bundle.lines().next() != Some(banner.as_str()) { return Err("ui-bundle.cjs 首部build-id与manifest不一致".into()); }
+        checked("fonts/OFL.txt", 1024 * 1024)?;
+        let mut fonts = Vec::new();
+        for relative in ["fonts/NotoSansSC-Bold.ttf", "fonts/NotoSansSC-Regular.ttf"] {
+            fonts.push((relative.to_string(), checked(relative, 32 * 1024 * 1024)?));
+        }
+        Ok(Self { root, build_id: manifest.build_id, bundle, fonts })
+    }
+
+    fn load_fonts(&self, font: &mut FontSystem) -> Result<usize, String> {
+        for (name, bytes) in &self.fonts {
+            let before = font.db().faces().count();
+            font.db_mut().load_font_data(bytes.clone());
+            if font.db().faces().count() <= before { return Err(format!("{name} 无可解析字体字面")); }
+        }
+        Ok(self.fonts.len())
+    }
+}
+
+fn prepare_preview_assets() {
+    let Some(root) = std::env::var_os("CRABPAD_PREVIEW_DIR") else { return };
+    let result = PreviewAssets::load(std::path::Path::new(&root)).and_then(|assets| {
+        // 非空但不是字体的文件也要在建窗/输出前失败；之后消费同一份字节。
+        assets.load_fonts(&mut FontSystem::new())?;
+        println!("preview-assets: PASS root={} build={} bundle=ui-bundle.cjs fonts={}", assets.root.display(), assets.build_id, assets.fonts.len());
+        PREVIEW_ASSETS.set(assets).map_err(|_| "preview assets initialized twice".to_string())
+    });
+    if let Err(error) = result {
+        eprintln!("preview-assets: FAIL root={} {error}", std::path::Path::new(&root).display());
+        std::process::exit(1);
+    }
+}
+
+fn new_preview_scene(component: Option<&str>, props: Option<&str>) -> VlineApp {
+    new_preview_scene_with_clock(component, props, Default::default())
+}
+
+fn new_preview_scene_with_clock(component: Option<&str>, props: Option<&str>,
+    clock: crabpad_runtime::vline::host::FrameClock) -> VlineApp {
+    match PREVIEW_ASSETS.get() {
+        Some(assets) => VlineApp::from_source_with_clock(&assets.bundle, component, props, clock),
+        None => VlineApp::new_scene_with_clock(&find_ui_bundle(), component, props, clock),
+    }
+}
+
+fn new_shot_scene(component: Option<&str>, props: Option<&str>) -> VlineApp {
+    new_preview_scene_with_clock(component, props, crabpad_runtime::vline::host::FrameClock::frozen())
+}
+
 /// 随包字体兜底（M2.3 拍板：全平台随包 Noto Sans SC 子集，系统字体优先链在前）。
 /// 扫描 exe 同目录 `fonts\`（安装布局）与 `assets\fonts\`（开发构建回退），
 /// 把 .ttf/.otf/.ttc 追加进 fontdb——追加在系统字体之后，仅作回退兜底，
 /// 不改变有系统 CJK 字体机器的渲染选择。目录缺失/为空 = 静默跳过。返回加载数。
 fn load_bundled_fonts(font: &mut FontSystem) -> usize {
+    if let Some(assets) = PREVIEW_ASSETS.get() {
+        return assets.load_fonts(font).unwrap_or_else(|error| panic!("preview-assets: FAIL {error}"));
+    }
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()));
@@ -1847,6 +2043,7 @@ fn shot_m5_run(shot_path: &str, file: Option<&str>, top: Option<usize>, scale: f
                 line_height: l.line_height,
                 weight: Weight::NORMAL,
                 family: &l.family,
+                shaped: None,
             });
         }
         scene.set_lines(&mut r.queue, &mut font, &mut swash, &mut r.atlas, &specs);
@@ -2090,6 +2287,20 @@ fn shot_ui_run(out_prefix: &str, only: Option<&str>) {
             failed.push("about");
         }
     }
+    if only.is_none() || only == Some("naiveselect") {
+        ran.push("naiveselect");
+        if !scene_naiveselect(out_prefix) {
+            pass = false;
+            failed.push("naiveselect");
+        }
+    }
+    if only.is_none() || only == Some("scaffold") {
+        ran.push("scaffold");
+        if !scene_scaffold(out_prefix) {
+            pass = false;
+            failed.push("scaffold");
+        }
+    }
     println!(
         "shot-ui: scenes=[{}] failed=[{}] {}",
         ran.join(","),
@@ -2108,6 +2319,484 @@ fn shot_ui_run(out_prefix: &str, only: Option<&str>) {
 /// 帧 2：tap(确定) → settleMsgBox(true) → 子树移除
 /// 断言：三帧两两像素有差异 + 可达文本 0→4(警告/消息/取消/确定)→0 + 确定按钮
 /// 可点位 + diag 状态 open true→false + 渲染期零错误。返回是否 PASS。
+/// naive 下拉 parity 基准场景（--shot-ui 场景表之一，2026-10-31）：NaiveSelect
+/// 包装（ui.js COMPONENTS 同名镜像——dark 主题 Provider + 固定 options）。
+/// 结构闸：`.n-base-selection` 在场 + 选中标签文本为当前值的 label；像素
+/// parity 由 tools/check-webref.cjs 的 select 场景双侧断言（此处的 PNG 即
+/// native 侧参照像）。
+fn scene_naiveselect(out_prefix: &str) -> bool {
+    let w = 960u32;
+    let h = 560u32;
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear([0.063, 0.086, 0.094, 1.0]); // dark bg
+
+    let mut font = FontSystem::new();
+    load_bundled_fonts(&mut font);
+    let mut swash = SwashCache::new();
+
+    let mut app = new_preview_scene(Some("NaiveSelect"), None);
+    frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_rw, _rh, px) = r.read_offscreen();
+    let shot0 = format!("{out_prefix}-naiveselect-0.png");
+    crabpad::shot::write(&shot0, _rw, _rh, &px);
+
+    let sel = app.tree().find_by_class("n-base-selection");
+    let (_nodes, texts) = app.tree().reachable();
+    let ok1 = sel.is_some();
+    let ok2 = texts.iter().any(|t| t == "Consolas");
+    let diag = app.diag();
+    let diag_ok = diag.contains("\"error\":\"\"") && diag.contains("\"warn\":\"\"");
+    println!(
+        "shot-naiveselect: sel={sel:?} label_ok={ok2} nodes={_nodes} frame={shot0} diag={}",
+        diag.trim()
+    );
+    let fail = !(ok1 && ok2 && diag_ok);
+    println!(
+        "shot-naiveselect: assert={ok1}{ok2}{diag_ok} {}",
+        if fail { "FAIL" } else { "PASS(naive 下拉 parity 基准)" }
+    );
+    !fail
+}
+
+/// 骨架页只消费公开 App* API；所有动作经本帧坐标命中，不调用组件状态探针。
+fn scene_scaffold(out_prefix: &str) -> bool {
+    match std::panic::catch_unwind(|| scene_scaffold_inner(out_prefix)) {
+        Ok(pass) => pass,
+        Err(_) => {
+            println!("shot-scaffold: FAIL(render/layout failure; see preceding diagnostic) frame=960x640");
+            false
+        }
+    }
+}
+
+fn scene_scaffold_inner(out_prefix: &str) -> bool {
+    let (w, h) = (960, 640);
+    let mut r = Renderer::new_offscreen(w, h);
+    r.set_clear([0.063, 0.086, 0.094, 1.0]);
+    let mut font = FontSystem::new();
+    load_bundled_fonts(&mut font);
+    let mut swash = SwashCache::new();
+    let mut app = new_shot_scene(Some("ScaffoldApp"), None);
+    let mut checks = (0usize, 0usize);
+    let mut snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_, _, px0) = r.read_offscreen();
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-0.png"), w, h, &px0);
+    let initial = [
+        ("scaffold-count", "Count: 0"),
+        ("scaffold-switch-state", "Enabled: no"),
+        ("scaffold-selection", "Selection: Native"),
+    ];
+    for (class, want) in initial {
+        let actual = scaffold_text(&snapshot.0, class);
+        let rect = scaffold_rect(&snapshot, class);
+        scaffold_check(&mut checks, class, actual == want && rect.is_some(),
+            format!("actual={actual:?} expected={want:?} rect={rect:?} frame={w}x{h}"));
+    }
+    for class in ["scaffold-root", "scaffold-increment", "scaffold-switch", "scaffold-select", "scaffold-open"] {
+        let rect = scaffold_rect(&snapshot, class);
+        let valid = rect.is_some_and(|q| q.x >= 0.0 && q.y >= 0.0 && q.x + q.w <= w as f32 + 1.0 && q.y + q.h <= h as f32 + 1.0);
+        scaffold_check(&mut checks, "geometry", valid,
+            format!("class={class} actual={rect:?} expected=nonzero/in-viewport frame={w}x{h}"));
+    }
+
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-increment");
+    scaffold_check(&mut checks, "increment-hit", tap.is_ok(), format!("actual={tap:?} expected=target-subtree frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_, _, px1) = r.read_offscreen();
+    let count = scaffold_text(&snapshot.0, "scaffold-count");
+    let count_rect = scaffold_rect(&snapshot, "scaffold-count");
+    let diff = count_rect.map(|q| scaffold_pixel_diff(&px0, &px1, w, h, q)).unwrap_or(0);
+    scaffold_check(&mut checks, "increment-value", count == "Count: 1",
+        format!("actual={count:?} expected=Count:1 rect={count_rect:?} frame={w}x{h}"));
+    scaffold_check(&mut checks, "increment-pixels", diff > 0,
+        format!("actual={diff} expected=>0 rect={count_rect:?} frame={w}x{h}"));
+
+    let thumb_before = scaffold_rect(&snapshot, "n-switch__button");
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-switch");
+    scaffold_check(&mut checks, "switch-hit", tap.is_ok(), format!("actual={tap:?} expected=target-subtree frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let state = scaffold_text(&snapshot.0, "scaffold-switch-state");
+    let checked = snapshot.0.find_by_class("scaffold-switch")
+        .and_then(|id| snapshot.0.get(id)).and_then(|n| n.prop("aria-checked"));
+    scaffold_check(&mut checks, "switch-state", state == "Enabled: yes" && checked == Some("true"),
+        format!("actual={state:?} aria-checked={checked:?} expected=yes/true frame={w}x{h}"));
+    let thumb_after = scaffold_rect(&snapshot, "n-switch__button");
+    let moved = thumb_before.zip(thumb_after).is_some_and(|(a, b)| (b.x - a.x - 18.0).abs() <= 1.0 && (b.w - 18.0).abs() <= 1.0);
+    scaffold_check(&mut checks, "switch-thumb", moved,
+        format!("actual={thumb_before:?}->{thumb_after:?} expected=delta-x:18/thumb-width:18 frame={w}x{h}"));
+    let (_, _, switched) = r.read_offscreen();
+    let thumb_pixel = thumb_after.map(|q| px_at(&switched, w, (q.x + q.w * 0.5) as u32, (q.y + q.h * 0.5) as u32));
+    let old_pixel = thumb_before.map(|q| px_at(&switched, w, (q.x + q.w * 0.5) as u32, (q.y + q.h * 0.5) as u32));
+    let white = |p: [u8; 4]| p[0] > 225 && p[1] > 225 && p[2] > 225;
+    let pixels = thumb_pixel.is_some_and(white) && old_pixel.is_some_and(|p| !white(p));
+    scaffold_check(&mut checks, "switch-thumb-pixels", pixels,
+        format!("actual_new={thumb_pixel:?} actual_old={old_pixel:?} expected=white-at-right/not-white-at-left frame={w}x{h}"));
+
+    let tap = scaffold_tap_class(&mut app, &snapshot, "n-base-selection");
+    scaffold_check(&mut checks, "select-open-hit", tap.is_ok(), format!("actual={tap:?} expected=target-subtree frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let rows = snapshot.0.node_ids_with_class("n-base-select-option");
+    let web = rows.iter().copied().find(|id| scaffold_node_text(&snapshot.0, *id).trim() == "Web" && snapshot.1.rects.contains_key(id));
+    scaffold_check(&mut checks, "select-rows", web.is_some(),
+        format!("actual_rows={} target={web:?} expected=Web-option-after-RO frame={w}x{h}", rows.len()));
+    let (_, _, px2) = r.read_offscreen();
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-select.png"), w, h, &px2);
+    let live_targets: Vec<(String, serde_json::Value)> = [
+        ("increment", "scaffold-increment"), ("switch", "scaffold-switch"),
+        ("select", "n-base-selection"), ("open", "scaffold-open"),
+    ].into_iter().filter_map(|(name, class)| {
+        let q = scaffold_rect(&snapshot, class)?;
+        Some((name.to_string(), serde_json::json!([q.x + q.w * 0.5, q.y + q.h * 0.5])))
+    }).collect();
+    let mut live = serde_json::Map::from_iter(live_targets);
+    live.insert("viewport".into(), serde_json::json!([w, h]));
+    let mut regions = serde_json::Map::new();
+    for (name, class) in [("count", "scaffold-count"), ("switchState", "scaffold-switch-state"), ("selection", "scaffold-selection"), ("switch", "scaffold-switch")] {
+        if let Some(q) = scaffold_rect(&snapshot, class) {
+            regions.insert(name.into(), serde_json::json!([q.x, q.y, q.w, q.h]));
+        }
+    }
+    live.insert("regions".into(), regions.into());
+    if let Some(q) = web.and_then(|id| snapshot.1.rects.get(&id)) {
+        live.insert("option".into(), serde_json::json!([q.x + q.w * 0.5, q.y + q.h * 0.5]));
+    }
+    let tap = web.ok_or_else(|| "Web option missing".to_string()).and_then(|id| scaffold_tap_id(&mut app, &snapshot, id));
+    scaffold_check(&mut checks, "select-option-hit", tap.is_ok(), format!("actual={tap:?} expected=Web-option frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let choice = scaffold_text(&snapshot.0, "scaffold-selection");
+    let label = scaffold_text(&snapshot.0, "n-base-selection");
+    let menu_open = snapshot.0.node_ids_with_class("n-base-select-menu").iter().any(|id| snapshot.1.rects.get(id).is_some_and(|q| q.w > 0.0 && q.h > 0.0));
+    scaffold_check(&mut checks, "select-value", choice == "Selection: Web" && label.contains("Web"),
+        format!("actual={choice:?} label={label:?} expected=Selection:Web/Web frame={w}x{h}"));
+    scaffold_check(&mut checks, "select-closed", !menu_open,
+        format!("actual_menu_open={menu_open} expected=false(missing-or-display:none) frame={w}x{h}"));
+    let (_, _, updated) = r.read_offscreen();
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-updated.png"), w, h, &updated);
+
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-open");
+    scaffold_check(&mut checks, "overlay-open-hit", tap.is_ok(), format!("actual={tap:?} expected=target-subtree frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let dialog = scaffold_rect(&snapshot, "scaffold-dialog");
+    scaffold_check(&mut checks, "overlay-visible", dialog.is_some(),
+        format!("actual={dialog:?} expected=nonzero-dialog frame={w}x{h}"));
+    let (_, _, px3) = r.read_offscreen();
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-overlay.png"), w, h, &px3);
+    let centered = dialog.is_some_and(|q| (q.w - 360.0).abs() <= 1.0
+        && (q.x + q.w * 0.5 - w as f32 * 0.5).abs() <= 1.0
+        && (q.y + q.h * 0.5 - h as f32 * 0.5).abs() <= 1.0);
+    scaffold_check(&mut checks, "overlay-centered", centered,
+        format!("actual={dialog:?} expected=width:360/center:480,320 frame={w}x{h}"));
+    // 参考帧与活窗可能同错：必须独立断言内容全在卡片内，不能仅检查非零盒。
+    for class in ["scaffold-dialog-title", "scaffold-dialog-description", "scaffold-close"] {
+        let child = scaffold_rect(&snapshot, class);
+        let contained = dialog.zip(child).is_some_and(|(outer, inner)| scaffold_contains(outer, inner));
+        scaffold_check(&mut checks, "overlay-content-contained", contained,
+            format!("class={class} card={dialog:?} actual={child:?} expected=fully-inside-card frame={w}x{h}"));
+        let sample = dialog.zip(child).and_then(|(outer, inner)| {
+            let point = (outer.x + 8.0, inner.y + inner.h * 0.5);
+            (point.0 >= 0.0 && point.0 < w as f32 && point.1 >= 0.0 && point.1 < h as f32)
+                .then(|| (point, px_at(&px3, w, point.0 as u32, point.1 as u32)))
+        });
+        let background = sample.is_some_and(|(_, pixel)| pixel[..3].iter().zip([24u8, 24, 28])
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 2));
+        scaffold_check(&mut checks, "overlay-background-coverage", background,
+            format!("class={class} actual={sample:?} expected=dark-card-rgb:24,24,28/tolerance:2 frame={w}x{h}"));
+    }
+    if let Some(q) = scaffold_rect(&snapshot, "scaffold-close") {
+        live.insert("close".into(), serde_json::json!([q.x + q.w * 0.5, q.y + q.h * 0.5]));
+    }
+    let targets = format!("{out_prefix}-scaffold-targets.json");
+    let saved = std::fs::write(&targets, serde_json::to_vec_pretty(&live).unwrap());
+    scaffold_check(&mut checks, "live-targets", saved.is_ok() && live.len() == 8,
+        format!("actual_keys={} write={saved:?} expected=8-target-fields path={targets} frame={w}x{h}", live.len()));
+    let counter = scaffold_rect(&snapshot, "scaffold-increment");
+    let blocked = counter.and_then(|q| snapshot.1.hit_test(&snapshot.0, q.x + q.w * 0.5, q.y + q.h * 0.5));
+    let backdrop = snapshot.0.find_by_class("scaffold-backdrop");
+    scaffold_check(&mut checks, "overlay-blocks-background", blocked.is_some() && blocked == backdrop,
+        format!("actual_hit={blocked:?} expected_backdrop={backdrop:?} counter={counter:?} frame={w}x{h}"));
+    let blocked_ops = counter.zip(blocked).and_then(|(q, id)| app.tap_press(id, q.x + q.w * 0.5, q.y + q.h * 0.5));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let count = scaffold_text(&snapshot.0, "scaffold-count");
+    scaffold_check(&mut checks, "overlay-background-click", count == "Count: 1" && scaffold_overlay_gone(&snapshot),
+        format!("actual_count={count:?} ops={blocked_ops:?} expected=Count:1/backdrop-dismiss frame={w}x{h}"));
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-open");
+    scaffold_check(&mut checks, "overlay-open-for-close", tap.is_ok(), format!("actual={tap:?} expected=open-button frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-close");
+    scaffold_check(&mut checks, "overlay-close-hit", tap.is_ok(), format!("actual={tap:?} expected=close-button frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let count = scaffold_text(&snapshot.0, "scaffold-count");
+    scaffold_check(&mut checks, "overlay-close", scaffold_overlay_gone(&snapshot) && count == "Count: 1",
+        format!("actual_count={count:?} dialog={:?} expected=Count:1/no-dialog frame={w}x{h}", scaffold_rect(&snapshot, "scaffold-dialog")));
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-increment");
+    scaffold_check(&mut checks, "background-restored-hit", tap.is_ok(), format!("actual={tap:?} expected=increment-button frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let count = scaffold_text(&snapshot.0, "scaffold-count");
+    scaffold_check(&mut checks, "background-restored-value", count == "Count: 2", format!("actual={count:?} expected=Count:2 frame={w}x{h}"));
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-open");
+    scaffold_check(&mut checks, "overlay-reopen", tap.is_ok(), format!("actual={tap:?} expected=open-button frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let dismiss = scaffold_rect(&snapshot, "scaffold-increment").ok_or_else(|| "counter rect missing".to_string()).and_then(|q| {
+        let (x, y) = (q.x + q.w * 0.5, q.y + q.h * 0.5);
+        let hit = snapshot.1.hit_test(&snapshot.0, x, y);
+        if hit != snapshot.0.find_by_class("scaffold-backdrop") || hit.is_none() {
+            return Err(format!("hit={hit:?} expected=backdrop point={x},{y}"));
+        }
+        Ok(app.tap_press(hit.unwrap(), x, y))
+    });
+    scaffold_check(&mut checks, "backdrop-hit", dismiss.is_ok(), format!("actual={dismiss:?} expected=backdrop frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let count = scaffold_text(&snapshot.0, "scaffold-count");
+    scaffold_check(&mut checks, "backdrop-dismiss", scaffold_overlay_gone(&snapshot) && count == "Count: 2",
+        format!("actual_count={count:?} dialog={:?} expected=Count:2/no-dialog frame={w}x{h}", scaffold_rect(&snapshot, "scaffold-dialog")));
+    let restored = scaffold_rect(&snapshot, "scaffold-increment").and_then(|q| snapshot.1.hit_test(&snapshot.0, q.x + q.w * 0.5, q.y + q.h * 0.5));
+    let increment = snapshot.0.find_by_class("scaffold-increment");
+    scaffold_check(&mut checks, "final-background-hit", restored.is_some() && restored == increment,
+        format!("actual_hit={restored:?} expected_increment={increment:?} frame={w}x{h}"));
+    let (_, _, px4) = r.read_offscreen();
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-final.png"), w, h, &px4);
+    for (name, class) in [("delay", "scaffold-delay"), ("cancelDelay", "scaffold-delay-cancel")] {
+        if let Some(q) = scaffold_rect(&snapshot, class) {
+            live.insert(name.into(), serde_json::json!([q.x + q.w * 0.5, q.y + q.h * 0.5]));
+        }
+    }
+    let timer_rect = scaffold_rect(&snapshot, "scaffold-delayed-count");
+    if let Some(q) = timer_rect {
+        if let Some(regions) = live.get_mut("regions").and_then(|value| value.as_object_mut()) {
+            regions.insert("delayedCount".into(), serde_json::json!([q.x, q.y, q.w, q.h]));
+        }
+    }
+    let saved = std::fs::write(&targets, serde_json::to_vec_pretty(&live).unwrap());
+    scaffold_check(&mut checks, "timer-targets", saved.is_ok() && live.len() == 10 && timer_rect.is_some(),
+        format!("keys={} write={saved:?} rect={timer_rect:?} expected=10-fields frame={w}x{h}", live.len()));
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-delay");
+    let ops_free = tap.as_ref().is_ok_and(|result| result.ends_with(" ops=0"));
+    let wait = app.timer_wait_ms();
+    scaffold_check(&mut checks, "timer-arm", ops_free && app.has_pump_timers() && preview_timer_wait(&wait).is_some(),
+        format!("actual={tap:?} wait={wait:?} expected=delay-button/ops:0/pending-deadline frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let before = scaffold_text(&snapshot.0, "scaffold-delayed-count");
+    scaffold_check(&mut checks, "timer-before", before == "Delayed: 0", format!("actual={before:?} expected=Delayed:0 frame={w}x{h}"));
+    app.host().frame_clock().advance(std::time::Duration::from_millis(1050));
+    app.pump_timers();
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_, _, timed) = r.read_offscreen();
+    let value = scaffold_text(&snapshot.0, "scaffold-delayed-count");
+    let diff = timer_rect.map(|q| scaffold_pixel_diff(&px4, &timed, w, h, q)).unwrap_or(0);
+    scaffold_check(&mut checks, "timer-fired", value == "Delayed: 1" && diff > 0,
+        format!("actual={value:?} changed_pixels={diff} expected=Delayed:1/pixels>0 frame={w}x{h}"));
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-timer.png"), w, h, &timed);
+    let arm = scaffold_tap_class(&mut app, &snapshot, "scaffold-delay");
+    let cancel = scaffold_tap_class(&mut app, &snapshot, "scaffold-delay-cancel");
+    app.host().frame_clock().advance(std::time::Duration::from_millis(1050));
+    app.pump_timers();
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let value = scaffold_text(&snapshot.0, "scaffold-delayed-count");
+    scaffold_check(&mut checks, "timer-cancel", arm.is_ok() && cancel.is_ok() && value == "Delayed: 1",
+        format!("arm={arm:?} cancel={cancel:?} actual={value:?} expected=Delayed:1 frame={w}x{h}"));
+    let (_, _, message_base) = r.read_offscreen();
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-message-base.png"), w, h, &message_base);
+    if let Some(q) = scaffold_rect(&snapshot, "scaffold-message") {
+        live.insert("message".into(), serde_json::json!([q.x + q.w * 0.5, q.y + q.h * 0.5]));
+    }
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-message");
+    scaffold_check(&mut checks, "message-trigger", tap.is_ok(), format!("actual={tap:?} expected=ordinary-button frame={w}x{h}"));
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let message_rect = scaffold_rect(&snapshot, "n-message");
+    let message_text_rect = scaffold_rect(&snapshot, "n-message__content");
+    let message_close_rect = scaffold_rect(&snapshot, "n-message__close");
+    let label = scaffold_text(&snapshot.0, "n-message__content");
+    let placed = scaffold_message_geometry(message_rect, message_text_rect, message_close_rect, w, h);
+    scaffold_check(&mut checks, "message-geometry", placed && label == "Preview message 1",
+        format!("rect={message_rect:?} text_rect={message_text_rect:?} close_rect={message_close_rect:?} text={label:?} expected=contained/top-right:12px/text:Preview-message-1 frame={w}x{h}"));
+    let (_, _, message_open) = r.read_offscreen();
+    // 原始 dark Message 主题：success=#63e2b7；close=白色 .52 叠 (72,72,78)。
+    // 独立 RGB 期望，不能拿同一渲染器生成的错误黑色参照互相证明。
+    for (name, class, expected, minimum) in [
+        ("messageSuccessIcon", "n-message__icon", [99, 226, 183], 100),
+        ("messageCloseIcon", "n-message__close", [167, 167, 170], 10),
+    ] {
+        let icon = scaffold_svg(&snapshot, class);
+        let color = icon.and_then(|(id, _)| snapshot.0.get(id)).and_then(|node| node.style.color);
+        let sampled = icon.and_then(|(_, rect)| scaffold_color_pixels(&message_open, w, h, rect, expected));
+        let ok = sampled.is_some_and(|(matched, black, total)| scaffold_icon_color_ok(matched, black, total, minimum));
+        scaffold_check(&mut checks, name, ok,
+            format!("svg={icon:?} computed_color={color:?} matched/black/total={sampled:?} expected=rgb{expected:?}/matched>={minimum}/coverage<=75%/black=0 tolerance=2 frame={w}x{h}"));
+        if let Some((_, q)) = icon {
+            if let Some(regions) = live.get_mut("regions").and_then(|value| value.as_object_mut()) {
+                regions.insert(name.into(), serde_json::json!([q.x, q.y, q.w, q.h]));
+            }
+        }
+    }
+    let pixels = message_rect.map(|q| scaffold_pixel_diff(&message_base, &message_open, w, h, q)).unwrap_or(0);
+    let area = message_rect.map(|q| (q.w * q.h) as usize).unwrap_or(0);
+    let glyphs = message_text_rect.map(|q| {
+        let mut count = 0;
+        for y in q.y.max(0.0) as u32..(q.y + q.h).ceil().min(h as f32) as u32 {
+            for x in q.x.max(0.0) as u32..(q.x + q.w).ceil().min(w as f32) as u32 {
+                let p = px_at(&message_open, w, x, y);
+                if p[0] > 130 && p[1] > 130 && p[2] > 130 { count += 1; }
+            }
+        }
+        count
+    }).unwrap_or(0);
+    scaffold_check(&mut checks, "message-pixels", area > 0 && pixels > area / 2 && glyphs > 40,
+        format!("changed={pixels}/{area} glyphs={glyphs} text_rect={message_text_rect:?} expected=changed>50%/bright-glyphs>40 frame={w}x{h}"));
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-message-open.png"), w, h, &message_open);
+    if let Some(q) = message_rect {
+        if let Some(regions) = live.get_mut("regions").and_then(|value| value.as_object_mut()) {
+            regions.insert("message".into(), serde_json::json!([q.x, q.y, q.w, q.h]));
+        }
+    }
+    if let Some(q) = message_close_rect {
+        live.insert("messageClose".into(), serde_json::json!([q.x + q.w * 0.5, q.y + q.h * 0.5]));
+    }
+    let saved = std::fs::write(&targets, serde_json::to_vec_pretty(&live).unwrap());
+    scaffold_check(&mut checks, "message-targets", saved.is_ok() && live.len() == 12 && message_rect.is_some() && message_close_rect.is_some(),
+        format!("keys={} write={saved:?} close={message_close_rect:?} expected=12-fields/message-ROI frame={w}x{h}", live.len()));
+    let hit = scaffold_rect(&snapshot, "scaffold-increment").and_then(|q| snapshot.1.hit_test(&snapshot.0, q.x + q.w * 0.5, q.y + q.h * 0.5));
+    scaffold_check(&mut checks, "message-background-hit", hit.is_some() && hit == snapshot.0.find_by_class("scaffold-increment"),
+        format!("actual={hit:?} expected=increment-not-message-container frame={w}x{h}"));
+    app.host().frame_clock().advance(std::time::Duration::from_millis(2100));
+    app.pump_timers();
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let (_, _, message_closed) = r.read_offscreen();
+    let remaining_pixels = message_rect.map(|q| scaffold_pixel_diff(&message_base, &message_closed, w, h, q)).unwrap_or(usize::MAX);
+    let gone = snapshot.0.find_by_class("n-message-container").is_none();
+    scaffold_check(&mut checks, "message-auto-close", gone && remaining_pixels == 0,
+        format!("container_gone={gone} remaining_pixels={remaining_pixels} expected=true/0 frame={w}x{h}"));
+    crabpad::shot::write(&format!("{out_prefix}-scaffold-message-closed.png"), w, h, &message_closed);
+    let tap = scaffold_tap_class(&mut app, &snapshot, "scaffold-message");
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    let close = scaffold_tap_class(&mut app, &snapshot, "n-message__close");
+    snapshot = frame_vline(&mut app, &mut r, &mut font, &mut swash);
+    scaffold_check(&mut checks, "message-manual-close", tap.is_ok() && close.is_ok() && snapshot.0.find_by_class("n-message-container").is_none(),
+        format!("trigger={tap:?} close={close:?} expected=message-gone frame={w}x{h}"));
+    let diag = app.diag();
+    let clean = diag.contains("\"component\":\"ScaffoldApp\"") && diag.contains("\"error\":\"\"") && diag.contains("\"warn\":\"\"");
+    scaffold_check(&mut checks, "diag", clean, format!("actual={diag} expected=ScaffoldApp/no-error/no-warn frame={w}x{h}"));
+    app.unmount();
+    let remaining = app.timer_wait_ms();
+    scaffold_check(&mut checks, "timer-unmount", remaining == "-1",
+        format!("actual_wait={remaining:?} expected=-1(no-pending-work) frame={w}x{h}"));
+    println!("shot-scaffold: checks={} failed={} {}(single-page author API)", checks.0, checks.1, if checks.1 == 0 { "PASS" } else { "FAIL" });
+    checks.1 == 0
+}
+
+fn scaffold_check(checks: &mut (usize, usize), name: &str, ok: bool, detail: String) {
+    checks.0 += 1;
+    checks.1 += usize::from(!ok);
+    println!("shot-scaffold: {name} {}({detail})", if ok { "PASS" } else { "FAIL" });
+}
+
+fn scaffold_node_text(tree: &crabpad::vline::Tree, id: u32) -> String {
+    let Some(n) = tree.get(id) else { return String::new() };
+    if n.kind == crabpad::vline::tree::Kind::Comment { return String::new() }
+    let mut text = n.text.clone();
+    for child in &n.children { text.push_str(&scaffold_node_text(tree, *child)); }
+    text
+}
+
+fn scaffold_text(tree: &crabpad::vline::Tree, class: &str) -> String {
+    tree.find_by_class(class).map(|id| scaffold_node_text(tree, id)).unwrap_or_default()
+}
+
+fn scaffold_rect(snapshot: &(crabpad::vline::Tree, VLayout), class: &str) -> Option<crabpad::vline::AbsRect> {
+    let id = snapshot.0.find_by_class(class)?;
+    snapshot.1.rects.get(&id).copied().filter(|q| q.w > 0.0 && q.h > 0.0)
+}
+
+fn scaffold_message_geometry(
+    message: Option<crabpad::vline::AbsRect>, text: Option<crabpad::vline::AbsRect>,
+    close: Option<crabpad::vline::AbsRect>, w: u32, h: u32,
+) -> bool {
+    let (Some(message), Some(text), Some(close)) = (message, text, close) else { return false };
+    let viewport = crabpad::vline::AbsRect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 };
+    scaffold_contains(viewport, message) && scaffold_contains(message, text) && scaffold_contains(message, close)
+        && message.w >= 150.0 && message.h >= 35.0 && message.x > w as f32 * 0.5
+        && (message.x + message.w - (w as f32 - 12.0)).abs() <= 2.0 && (message.y - 12.0).abs() <= 2.0
+}
+
+fn scaffold_contains(outer: crabpad::vline::AbsRect, inner: crabpad::vline::AbsRect) -> bool {
+    [outer.x, outer.y, outer.w, outer.h, inner.x, inner.y, inner.w, inner.h].iter().all(|v| v.is_finite())
+        && outer.w > 0.0 && outer.h > 0.0 && inner.w > 0.0 && inner.h > 0.0
+        && inner.x >= outer.x - 1.0 && inner.y >= outer.y - 1.0
+        && inner.x + inner.w <= outer.x + outer.w + 1.0
+        && inner.y + inner.h <= outer.y + outer.h + 1.0
+}
+
+fn scaffold_overlay_gone(snapshot: &(crabpad::vline::Tree, VLayout)) -> bool {
+    ["scaffold-backdrop", "scaffold-dialog"].iter().all(|class| {
+        snapshot.0.find_by_class(class).is_none_or(|id| {
+            snapshot.0.get(id).is_some_and(|n| n.style.display == Some(crabpad::vline::style::DisplayKind::None))
+        })
+    })
+}
+
+fn scaffold_tap_class(app: &mut VlineApp, snapshot: &(crabpad::vline::Tree, VLayout), class: &str) -> Result<String, String> {
+    let id = snapshot.0.find_by_class(class).ok_or_else(|| format!("missing class={class}"))?;
+    scaffold_tap_id(app, snapshot, id)
+}
+
+fn scaffold_tap_id(app: &mut VlineApp, snapshot: &(crabpad::vline::Tree, VLayout), id: u32) -> Result<String, String> {
+    let rect = snapshot.1.rects.get(&id).ok_or_else(|| format!("missing rect node={id}"))?;
+    if rect.w <= 0.0 || rect.h <= 0.0 { return Err(format!("zero rect node={id} rect={rect:?}")); }
+    let (x, y) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    let hit = snapshot.1.hit_test(&snapshot.0, x, y).ok_or_else(|| format!("no hit target={id} rect={rect:?}"))?;
+    let mut cur = Some(hit);
+    while let Some(nid) = cur {
+        if nid == id {
+            let ops = app.tap_press(hit, x, y).ok_or_else(|| format!("no press-chain hit={hit}"))?;
+            return Ok(format!("target={id} hit={hit} rect={rect:?} ops={ops}"));
+        }
+        cur = snapshot.0.get(nid).and_then(|n| n.parent);
+    }
+    Err(format!("hit={hit} outside target={id} rect={rect:?}"))
+}
+
+fn scaffold_svg(snapshot: &(crabpad::vline::Tree, VLayout), class: &str) -> Option<(u32, crabpad::vline::AbsRect)> {
+    fn find(tree: &crabpad::vline::Tree, id: u32) -> Option<u32> {
+        let node = tree.get(id)?;
+        if node.tag == "svg" { return Some(id); }
+        node.children.iter().find_map(|&child| find(tree, child))
+    }
+    let id = find(&snapshot.0, snapshot.0.find_by_class(class)?)?;
+    let rect = snapshot.1.rects.get(&id).copied()?;
+    Some((id, rect))
+}
+
+fn scaffold_icon_color_ok(matched: usize, black: usize, total: usize, minimum: usize) -> bool {
+    matched >= minimum && matched <= total * 3 / 4 && black == 0
+}
+
+fn scaffold_color_pixels(pixels: &[u8], w: u32, h: u32, rect: crabpad::vline::AbsRect, expected: [u8; 3]) -> Option<(usize, usize, usize)> {
+    if pixels.len() != w as usize * h as usize * 4
+        || ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite())
+        || rect.x < 0.0 || rect.y < 0.0 || rect.w <= 0.0 || rect.h <= 0.0
+        || rect.x + rect.w > w as f32 || rect.y + rect.h > h as f32 { return None; }
+    let (mut matched, mut black, mut total) = (0, 0, 0);
+    for y in rect.y.floor() as u32..(rect.y + rect.h).ceil() as u32 {
+        for x in rect.x.floor() as u32..(rect.x + rect.w).ceil() as u32 {
+            let p = px_at(pixels, w, x, y);
+            matched += usize::from((0..3).all(|i| p[i].abs_diff(expected[i]) <= 2));
+            black += usize::from(p[..3].iter().all(|&v| v <= 2));
+            total += 1;
+        }
+    }
+    Some((matched, black, total))
+}
+
+fn scaffold_pixel_diff(a: &[u8], b: &[u8], w: u32, h: u32, rect: crabpad::vline::AbsRect) -> usize {
+    let mut changed = 0;
+    for y in (rect.y.max(0.0) as u32)..((rect.y + rect.h).ceil().min(h as f32) as u32) {
+        for x in (rect.x.max(0.0) as u32)..((rect.x + rect.w).ceil().min(w as f32) as u32) {
+            let i = ((y * w + x) * 4) as usize;
+            if a[i..i + 4] != b[i..i + 4] { changed += 1; }
+        }
+    }
+    changed
+}
+
 fn scene_mbox(out_prefix: &str) -> bool {
     let w = 960u32;
     let h = 560u32;
@@ -2118,8 +2807,7 @@ fn scene_mbox(out_prefix: &str) -> bool {
     load_bundled_fonts(&mut font);
     let mut swash = SwashCache::new();
 
-    let bundle = find_ui_bundle();
-    let mut app = VlineApp::new(&bundle);
+    let mut app = new_shot_scene(None, None);
 
     // 帧 0：未开弹窗
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
@@ -2220,9 +2908,8 @@ fn scene_banner(out_prefix: &str) -> bool {
     load_bundled_fonts(&mut font);
     let mut swash = SwashCache::new();
 
-    let bundle = find_ui_bundle();
     // 场景独立 QuickJS runtime（组件名与 `ui/native/entries/ui.js` 的 COMPONENTS 注册表镜像）
-    let mut app = VlineApp::new_scene(&bundle, Some("RecoveryBanner"), None);
+    let mut app = new_preview_scene(Some("RecoveryBanner"), None);
 
     // 帧 0：候选 3 条
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
@@ -2295,9 +2982,7 @@ fn scene_fileicon(out_prefix: &str) -> bool {
     load_bundled_fonts(&mut font);
     let mut swash = SwashCache::new();
 
-    let bundle = find_ui_bundle();
-    let mut app = VlineApp::new_scene(
-        &bundle,
+    let mut app = new_preview_scene(
         Some("FileIcon"),
         Some(r#"{"name":"main.ts","size":16}"#),
     );
@@ -2397,8 +3082,7 @@ fn scene_about(out_prefix: &str) -> bool {
     load_bundled_fonts(&mut font);
     let mut swash = SwashCache::new();
 
-    let bundle = find_ui_bundle();
-    let mut app = VlineApp::new_scene(&bundle, Some("AboutDialog"), None);
+    let mut app = new_preview_scene(Some("AboutDialog"), None);
 
     // 帧 0：读取中（memState.current === null）
     frame_vline(&mut app, &mut r, &mut font, &mut swash);
@@ -2536,34 +3220,224 @@ fn scene_about(out_prefix: &str) -> bool {
     !fail
 }
 
-/// 单帧：native 样式解析 → layout → paint → upload → draw
-fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swash: &mut SwashCache) {
-    let (w, h) = r.size();
-    // 浮层收敛（Teleport + vueuc Follower）：浮层在 JS 侧按「目标/容器的 DOM rect」
-    // 算位移，而 rect 的权威在 Rust 布局——故每帧把 layout rect 回传（`setRects`），
-    // JS 重算定位写样式后**重新布局**，直到 JS 不再产新 ops（≤6 轮，防病态振荡）。
-    // 无 `setRects` 的 entry 走原单趟路径，行为零变化。
-    let mut settled = None;
-    let rounds = if app.has_set_rects() { 6 } else { 1 };
+/// 只有回传不再产 ops 的那份快照能用于绘制/命中；耗尽轮数不回退到旧快照。
+fn settle_vline_rounds<T>(
+    rounds: usize,
+    mut next: impl FnMut() -> Result<(T, usize), String>,
+) -> Result<T, String> {
+    let mut changed = 0;
     for _ in 0..rounds {
-        // VlineApp 对外只暴露只读树；解析在这一帧的**副本**上完成，让离屏场景
-        // 与交互窗口都消费同一份主题/类名样式，同时不改动 JS ops 的权威树。
-        let mut tree = app.tree().clone();
-        tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
-        let Some(layout) = VLayout::build(&tree, w as f32, h as f32) else {
-            return;
-        };
-        if !app.has_set_rects() {
-            settled = Some((tree, layout));
-            break;
-        }
-        let changed = app.set_rects(&layout.rects_json(w as f32, h as f32));
-        settled = Some((tree, layout));
+        let (snapshot, ops) = next()?;
+        changed = ops;
         if changed == 0 {
-            break;
+            return Ok(snapshot);
         }
     }
-    let Some((tree, layout)) = settled else { return };
+    Err(format!("尺寸未收敛：rounds={rounds} last_ops={changed} expected=0"))
+}
+
+fn validate_layout_request(
+    width: u32, height: u32, dpi: f32, case_id: &str, run_id: &str, source_hash: &str,
+) -> Result<(), String> {
+    if width == 0 || height == 0 || width > 8192 || height > 8192
+        || !dpi.is_finite() || !(0.25..=4.0).contains(&dpi)
+    {
+        return Err(format!("invalid layout viewport={width}x{height} dpi={dpi}"));
+    }
+    if case_id.is_empty() || run_id.is_empty() || source_hash.len() != 64
+        || !source_hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("layout requires case, run and SHA-256 source identity".into());
+    }
+    Ok(())
+}
+
+fn layout_geometry_records(
+    tree: &crabpad::vline::Tree, layout: &VLayout, dpi: f32,
+) -> Result<Vec<serde_json::Value>, String> {
+    if !dpi.is_finite() || dpi <= 0.0 {
+        return Err(format!("invalid geometry dpi={dpi}"));
+    }
+    let mut ids = std::collections::BTreeMap::new();
+    for (index, node) in tree.nodes.iter().enumerate() {
+        let Some(node) = node else { continue };
+        let Some(id) = node.prop("data-layout-id") else { continue };
+        if id.is_empty() || ids.insert(id.to_string(), index as u32).is_some() {
+            return Err(format!("duplicate or empty data-layout-id={id:?}"));
+        }
+    }
+    if ids.is_empty() {
+        return Err("layout contains no data-layout-id elements".into());
+    }
+    let mut records = Vec::new();
+    for (id, node_id) in ids {
+        let rect = layout.rects.get(&node_id)
+            .ok_or_else(|| format!("missing rect id={id} node={node_id}"))?;
+        let physical = [rect.x, rect.y, rect.w, rect.h];
+        if physical.iter().any(|n| !n.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
+            return Err(format!("invalid rect id={id} physical={physical:?}"));
+        }
+        let mut parent = tree.get(node_id).and_then(|n| n.parent);
+        let mut parent_id = None;
+        for _ in 0..tree.nodes.len() {
+            let Some(p) = parent else { break };
+            let Some(node) = tree.get(p) else { break };
+            if let Some(name) = node.prop("data-layout-id") {
+                parent_id = Some(name.to_string());
+                break;
+            }
+            parent = node.parent;
+        }
+        records.push(serde_json::json!({
+            "id": id, "parent": parent_id, "physical": physical,
+            "css": physical.map(|n| n / dpi),
+        }));
+    }
+    Ok(records)
+}
+
+/// 离屏和活窗共用：解析副本 → 同源字体测量 → 回传 rect/刷新 RO → 重排。
+fn settle_vline(
+    app: &mut VlineApp,
+    font: &mut FontSystem,
+    w: u32,
+    h: u32,
+) -> Result<(crabpad::vline::Tree, VLayout), String> {
+    settle_vline_scaled(app, font, w as f32, h as f32, 1.0)
+}
+
+fn settle_vline_scaled(
+    app: &mut VlineApp, font: &mut FontSystem, width: f32, height: f32, dpi: f32,
+) -> Result<(crabpad::vline::Tree, VLayout), String> {
+    settle_vline_scaled_at(app, font, width, height, dpi, None)
+}
+
+fn settle_vline_scaled_at(
+    app: &mut VlineApp, font: &mut FontSystem, width: f32, height: f32, dpi: f32,
+    now: Option<std::time::Instant>,
+) -> Result<(crabpad::vline::Tree, VLayout), String> {
+    if !dpi.is_finite() || dpi <= 0.0 || !width.is_finite() || !height.is_finite()
+        || width <= 0.0 || height <= 0.0
+    {
+        return Err(format!("invalid layout viewport={width}x{height} dpi={dpi}"));
+    }
+    let (w, h) = (width * dpi, height * dpi);
+    let feedback = app.has_set_rects();
+    app.sync_images();
+    settle_vline_rounds(if feedback || now.is_some() { 6 } else { 1 }, || {
+        let mut tree = app.tree().clone();
+        let animated = app.resolve_frame_styles(&mut tree, ThemeKind::Dark, width, height, dpi,
+            &Default::default(), Default::default(), now);
+        let layout = VLayout::build_with_font(&tree, w, h, Some(&mut *font))
+            .ok_or_else(|| format!("布局失败：root={:?} frame={w}x{h} dpi={dpi}", tree.root))?;
+        let changed = if animated > 0 { animated } else if feedback {
+            let feedback = app.frame_rects_json_at(&tree, &layout, w, h, dpi, now);
+            app.set_rects(&feedback)
+        } else {
+            0
+        };
+        Ok(((tree, layout), changed))
+    })
+}
+
+/// 请求与编译期 hash 只证明 Rust 那一侧；必须再核对实际执行 bundle 的构建封印。
+fn validate_layout_source_seal(
+    requested: &str, embedded: &str, bundle_seal: Option<&str>,
+) -> Result<(), String> {
+    let seal = bundle_seal.filter(|seal| !seal.is_empty())
+        .ok_or_else(|| "layout fixture source seal missing from native bundle".to_string())?;
+    if seal.len() != 64 || !seal.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(format!("layout fixture source seal invalid: {seal:?}"));
+    }
+    if seal != requested || seal != embedded {
+        return Err(format!("layout fixture source seal mismatch requested={requested} embedded={embedded} bundle={seal}"));
+    }
+    Ok(())
+}
+
+fn layout_json_run(
+    output: &str, case_id: &str, width: u32, height: u32,
+    dpi: f32, run_id: &str, source_hash: &str,
+) -> Result<(), String> {
+    validate_layout_request(width, height, dpi, case_id, run_id, source_hash)?;
+    let fixture_hash = crabpad::sha256::sha256_hex(include_bytes!("../ui/src/scaffold/LayoutFixture.vue"));
+    if source_hash != fixture_hash {
+        return Err(format!("fixture source mismatch requested={source_hash} embedded={fixture_hash}"));
+    }
+    let path = std::path::Path::new(output);
+    if output.is_empty() || path.exists() {
+        return Err(format!("output missing or already exists: {}", path.display()));
+    }
+    let bundle_bytes = if let Some(assets) = PREVIEW_ASSETS.get() {
+        assets.bundle.as_bytes().to_vec()
+    } else {
+        let bundle = find_ui_bundle();
+        let bytes = std::fs::read(&bundle).map_err(|e| format!("bundle read: {e}"))?;
+        if let Some(error) = crabpad::asset_manifest::verify_bundle(&bundle) { return Err(error); }
+        bytes
+    };
+    let props = serde_json::json!({ "caseId": case_id }).to_string();
+    let mut app = new_preview_scene(Some("LayoutFixture"), Some(&props));
+    // 私有 VLINE 通道回读的是 bundle 中实际组件的只读封印；缺方法/抛错也按缺件拒绝。
+    // 必须在测量与创建 JSON 之前校验，不能用独立 nativeBundleHash 代替源码身份。
+    let bundle_seal = app.try_call_str_ret("__layoutSourceHash");
+    validate_layout_source_seal(source_hash, &fixture_hash, bundle_seal.as_deref())?;
+    let mut font = FontSystem::new();
+    if load_bundled_fonts(&mut font) == 0 {
+        return Err("bundled fonts missing; layout evidence is not certified".into());
+    }
+    let (tree, layout) = settle_vline_scaled(&mut app, &mut font, width as f32, height as f32, dpi)?;
+    let diag_text = app.diag();
+    let diag: serde_json::Value = serde_json::from_str(&diag_text)
+        .map_err(|e| format!("layout diag invalid: {e} {diag_text}"))?;
+    if diag["component"] != "LayoutFixture" || diag["error"] != "" || diag["warn"] != "" {
+        return Err(format!("layout runtime error: {diag_text}"));
+    }
+    let records = layout_geometry_records(&tree, &layout, dpi)?;
+    let result = serde_json::json!({
+        "schemaVersion": 1, "runId": run_id, "caseId": case_id,
+        "viewport": { "width": width, "height": height }, "dpi": dpi,
+        "sourceHash": fixture_hash,
+        "authorStylesHash": crabpad::sha256::sha256_hex(include_bytes!("../crates/crabpad-runtime/src/vline/native-styles.tbl")),
+        "nativeBundleHash": crabpad::sha256::sha256_hex(&bundle_bytes),
+        "rects": records,
+    });
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("output parent: {e}"))?;
+    }
+    use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(&result).map_err(|e| format!("geometry JSON: {e}"))?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+        .map_err(|e| format!("create geometry: {e}"))?;
+    file.write_all(&bytes).map_err(|e| format!("write geometry: {e}"))?;
+    app.unmount();
+    println!("layout-json: PASS case={case_id} dpi={dpi} elements={} output={}", records.len(), path.display());
+    Ok(())
+}
+
+/// 单帧：native 样式解析 → layout → paint → upload → draw，返回本帧命中快照。
+fn frame_vline(
+    app: &mut VlineApp,
+    r: &mut Renderer,
+    font: &mut FontSystem,
+    swash: &mut SwashCache,
+) -> (crabpad::vline::Tree, VLayout) {
+    let (w, h) = r.size();
+    let clock = app.host().frame_clock();
+    let (tree, layout) = if clock.is_frozen() {
+        let mut snapshot = None;
+        for _ in 0..128 {
+            app.pump_timers();
+            let frame = settle_vline_scaled_at(app, font, w as f32, h as f32, 1.0, Some(clock.now()))
+                .unwrap_or_else(|e| panic!("frame-vline: FAIL({e}) frame={w}x{h}"));
+            if !app.frame_pending() { snapshot = Some(frame); break; }
+            clock.advance(std::time::Duration::from_millis(16));
+        }
+        snapshot.unwrap_or_else(|| panic!("frame-vline: FAIL(phase did not finish in 128 driven frames) frame={w}x{h}"))
+    } else {
+        settle_vline(app, font, w, h)
+            .unwrap_or_else(|e| panic!("frame-vline: FAIL({e}) frame={w}x{h}"))
+    };
     let painted = vpaint(&tree, &layout, font);
     let mut scene = Scene::new(font);
 
@@ -2578,6 +3452,7 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
         bg_quads.push(*q);
     }
     scene.set_background(&bg_quads);
+    scene.set_shadows(&painted.shadows);
 
     // 文本
     let specs: Vec<LineSpec> = painted
@@ -2592,24 +3467,22 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
             line_height: td.line_height,
             weight: if td.bold { Weight::BOLD } else { Weight::NORMAL },
             family: &td.family,
+            shaped: td.shaped.as_ref(),
         })
         .collect();
     scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
 
-    let slots: Vec<Option<std::sync::Arc<crabpad::render::Asset>>> = painted
-        .images
-        .iter()
-        .map(|im| crabpad::render::asset_of(&im.src))
-        .collect();
+    let sources = painted.images.iter().map(|image| image.src.as_str()).collect::<Vec<_>>();
+    let slots = tree.images.present_at(&sources, None);
     let ispecs: Vec<ImageSpec> = painted
         .images
         .iter()
         .zip(slots.iter())
         .map(|(im, slot)| ImageSpec {
-            key: &im.src,
+            key: &slot.key,
             rect: im.rect,
             alpha: im.alpha,
-            asset: slot.as_deref(),
+            asset: slot.asset.as_deref(),
         })
         .collect();
     scene.set_images(&r.queue, &mut r.images, &ispecs);
@@ -2617,6 +3490,10 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
     r.upload(&mut scene);
     r.set_draw_order(painted.order.iter().map(|op| match *op {
         PaintOp::Quad(i) => SceneDraw::Quad(i),
+        PaintOp::Shadow(i) => SceneDraw::Shadow(i),
+        PaintOp::PushOpacity(alpha) => SceneDraw::PushOpacity(alpha), PaintOp::PopOpacity => SceneDraw::PopOpacity,
+        PaintOp::PushTransform(matrix) => SceneDraw::PushTransform(matrix), PaintOp::PopTransform => SceneDraw::PopTransform,
+        PaintOp::PushRoundedClip(clip) => SceneDraw::PushRoundedClip(clip), PaintOp::PopRoundedClip => SceneDraw::PopRoundedClip,
         PaintOp::Text(i) => SceneDraw::Text(i),
         PaintOp::Image(i) => SceneDraw::Image(i),
         PaintOp::Clip(c) => SceneDraw::Clip(c),
@@ -2625,6 +3502,7 @@ fn frame_vline(app: &mut VlineApp, r: &mut Renderer, font: &mut FontSystem, swas
     let view = r.offscreen_view().clone();
     r.draw(&view);
     r.poll_wait();
+    (tree, layout)
 }
 
 /// 找 vue-bundle.cjs（候选序由 `appshell::bundle_candidates` 统一给出：
@@ -2639,6 +3517,7 @@ fn normalize_vline_component(raw: &str) -> Option<&'static str> {
         "mbox" | "messagebox" | "message-box" => Some("MessageBox"),
         "banner" | "recoverybanner" | "recovery-banner" => Some("RecoveryBanner"),
         "fileicon" | "file-icon" | "icon" => Some("FileIcon"),
+        "scaffold" | "scaffoldapp" => Some("ScaffoldApp"),
         _ => None,
     }
 }
@@ -2684,6 +3563,13 @@ fn frame_diff(px0: &[u8], px1: &[u8]) -> (usize, f32) {
     (diff_px, max_delta)
 }
 
+fn preview_timer_wait(raw: &str) -> Option<std::time::Duration> {
+    let ms: f64 = raw.trim().parse().ok()?;
+    (ms.is_finite() && ms >= 0.0).then(|| {
+        std::time::Duration::from_millis(ms.ceil().clamp(1.0, 2147483647.0) as u64)
+    })
+}
+
 /// V 线窗口交互 App（--vline / --vline-ui <component>）
 struct VlineWindowApp {
     component: Option<String>,
@@ -2693,11 +3579,15 @@ struct VlineWindowApp {
     swash: Option<SwashCache>,
     app: Option<VlineApp>,
     layout: Option<VLayout>,
+    /// 和 layout/paint 同帧的解析树，不能拿未解析的 JS 权威树做命中。
+    hit_tree: Option<crabpad::vline::Tree>,
     /// 鼠标位置（物理像素，CursurMoved 更新）
     last_mouse: [f32; 2],
     /// 图像装载（第十一批）：解码在装载线程，到货标志驱动重铺场景。
     img_due: std::sync::Arc<std::sync::atomic::AtomicBool>,
     img_loader: Option<crabpad::render::ImageLoader>,
+    animation_visible: bool,
+    animation_visibility: crabpad::render::image::AnimationVisibility,
 }
 
 impl VlineWindowApp {
@@ -2711,9 +3601,12 @@ impl VlineWindowApp {
             swash: None,
             app: None,
             layout: None,
+            hit_tree: None,
             last_mouse: [0.0; 2],
             img_due: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             img_loader: None,
+            animation_visible: true,
+            animation_visibility: Default::default(),
         }
     }
 
@@ -2723,6 +3616,7 @@ impl VlineWindowApp {
             Some("AboutDialog") => "关于 CrabPad — V 线",
             Some("RecoveryBanner") => "恢复横幅 — CrabPad V 线",
             Some("FileIcon") => "文件图标 — CrabPad V 线",
+            Some("ScaffoldApp") => "CrabPad component scaffold",
             Some(_) | None => "CrabPad V 线控件工具包",
         }
     }
@@ -2732,9 +3626,8 @@ impl VlineWindowApp {
         }
         if let Some(ref comp) = self.component {
             // 真实 Vue 组件交互窗口（--vline-ui <component>）
-            let bundle = find_ui_bundle();
             let props = (comp == "FileIcon").then_some(r#"{"name":"main.ts","size":16}"#);
-            let mut app = VlineApp::new_scene(&bundle, Some(comp), props);
+            let mut app = new_preview_scene(Some(comp), props);
             // MessageBox 默认隐藏，自动打开弹窗
             if comp == "MessageBox" {
                 app.call_void("openConfirm");
@@ -2748,37 +3641,54 @@ impl VlineWindowApp {
         self.rebuild_scene();
     }
 
+    fn pump_preview_timers(&mut self) -> bool {
+        let changed = self.app.as_mut().filter(|app| app.has_pump_timers())
+            .is_some_and(|app| app.pump_timers() > 0);
+        if changed { self.rebuild_scene(); }
+        changed
+    }
+
+    fn css_animation_due(&self, now: std::time::Instant) -> bool {
+        self.animation_visible && self.app.as_ref().and_then(|app| app.css_deadline()).is_some_and(|deadline| deadline <= now)
+    }
+
+    fn image_animation_due(&self, now: std::time::Instant) -> bool {
+        self.animation_visible && self.app.as_ref().and_then(|app| app.tree().images.animation_deadline()).is_some_and(|deadline| deadline <= now)
+    }
+
+    fn set_animation_visible(&mut self, visible: bool) {
+        self.animation_visible = visible;
+        let now = std::time::Instant::now();
+        if let Some(app) = &self.app { app.set_animation_visible(visible, now); }
+        if !visible {
+            if let Some(app) = &self.app { app.tree().images.present_at(&[], Some(now)); }
+        } else {
+            self.rebuild_scene();
+            if let Some(window) = &self.window { window.request_redraw(); }
+        }
+    }
+
     fn rebuild_scene(&mut self) {
+        if !self.animation_visible { return; }
         let Some(ref mut app) = self.app else { return };
         let Some(ref mut r) = self.renderer else { return };
         let Some(ref mut font) = self.font else { return };
         let Some(ref mut swash) = self.swash else { return };
         let (w, h) = r.size();
-        let mut tree = app.tree().clone();
-        tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
-        let Some(mut layout) = VLayout::build(&tree, w as f32, h as f32) else {
-            self.layout = None;
-            return;
-        };
-        // 浮层收敛（边界 8）：与 `frame_vline` 同口径——vueuc 的 Follower 按假 DOM
-        // rect 算 transform，rect 的权威在这里，故回传后重新解析/布局直到 JS 不再
-        // 产 ops。少了这一环，交互窗口里的下拉/气泡会挂载但永远停在未定位处。
-        if app.has_set_rects() {
-            for _ in 0..6 {
-                if app.set_rects(&layout.rects_json(w as f32, h as f32)) == 0 {
-                    break;
-                }
-                tree = app.tree().clone();
-                tree.resolve_native_styles(ThemeKind::Dark, w as f32, h as f32);
-                match VLayout::build(&tree, w as f32, h as f32) {
-                    Some(l) => layout = l,
-                    None => break,
-                }
+        let now = std::time::Instant::now();
+        let (tree, layout) = match settle_vline_scaled_at(app, font, w as f32, h as f32, 1.0, Some(now)) {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.layout = None;
+                self.hit_tree = None;
+                eprintln!("vline-window: FAIL({e}) frame={w}x{h}");
+                r.set_draw_order(Vec::new());
+                return;
             }
-        }
+        };
+        let painted = vpaint(&tree, &layout, font);
         self.layout = Some(layout);
-        let Some(ref layout) = self.layout else { return };
-        let painted = vpaint(&tree, layout, font);
+        self.hit_tree = Some(tree);
 
         // 装载请求登记在解析期（tree 里见到 src 即登记）；此处只投递与取结果。
         let reqs = crabpad::render::take_requests();
@@ -2790,6 +3700,7 @@ impl VlineWindowApp {
 
         let mut scene = Scene::new(font);
         scene.set_background(&painted.quads);
+        scene.set_shadows(&painted.shadows);
         let specs: Vec<LineSpec> = painted
             .texts
             .iter()
@@ -2802,40 +3713,355 @@ impl VlineWindowApp {
                 line_height: td.line_height,
                 weight: if td.bold { Weight::BOLD } else { Weight::NORMAL },
                 family: &td.family,
+                shaped: td.shaped.as_ref(),
             })
             .collect();
         scene.set_lines(&r.queue, font, swash, &mut r.atlas, &specs);
-        // 图像层（第十一批）：须在 set_lines 之后——那里会重置 stats。
-        if !painted.images.is_empty() {
-            let slots: Vec<Option<std::sync::Arc<crabpad::render::Asset>>> = painted
-                .images
-                .iter()
-                .map(|im| crabpad::render::asset_of(&im.src))
-                .collect();
-            let ispecs: Vec<ImageSpec> = painted
-                .images
-                .iter()
-                .zip(slots.iter())
-                .map(|(im, slot)| ImageSpec {
-                    key: &im.src,
-                    rect: im.rect,
-                    alpha: im.alpha,
-                    asset: slot.as_deref(),
-                })
-                .collect();
-            scene.set_images(&r.queue, &mut r.images, &ispecs);
-        }
-        r.upload(&mut scene);
-        r.set_draw_order(painted.order.iter().map(|op| match *op {
+        let order = painted.order.iter().map(|op| match *op {
             PaintOp::Quad(i) => SceneDraw::Quad(i),
+            PaintOp::Shadow(i) => SceneDraw::Shadow(i),
+            PaintOp::PushOpacity(alpha) => SceneDraw::PushOpacity(alpha), PaintOp::PopOpacity => SceneDraw::PopOpacity,
+        PaintOp::PushTransform(matrix) => SceneDraw::PushTransform(matrix), PaintOp::PopTransform => SceneDraw::PopTransform,
+        PaintOp::PushRoundedClip(clip) => SceneDraw::PushRoundedClip(clip), PaintOp::PopRoundedClip => SceneDraw::PopRoundedClip,
             PaintOp::Text(i) => SceneDraw::Text(i),
             PaintOp::Image(i) => SceneDraw::Image(i),
             PaintOp::Clip(c) => SceneDraw::Clip(c),
-        }).collect());
+        }).collect::<Vec<_>>();
+        let rects = painted.images.iter().map(|image| image.rect).collect::<Vec<_>>();
+        let visible = crabpad::render::image_visibility(&order, &rects, (w, h)).expect("image visibility");
+        let sources = painted.images.iter().zip(&visible).map(|(image, visible)| if *visible { image.src.as_str() } else { "" }).collect::<Vec<_>>();
+        let frames = app.tree().images.present_at(&sources, Some(now));
+        let ispecs = painted.images.iter().zip(&frames).map(|(image, frame)| ImageSpec {
+            key: &frame.key, rect: image.rect, alpha: image.alpha, asset: frame.asset.as_deref(),
+        }).collect::<Vec<_>>();
+        scene.set_images(&r.queue, &mut r.images, &ispecs);
+        r.upload(&mut scene);
+        r.set_draw_order(order);
+    }
+}
+
+#[cfg(test)]
+mod component_preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_timer_wait_contract_sleeps_when_idle_and_bounds_due_work() {
+        assert_eq!(preview_timer_wait("-1"), None);
+        assert_eq!(preview_timer_wait(""), None);
+        assert_eq!(preview_timer_wait("NaN"), None);
+        assert_eq!(preview_timer_wait("Infinity"), None);
+        assert_eq!(preview_timer_wait("0"), Some(std::time::Duration::from_millis(1)));
+        assert_eq!(preview_timer_wait("0.5"), Some(std::time::Duration::from_millis(1)));
+        assert_eq!(preview_timer_wait("300"), Some(std::time::Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn product_preview_css_transition_uses_same_timed_snapshot_and_idle_deadline() {
+        use std::time::{Duration, Instant};
+        let mut preview = VlineWindowApp::new(None);
+        let mut app = VlineApp::from_source("globalThis.VLINE={mount(){return ''},take(){return ''},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}", None, None);
+        app.tree_mut().replay(&crabpad::vline::parse_ops("c\x1f1\x1fROOT\x1ec\x1f2\x1fdiv\x1ei\x1f2\x1f1\x1f-\x1ey\x1f2\x1fposition\x1fabsolute\x1ey\x1f2\x1fwidth\x1f20px\x1ey\x1f2\x1fheight\x1f20px\x1ey\x1f2\x1ftransition\x1fwidth 100ms linear"));
+        let mut font = FontSystem::new();
+        let start = Instant::now();
+        settle_vline_scaled_at(&mut app, &mut font, 200.0, 100.0, 1.0, Some(start)).unwrap();
+        app.tree_mut().replay(&crabpad::vline::parse_ops("y\x1f2\x1fwidth\x1f60px"));
+        for (ms, width) in [(0, 20.0), (50, 40.0), (100, 60.0)] {
+            let now = start + Duration::from_millis(ms);
+            let (tree, layout) = settle_vline_scaled_at(&mut app, &mut font, 200.0, 100.0, 1.0, Some(now)).unwrap();
+            assert_eq!(layout.rects[&2].w, width, "product preview elapsed={ms}");
+            assert_eq!(layout.hit_test_deep(&tree, width - 1.0, 10.0), Some(2));
+        }
+        assert_eq!(app.css_deadline(), None);
+        app.tree_mut().replay(&crabpad::vline::parse_ops("y\x1f2\x1fwidth\x1f20px"));
+        settle_vline_scaled_at(&mut app, &mut font, 200.0, 100.0, 1.0, Some(start + Duration::from_millis(110))).unwrap();
+        preview.app = Some(app);
+        assert!(preview.css_animation_due(start + Duration::from_millis(150)));
+        preview.set_animation_visible(false);
+        assert!(!preview.css_animation_due(start + Duration::from_secs(60)));
+        assert_eq!(preview.app.as_ref().unwrap().css_deadline(), None);
+    }
+
+    #[test]
+    fn product_preview_animation_deadline_is_independent_of_vue_timer_ops() {
+        use crabpad::render::image::{Asset, ImageContext, ImageFrame};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let mut preview = VlineWindowApp::new(None);
+        let mut app = VlineApp::from_source("globalThis.VLINE={mount(){return ''},take(){return ''},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}", None, None);
+        app.tree_mut().images = ImageContext::default();
+        let context = app.tree().images.clone();
+        context.note("animated");
+        let request = context.take_requests().pop().unwrap();
+        context.complete(&request, Ok(Asset::Animated { w: 1, h: 1, natural: [1, 1], plays: Some(1),
+            frames: [[255, 0, 0, 255], [0, 255, 0, 255]].into_iter().map(|color| ImageFrame { rgba: Arc::from(color), duration_ms: 30 }).collect() }));
+        preview.app = Some(app);
+        let now = Instant::now();
+        context.present_at(&["animated"], Some(now));
+        assert!(!preview.image_animation_due(now));
+        assert!(preview.image_animation_due(now + Duration::from_millis(30)));
+        context.present_at(&["animated"], Some(now + Duration::from_millis(60)));
+        assert!(!preview.image_animation_due(now + Duration::from_secs(5)));
+        preview.set_animation_visible(false);
+        assert_eq!(context.animation_deadline(), None);
+    }
+
+    #[test]
+    fn component_names_preserve_existing_aliases() {
+        for (input, expected) in [
+            (" scaffold ", "ScaffoldApp"), ("ScaffoldApp", "ScaffoldApp"),
+            ("ABOUT", "AboutDialog"), ("message-box", "MessageBox"),
+            ("recovery-banner", "RecoveryBanner"), ("icon", "FileIcon"),
+        ] {
+            assert_eq!(normalize_vline_component(input), Some(expected));
+        }
+        assert_eq!(normalize_vline_component("missing"), None);
+    }
+
+    #[test]
+    fn feedback_uses_only_the_settled_snapshot() {
+        let mut calls = 0;
+        let snapshot = settle_vline_rounds(6, || {
+            calls += 1;
+            Ok((calls, if calls < 3 { 2 } else { 0 }))
+        }).unwrap();
+        assert_eq!(snapshot, 3);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn exhausted_feedback_cannot_return_a_stale_snapshot() {
+        let result = settle_vline_rounds(6, || Ok(("stale", 1)));
+        assert!(result.unwrap_err().contains("rounds=6 last_ops=1 expected=0"));
+        let failed = settle_vline_rounds::<()>(6, || Err("layout failed".into()));
+        assert_eq!(failed.unwrap_err(), "layout failed");
+    }
+
+    #[test]
+    fn layout_geometry_records_reject_duplicate_or_invisible_ids() {
+        let mut tree = crabpad::vline::Tree::product();
+        tree.replay(&crabpad::vline::parse_ops(
+            "c\x1f1\x1fROOT\x1ec\x1f2\x1fdiv\x1ep\x1f2\x1fdata-layout-id\x1fbox\x1ey\x1f2\x1fwidth\x1f40px\x1ey\x1f2\x1fheight\x1f20px\x1ei\x1f2\x1f1\x1f-"
+        ));
+        let layout = VLayout::build(&tree, 200.0, 100.0).unwrap();
+        let rects = layout_geometry_records(&tree, &layout, 2.0).unwrap();
+        assert_eq!(rects[0]["physical"], serde_json::json!([0.0, 0.0, 40.0, 20.0]));
+        assert_eq!(rects[0]["css"], serde_json::json!([0.0, 0.0, 20.0, 10.0]));
+        tree.replay(&crabpad::vline::parse_ops(
+            "c\x1f3\x1fdiv\x1ep\x1f3\x1fdata-layout-id\x1fbox\x1ei\x1f3\x1f1\x1f-"
+        ));
+        assert!(layout_geometry_records(&tree, &layout, 2.0).unwrap_err().contains("duplicate"));
+        tree.replay(&crabpad::vline::parse_ops("r\x1f3\x1ey\x1f2\x1fdisplay\x1fnone"));
+        let hidden = VLayout::build(&tree, 200.0, 100.0).unwrap();
+        assert!(layout_geometry_records(&tree, &hidden, 2.0).unwrap_err().contains("rect"));
+    }
+
+    #[test]
+    fn layout_request_requires_valid_dimensions_and_source_identity() {
+        for dpi in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(validate_layout_request(960, 360, dpi, "case", "run", &"a".repeat(64)).is_err());
+        }
+        for (w, h) in [(0, 360), (960, 0), (20000, 360)] {
+            assert!(validate_layout_request(w, h, 1.0, "case", "run", &"a".repeat(64)).is_err());
+        }
+        assert!(validate_layout_request(960, 360, 1.5, "case", "run", &"a".repeat(64)).is_ok());
+        assert!(validate_layout_request(960, 360, 1.0, "", "run", &"a".repeat(64)).is_err());
+        assert!(validate_layout_request(960, 360, 1.0, "case", "run", "not-a-hash").is_err());
+    }
+
+    #[test]
+    fn layout_source_seal_rejects_missing_invalid_and_stale_bundle() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        assert!(validate_layout_source_seal(&b, &b, Some(&b)).is_ok());
+        for missing in [None, Some("")] {
+            assert!(validate_layout_source_seal(&b, &b, missing).unwrap_err().contains("missing"));
+        }
+        for invalid in ["not-a-hash".to_string(), "A".repeat(64), "g".repeat(64)] {
+            assert!(validate_layout_source_seal(&b, &b, Some(&invalid)).unwrap_err().contains("invalid"));
+        }
+        // A bundle + B Rust/request 不能冒称执行 B；同样不能绕过请求/编译期身份。
+        for (request, embedded, bundle) in [(&b, &b, &a), (&a, &b, &a), (&b, &a, &b)] {
+            let error = validate_layout_source_seal(request, embedded, Some(bundle)).unwrap_err();
+            assert!(error.contains("mismatch") && error.contains(request.as_str())
+                && error.contains(embedded.as_str()) && error.contains(bundle.as_str()), "{error}");
+        }
+    }
+
+    #[test]
+    fn preview_asset_names_reject_aliases_and_traversal() {
+        for name in ["ui-bundle.cjs", "fonts/OFL.txt", "fonts/NotoSansSC-Regular.ttf"] {
+            assert!(preview_relative_path(name), "{name}");
+        }
+        for name in ["", "../ui-bundle.cjs", "/ui-bundle.cjs", "fonts//OFL.txt", "fonts/./OFL.txt",
+            "fonts\\OFL.txt", "C:/ui-bundle.cjs", "NUL.txt", "fonts/com1.ttf", "fonts/file.", "fonts/name ", "a\nb"] {
+            assert!(!preview_relative_path(name), "invalid path accepted: {name:?}");
+        }
+        assert!(preview_build_id("revision+2026-11-08T00-00-00-000Z"));
+        for id in ["", "bad id", "bad/id", "+leading", "id\n"] { assert!(!preview_build_id(id), "{id:?}"); }
+        assert!(PreviewAssets::load(std::path::Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn preview_snapshot_uses_verified_bytes_after_disk_changes() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let root = std::env::temp_dir().join(format!("preview-snapshot-{}-{}", std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            std::fs::create_dir_all(root.join("fonts")).unwrap();
+            let bundle = find_ui_bundle();
+            std::fs::copy(&bundle, root.join("ui-bundle.cjs")).unwrap();
+            std::fs::copy(bundle.parent().unwrap().join("build-id.txt"), root.join("build-id.txt")).unwrap();
+            for name in ["NotoSansSC-Regular.ttf", "NotoSansSC-Bold.ttf", "OFL.txt"] {
+                std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts").join(name), root.join("fonts").join(name)).unwrap();
+            }
+            let id = std::fs::read_to_string(root.join("build-id.txt")).unwrap();
+            crabpad::asset_manifest::write_manifest(&root, id.trim(), "test").unwrap();
+            let assets = PreviewAssets::load(&root).unwrap();
+            std::fs::write(root.join("ui-bundle.cjs"), "throw new Error('disk-copy-must-not-be-executed');").unwrap();
+            std::fs::write(root.join("fonts/NotoSansSC-Regular.ttf"), "not-a-font").unwrap();
+            assert!(PreviewAssets::load(&root).unwrap_err().contains("ui-bundle.cjs"));
+            let app = VlineApp::from_source(&assets.bundle, Some("ScaffoldApp"), None);
+            let diag: serde_json::Value = serde_json::from_str(&app.diag()).unwrap();
+            assert_eq!(diag["error"], "", "{diag}");
+            assert_eq!(diag["component"], "ScaffoldApp");
+            assert_eq!(scaffold_text(app.tree(), "scaffold-count"), "Count: 0");
+            let mut font = FontSystem::new();
+            assert_eq!(assets.load_fonts(&mut font).unwrap(), 2);
+            app.unmount();
+            std::fs::remove_dir_all(root).unwrap();
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn no_feedback_is_one_pass() {
+        let mut calls = 0;
+        let snapshot = settle_vline_rounds(1, || { calls += 1; Ok((7, 0)) }).unwrap();
+        assert_eq!((snapshot, calls), (7, 1));
+    }
+
+    #[test]
+    fn scaffold_card_contains_real_component_content_at_all_dpis() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let mut font = FontSystem::new();
+            load_bundled_fonts(&mut font);
+            for dpi in [1.0, 1.5, 2.0] {
+                let mut app = new_preview_scene(Some("ScaffoldApp"), None);
+                let snapshot = settle_vline_scaled(&mut app, &mut font, 960.0, 640.0, dpi).unwrap();
+                scaffold_tap_class(&mut app, &snapshot, "scaffold-open").unwrap();
+                let snapshot = settle_vline_scaled(&mut app, &mut font, 960.0, 640.0, dpi).unwrap();
+                let card = scaffold_rect(&snapshot, "scaffold-dialog").expect("real Card box");
+                assert!((card.w - 360.0 * dpi).abs() <= 1.0, "dpi={dpi} card={card:?}");
+                for class in ["scaffold-dialog-title", "scaffold-dialog-description", "scaffold-close"] {
+                    let child = scaffold_rect(&snapshot, class).expect("real content box");
+                    assert!(scaffold_contains(card, child), "dpi={dpi} class={class} card={card:?} child={child:?}");
+                }
+                let diag: serde_json::Value = serde_json::from_str(&app.diag()).unwrap();
+                assert_eq!(diag["error"], "", "{diag}");
+                assert_eq!(diag["warn"], "", "{diag}");
+                app.unmount();
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn message_icon_color_probe_rejects_dark_missing_and_invalid_regions() {
+        use crabpad::vline::AbsRect;
+        let sample = AbsRect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 };
+        let solid = [99, 226, 183, 255].repeat(400);
+        let (matched, black, total) = scaffold_color_pixels(&solid, 20, 20, sample, [99, 226, 183]).unwrap();
+        assert!(!scaffold_icon_color_ok(matched, black, total, 100), "solid background must not stand in for an SVG glyph");
+        let rect = AbsRect { x: 1.0, y: 1.0, w: 2.0, h: 2.0 };
+        let mut pixels = [72, 72, 78, 255].repeat(16);
+        assert_eq!(scaffold_color_pixels(&pixels, 4, 4, rect, [99, 226, 183]), Some((0, 0, 4)));
+        pixels[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 4].copy_from_slice(&[0, 0, 0, 255]);
+        assert_eq!(scaffold_color_pixels(&pixels, 4, 4, rect, [99, 226, 183]), Some((0, 1, 4)));
+        for expected in [[99, 226, 183], [167, 167, 170]] {
+            pixels[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 4].copy_from_slice(&[expected[0], expected[1], expected[2], 255]);
+            assert_eq!(scaffold_color_pixels(&pixels, 4, 4, rect, expected), Some((1, 0, 4)));
+        }
+        for bad in [AbsRect { x: -0.1, ..rect }, AbsRect { x: 3.0, ..rect },
+            AbsRect { w: 0.0, ..rect }, AbsRect { h: f32::NAN, ..rect }] {
+            assert_eq!(scaffold_color_pixels(&pixels, 4, 4, bad, [99, 226, 183]), None);
+        }
+        assert_eq!(scaffold_color_pixels(&pixels[..60], 4, 4, rect, [99, 226, 183]), None);
+    }
+
+    #[test]
+    fn message_geometry_rejects_overflow_and_clipped_content() {
+        use crabpad::vline::AbsRect;
+        let message = AbsRect { x: 724.0, y: 12.0, w: 224.0, h: 42.0 };
+        let text = AbsRect { x: 774.0, y: 22.0, w: 128.0, h: 22.0 };
+        let close = AbsRect { x: 912.0, y: 25.0, w: 16.0, h: 16.0 };
+        assert!(scaffold_message_geometry(Some(message), Some(text), Some(close), 960, 640));
+        for invalid in [AbsRect { h: 800.0, ..message }, AbsRect { h: f32::INFINITY, ..message }] {
+            assert!(!scaffold_message_geometry(Some(invalid), Some(text), Some(close), 960, 640), "message outside viewport: {invalid:?}");
+        }
+        for invalid in [AbsRect { w: 220.0, ..text }, AbsRect { y: 48.0, ..text }, AbsRect { x: f32::NAN, ..text }] {
+            assert!(!scaffold_message_geometry(Some(message), Some(invalid), Some(close), 960, 640), "clipped content: {invalid:?}");
+        }
+        assert!(!scaffold_message_geometry(Some(message), Some(text), Some(AbsRect { x: 944.0, ..close }), 960, 640));
+        assert!(!scaffold_message_geometry(Some(message), None, Some(close), 960, 640));
+    }
+
+    #[test]
+    fn scaffold_enclosure_rejects_overflow_and_nonfinite_boxes() {
+        use crabpad::vline::AbsRect;
+        let card = AbsRect { x: 300.0, y: 226.0, w: 360.0, h: 188.0 };
+        let child = AbsRect { x: 325.0, y: 332.0, w: 310.0, h: 34.0 };
+        assert!(scaffold_contains(card, child));
+        assert!(!scaffold_contains(AbsRect { y: 309.0, h: 22.0, ..card }, child), "old narrow-card counterexample");
+        for outside in [
+            AbsRect { x: 298.0, ..child }, AbsRect { y: 224.0, ..child },
+            AbsRect { x: 352.0, ..child }, AbsRect { y: 382.0, ..child },
+            AbsRect { x: f32::NAN, ..child }, AbsRect { w: f32::INFINITY, ..child },
+            AbsRect { w: 0.0, ..child },
+        ] {
+            assert!(!scaffold_contains(card, outside), "outside={outside:?}");
+        }
+    }
+
+    #[test]
+    fn dismissal_does_not_accept_a_retained_backdrop_without_a_rect() {
+        let mut tree = crabpad::vline::Tree::product();
+        tree.replay(&crabpad::vline::parse_ops(
+            "c\x1f1\x1fROOT\x1ec\x1f2\x1fdiv\x1ep\x1f2\x1fclass\x1fscaffold-backdrop\x1ei\x1f2\x1f1\x1f-"
+        ));
+        let mut layout = VLayout::build(&tree, 960.0, 640.0).expect("retained backdrop layout");
+        layout.rects.clear();
+        layout.content_rects.clear();
+        layout.text_rects.clear();
+        layout.cursors.clear();
+        layout.frame_ctx = Default::default();
+        assert!(!scaffold_overlay_gone(&(tree.clone(), layout.clone())));
+        tree.replay(&crabpad::vline::parse_ops("r\x1f2"));
+        assert!(scaffold_overlay_gone(&(tree, layout)));
     }
 }
 
 impl ApplicationHandler for VlineWindowApp {
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
+        if self.animation_visible && matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            let changed = self.pump_preview_timers();
+            let now = std::time::Instant::now();
+            let animated = self.image_animation_due(now) || self.css_animation_due(now);
+            if animated { self.rebuild_scene(); }
+            if changed || animated {
+                if let Some(window) = &self.window { window.request_redraw(); }
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // 每次事件后重新查截止时间；只排 callback、没有立即 ops 的点击也能唤醒。
+        let wait = self.app.as_ref().filter(|app| app.has_pump_timers())
+            .and_then(|app| preview_timer_wait(&app.timer_wait_ms()));
+        let now = std::time::Instant::now();
+        let timer = wait.map(|wait| now + wait);
+        let image = self.app.as_ref().and_then(|app| app.tree().images.animation_deadline());
+        let css = self.app.as_ref().and_then(|app| app.css_deadline());
+        let deadline = self.animation_visible.then(|| timer.into_iter().chain(image).chain(css).min()).flatten();
+        el.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if let Some(window) = &self.window {
             // resumed 可多次到达：保留原 window/surface/QuickJS 状态，不重复创建。
@@ -2889,10 +4115,10 @@ impl ApplicationHandler for VlineWindowApp {
                 ..
             } => {
                 self.ensure_ready();
-                let Some(ref app) = self.app else { return };
+                let Some(ref tree) = self.hit_tree else { return };
                 let Some(ref layout) = self.layout else { return };
                 let (mx, my) = (self.last_mouse[0], self.last_mouse[1]);
-                if let Some(id) = layout.hit_test(app.tree(), mx, my) {
+                if let Some(id) = layout.hit_test(tree, mx, my) {
                     if let Some(ref mut app) = self.app {
                         let changed = app.tap_press(id, mx, my).unwrap_or(0);
                         if changed > 0 {
@@ -2908,6 +4134,7 @@ impl ApplicationHandler for VlineWindowApp {
                 self.last_mouse = [position.x as f32, position.y as f32];
             }
             WindowEvent::RedrawRequested => {
+                if !self.animation_visible { return; }
                 if self.window.as_ref().is_some_and(|w| {
                     let size = w.inner_size();
                     size.width == 0 || size.height == 0
@@ -2915,9 +4142,12 @@ impl ApplicationHandler for VlineWindowApp {
                     return;
                 }
                 self.ensure_ready();
+                self.pump_preview_timers();
                 if self
                     .img_due
                     .swap(false, std::sync::atomic::Ordering::AcqRel)
+                    || self.image_animation_due(std::time::Instant::now())
+                    || self.css_animation_due(std::time::Instant::now())
                 {
                     // 解码到货：装配它的场景还是旧的（无图），先重铺再画。
                     self.rebuild_scene();
@@ -2926,11 +4156,17 @@ impl ApplicationHandler for VlineWindowApp {
                     let _ = r.draw_to_surface();
                 }
             }
+            WindowEvent::Occluded(hidden) => {
+                let visible = self.animation_visibility.set_occluded(hidden);
+                self.set_animation_visible(visible);
+            }
             WindowEvent::Resized(size) => {
+                let visible = self.animation_visibility.set_size((size.width, size.height));
                 // 最小化期间不将 0×0 钳成 1×1 重配 surface；恢复尺寸后再布局。
-                if size.width == 0 || size.height == 0 {
-                    return;
-                }
+                if !visible { self.set_animation_visible(false); }
+                if size.width == 0 || size.height == 0 { return; }
+                self.animation_visible = visible;
+                if let Some(app) = &self.app { app.set_animation_visible(visible, std::time::Instant::now()); }
                 if let Some(ref mut r) = self.renderer {
                     r.resize(size.width, size.height);
                     self.rebuild_scene();

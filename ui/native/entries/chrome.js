@@ -18,31 +18,22 @@
 
 import '../components/host-shims.js'
 import '../components/editor-shim.js'
-import { createRenderer, h, reactive } from 'vue'
+import { createRenderer, h, reactive, Transition, TransitionGroup } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createShell, createTransport, createTap } from '../components/ops-core.js'
 
 // —— 真实三件套（源码零改动）——
-import MenuBar from 'D:/cache/code_agent/workspace/te/ui/src/components/MenuBar.vue'
-import TabBar from 'D:/cache/code_agent/workspace/te/ui/src/components/TabBar.vue'
-import StatusBar from 'D:/cache/code_agent/workspace/te/ui/src/components/StatusBar.vue'
+import MenuBar from '../../src/components/MenuBar.vue'
+import TabBar from '../../src/components/TabBar.vue'
+import StatusBar from '../../src/components/StatusBar.vue'
 
-import { msgState, confirmBox, settleMsgBox } from 'D:/cache/code_agent/workspace/te/ui/src/msgbox'
-import { useUi } from 'D:/cache/code_agent/workspace/te/ui/src/stores/ui'
-import { useDocuments } from 'D:/cache/code_agent/workspace/te/ui/src/stores/documents'
-import { useSettings } from 'D:/cache/code_agent/workspace/te/ui/src/stores/settings'
+import { msgState, confirmBox, settleMsgBox } from '../../src/msgbox'
+import { useUi } from '../../src/stores/ui'
+import { useDocuments } from '../../src/stores/documents'
+import { useSettings } from '../../src/stores/settings'
 
 const shell = createShell()
 const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps })
-
-/** Transition 空实现（sheet 层不做动画；与 app-entry 同款血训：isProd 编译会把
- *  <Transition> 直连 vue 内置组件，故 build 侧 isBuiltInComponent 恒 false） */
-const NoopTransition = {
-  props: ['name', 'mode'],
-  setup(props, { slots }) {
-    return () => (slots.default ? slots.default() : null)
-  },
-}
 
 const appState = reactive({
   scale: 1,
@@ -96,7 +87,8 @@ const transport = createTransport(shell)
 
 function makeApp(root) {
   const a = renderer.createApp(root)
-  a.component('Transition', NoopTransition)
+  a.component('Transition', Transition)
+  a.component('TransitionGroup', TransitionGroup)
   a.config.errorHandler = shell.onError
   a.config.warnHandler = shell.onWarn
   if (!pinia) {
@@ -109,7 +101,7 @@ function makeApp(root) {
 
 /** 懒装载 MessageBox（dialog overlay 用；避免 chrome 形态白挂一个常量组件） */
 let MessageBoxMount = null
-import MessageBox from 'D:/cache/code_agent/workspace/te/ui/src/components/MessageBox.vue'
+import MessageBox from '../../src/components/MessageBox.vue'
 MessageBoxMount = MessageBox
 
 const VLINE = {
@@ -191,6 +183,15 @@ const VLINE = {
     })
   },
   // 热修 §13 定稿语义（按类型派发 + 带坐标 + target=命中元素），见 ops-core.js
+  imageState: shell.imageState,
+  transitionEvent: shell.transitionEvent,
+  animationEvent: shell.animationEvent,
+  pumpTimers() { return VLINE.tick() },
+  timerWaitMs() { return String(globalThis.__vlineTimerWaitMs?.() ?? -1) },
+  setRects(json) {
+    shell.setRects(JSON.parse(json))
+    return shell.join()
+  },
   tap: createTap(shell),
   take: () => shell.take(),
   unmount() {
