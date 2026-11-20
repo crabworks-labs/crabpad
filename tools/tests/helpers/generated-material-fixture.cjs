@@ -81,7 +81,7 @@ function ordinaryFixturePath(file, directory = false) {
   return resolved
 }
 function createGeneratedMaterialFixture(baseDirectory) {
-  const base = path.resolve(baseDirectory || path.join(REPO, 'target/native-autonomous-20261115/generated-material-implementation/fixtures'))
+  const base = path.resolve(baseDirectory || path.join(REPO, 'target/tmp/generated-material-fixtures'))
   const target = path.join(REPO, 'target') + path.sep
   if (!base.startsWith(target)) throw new Error('Generated fixture scratch must remain under target/')
   ordinaryFixturePath(base, true); fs.mkdirSync(base, { recursive: true }); ordinaryFixturePath(base, true)

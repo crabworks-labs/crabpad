@@ -9,7 +9,7 @@ const shared = require('./helpers/generated-material-fixture.cjs')
 const generated = require('../lib/generated-materials.cjs')
 const normalizer = require('../capture-generated-components.cjs')
 const ROOT = path.resolve(__dirname, '../..')
-const BASE = path.join(ROOT, 'target/session-resume-20261116/material-review-red/fixtures')
+const BASE = path.join(ROOT, 'target/tmp/generated-material-review-fixtures')
 const MODULE = path.join(ROOT, 'tools/lib/generated-materials.cjs')
 const { COMPANION, digest, fileRow } = shared
 const token = name => '$' + '{' + name + '}'

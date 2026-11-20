@@ -13,8 +13,8 @@
 /dist
 ui/*.log
 /shot.png
-.superpowers
-docs
+# docs/ 已于 2026-11-19 纳入版本管理（模块化文档，八模块 design/ui/plan）；
+# 根 .superpowers/ 已删除；批次证据落 .tmp/test-evidence/（下方 .tmp 规则覆盖）
 *.exe
 .zcode/
 

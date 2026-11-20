@@ -79,9 +79,8 @@ impl Repo {
             ui_src: root.join("ui").join("src"),
             ledger: root
                 .join("docs")
-                .join("superpowers")
-                .join("specs")
-                .join("2026-10-14-crabpad-parity-ledger.md"),
+                .join("native-runtime")
+                .join("parity-ledger.md"),
             root,
         })
     }
@@ -218,7 +217,7 @@ fn usage() {
     println!("                               层叠诊断：上下文树 + 指定类的「后画且相交」节点 + 中心点命中归属（devtool）");
     println!("  asr-assets [--package <id>] [--asr-root <dir>]  ASR 随包资产校验（清单/哈希/版本配对）");
     println!("  check-asr [--package <id>] [--asr-root <dir>] [--wav <file>] [--lang zh|en|auto] [--expect <substr>]");
-    println!("  archive-evidence <批次标签>   把 target/verify 证据搬到 docs/test-evidence/<批次>/ 并自列哈希");
+    println!("  archive-evidence <批次标签>   把 target/verify 证据搬到 .tmp/test-evidence/<批次>/ 并自列哈希");
 }
 
 /// 摘掉参数里的某个 flag（flag 与它的值一起摘）。
@@ -368,8 +367,8 @@ mod tests {
             bundles: root.join("target").join("bundles"),
             appshell: root.join("src").join("appshell.rs"),
             ui_src: root.join("ui").join("src"),
-            ledger: root.join("docs").join("superpowers").join("specs")
-                .join("2026-10-14-crabpad-parity-ledger.md"),
+            ledger: root.join("docs").join("native-runtime")
+                .join("parity-ledger.md"),
             root: root.clone(),
         };
         let cwd = std::env::current_dir().unwrap();
@@ -447,7 +446,7 @@ mod tests {
     fn discover_accepts_an_explicit_root_with_cargo_toml() {
         let r = Repo::discover(Some(env!("CARGO_MANIFEST_DIR"))).unwrap();
         assert!(r.appshell.ends_with("src/appshell.rs"));
-        assert!(r.ledger.ends_with("2026-10-14-crabpad-parity-ledger.md"));
+        assert!(r.ledger.ends_with("parity-ledger.md"));
         assert!(Repo::discover(Some(&(env!("CARGO_MANIFEST_DIR").to_string() + "\\无此目录"))).is_err());
     }
 }

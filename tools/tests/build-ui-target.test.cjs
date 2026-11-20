@@ -111,7 +111,7 @@ function verifyRun(trace, directory) {
 }
 
 const defaultDirectory = path.join(ROOT, 'target/bundles')
-const evidence = 'target/native-autonomous-20261115/product-validation/bundle-target'
+const evidence = 'target/tmp/build-ui-target'
 const absoluteTarget = path.join(ROOT, evidence, 'absolute target 中文')
 const relativeTarget = path.join(evidence, 'relative target')
 const cases = [

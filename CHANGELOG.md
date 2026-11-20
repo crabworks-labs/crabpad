@@ -43,8 +43,8 @@
   Browser Use 采集结果即 FAIL，属目标明示保留的浏览器边界，冻结采集目录
   已备好 `target/webref-capture-20261119/`）；smoke **7/7**（含新增 scaffold
   活窗例）
-- **本地证据**：[批次索引](docs/test-evidence/2026-11-19-scaffold-chain-real/README.md)
-  与 `checksums.json` 留在本机，不随源码提交。逐文件复核 72,950 个文件，零差异。
+- **本地证据**：批次索引与 `checksums.json` 曾留本机（历史证据目录已于 2026-11-19 文档整理清理），
+  不随源码提交。逐文件复核 72,950 个文件，零差异。
   Rust、vue-tsc 和七例 smoke 的本轮原始日志未找回；上述三项为运行记录，旧批次
   日志不替代本轮证据。
 
@@ -297,7 +297,7 @@
 
 ### 真机保修真改与打包（2026-10-21，热修批次 P0 + §6）
 
-设计规格 `docs/superpowers/specs/2026-10-21-native-fidelity-hotfix-and-packaging-design.md`
+设计规格已随 2026-11-19 文档整理删除，相关要点并入 `docs/build-release/design.md`（git 历史可查）。
 （用户四点真机反馈驱动：exe 入口 / 黑底 / 弹窗接层与卡顿 / 版面错位）。
 
 - **默认亮色**：呈现层缺省主题由 dark 改 light，与在产版本一致；`app-base` 取证帧亮色像素断言在场。
@@ -461,7 +461,7 @@
   `target/verify/logs/<序号>-<闸门名>.txt`、结论汇总写 `target/verify/verdict.txt`，开跑前先清空
   `logs/`（否则改了名的上一轮日志会与新一轮凑成假配平）；新增 `crabpad-tools archive-evidence <批次>`
   把整棵 `target/verify` + 打包对账（含「打包 exe 与被测二进制是否逐字节相同」）搬到
-  `docs/test-evidence/<批次>/` 并自列 `checksums.txt`。**为什么必须搬**：`build-all.ps1` 的 ⓪ 步
+  `.tmp/test-evidence/<批次>/`（2026-11-19 起改落该 Git 忽略目录）并自列 `checksums.txt`。**为什么必须搬**：`build-all.ps1` 的 ⓪ 步
   每次编译前清空 `target/`（第十二批定的规矩），不搬则「本轮 32 帧 fails=0」只剩一句口头结论。
   四条 fail-closed 判据全部在写入**之前**拒绝：缺结论表 / 日志数 ≠ 闸门行数 / 打包三件套不齐 /
   批次目录已存在且非空。
@@ -497,8 +497,8 @@
   `target/release/gui-poc.exe` 逐字节相同（exe MD5 `cf1f9c55ea325af16e361cd274320403` /
   SHA-256 `cfe3b7c7743ba06e7df3831981df258e39b57f41c8de6690c3a76c68ee903dea`，
   zip MD5 `9ca4282666b7b09710bc15f022f586cd` / SHA-256 `23bc87012b346c4822210e2172a4d7cc6ea7c6ef49984b18ccda92b1e9a13a66`）；
-  证据归档 `docs/test-evidence/2026-10-23-批次15/`（结论表 + 14 份日志 + 单测/活窗日志 +
-  三套截图 + `batch15-context/` + `package.txt` + `checksums.txt` 89 条，复制进 `docs/` 后
+  证据归档已随 2026-11-19 文档整理清理（结论表 + 14 份日志 + 单测/活窗日志 +
+  三套截图 + `batch15-context/` + `package.txt` + `checksums.txt` 89 条，复制后
   逐文件复核无一条不符）。执行记录：设计规格 §26；台账 A.35。
 
 ### 已知缺口（本轮不做，用户明示）

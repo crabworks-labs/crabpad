@@ -1,12 +1,14 @@
 # Batch30 CSS 能力与验证边界
 
+> **证据留痕说明（2026-11-19）**：本文引用的历史证据已随文档与构建目录整理清理，不再在盘上；结论文字保留为历史记录，git 历史可查。当前验收口径见 `docs/build-release/design.md`。
+
 > **机器可读清单注记（2026-11-15）**：[CSS 能力清单](../../../tools/css-capabilities.json) 与 [校验器](../../../tools/lib/css-capabilities.cjs) 把当前有界/定向支持及未认证范围交给 starter 作者；生成的项目保留 `native/css-capabilities.json`，非法声明在输出目录创建前失败。清单是能力边界与仓库证据引用，不是本次渲染测试通过记录，不改变本文历史数字，也不能替代缺失的浏览器、活窗或 clean 发布验收。当前公开 API 与最新兼容状态以 [README](README.md) 和 [COMPATIBILITY](COMPATIBILITY.md) 为准。
 
 > **后续接口注记（2026-11-13）**：absolute static祖先跳过/fixed视口ICB、有界@media与!important、减弱运动、Modal/Slider/Select/Menu键盘及通知溢出已有新开发态原生/GPU合同；这些不改变本文历史102组合与浏览器缺测结果。当前状态见 [COMPATIBILITY](COMPATIBILITY.md)。
 
 > **后续接口注记（2026-11-09）**：本文保留 Batch30 历史数字，不代表后续脚手架计划已结束。当前实现/缺口见 [COMPATIBILITY](COMPATIBILITY.md)。布局检查器已删除 shell 浏览器采集分支，必须导入官方 Browser Use 的实际测量；缺导入立即失败，部分导入仍检查全部 102 组合。
 
-> **本轮已关闭（2026-11-05）**：按用户要求结束本轮执行，状态为 `CLOSED_WITH_DEFERRED_VALIDATION`。下述失败、缺测及未认证边界保持原样，不表示完整验收通过。关闭记录见 [Batch30 本轮关闭记录](../../../docs/test-evidence/2026-11-05-batch30-closure.md)。
+> **本轮已关闭（2026-11-05）**：按用户要求结束本轮执行，状态为 `CLOSED_WITH_DEFERRED_VALIDATION`。下述失败、缺测及未认证边界保持原样，不表示完整验收通过。关闭记录已随 2026-11-19 文档整理清理（git 历史可查）。
 
 本文补充 `ui/src/scaffold/README.md`，不是完整浏览器兼容性声明。文中命令与代码位置均从仓库根目录解释；链接按当前文档位置解析。scaffold 页面作者的源码 API **仍为六项**，没有因布局夹具或验证工具增加导出。Batch29 的组件点击、截图与活窗结论只覆盖当时的场景，不外推为本批 CSS、多 DPI 或浏览器全量保真结论。
 
@@ -46,7 +48,7 @@
 - strict import 重建浏览器参照后，三项来源封印与 `browser-final-23/browser-results.json` 原始采集一致，才复用这些**既有真实测量**与新产品对照；本轮未重新启动浏览器。34 个通过组合为 **17 family × 两种 CSS 宽度（480、960）× 实际 DPR=1**。其余 68 个唯一失败原因均为 `side=browser`、`kind=schema`、`message="Missing envelope"`：DPR=1.5 缺 34 条，DPR=2 缺 34 条。没有放宽 1 物理 px 阈值、缩矩阵或伪造 DPR。
 - legacy webref 本轮 **NOT_RUN**，当前脚本的 shell 浏览器启动路径不在 agent 路径执行；完整 **18 项 verify 未完成**，无最终 clean 后验收、package 或 `archive-evidence` 产品收口。红闸不组包。
 
-修复前稳定证据已复制到 `docs/test-evidence/2026-11-05-batch30-partial-investigation/`：2027 份原始文件、2029 条校验记录、0 mismatch，明确 **INCOMPLETE_NOT_RELEASE_EVIDENCE**。本次 Card/行高修复与 postfix-35 的新证据独立留在 `docs/test-evidence/2026-11-05-batch30-card-lineheight-partial/`（见 `INDEX.md`、`snapshot-manifest.json`、`checksums.txt`），同样标为未收口；不倒填或改变修复前快照。
+修复前稳定证据（2027 份原始文件、2029 条校验记录、0 mismatch，明确 **INCOMPLETE_NOT_RELEASE_EVIDENCE**）与本次 Card/行高修复、postfix-35 的新证据均已随 2026-11-19 文档整理清理（git 历史可查），同样标为未收口；不倒填或改变修复前快照结论。
 
 ## 有界能力矩阵
 

@@ -106,11 +106,13 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   的 verdict 行里，闸门一律按「exit=0 **且** verdict 为真」双闸收口；只看退出码会把红轮读成绿轮。
   缺 release 二进制时三条截图档**照记 FAIL**（缺件不能是静默绿）。闸门自己的区分力由
   `tools/tests/verify-gates.test.cjs` 用真实红/绿日志喂出来（判据必须有行为探针，见 A.26b）
-- **每步留底 + 收口归档（2026-10-23 第十五批 E）**：`verify.cjs` 把每档的**原始 stdout+stderr**
+- **每步留底 + 收口归档（2026-10-23 第十五批 E；2026-11-19 起证据落 `.tmp/test-evidence/`）**：
+  `verify.cjs` 把每档的**原始 stdout+stderr**
   写 `target/verify/logs/<序号>-<闸门名>.txt`、把结论汇总写 `target/verify/verdict.txt`
   （开跑前先清空 `logs/`，否则改了闸门名的上一轮日志会跟新一轮凑成假配平）；随后
   `crabpad-tools.exe archive-evidence <批次标签>` 把整棵 `target/verify` + 打包对账搬到
-  `docs/test-evidence/<批次标签>/`（含 `checksums.txt` 自列哈希）。**为什么必须搬出来**：
+  `.tmp/test-evidence/<批次标签>/`（含 `checksums.txt` 自列哈希；Git 忽略，docs/ 不再存证据）。
+  **为什么必须搬出来**：
   `build-all.ps1` 的 ⓪ 步每次编译前清空 `target/`（防陈旧目检素材，规矩在第十二批），
   不搬则「本轮 32 帧 fails=0」只剩一句口头结论。四条 fail-closed 判据：缺结论表 /
   日志数 ≠ 闸门行数 / 打包三件套不齐 / 批次目录已存在且非空——全在写入**之前**拒绝
@@ -125,7 +127,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `src/tools/check.rs`，跑的是**产品真正使用的 QuickJS + 同一份 `VlineHost` 装载代码**，
   「预检绿、真机红」的环境差就此消失；`check-ui.cjs` 随之删除（四条场景判据被 `--shot-ui`
   逐条覆盖且更强）。下面 A.26–A.28 各条里出现的 `*.py` / `*.cjs` 名字请按「当时的实现」理解
-- 台账：`docs/superpowers/specs/2026-10-14-crabpad-parity-ledger.md`（`docs/` 被忽略，改动用 `git add -f`）
+- 台账：`docs/native-runtime/parity-ledger.md`（2026-11-19 迁移，内容与工具解析面不变；docs/ 已纳管）
 - **闸门诚实性四条（A.26/A.26b/A.27/A.28，判据层规则；逐条红样与断言全文见台账
   `### A.26`–`### A.28`，由 `tools/check-coverage-tools.py` 的 C 族断言锁住）**：
   ① **降级态必须自曝**——工具拿不到输入时打印「不可用（未校验）」并跳过该面，
@@ -152,15 +154,15 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `edge`（描边像素对账）；`--shot-vline` 两条 verdict；`--shot-ui` 四场景 ALL PASS）；
   `smoke-window.ps1 -Suite all -WaitSec 12`（六例；原 `smoke-app-window.ps1` /
   `smoke-vline-window.ps1` 已于 2026-10-22 合并）PASS；`package-app.ps1` 产出 36.6 MB 目录 +
-  18.7 MB zip；收口证据已归档 `docs/test-evidence/2026-10-23-批次15/`（见下条）
+  18.7 MB zip（该轮证据已随 2026-11-19 文档整理清理，git 历史可查）
 - 已验证基线（2026-10-25 会议语音整改批次）：`cargo test --offline --release --lib`
   **586 passed / 0 failed / 1 ignored**；`node tools/verify.cjs` **16 项 / 失败 0**
   （`--shot-app-full` **46 帧 fails=0**、`--shot-vline` 2/2、`--shot-ui` 四场景 ALL PASS、
   `check-asr` 两条含真中文内容断言）；`ui` 侧 `vue-tsc --noEmit` 干净 + `npm test` **90 passed**；
   `smoke-window.ps1 -Suite all -WaitSec 12` **六例 PASS**；`package-app.ps1` 产出
   **313.8 MB 目录 + 210 MB zip**（含 `asr\` 277 MB + `fonts\` 21 MB），包内 `crabpad.exe`
-  独立跑 `--shot-app-full`（fails=0）与 `--shot-ui`（ALL PASS）均通过；证据归档
-  `docs/test-evidence/2026-10-25-批次20/`（266 文件，搬动后按 `checksums.txt` 逐字节复核 0 mismatch）
+  独立跑 `--shot-app-full`（fails=0）与 `--shot-ui`（ALL PASS）均通过（该轮证据已随
+  2026-11-19 文档整理清理）
   - 本批实证要点：同一份真实会议录音在 `lang=auto` 下解出英文（`Yes.Thank.Thank.Yeah.Yeah.`）、
     在 `lang=zh` 下解出中文（`没有。确人。谢谢。嗯。去。`）⇒ 「中文被识别成英文」的根因是
     语种设置未透传到引擎，不是前端翻译；干净中文语料（`assets/asr/fixtures/zh-verify-16k.wav`）
@@ -292,19 +294,18 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   add → write-tree → checkout-index：无保护 **84/110** 文件字节变化且 Git 报干净，
   有保护 **0/110**；三条移除规则负控与公共读取拒绝，新增测试 **4/4**。未改
   生产校验器或捕获记录字节，不把这四条新自测冒充已封存的 1083 条全量轮次。
-- **agent 沙箱里新构建的 exe 只能写 `target/`**：对 `docs/` 与 `src/` 建目录/写文件一律
-  `os error 5 拒绝访问`（同一文件 git-bash 的 `cp` 写得进去，`target/` 也写得进——是**进程**级
-  写过滤，不是文件属性）。故 `archive-evidence` 直跑必然红（它会逐条打「拒绝访问」并以 exit=1
-  收口——**这是正确行为，别为跑通而改成静默**）：跑法是先建临时根 `.tmp/evroot/`（`Cargo.toml`
-  + `docs/` 真目录，`target/` 用**目录 junction** 指回仓库 `target/`）再加 `--root .tmp/evroot`
-  跑，最后 git-bash `cp -r` 搬进 `docs/test-evidence/` 并按 `checksums.txt` 逐文件复核
+- **agent 沙箱里新构建的 exe 写权限受限（2026-11-19 起证据落 `.tmp/test-evidence/`）**：对
+  `src/` 等目录建文件可能 `os error 5 拒绝访问`（git-bash 的 `cp` 写得进去——是**进程**级
+  写过滤，不是文件属性）。故 `archive-evidence` 若直跑报「拒绝访问」（exit=1 收口——**这是
+  正确行为，别为跑通而改成静默**）：跑法是先建临时根 `.tmp/evroot/`（`Cargo.toml`
+  + `.tmp/` 真目录，`target/` 用**目录 junction** 指回仓库 `target/`）再加 `--root .tmp/evroot`
+  跑，产物已落在 `.tmp/test-evidence/<批次>/`，按 `checksums.txt` 逐文件复核
   （清单记相对路径，搬动不改哈希）。**收 junction 用 `cmd /c rmdir <link>`，不要 `rm -rf`**——
   工具可能跟随它删到真实 `target/`。同类后果的还有 `crabpad-tools styles`（写
   `crates/crabpad-runtime/src/vline/native-styles.tbl`）：复算进 scratch 目录 + `cmp` 证明在场版本仍是当前 CSS 的产物，
   不能拿 `-SkipStyles` 当过关
-- **血训速查（一句一条 = 改这块必须先知道的规则；批次叙事全文见
-  `docs/superpowers/specs/2026-10-23-agents-md-appendix-history.md` 第二部分，
-  执行记录见 native-plan-v2 §6.x、fidelity 规格 §2–§22、台账 A.29–A.35）**：
+- **血训速查（一句一条 = 改这块必须先知道的规则；批次叙事全文已于 2026-11-19 文档整理删除，
+  git 历史可查；执行记录要点并入 docs/ 各模块 plan，A.x 判据全文见台账）**：
   - **绘制与命中必须消费同一份解析副本**：`z-index`/`display`/`pointer-events` 只在 resolve
     后的树里，拿 live 树做 `hit_test_deep` 会让越出导航矩形的下拉永远 miss
   - **布局测量与绘制必须同一套 `Attrs`**（measure 闭包曾漏 `font-family`：实测 171 vs 185，
@@ -491,7 +492,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 | `tools/` | `verify.cjs`（一条命令闸门）+ `tests/verify-gates.test.cjs`（闸门自己的探针）、`build-all.ps1`、`build-ui.cjs`、`package-app.ps1`、`build-installer-vline.ps1` + `crabpad-vline.iss` + `ChineseSimplified.isl`、`winprobe-lib.ps1`/`smoke-window.ps1`/`probe-window.ps1`、`probe-{find,settings,workspace}.cjs`、`check-coverage-tools.py`（口径锁，最后一个 .py）、`gen-icon.py`（SVG→逐尺寸 PNG→ICO，含满幅断言；依赖系统 Edge，产物入库） |
 | `build.rs` | Windows 图标资源编译（非 Windows 直接早退）。**不含**旧「ui/dist → 资源字节表」内嵌段——V 线走外置 bundle，合并时勿整体覆盖 |
 | `target/` | **唯一构建目录**（每次编译前清空；证据/留底必须在编译前搬出） |
-| `docs/`（被 .gitignore 忽略，改动要 `git add -f`） | `superpowers/specs/` 设计规格与台账、`test-evidence/<批次>/` 收口证据 |
+| `docs/` | **模块化文档（已纳管）**：八模块 design/ui/plan（editor/workspace/app-shell/plugins/meeting/native-runtime/scaffold/build-release）+ `native-runtime/parity-ledger.md` 台账 |
 
 ## 关键位置索引（写符号名，不写行号）
 
@@ -527,7 +528,7 @@ target\release\crabpad-tools.exe styles        # 改过 ui/src/styles.css 后重
 node tools\verify.cjs                          # 18 项闸门（含 webref/layout；缺官方浏览器采集结果为 FAIL）
 tools\build-all.ps1 -Checks                    # 从零：清空 target → bundle → 规则表 → release → 闸门 → 组包
 tools\smoke-window.ps1 -Suite all -WaitSec 12  # 活窗口七例（含 scaffold；BitBlt 桌面真值）
-target\release\crabpad-tools.exe archive-evidence <YYYY-MM-DD-批次N>   # 收口证据搬出 target/
+target\release\crabpad-tools.exe archive-evidence <YYYY-MM-DD-批次N>   # 收口证据搬出 target/，落 .tmp/test-evidence/
 ```
 
 > **只有 `--release` 能用**：debug  profil 在 `rquickjs-sys` 的 cc-rs 步骤挂。
@@ -554,10 +555,9 @@ target\release\crabpad-tools.exe archive-evidence <YYYY-MM-DD-批次N>   # 收�
 
 | 要查的东西 | 位置 |
 |---|---|
-| 批次叙事与血训全文（M1/M2/M3 + 热修四至十一批） | `docs/superpowers/specs/2026-10-23-agents-md-appendix-history.md` 第二部分 |
-| 旧 WebView2 宿主的 P0–P7 分期记录 | 同一文件第一部分（其**代码**在分支 `release/webview2`） |
-| 逐条 parity 台账与 A.x 判据 | `docs/superpowers/specs/2026-10-14-crabpad-parity-ledger.md` |
-| 保真/打包设计与各批终态数字 | `docs/superpowers/specs/2026-10-21-native-fidelity-hotfix-and-packaging-design.md`（§2–§26） |
-| 原生线里程碑执行记录 | `docs/superpowers/specs/2026-10-20-native-plan-v2.md`（§6.x） |
-| 某一轮的真实日志/截图/单测输出 | `docs/test-evidence/<批次>/` |
+| 各模块设计/交互/实施状态 | `docs/<模块>/{design,ui,plan}.md`（八模块，见 docs/README.md） |
+| 逐条 parity 台账与 A.x 判据 | `docs/native-runtime/parity-ledger.md` |
+| 旧 WebView2 宿主的分期记录 | git 历史（2026-11-19 文档整理删除；**代码**在分支 `release/webview2`） |
+| 保真/打包设计要点 | `docs/build-release/design.md` |
+| 某一轮的真实日志/截图/单测输出 | `.tmp/test-evidence/<批次>/`（archive-evidence 产物；历史批次已清理） |
 | 最近改了什么 | `git log` / `CHANGELOG.md`（不要靠本文件推断现状） |

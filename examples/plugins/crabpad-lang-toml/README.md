@@ -19,4 +19,4 @@ TOML 语言包：扩展名识别（.toml/.tml）、Monarch 高亮、文件图标
 
 ## 接口参考
 
-设计规格：`docs/superpowers/specs/2026-09-04-crabpad-plugin-system-design.md`
+设计规格：`docs/plugins/design.md`

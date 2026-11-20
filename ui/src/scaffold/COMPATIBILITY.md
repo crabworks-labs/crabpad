@@ -2,6 +2,8 @@
 
 更新：2026-11-13。本文针对当前工作树，不把历史绿色结果外推为完整浏览器兼容性。独立 starter 已有开发态实现与实测，完整 SDK 验收仍未完成。
 
+> **证据留痕说明（2026-11-19）**：本文引用的历史证据已随文档与构建目录整理清理，不再在盘上；各批次结论文字保留为历史记录，git 历史可查。当前验收口径见 `docs/build-release/design.md`。
+
 ## 先说结论
 
 - **运行时不依赖 Chrome、Chromium 或 WebView2。** 链路是 Vue runtime-core → 原生节点操作 → QuickJS → Rust/Taffy/cosmic-text → wgpu/winit。浏览器只用于开发期对照验证，不是安装或运行产品的前提。
@@ -93,13 +95,13 @@ Rust 原生窗口
 - 活窗口仍由后台 ImageLoader 读取/解码，UI 线程仅投递事件和重排。`--check/--shot` 的离屏工具最多执行 8 轮解码与回调收敛；error 换备用图、load 再换图都可完成，不收敛则可读非零退出且不留下成功 PNG。
 - currentSrc 目前读回选定源字符串，不提供浏览器完整 URL 归一化、响应式图片选择或 new Image/decode API；用户不能给只读自然尺寸赋值来伪造解码结果。
 - 本轮 UI296/296、vue-tsc0、runtime471/0、workspace库743/0/1、产品入口15/15；独立入口60/61仍受选区宿主安全阻塞。完整闸门15/18（tools453/454、产品47帧/V线2/组件6通过；缺浏览器6帧和102pair），337输入前后无漂移。
-- 普通作者页 r1 真红为备用图空白/按钮溢出，r2 直接看图已显示96×64备用图且布局恢复；不冒充活窗点击、完整分发或clean release验证。证据归档见 `docs/test-evidence/2026-11-10-image-events-incremental/`。
+- 普通作者页 r1 真红为备用图空白/按钮溢出，r2 直接看图已显示96×64备用图且布局恢复；不冒充活窗点击、完整分发或clean release验证。证据归档已随 2026-11-19 文档整理清理。
 
 ### JPEG 方向信息（2026-11-10，开发态）
 
 复用现有 zune-jpeg 的 EXIF 数据，只读 TIFF IFD0 的 Orientation（SHORT/count=1），支持 II/MM 端序与1–8。缺失方向按1；非法头、越界偏移、截断、重复或非法方向给可读JPEG EXIF错误，不遍历缩略图IFD1及其他元数据值。后台旋转/镜像解码RGBA，方向5–8交换自然宽高；图集降采样和load元数据仍同源。
 
-非正方形六色JPEG逐像素独立置换、三DPI图集、普通Vue作者load反馈均通过；作者八方向图由当前助手直接核验。runtime478/0（31targets）、workspace743/0/1；完整闸门15/18（tools454/455仅选区，产品47/V线2/组件6通过，缺官方6帧/102pair），340输入前后无漂移。首轮已有SVG测试在adapter创建处NotFound而非像素断言失败；同一exe三轮11/11及后续全量478通过，**未据此宣称偶发根因已修复**。原始失败与本轮证据见 `docs/test-evidence/2026-11-10-image-orientation-incremental/`。不外推完整EXIF、颜色管理、PNG/WebP方向或活窗认证。
+非正方形六色JPEG逐像素独立置换、三DPI图集、普通Vue作者load反馈均通过；作者八方向图由当前助手直接核验。runtime478/0（31targets）、workspace743/0/1；完整闸门15/18（tools454/455仅选区，产品47/V线2/组件6通过，缺官方6帧/102pair），340输入前后无漂移。首轮已有SVG测试在adapter创建处NotFound而非像素断言失败；同一exe三轮11/11及后续全量478通过，**未据此宣称偶发根因已修复**。原始失败与本轮证据已随 2026-11-19 文档整理清理。不外推完整EXIF、颜色管理、PNG/WebP方向或活窗认证。
 
 ### GIF/WebP 动图（2026-11-10，开发态）
 
@@ -108,7 +110,7 @@ Rust 原生窗口
 - 同一资源共用播放相位；可见源集合之外暂停，恢复继续，不按每个IMG独立重头播放。图集键包含资源代次及独立frame域，不与静态源名字碰撞。
 - 三个宿主接同一present_at帧/键快照与截止调度；离屏固定首帧。窗口遮挡与尺寸非零分开记账，交错事件不能错误恢复。可见性是复用变换/裁剪计划的保守AABB，圆角角隙或被不透明兄弟覆盖不作精确遮挡剔除。
 - runtime495/0（33targets）、workspace743/0/1、产品bin16/16，native63/64仍为旧选区阻塞；完整15/18（tools455/456、产品47/V线2/组件6通过，缺官方6帧/102pair），345输入无漂移。
-- 真实Vue/QuickJS/worker/GPU固定时刻、多图有限/循环/卸载重挂载测试通过，主助手直接查看四张关键帧。普通作者候选已构建，但官方Computer Use启动被SmartScreen“发布者未知”阻止；未点仍要运行/未改启动方式。**本轮真实活窗播放、CPU与输入验收仍阻塞**。证据见 `docs/test-evidence/2026-11-10-image-animation-incremental/`。
+- 真实Vue/QuickJS/worker/GPU固定时刻、多图有限/循环/卸载重挂载测试通过，主助手直接查看四张关键帧。普通作者候选已构建，但官方Computer Use启动被SmartScreen“发布者未知”阻止；未点仍要运行/未改启动方式。**本轮真实活窗播放、CPU与输入验收仍阻塞**。证据已随 2026-11-19 文档整理清理。
 
 ### CSS keyframes / animation（2026-11-11，开发态）
 
@@ -124,7 +126,7 @@ Rust 原生窗口
 - keyframes补齐正delay/零时长、参数更新与列表匹配、fractional fill/累计迭代时间/同名定义边界/逐段easing；关键帧变量使用元素级环境。Naive的4个、产品5个定义与生成器逐字节对账；真实波纹t60ms透明度0.3/扩散2.25px/颜色及两个loading quarter-turn、移除后无截止通过，缺主体静态负控保留。
 - 截图由显式冻结的FrameClock按16ms推进真实JS/CSS/layout/frame feedback（最多128帧，超限FAIL）。真实运行仍是默认Rust单调时钟。产品callback在同帧删除input时同时清focus/IME，保留离场期间焦点。
 - 工作区库753 passed/1 ignored（产品422/runtime307/stylec24），runtime integration40 targets/258 passed，UI318/318、vue-tsc0、产品bin17/17；这些分母独立，不简单叠加为全仓总数。完整verify首轮13/18，后两轮15/18：产品47帧/fails0、V线2/2、组件6/6（Scaffold57/57）；tools456/457仅脱仓选区红。两条浏览器闸门仍缺官方6帧/102pair，未变成skip。
-- 同代363输入前后0漂移，1184文件/94,809,137字节归档逐文件0 mismatch：`docs/test-evidence/2026-11-11-vue-transition-keyframe-lifecycle-incremental/`。这是开发增量证据，不是clean release或SDK终验。
+- 同代363输入前后0漂移，1184文件/94,809,137字节归档逐文件0 mismatch（证据已随 2026-11-19 文档整理清理）。这是开发增量证据，不是clean release或SDK终验。
 - 新普通Vue生命周期/GroupGPU专用示例仍被安全钩子拦截，不借已有CSStransitionGPU替代真实FLIP；消息夹具冻结时钟接线被拦，恢复后仅用原路径128帧有界条件等待（真实QuickJS7/7）。SmartScreen活窗、reduced-motion、通知/控件矩阵、性能、许可/干净机器及其他平台保持未完成。
 
 ### 控件第一批与尺寸链（2026-11-12，开发增量）
@@ -142,7 +144,7 @@ Rust 原生窗口
 
 - `tools/fixtures/inputs.vue` 是普通 Vue SFC：原 NInput（default/textarea/disabled/readonly 变体）、v-model、明暗主题注入；焦点/输入事件经宿主 input 通道（载荷与 native bin `focus_node`/`commit_input` 同形）。六例＝明暗×DPI1/1.5/2，六阶段36PNG：聚焦态（focus 类、state-border 焦点色=上游 primaryColorHover、caret 上屏）、输入往返（Insert"Hi 好"→v-model、`__inputValue` 绘制、占位符让位）、字素退格/全选替换、禁用不可聚焦/只读编辑被拒且无 input 事件、textarea 多行值与卸载清理。GPU：caret 像素≈值前景色且与合成底色对比>0.2（暗色 caret 是亮的）；字形墨水与可见底色差>60。负控删 104 条 n-input 规则照红。键盘编辑核心（Home/End/Ctrl 系/IME）由 native bin 单测持有，本批不重复认证；活窗键盘/IME 未验。
 - 三项引擎级修复（各有红样）：① host-shims 补 DOM 事件构造器族——QuickJS 无 `InputEvent`，naive Input 的 `e instanceof InputEvent` 首步即 ReferenceError，v-model 输入链断；桩只承诺可实例化/可 instanceof/init 落位，派发事件仍是普通对象。② CSS specificity 计分修正（stylec + 提取器两侧）：属性选择器/伪类与类同权、伪元素按元素——此前组件 `.a.b`(2000) 压过作者同权 `.c[attr]`(1000)，浏览器平手由源序决、作者后到胜；产品表 220 行 spec 随之修正，产品三套截图全过。③ `::placeholder` 声明通道：提取层重编码为 `__placeholder-color`（naive 上游用它隐藏原生占位符、由 placeholder span 接管显示，此前伪元素被静默丢弃导致双份占位符）；引擎声明优先、缺省 0.62 降透明不变，透明声明不产字形行，caret 恒用值文本色。
-- 本切片同代：workspace 库 756/0/1（+stylec spec-scoring 2）、UI 389/389、vue-tsc 0、inputs 闸门 1/1；完整 verify 15/18（产品47帧/V线2/组件6；三条红均为已登记阻塞）。证据归档 `docs/test-evidence/2026-11-13-inputs-matrix-incremental/`。**尚未 clean release、未认证 Select/Slider/Menu/Modal 键盘矩阵、活窗键盘/IME、reduced-motion 或 SDK 终验。**
+- 本切片同代：workspace 库 756/0/1（+stylec spec-scoring 2）、UI 389/389、vue-tsc 0、inputs 闸门 1/1；完整 verify 15/18（产品47帧/V线2/组件6；三条红均为已登记阻塞）。证据归档已随 2026-11-19 文档整理清理。**尚未 clean release、未认证 Select/Slider/Menu/Modal 键盘矩阵、活窗键盘/IME、reduced-motion 或 SDK 终验。**
 
 ### 控件第三批、滚动回流与媒体条件（2026-11-13，开发增量）
 
@@ -162,7 +164,7 @@ Rust 原生窗口
 - 消息真实 GPU 矩阵 36 例（明暗 × 六位置 × DPI 1/1.5/2）：进退场中点按真实单调时钟采样，max-height 插值、scale(0.85↔1)、opacity 缓动与 GPU 组透明合成色独立断言；堆叠不重叠、更新不换 owner、error/success 类型、全部关闭后容器消失。共 180 PNG；缺 transform/缺 opacity 规则两条负控分别塌在 `message original scale/opacity transition`。
 - **历史根级 fixed 边界（2026-11-12，已被后续 ICB 修复取代）**：当时 `position:fixed` 解析为 absolute，Teleport 容器以根元素盒为包含块；消息旧夹具根高为0时 bottom y=-42.29。2026-11-13 已增加独立 Fixed 变体与视口 ICB 布局遍：absolute 跳过 static 祖先，fixed 仅被 transform 祖先劫持。旧采样只作修复前证据，不再描述当前实现；完整滚动定位/ sticky 仍不外推。
 - 本轮同代：运行时库 308/0（含边界锁）、UI 374/0、vue-tsc 0、清理后重建的五档 bundle/stylec/tools/规则表逐字节对账、bundle 封印 `03825c9+2026-11-11T13-20-06-383Z`、372 输入封印；完整 verify 见批次 README。消息中点不认证活窗/真实鼠标；全部通知 type/custom avatar、溢出滚动、任意内容尺寸仍待专项。
-- 2026-11-13 采样健壮性收口：完整套件并行负载实测一次采样迭代消费 165ms 真实时间，90–180ms 中点窗会被整体跨过——采样器改为临近窗口热采样＋同钟连续性证明（消费量≤流逝＝采样停顿，重新驱动触发事件后有界重试≤4 次且每次自曝；消费量>流逝＝时间线跳变当场红），outsider 定时器 10s→60s 消除与套件墙钟的赛跑。判据不放宽：窗口内帧仍过全套自洽物理/GPU 断言；36 例矩阵＋两条负控在独立与并行负载下均过。红样与归档见 `docs/test-evidence/2026-11-13-transition-frame-owner-incremental/`。
+- 2026-11-13 采样健壮性收口：完整套件并行负载实测一次采样迭代消费 165ms 真实时间，90–180ms 中点窗会被整体跨过——采样器改为临近窗口热采样＋同钟连续性证明（消费量≤流逝＝采样停顿，重新驱动触发事件后有界重试≤4 次且每次自曝；消费量>流逝＝时间线跳变当场红），outsider 定时器 10s→60s 消除与套件墙钟的赛跑。判据不放宽：窗口内帧仍过全套自洽物理/GPU 断言；36 例矩阵＋两条负控在独立与并行负载下均过。红样与归档已随 2026-11-19 文档整理清理。
 
 ### 通知与保留空白正文（2026-11-11，开发增量）
 
@@ -171,7 +173,7 @@ Rust 原生窗口
 - 36组原组件Vue/QuickJS/native CSS/GPU矩阵：top/bottom/四角、明暗、DPI1/1.5/2；每组保留进退场中点及终态。own-box affine calc位移、easing/缩放、opacity与实际GPU合成色独立验证；堆叠/尺寸/文字/命中/单项和全部关闭、真实deep-hit+PointerTracker hover续存、reactive更新和局部卸载通过。共216张矩阵PNG；另三DPI默认滚动容器与多行通知各3帧。缺位移/缺透明度规则两条同consumer负控照红。
 - 缺省duration和0保持持久；hover取消deadline、mouseleave重计完整duration。onClose=false veto、max淘汰、caption/meta/action与错误反馈有真实组件生命周期测试。局部卸载前/待测阶段destroy的取消也已验，不借无关任务dispose冒充清理。
 - 多行文本最初只有高度绿但字形错：末行位置156.8、期望179.2（漏中间空行）；实际字形位置红样保留。明确block直接文本和保留空白的唯一text child共用全源Buffer，pre不软换行、pre-wrap/pre-line保留空行；DOM文本/节点身份不改。16条静态文本与3条分数宽度回归通过，普通Vue通知三DPI末行与全源shaped真值通过。
-- 本轮同代workspace库753/0/1、runtime integration40 targets/262 passed、产品bin17/17、独立native bin65/66（旧选区回显仍红）；UI338/338、vue-tsc0。完整verify仍15/18：tools477/478仅脱仓选区红，产品47帧/fails0、V线2/2、组件6/6（Scaffold57/57），官方浏览器6帧/102pair缺件照FAIL。368个输入前后0漂移；1220文件封印已保全到 `docs/test-evidence/2026-11-11-pre-clean-preservation/notification-20261111-r1/`，逐文件复核0差异。此前复制操作被安全钩子阻止，后在用户明确要求清理缓存时通过目录外移保全，没有改写原始封印；旧target路径不再作为在场证据指针。
+- 本轮同代workspace库753/0/1、runtime integration40 targets/262 passed、产品bin17/17、独立native bin65/66（旧选区回显仍红）；UI338/338、vue-tsc0。完整verify仍15/18：tools477/478仅脱仓选区红，产品47帧/fails0、V线2/2、组件6/6（Scaffold57/57），官方浏览器6帧/102pair缺件照FAIL。368个输入前后0漂移；1220文件封印当时已保全并逐文件复核0差异（留存目录已随 2026-11-19 文档整理清理）。此前复制操作被安全钩子阻止，后在用户明确要求清理缓存时通过目录外移保全，没有改写原始封印；旧target路径不再作为在场证据指针。
 - 这是开发增量，不是clean release或SDK终验。默认scrollable目前只验短通知容器/关闭/清理，不外推溢出滚轮/滚动条拖动；任意窄视口/长词/混排行内、全部通知type和真实活窗/性能仍需逐项验。已批准计划的其它控件、reduced-motion、许可/干净机器/非Windows仍未完成。
 
 ### CSS transition（2026-11-10，开发态）
@@ -207,15 +209,15 @@ Rust 原生窗口
 
 生命周期批次补两处已有适配：平台单项 `Transition` 复用 `BaseTransition` 的 JS 生命周期；`nativeVuePlugin` 在构建时为 `MessageEnvironment` 注入卸载取消，原安装包不变，依赖源码锚点缺失/重复时拒编。测试夹具位于 `tools/fixtures/message-lifecycle.{js,rs}`，Node 与真实 QuickJS 宿主消费同一作者组件。后续展示批次增加两个公开别名、页内消息按钮与真实 message 样式提取（28模块，message 33规则）；展示/关闭/命中必须另由当批原生像素与活窗验证，不能外推全部Naive消息功能。
 
-消息生命周期批次最终为 Rust 695/0/1、主程序11/11、UI232/232、tools186/186、原生16/16、窗口7/7及已有scaffold活窗56/56；后两者仅是共享适配的回归，不是消息视觉证据。136份校验归档及红绿/审查记录见 `docs/test-evidence/2026-11-08-message-lifecycle-audit.md` 与 `docs/test-evidence/2026-11-08-message-lifecycle/`。
+消息生命周期批次最终为 Rust 695/0/1、主程序11/11、UI232/232、tools186/186、原生16/16、窗口7/7及已有scaffold活窗56/56；后两者仅是共享适配的回归，不是消息视觉证据。136份校验归档及红绿/审查记录已随 2026-11-19 文档整理清理。
 
-后续最小消息展示批次已完成固定960×640、top-right消息的真实像素验证：消息盒[724,12,224,42]、9408像素变化、文字421亮像素，自动关闭后恢复基线0差异；手动关闭和背景命中通过。活窗59/59，其中消息可见及无输入自动关闭与本次基线0/9408差异；Rust696/0/1、bin12、UI234、tools191、原生16/16。首轮手动关闭红样定位并修复了“空BaseIcon事件抢父按钮命中”。134份归档见 `docs/test-evidence/2026-11-08-message-preview-audit.md` 和 `docs/test-evidence/2026-11-08-message-preview/`。该展示批次当时未单独认证图标颜色；后续图标批次已用真实红样定位CSS fill及SVG组级继承断链，原生消息两枚图标颜色恢复（success206色素/close20色素，零黑），并增加独立主题色与色覆盖上界检查。后续图标批次最终为Rust700/0/1、bin13、UI234、tools194、原生16/16、窗口启停7/7；SVG21条GPU子判据及scaffold57/57通过。本轮BitBlt活窗两次在输入前被前台保护拒绝，官方桌面查询显示Windows锁屏为active，**本轮活窗颜色未验证**；不能借用旧展示批次活窗结果。详情见 `docs/test-evidence/2026-11-08-message-icon-colors-audit.md`。多消息像素堆叠/全部placement/DPI/内容、动画与整套消息API仍不外推通过。
+后续最小消息展示批次已完成固定960×640、top-right消息的真实像素验证：消息盒[724,12,224,42]、9408像素变化、文字421亮像素，自动关闭后恢复基线0差异；手动关闭和背景命中通过。活窗59/59，其中消息可见及无输入自动关闭与本次基线0/9408差异；Rust696/0/1、bin12、UI234、tools191、原生16/16。首轮手动关闭红样定位并修复了“空BaseIcon事件抢父按钮命中”。134份归档已随 2026-11-19 文档整理清理。该展示批次当时未单独认证图标颜色；后续图标批次已用真实红样定位CSS fill及SVG组级继承断链，原生消息两枚图标颜色恢复（success206色素/close20色素，零黑），并增加独立主题色与色覆盖上界检查。后续图标批次最终为Rust700/0/1、bin13、UI234、tools194、原生16/16、窗口启停7/7；SVG21条GPU子判据及scaffold57/57通过。本轮BitBlt活窗两次在输入前被前台保护拒绝，官方桌面查询显示Windows锁屏为active，**本轮活窗颜色未验证**；不能借用旧展示批次活窗结果。详情记录已随 2026-11-19 文档整理清理。多消息像素堆叠/全部placement/DPI/内容、动画与整套消息API仍不外推通过。
 
-2026-11-08 后续解锁复验：同一严格候选在正常桌面已由当前助手直接查看，消息成功图标为绿色、关闭图标为浅灰色，点击后可见，下一次不发送输入的观察中已消失；这是直接视觉观察，不是精确RGB/定时认证。原BitBlt脚本r3因首个点击前鼠标偏移2px中止，r4因前台丢失中止，两轮都未到消息检查，没有完整活窗PASS。r5官方桌面操作未控制观察间隔或监测外部输入，不能替代严格2.2s无输入判据；观察后测试窗口已正常退出，候选身份不变。15份校验证据与工具图像对应关系见 `docs/test-evidence/2026-11-08-scaffold-live-resumed/audit.md`。本次未调用外部视觉模型，锁屏不再是最终阻塞原因。
+2026-11-08 后续解锁复验：同一严格候选在正常桌面已由当前助手直接查看，消息成功图标为绿色、关闭图标为浅灰色，点击后可见，下一次不发送输入的观察中已消失；这是直接视觉观察，不是精确RGB/定时认证。原BitBlt脚本r3因首个点击前鼠标偏移2px中止，r4因前台丢失中止，两轮都未到消息检查，没有完整活窗PASS。r5官方桌面操作未控制观察间隔或监测外部输入，不能替代严格2.2s无输入判据；观察后测试窗口已正常退出，候选身份不变。15份校验证据与工具图像对应关系记录已随 2026-11-19 文档整理清理。本次未调用外部视觉模型，锁屏不再是最终阻塞原因。
 
 2026-11-04 的旧预览计划将 timer、键盘/IME、滚轮与拖拽完整性放在切片之外；11月8日是后续有界时钟扩展，不倒推为旧切片违约。完整输入、消息与动画仍是长期目标缺口。
 
-本批最终验证：Rust 695/0/1、主程序 11/11、UI 224/224、tools 179/179，前16项原生闸门通过；scaffold 离屏 48/48，七窗口 7/7，真实点击/BitBlt 两轮各 56/56。定时小区域两轮均与本轮参照逐像素一致。首轮活窗前台丢失的失败保留，两个浏览器闸门仍 NOT_RUN。详细红绿及 154 份校验归档见 `docs/test-evidence/2026-11-08-preview-timers-audit.md` 与 `docs/test-evidence/2026-11-08-preview-timers/`。
+本批最终验证：Rust 695/0/1、主程序 11/11、UI 224/224、tools 179/179，前16项原生闸门通过；scaffold 离屏 48/48，七窗口 7/7，真实点击/BitBlt 两轮各 56/56。定时小区域两轮均与本轮参照逐像素一致。首轮活窗前台丢失的失败保留，两个浏览器闸门仍 NOT_RUN。详细红绿及 154 份校验归档已随 2026-11-19 文档整理清理。
 
 ## 独立轻量脚手架当前状态
 
@@ -228,7 +230,7 @@ Rust 原生窗口
 
 `tools/package-scaffold.cjs` 是保留的产品内预览候选工具；独立 starter 的候选通过项目内 `native/cli.cjs package` 创建。二者都不能把清单合法直接等同于许可证齐全或干净机器可运行。共享 crate 拆分在后续实施计划中已获准，不再等待旧提案中的边界选择；新增第三方依赖、产品桥变化、主仓许可选择与公开发布仍需另行确认。
 
-2026-11-09 静态文本批次开发态核验：workspace lib **708 passed / 1 ignored**（另有符号链接用例因当前环境不能创建链接而自报未执行）、UI **284 passed**、vue-tsc exit0。静态文本及分数宽度修复后的完整闸门为 **15/18**，三套产品截图均通过；剩余工具404/405（脱仓选区红项）和两条未提供真实浏览器导入的闸门仍失败。此前14/18红轮、指针/active 增量证据已归档至 `docs/test-evidence/2026-11-09-pointer-active-incremental/`；静态文本最终程序及截图见 `docs/test-evidence/2026-11-09-static-text-final-product/`，产品测试构造修复/全量库输出见 `docs/test-evidence/2026-11-09-static-text-product-fixture/`。这些都是开发态证据，不是完整 SDK 或最终发行验收。
+2026-11-09 静态文本批次开发态核验：workspace lib **708 passed / 1 ignored**（另有符号链接用例因当前环境不能创建链接而自报未执行）、UI **284 passed**、vue-tsc exit0。静态文本及分数宽度修复后的完整闸门为 **15/18**，三套产品截图均通过；剩余工具404/405（脱仓选区红项）和两条未提供真实浏览器导入的闸门仍失败。此前14/18红轮、指针/active 增量证据、静态文本最终程序及截图、产品测试构造修复/全量库输出均已随 2026-11-19 文档整理清理。这些都是开发态证据，不是完整 SDK 或最终发行验收。
 
 ## 后续阴影批次（2026-11-09，开发态）
 
@@ -236,7 +238,7 @@ Rust 原生窗口
 
 完整闸门仍 **15/18**，但本轮工具明细是 **402/405**：除未绕过的选区宿主红项外，新增一次 Cargo 子进程120秒超时和 watcher 退出5秒超时。两条超时分别复跑通过，原整轮失败仍保留，不能据此称已修复。两个浏览器导入闸门仍缺真实采集。阴影独立审查两次遇到模型服务限流，**尚无 Spec/Quality 批准**；实现和回归通过不替代它。
 
-普通作者页面暴露的 `v-for` 网格首格空白已另批修复：仅空文本锚点不生成 Taffy 盒，DOM 锚点保留，真实 Vue/QuickJS 重排、删空、重插及三档 DPI 回归通过；同一作者新图恢复两行四列。该批完整闸门仍15/18，工具405/406仅选区红项，但工具阶段改写了共享构建目录的独立运行时 exe，已记录身份漂移，不称最终冻结验收。阴影形状仍限统一圆角和二次 SDF 模糊，不等同全 CSS 阴影、组透明度或圆角子树裁剪。证据见 `docs/test-evidence/2026-11-09-shadow-shapes-implementation/`、`2026-11-09-shadow-product-verify/`、`2026-11-09-shadow-author-after/`、`2026-11-09-fragment-layout-incremental/`。
+普通作者页面暴露的 `v-for` 网格首格空白已另批修复：仅空文本锚点不生成 Taffy 盒，DOM 锚点保留，真实 Vue/QuickJS 重排、删空、重插及三档 DPI 回归通过；同一作者新图恢复两行四列。该批完整闸门仍15/18，工具405/406仅选区红项，但工具阶段改写了共享构建目录的独立运行时 exe，已记录身份漂移，不称最终冻结验收。阴影形状仍限统一圆角和二次 SDF 模糊，不等同全 CSS 阴影、组透明度或圆角子树裁剪。证据已随 2026-11-19 文档整理清理。
 
 ## 组透明度 r5（2026-11-09，待审查修复）
 
@@ -246,7 +248,7 @@ HTML 与 svg 根改为真正的离屏组，不再逐项乘祖先 alpha；保留 
 
 本批完整闸门仍 **15/18**：产品 **47 帧 fails=0 / V线2/2 / 组件6/6**，工具 **428/430**。一个 integration Cargo 仍共用父 target，改写了 `crabpad-native.exe`；另一个 watcher 协议负控遇到 startup timeout。脱仓原始日志仍为 runtime289通过、native58通过/选区1失败，哈希断言遮住了 child 失败，不代表选区已修复。两个真实浏览器导入闸门仍缺采集。
 
-独立 Spec/Quality 均要求修复：分数 clip 与向外取整 scissor 不同源、clean upload 仍扫全部 glyph、实际纹理格式未计入64MiB预算，以及深度/组数边界测试缺区分力。r6 正在处理，SVG 内部 g/innerHTML 仍是独立功能缺口。新图还暴露方盒 positive-spread 外阴影被画圆，不能拿组透明度通过替代阴影形状正确。冻结 r5 证据已归档 `docs/test-evidence/2026-11-09-group-opacity-r5-incremental/`（299文件、0哈希差异）；不是完整SDK或clean release认证。
+独立 Spec/Quality 均要求修复：分数 clip 与向外取整 scissor 不同源、clean upload 仍扫全部 glyph、实际纹理格式未计入64MiB预算，以及深度/组数边界测试缺区分力。r6 正在处理，SVG 内部 g/innerHTML 仍是独立功能缺口。新图还暴露方盒 positive-spread 外阴影被画圆，不能拿组透明度通过替代阴影形状正确。冻结 r5 证据（299文件、0哈希差异）已随 2026-11-19 文档整理清理；不是完整SDK或clean release认证。
 
 ## 框架能力矩阵（2026-11-15）
 

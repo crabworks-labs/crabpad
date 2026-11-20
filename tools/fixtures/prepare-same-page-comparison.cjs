@@ -1,5 +1,7 @@
 // Preparation only; no desktop input, GUI launch, download or release approval.
-// Both pages use the preserved baseline SFC. Live comparison remains a distinct gate.
+// Both pages use the caller-provided baseline SFC. Live comparison remains a distinct gate.
+// The historical baseline was cleared in the 2026-11-19 docs cleanup;
+// pass an explicit baseline snapshot directory via argument or CRABPAD_BASELINE.
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -11,9 +13,31 @@ const { packageStandalone } = require('../lib/scaffold-package.cjs')
 const root = path.resolve(__dirname, '../..')
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
-async function prepare() {
-  const baseline = path.join(root, 'docs/test-evidence/2026-11-08-scaffold-completion-baseline/snapshot')
-  const source = path.join(baseline, 'ui/src/scaffold/App.vue')
+function directoryBytes(directory) {
+  let total = 0
+  const walk = current => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const item = path.join(current, entry.name)
+      if (entry.isDirectory()) walk(item)
+      else if (entry.isFile()) total += fs.statSync(item).size
+    }
+  }
+  walk(directory)
+  return total
+}
+
+async function prepare({ baseline } = {}) {
+  const requested = baseline || process.env.CRABPAD_BASELINE
+  if (!requested || !String(requested).trim()) {
+    throw new Error('same-page preparation: baseline snapshot directory is required — '
+      + 'pass { baseline } or set CRABPAD_BASELINE (must contain ui/src/scaffold/App.vue). '
+      + 'The historical baseline was cleared on 2026-11-19.')
+  }
+  const baselineDir = path.resolve(String(requested).trim())
+  const source = path.join(baselineDir, 'ui/src/scaffold/App.vue')
+  if (!fs.existsSync(source)) {
+    throw new Error(`same-page preparation: baseline snapshot is missing ui/src/scaffold/App.vue: ${baselineDir}`)
+  }
   const sourceBytes = fs.readFileSync(source)
   const parent = fs.mkdtempSync(path.join(root, 'target/tmp/same-page-comparison-'))
   const project = path.join(parent, 'same author page')
@@ -44,12 +68,13 @@ async function prepare() {
     fs.writeFileSync(path.join(parent, 'native-shot.log'), `${run.stdout || ''}${run.stderr || ''}`, { flag: 'wx' })
     if (run.error || run.status !== 0) throw new Error(run.error?.message || run.stderr || run.stdout)
     if (!fs.readFileSync(author).equals(sourceBytes)) throw new Error('Baseline author source changed during preparation')
-    const prior = path.join(baseline, 'target/dist-scaffold-strict-20261108/crabpad-scaffold')
+    const prior = path.join(baselineDir, 'target/dist-scaffold-strict-20261108/crabpad-scaffold')
     const inventory = JSON.parse(fs.readFileSync(path.join(production, 'third-party/inventory.json')))
+    const priorExists = fs.existsSync(prior)
     const report = { schemaVersion: 1, status: 'PREPARED_NOT_LIVE_COMPARISON', project, generation, production,
       sourceSha256: digest(sourceBytes), identicalAuthor: true, image: nativePng,
       baseline: { directory: prior, exe: path.join(prior, 'crabpad.exe'), args: ['--vline-ui', 'scaffold'],
-        physicalWindow: [1000, 700], payloadBytes: 40475547 },
+        physicalWindow: [1000, 700], payloadBytes: priorExists ? directoryBytes(prior) : null },
       candidate: { directory: candidate.directory, exe: path.join(candidate.directory, 'crabpad-native.exe'),
         args: ['--root', candidate.directory], payloadBytes: candidate.payloadBytes },
       npm: javascript.length, cargo: inventory.packages.filter(pkg => pkg.ecosystem === 'cargo').length,
@@ -57,6 +82,7 @@ async function prepare() {
         'The baseline live window requests physical 1000x700; the starter requests logical 1000x700. Actual DPI must be recorded before live comparison.',
         'Both use exactly the same author SFC. Screenshot availability and same viewport do not certify live pixel parity.',
         'Directory bytes include original license materials. CANDIDATE_ONLY remains mandatory.',
+        ...(priorExists ? [] : ['Baseline prior package directory is absent; payloadBytes is null — supply a snapshot that contains target/dist-scaffold-strict-20261108/crabpad-scaffold for a size leaf.']),
       ] }
     fs.writeFileSync(path.join(parent, 'comparison.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' })
     console.log(`same-page preparation: ${parent}`)
@@ -67,4 +93,6 @@ async function prepare() {
   }
 }
 module.exports = { prepare }
-if (require.main === module) prepare().catch(error => { console.error(`same-page preparation: FAIL ${error.stack || error}`); process.exitCode = 1 })
+if (require.main === module) {
+  prepare({ baseline: process.argv[2] }).catch(error => { console.error(`same-page preparation: FAIL ${error.stack || error}`); process.exitCode = 1 })
+}

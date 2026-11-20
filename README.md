@@ -39,12 +39,12 @@ JS 桥：ui/native/** → *.cjs bundle（esbuild 产物，落 target/bundles）
 ## 功能总览
 
 > **口径说明（融合后）**：下面列的是**产品功能面**（旧 WebView2 版本已全量实现，原生版正在按
-> 台账 `docs/superpowers/specs/2026-10-14-crabpad-parity-ledger.md` 逐项对齐）。
+> 台账 `docs/native-runtime/parity-ledger.md` 逐项对齐）。
 > 原生侧**桥命令面已 75/75 全分派**，会议域命令面全对齐；但**组件面仍有两处桩**：
 > 宿主原生大文件窗口入口（`fileLarge` 已发出、前端窗口 UI 未接线，故「大文件模式」当前
 > 不可用）与 `EditorHost` / `PreviewPane` 两个桩（编辑器宿主、预览管线未接线，
-> 故「预览」与「截图粘贴」当前不可用）。插件系统只保留静态贡献解析，第三方
-> `main.js` 的 `activate(ctx)` 执行形态未实现。
+> 故「预览」与「截图粘贴」当前不可用）。插件系统已全量落地（静态贡献解析 +
+> 第三方 `main.js` 的 `activate(ctx)` 执行形态，见 docs/plugins/）。
 > 会议存储：在会议设置里改存储路径会由**宿主自动发起整根迁移**（迁移完成后旧根清空，
 > 失败源保留在 `editor.meetingStorageHistory` 并可重试，见台账 §1.9）。
 
@@ -162,7 +162,7 @@ src/tools/      覆盖率/台账/CSS 规则表/字体与 sha256 对账 + 装载�
 ui/             组件与协议真源（ui/src/**）、插件资源 ui/public/plugins、原生 JS 渲染器 ui/native/**
 assets/         字体 + 窗口图标
 testdata/       测试样本与 golden 基线
-docs/           设计规格 / 计划 / 台账（docs/ 被 .gitignore 忽略，改动需 git add -f）
+docs/           模块化文档（八模块 design/ui/plan + 台账，已纳入版本管理）
 crabpad.js      唯一 JS 入口（esbuild 源；其余入口在 ui/native/entries/）
 target/bundles/ 五档 JS bundle（构建产物，不入库）
 ```
@@ -184,7 +184,7 @@ node tools/verify.cjs                    # ★ 全套闸门一条命令：14 项
 
 target\release\crabpad-tools.exe archive-evidence <批次标签>
                                          # 收口归档：把 target/verify 整棵（结论表 + 14 份日志 +
-                                         #   三套截图）+ 打包对账搬到 docs/test-evidence/<批次标签>/
+                                         #   三套截图）+ 打包对账搬到 .tmp/test-evidence/<批次标签>/
                                          #   并自列 sha256 清单。四条 fail-closed 判据：缺结论表 /
                                          #   日志数 ≠ 闸门行数 / 打包三件套不齐 / 批次目录已存在
                                          #   ——全都在归档**之前**拒绝（build-all ⓪ 步每次清空

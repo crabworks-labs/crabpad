@@ -5,6 +5,8 @@
 #   powershell -File tools/build-all.ps1 -Test         # 跑单测（默认不跑，release 前建议带上）
 #   powershell -File tools/build-all.ps1 -Checks       # 跑全套闸门（node tools/verify.cjs，默认不跑）
 #   powershell -File tools/build-all.ps1 -SkipClean    # 保留增量缓存（赶时间用，见 ⓪ 说明）
+#   node tools/clean-target.cjs                        # 散测/散跑后清理 target（2026-11-19 起
+#                                                       # 保留 release+bundles+样式报告；--all 全清）
 #
 # 步骤与产物：
 #   ⓪ cargo clean + 目录归零                     → 构建目录整份清空。产物只有 target/ 一处，

@@ -4,8 +4,9 @@
 //! 每次编译前把 `target/` 整体清空（第十二批定下的规矩，防陈旧 BMP/PNG 与上一代
 //! dist-app 骗过目检）。规矩的另一面是「收口那一轮的证据跟着产物一起没了」——
 //! 于是「本轮 32 帧 fails=0」只剩一句口头结论，既不能复盘，也不能对账。
-//! 本模式把那批一次性产物搬到 `docs/test-evidence/<批次>/`（在 `target/` 之外、
-//! 在 `.gitignore` 的 `docs` 之下：本地长期留底，要进版本库由人决定 `git add -f`）。
+//! 本模式把那批一次性产物搬到 `.tmp/test-evidence/<批次>/`（在 `target/` 之外、
+//! 在 `.gitignore` 的 `.tmp` 之下：本地留底，不随仓库分发；2026-11-19 起文档树
+//! 不再保存批次证据，需要长期留证由人决定搬出）。
 //!
 //! **三条 fail-closed 判据**（缺件不能是静默绿，A.26/A.27 同一口径）：
 //! ① 没有 `target/verify/verdict.txt` ⇒ 拒绝归档。证据必须来自**这一轮**真跑过的闸门，
@@ -16,12 +17,12 @@
 //! ③ 打包件缺失 ⇒ 拒绝。收口三件套（exe / zip / 资产清单）少一件就不是「已收口」。
 //! ④ 目标批次目录已存在且非空 ⇒ 拒绝（证据不可覆写；要重跑就换标签）。
 //!
-//! **本 agent 沙箱里的跑法**（环境事实，不是本模式的缺陷）：新构建的 exe 对 `docs/`
-//! 与 `src/` 没有写权限 ⇒ 直跑会在拷贝阶段逐条打「拒绝访问 (os error 5)」并以 `exit=1`
+//! **本 agent 沙箱里的跑法**（环境事实，不是本模式的缺陷）：新构建的 exe 对部分目录
+//! 没有写权限 ⇒ 直跑若在拷贝阶段逐条打「拒绝访问 (os error 5)」并以 `exit=1`
 //! 收口（拒绝是对的，别为了跑通改成静默）。要留底就跑进一个临时根：`.tmp/evroot/`
-//! 放一份 `Cargo.toml` 与 `docs/`，`target/` 用目录 junction 指回仓库 `target/`，
-//! 加 `--root .tmp/evroot` 跑一次，再用 git-bash `cp -r` 搬进 `docs/test-evidence/`
-//! 并按 `checksums.txt` 逐文件复核——清单记的是相对路径，搬动不改哈希。
+//! 放一份 `Cargo.toml` 与 `.tmp/` 真目录，`target/` 用目录 junction 指回仓库 `target/`，
+//! 加 `--root .tmp/evroot` 跑一次，产物已落在 `.tmp/test-evidence/<批次>/`
+//!（清单记相对路径，搬动不改哈希，按 `checksums.txt` 逐文件复核）。
 //!
 //! 零新增依赖：哈希与文件遍历复用 [`super::assets::sha256_file`] 与 [`super::walk_files`]。
 
@@ -64,7 +65,7 @@ pub fn archive(repo: &Repo, args: &[String]) -> i32 {
         ));
     }
     let src = Src::of(repo);
-    let dest = repo.root.join("docs").join("test-evidence").join(label);
+    let dest = repo.root.join(".tmp").join("test-evidence").join(label);
 
     let verdict_path = src.verify.join("verdict.txt");
     let verdict = match super::read_lenient(&verdict_path) {
@@ -344,7 +345,7 @@ mod tests {
         let root = seeded("ok");
         let repo = repo_at(&root);
         assert_eq!(archive(&repo, &["2026-10-23-批次15".to_string()]), 0);
-        let dest = root.join("docs").join("test-evidence").join("2026-10-23-批次15");
+        let dest = root.join(".tmp").join("test-evidence").join("2026-10-23-批次15");
         let files = walk_files(&dest).unwrap();
         let names: Vec<String> = files.iter().map(|f| f.strip_prefix(&dest).unwrap().display().to_string().replace('\\', "/")).collect();
         // 整棵树搬过来：日志、结论表、截图目录都在
@@ -369,7 +370,7 @@ mod tests {
         let root = scratch("no-verdict");
         let repo = repo_at(&root);
         assert_eq!(archive(&repo, &["2026-10-23-批次15".to_string()]), 1);
-        assert!(!root.join("docs").join("test-evidence").join("2026-10-23-批次15").exists());
+        assert!(!root.join(".tmp").join("test-evidence").join("2026-10-23-批次15").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -396,7 +397,7 @@ mod tests {
             let repo = repo_at(&root);
             assert_eq!(archive(&repo, &["2026-10-23-批次15".to_string()]), 1, "缺 {gone} 必须拒");
             assert!(
-                !root.join("docs").join("test-evidence").join("2026-10-23-批次15").exists(),
+                !root.join(".tmp").join("test-evidence").join("2026-10-23-批次15").exists(),
                 "判据 ③ 必须在任何写入之前拒：缺 {gone} 却留了半份批次目录"
             );
             let _ = std::fs::remove_dir_all(&root);
