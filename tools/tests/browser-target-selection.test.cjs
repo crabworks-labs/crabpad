@@ -59,6 +59,7 @@ function boundaryHarness(scenario, { oldSelector = false } = {}) {
       isFile: () => files.has(file), isDirectory: () => directories.has(file),
       isSymbolicLink: () => links.has(file) }
   }
+  const temporaryCounts = new Map()
   const virtualFs = {
     readFileSync(file, options) {
       file = key(file)
@@ -82,7 +83,12 @@ function boundaryHarness(scenario, { oldSelector = false } = {}) {
     existsSync(file) { file = key(file); events.push({ kind: 'exists', file }); return files.has(file) || directories.has(file) },
     statSync: stat, lstatSync: stat,
     mkdirSync(file) { events.push({ kind: 'mkdir', file: key(file) }); directory(file) },
-    mkdtempSync(prefix) { const file = key(prefix + 'virtual-only'); events.push({ kind: 'mkdtemp', file }); directory(file); return file },
+    mkdtempSync(prefix) {
+      const count = (temporaryCounts.get(prefix) || 0) + 1
+      temporaryCounts.set(prefix, count)
+      const file = key(prefix + (count === 1 ? 'virtual-only' : 'virtual-' + count))
+      events.push({ kind: 'mkdtemp', file }); directory(file); return file
+    },
     readdirSync(file) {
       file = key(file)
       if (!directories.has(file)) return missing(file)
@@ -105,7 +111,7 @@ function boundaryHarness(scenario, { oldSelector = false } = {}) {
   for (const file of sourceFiles) put(path.join(ROOT, file), fs.readFileSync(path.join(ROOT, file)))
   const runtimeInput = 'ui/node_modules/@vue/runtime-dom/dist/runtime-dom.esm-bundler.js'
   put(path.join(ROOT, runtimeInput), '// virtual compiler input; not a compiled browser runtime')
-  put(path.join(ROOT, 'crates/crabpad-runtime/src/vline/native-styles.tbl'), 'author-styles-boundary')
+  put(path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl'), 'author-styles-boundary')
   for (const chosen of new Set([OLD_TARGET, target])) {
     directory(chosen)
     put(path.join(chosen, 'release/crabpad.exe'), 'native-boundary:' + chosen)
@@ -127,7 +133,7 @@ function boundaryHarness(scenario, { oldSelector = false } = {}) {
       schemaVersion: 1, runId: option('--layout-run'), sourceHash: option('--layout-source'),
       caseId: option('--layout-case'), dpi: Number(option('--dpi')),
       viewport: { width: Number(option('--layout-width')), height: Number(option('--layout-height')) },
-      authorStylesHash: sha(files.get(path.join(ROOT, 'crates/crabpad-runtime/src/vline/native-styles.tbl'))),
+      authorStylesHash: sha(files.get(path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl'))),
       nativeBundleHash: sha(files.get(path.join(options.env.CRABPAD_BUNDLE_DIR, 'ui-bundle.cjs'))),
       rects: [],
     }))
@@ -273,11 +279,11 @@ function paths(name, h) {
     assert.equal(compiles.length, 0, 'import does not compile or recapture')
   } else if (name === 'check-layout') {
     assert.equal(spawns[0].file, path.join(h.target, 'release/crabpad.exe'), 'layout observed native executable path')
-    const out = path.join(h.target, 'verify/layout/selector-only')
+    const out = path.join(h.target, 'verify/layout/run-virtual-only')
     assert.ok(writes.includes(path.join(out, 'run.claim')), 'layout default output is selected target')
     assert.equal(compiles[0].file, path.join(out, 'browser/index.js'), 'real reference builder receives selected output')
     assert.ok(reads.includes(path.join(h.target, 'bundles/ui-bundle.cjs')), 'nativeBundleHash reads selected bundle')
-    assert.ok(reads.includes(path.join(ROOT, 'crates/crabpad-runtime/src/vline/native-styles.tbl')), 'author styles remain source-root relative')
+    assert.ok(reads.includes(path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl')), 'author styles remain source-root relative')
     const summary = h.json(path.join(out, 'verdict.json'))
     assert.equal(summary.nativeBundleHash, sha(h.files.get(path.join(h.target, 'bundles/ui-bundle.cjs'))))
     assert.equal(summary.nativeExeHash, sha(h.files.get(path.join(h.target, 'release/crabpad.exe'))))
@@ -328,6 +334,39 @@ for (const name of SOURCES) test('old-selector counterfactual is rejected: ' + n
 test('empty target environment retains default layoutref output', async () => inDirectory(ROOT, async () => {
   const h = await observe('build-layoutref', { env: '' })
   paths('build-layoutref', h)
+}))
+
+test('layout default reruns preserve previous evidence and execute the full matrix in a fresh directory', async t => inDirectory(ROOT, async () => {
+  const h = boundaryHarness(scenarios[0]), browser = await layoutFixture(h)
+  const main = h.load(path.join(ROOT, 'tools/check-layout.cjs')).main
+  assert.equal(await main(['--browser-results', browser], { log: h.log }), 1)
+  const claim = h.events.find(event => event.kind === 'write' && path.basename(event.file) === 'run.claim')
+  assert.ok(claim)
+  const firstOutput = path.dirname(claim.file)
+  const firstFiles = new Map([...h.files].filter(([file]) => file.startsWith(firstOutput + path.sep)).map(([file, bytes]) => [file, Buffer.from(bytes)]))
+  const manifest = h.load(path.join(ROOT, 'tools/webref/layout-cases.cjs'))
+  h.clear()
+  assert.equal(await main(['--browser-results', browser], { log: h.log }), 1, 'missing synthetic browser rectangles must remain FAIL')
+  assert.equal(h.events.filter(event => event.kind === 'spawn').length, manifest.cases.length * manifest.dpis.length, 'a rerun must execute every case/DPI instead of refusing the previous output')
+  const secondClaim = h.events.find(event => event.kind === 'write' && path.basename(event.file) === 'run.claim')
+  assert.ok(secondClaim)
+  assert.notEqual(path.dirname(secondClaim.file), firstOutput)
+  for (const [file, bytes] of firstFiles) assert.deepEqual(h.files.get(file), bytes, 'previous evidence is immutable: ' + file)
+  assert.equal(h.logs.some(line => /verdict: PASS/.test(line)), false)
+  t.diagnostic(JSON.stringify({ firstOutput, secondOutput: path.dirname(secondClaim.file), pairs: manifest.cases.length * manifest.dpis.length, sourceWrites: 0, boundary: 'virtual filesystem/compiler/process; empty browser input remains FAIL, not layout acceptance' }))
+}))
+
+test('explicit layout evidence is refused on reuse before any build or native process', async () => inDirectory(ROOT, async () => {
+  const h = boundaryHarness(scenarios[1]), browser = await layoutFixture(h)
+  const out = path.join(h.target, 'explicit-rerun-evidence')
+  const main = h.load(path.join(ROOT, 'tools/check-layout.cjs')).main
+  assert.equal(await main(['--browser-results', browser, '--out', out], { log: h.log }), 1)
+  const before = new Map([...h.files].filter(([file]) => file.startsWith(out + path.sep)).map(([file, bytes]) => [file, Buffer.from(bytes)]))
+  h.clear()
+  assert.equal(await main(['--browser-results', browser, '--out', out], { log: h.log }), 1)
+  assert.ok(h.logs.some(line => line.includes('Evidence directory is not empty')))
+  assert.equal(h.events.filter(event => ['write', 'compile', 'spawn', 'mkdtemp'].includes(event.kind)).length, 0)
+  for (const [file, bytes] of before) assert.deepEqual(h.files.get(file), bytes)
 }))
 
 test('explicit layout exe/output are preserved and out-of-target evidence is rejected before build', async () => inDirectory(ROOT, async () => {

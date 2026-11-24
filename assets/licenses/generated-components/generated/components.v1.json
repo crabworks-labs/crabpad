@@ -13,39 +13,39 @@
     {
       "id": "producer",
       "root": "repo",
-      "path": "tools/vue-nativec/extract-naive.mjs",
+      "path": "backend/tools/vue-nativec/extract-naive.mjs",
       "role": "producer",
       "bytes": {
-        "size": 20219,
-        "sha256": "3a91ccfde95475d499f697a2308a9fe45b1cb8e63b539f525d0883f7430566e1"
+        "size": 16807,
+        "sha256": "f9ec3fc11778299092ac1ad4fb890c5411a445a222c1e78addf6a87c0e657b3f"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/2de81421e54e698416d8346798d1c305aa7d362d7a85f0a9ac9185ae24823a96.source",
-        "size": 20219,
-        "sha256": "3a91ccfde95475d499f697a2308a9fe45b1cb8e63b539f525d0883f7430566e1"
+        "path": "sources/df9ac9ee0c22303cd5a7a16906326647ff2cef7df7bc0d953b7adc65d6826c64.source",
+        "size": 16807,
+        "sha256": "f9ec3fc11778299092ac1ad4fb890c5411a445a222c1e78addf6a87c0e657b3f"
       }
     },
     {
       "id": "js-encoder",
       "root": "repo",
-      "path": "tools/vue-nativec/tbl.mjs",
+      "path": "backend/tools/vue-nativec/tbl.mjs",
       "role": "js-encoder",
       "bytes": {
-        "size": 4781,
-        "sha256": "154702e20004982011f2329db6bc4c11e071e5d19c1046af43338f082375594d"
+        "size": 4669,
+        "sha256": "fc0416010d8b159a00dc3dabb14670ab173c07cbc4270d15fab241b2456e4ec3"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/c2b5905391c0ad74dc490ca6efb230bca3b6dcf67903341d5df6883e75f17f26.source",
-        "size": 4781,
-        "sha256": "154702e20004982011f2329db6bc4c11e071e5d19c1046af43338f082375594d"
+        "path": "sources/cc52311c86427a801d52692536484f96065273165395cfb467a4436f850ff0a0.source",
+        "size": 4669,
+        "sha256": "fc0416010d8b159a00dc3dabb14670ab173c07cbc4270d15fab241b2456e4ec3"
       }
     },
     {
       "id": "radio-lowering",
       "root": "repo",
-      "path": "tools/vue-nativec/radio-decoration.mjs",
+      "path": "backend/tools/vue-nativec/radio-decoration.mjs",
       "role": "radio-lowering",
       "bytes": {
         "size": 803,
@@ -53,7 +53,7 @@
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/026e67a6832272beef48ac16b465e0c9f0fa61053a85faaaf84739131fbb4dcd.source",
+        "path": "sources/09fe64a4174df8fa9c6371bd5bb3fd195e3a08784ee0513664c04ae5b60e4ae2.source",
         "size": 803,
         "sha256": "c67b425ad896bde8c5f969190348dad9da93c425ea6496b3b23f2d957fca89c8"
       }
@@ -9040,14 +9040,14 @@
       "path": "Cargo.toml",
       "role": "manifest",
       "bytes": {
-        "size": 3860,
-        "sha256": "70acf1a7340db7e8f6e067910ac37174127c5544fba9fb874e585355e66f933e"
+        "size": 103,
+        "sha256": "dda9315c3973e741bbc87e727b6bbd5712d3250883a20f9e19dd79378c985238"
       },
       "packageId": null,
       "snapshot": {
         "path": "sources/2e9d962a08321605940b5a657135052fbcef87b5e360662bb527c96d9a615542.source",
-        "size": 3860,
-        "sha256": "70acf1a7340db7e8f6e067910ac37174127c5544fba9fb874e585355e66f933e"
+        "size": 103,
+        "sha256": "dda9315c3973e741bbc87e727b6bbd5712d3250883a20f9e19dd79378c985238"
       }
     },
     {
@@ -9056,30 +9056,46 @@
       "path": "Cargo.lock",
       "role": "lock",
       "bytes": {
-        "size": 79400,
-        "sha256": "8f002118c57a922c08b097dd2148d6184c8cd6f65f3e80e885dd9f9ae4ba71e5"
+        "size": 80605,
+        "sha256": "7740bd2f0a54bb72ea1e13e412877e373a316fe221c9aa5700af42a7409e8287"
       },
       "packageId": null,
       "snapshot": {
         "path": "sources/13ee4b2252c9e516a0547f2891aa2105c3ca71c6d7a1e682c69be97998dfc87e.source",
-        "size": 79400,
-        "sha256": "8f002118c57a922c08b097dd2148d6184c8cd6f65f3e80e885dd9f9ae4ba71e5"
+        "size": 80605,
+        "sha256": "7740bd2f0a54bb72ea1e13e412877e373a316fe221c9aa5700af42a7409e8287"
       }
     },
     {
-      "id": "rust-driver-64bcb81b8aba05354d71bb53",
+      "id": "manifest-d87cbc0fbc5a7d2034959eda",
       "root": "repo",
-      "path": "build.rs",
-      "role": "rust-driver",
+      "path": "backend/Cargo.toml",
+      "role": "manifest",
       "bytes": {
-        "size": 2782,
-        "sha256": "4f58f7039ea6fed429bd2cfaef8e6ad34f1cd07cf296287b6ea61955f8c07b89"
+        "size": 404,
+        "sha256": "75071ad308e18ddb39e46c6cbc9118b9203a3d92094925c9b2176fdab8a9f13a"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/d0d98998092552a1d3259338c2c71e118a5b8343dd4703c0c7f552ada7f9cb42.source",
-        "size": 2782,
-        "sha256": "4f58f7039ea6fed429bd2cfaef8e6ad34f1cd07cf296287b6ea61955f8c07b89"
+        "path": "sources/abf5cd6f388506566c1841d733a56009055b4b8819f149301a42ec28e8555da1.source",
+        "size": 404,
+        "sha256": "75071ad308e18ddb39e46c6cbc9118b9203a3d92094925c9b2176fdab8a9f13a"
+      }
+    },
+    {
+      "id": "rust-driver-47b2f544d1cec35308823900",
+      "root": "repo",
+      "path": "backend/build.rs",
+      "role": "rust-driver",
+      "bytes": {
+        "size": 2726,
+        "sha256": "3048c2bce29cd525ac7bf60b124bcb8b6747a092418b5acb04b1f6740c753cda"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/d1ad1f5dfef982416ab777267efd59aefa292cd891a7f9fe94068f46c9b78f02.source",
+        "size": 2726,
+        "sha256": "3048c2bce29cd525ac7bf60b124bcb8b6747a092418b5acb04b1f6740c753cda"
       }
     },
     {
@@ -9099,41 +9115,105 @@
       }
     },
     {
-      "id": "rust-driver-5aa16c82c3fa76fade9c83ef",
+      "id": "manifest-09fa1f4d1d305d1a384bd42f",
       "root": "repo",
-      "path": "src/tools/styles.rs",
-      "role": "rust-driver",
+      "path": "backend/crates/crabpad-tools/Cargo.toml",
+      "role": "manifest",
       "bytes": {
-        "size": 25856,
-        "sha256": "498d11b89c658a92aaf7d5217b099161e0709d9c04d84cf82a0b0309cafae4f0"
+        "size": 439,
+        "sha256": "62950c8f3a16dca83751e5ce04440ed4d7245c4892f41573e6267750843bebc2"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/af9e280ca902c258425954faac91d7fcc9fac0049d76d9192a0acbfaf4682ddf.source",
-        "size": 25856,
-        "sha256": "498d11b89c658a92aaf7d5217b099161e0709d9c04d84cf82a0b0309cafae4f0"
+        "path": "sources/975ea1674216bf95d12f79915c4efc5d4ac4f1cf75ac9fcd9e6694962cb48449.source",
+        "size": 439,
+        "sha256": "62950c8f3a16dca83751e5ce04440ed4d7245c4892f41573e6267750843bebc2"
       }
     },
     {
-      "id": "rust-driver-77427f48e6d9dcde62f2e261",
+      "id": "rust-driver-8f2286514831c3b929d97ded",
       "root": "repo",
-      "path": "src/bin/crabpad-tools.rs",
+      "path": "backend/crates/crabpad-tools/src/styles.rs",
       "role": "rust-driver",
       "bytes": {
-        "size": 796,
-        "sha256": "fb864526dba6c336ac8b78fbe1d189063a9f9701aa98e0bd62e045104b211ffb"
+        "size": 23377,
+        "sha256": "8ce2f80083a63e49ae0314975a17ed6191d08caa8887d1b06f0d8b4bc9d4f518"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/c894e15389a50ca768851629dd8b40ee55482dbe3e734c9dedba99b8857a1d1c.source",
-        "size": 796,
-        "sha256": "fb864526dba6c336ac8b78fbe1d189063a9f9701aa98e0bd62e045104b211ffb"
+        "path": "sources/c564778f29524579f7513bfce2d1dccff50e7dcdfbe8ef676e8875309e273f31.source",
+        "size": 23377,
+        "sha256": "8ce2f80083a63e49ae0314975a17ed6191d08caa8887d1b06f0d8b4bc9d4f518"
       }
     },
     {
-      "id": "css-parser-faa14149acecc47f763271c9",
+      "id": "rust-driver-4c063280e8353ec5abfbe01b",
       "root": "repo",
-      "path": "crates/crabpad-stylec/src/css.rs",
+      "path": "backend/crates/crabpad-tools/src/lib.rs",
+      "role": "rust-driver",
+      "bytes": {
+        "size": 19948,
+        "sha256": "63426f9969ec3804cbc1074fa0a3d567fd809d647c38f7234070e27864a72b44"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/87e0b0fb2382d776532095f9b7c9151e0298989b174a78cac72325cc22b56708.source",
+        "size": 19948,
+        "sha256": "63426f9969ec3804cbc1074fa0a3d567fd809d647c38f7234070e27864a72b44"
+      }
+    },
+    {
+      "id": "rust-driver-fbdf41057b6f496292145868",
+      "root": "repo",
+      "path": "backend/src/bin/crabpad-tools.rs",
+      "role": "rust-driver",
+      "bytes": {
+        "size": 162,
+        "sha256": "ef35d82c8e9a13400dc893e799f02a6640e7d3ef678b360c4aeb91dfa5dc5060"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/0ae62be9256ffa35113c3f0ed73bec11eb5ad6fe358f049d0f4f18a454685d34.source",
+        "size": 162,
+        "sha256": "ef35d82c8e9a13400dc893e799f02a6640e7d3ef678b360c4aeb91dfa5dc5060"
+      }
+    },
+    {
+      "id": "manifest-43547142d59f31b154b16485",
+      "root": "repo",
+      "path": "backend/crates/crabpad-stylec/Cargo.toml",
+      "role": "manifest",
+      "bytes": {
+        "size": 101,
+        "sha256": "2ef9d6297af3d8b13a9b81a7b64326cf8c9d0e7ca6df282c3804fefa7fd9335b"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/20ca9da55721b515ffee0b6ba7c03493cbf8b6a754248ef4671c313eb22de7a4.source",
+        "size": 101,
+        "sha256": "2ef9d6297af3d8b13a9b81a7b64326cf8c9d0e7ca6df282c3804fefa7fd9335b"
+      }
+    },
+    {
+      "id": "css-parser-12759e35cf9a41c8d20582ef",
+      "root": "repo",
+      "path": "backend/crates/crabpad-stylec/src/lib.rs",
+      "role": "css-parser",
+      "bytes": {
+        "size": 7135,
+        "sha256": "b87b6cfd3df6648fd0bad3e619d993f4c5390ddedc5a5f1b657cac93eb6c7530"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/3acd34830a08c9b25511f4cf6b249769b37e222fc2a214c94a7016cb5c342b5b.source",
+        "size": 7135,
+        "sha256": "b87b6cfd3df6648fd0bad3e619d993f4c5390ddedc5a5f1b657cac93eb6c7530"
+      }
+    },
+    {
+      "id": "css-parser-68e18f4e80cf3a2b7bfad2f4",
+      "root": "repo",
+      "path": "backend/crates/crabpad-stylec/src/css.rs",
       "role": "css-parser",
       "bytes": {
         "size": 38013,
@@ -9141,15 +9221,15 @@
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/2ea60f7f767b0539c43785989397c2aa305f428a5596b9994080af0bf8ced9a4.source",
+        "path": "sources/e5057f5d5273906872a396db2ca18e8e8269a51c4d2904dbcefcad31e8ae7bea.source",
         "size": 38013,
         "sha256": "76df20b24f0a64024996a50fd04f1bdb688f99150db59a397f5a1b3ec8e88ff2"
       }
     },
     {
-      "id": "table-encoder-4376e0c9781c43653b735e9c",
+      "id": "table-encoder-d807ffb19957e790e0138fbb",
       "root": "repo",
-      "path": "crates/crabpad-stylec/src/table.rs",
+      "path": "backend/crates/crabpad-stylec/src/table.rs",
       "role": "table-encoder",
       "bytes": {
         "size": 2290,
@@ -9157,15 +9237,31 @@
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/f5543ea58a6bbe09f7934a35192bb2994cff93c1718e07801426204a0c403fe3.source",
+        "path": "sources/13f791c3616da23fa33dd01538a75dc2505bf46c0c6bccd7d6cc9f8039eb18a6.source",
         "size": 2290,
         "sha256": "4a327cc283cadaf91fd9c586e7f0aedfba65d865763fd0eb993cfab99609cda5"
       }
     },
     {
-      "id": "import-helper-c9256b3f3074ac745e0d6120",
+      "id": "css-parser-65d8a9fabbfef412fa137fdc",
       "root": "repo",
-      "path": "crates/crabpad-runtime/src/vline/style.rs",
+      "path": "backend/crates/crabpad-stylec/src/media.rs",
+      "role": "css-parser",
+      "bytes": {
+        "size": 3953,
+        "sha256": "24fe24fff69ea77f1427e00bac25a84dcfe3249651a77dcd3229c13ea87be710"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/537440c0c8526b0e26ac7aeb2a5687c8d6172b9a67c4ea6f2690f75f684864b5.source",
+        "size": 3953,
+        "sha256": "24fe24fff69ea77f1427e00bac25a84dcfe3249651a77dcd3229c13ea87be710"
+      }
+    },
+    {
+      "id": "import-helper-76c957d45d1fbc830ee81254",
+      "root": "repo",
+      "path": "backend/crates/crabpad-runtime/src/vline/style.rs",
       "role": "import-helper",
       "bytes": {
         "size": 136676,
@@ -9173,15 +9269,15 @@
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/347465794d7f25ca75667496b34c0c3a54e6c52bc384348bc58a6aac263d665a.source",
+        "path": "sources/500a9e8a88fae988e6c6314d3aa495982a9829f182ad3928597dbd5aa572fd07.source",
         "size": 136676,
         "sha256": "7f472289f3dca53a4ddd06161cf9e4dc8d4f6d8682a3e1c85ee81d6497d64a42"
       }
     },
     {
-      "id": "import-helper-8ec4745d3eda749363b8d0de",
+      "id": "import-helper-e1b9cf234ffb3b836db5120e",
       "root": "repo",
-      "path": "crates/crabpad-runtime/src/vline/animation.rs",
+      "path": "backend/crates/crabpad-runtime/src/vline/animation.rs",
       "role": "import-helper",
       "bytes": {
         "size": 65329,
@@ -9189,15 +9285,15 @@
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/cf949f7bcd8d03b4a2038178c64d90c5ab0455e149da4765d8f2cd3c3c3ed28f.source",
+        "path": "sources/2ebd6549c0ab195d97186de98cddbb9120bc5fb8919b8827c7ce12bc6a93c143.source",
         "size": 65329,
         "sha256": "562caaa56bdabe0db22d710c4bcc39e0a32ed90239105c882ad94bf42627bac0"
       }
     },
     {
-      "id": "import-helper-6c4eb9c845fc54715d0609f6",
+      "id": "import-helper-80ed14e00c35e975e1ac972e",
       "root": "repo",
-      "path": "crates/crabpad-runtime/src/vline/native-naive.tbl",
+      "path": "backend/crates/crabpad-runtime/src/vline/native-naive.tbl",
       "role": "import-helper",
       "bytes": {
         "size": 166657,
@@ -9207,19 +9303,83 @@
       "snapshot": null
     },
     {
-      "id": "source-verifier-e63757238f163a0e94da171a",
+      "id": "import-helper-445ab1714435baa638b4d6fd",
       "root": "repo",
-      "path": "target/native-autonomous-20261115/generated-data-reproduction/load-v2-preload.cjs",
-      "role": "source-verifier",
+      "path": "backend/tools/lib/generated-materials.cjs",
+      "role": "import-helper",
       "bytes": {
-        "size": 1778,
-        "sha256": "f121bf0a919d50326c0e928a3be55875e8d325568666b5cd775194506cf11795"
+        "size": 68674,
+        "sha256": "f6870d7aab97e4a52c04dd51c4f44557d05ed6aab7b9fca21212f7eda4697c8d"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/historical-preload.cjs",
-        "size": 1778,
-        "sha256": "f121bf0a919d50326c0e928a3be55875e8d325568666b5cd775194506cf11795"
+        "path": "sources/b49128e9ad6964c56ac29c022c5f37822eb41f7944604230ddc9db14fdbce3a1.source",
+        "size": 68674,
+        "sha256": "f6870d7aab97e4a52c04dd51c4f44557d05ed6aab7b9fca21212f7eda4697c8d"
+      }
+    },
+    {
+      "id": "import-helper-7ab07ca00d6ca9d8a0f18e39",
+      "root": "repo",
+      "path": "backend/tools/capture-generated-components.cjs",
+      "role": "import-helper",
+      "bytes": {
+        "size": 61753,
+        "sha256": "51c07ee79e189c6dac0ba9e5afaebe026bcfcd684129d52925ef3b0517372a9b"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/68f692c3cd7d2ce4656f26d3e3bf6c589c16db7488ecbea13f0f9de5f6b340af.source",
+        "size": 61753,
+        "sha256": "51c07ee79e189c6dac0ba9e5afaebe026bcfcd684129d52925ef3b0517372a9b"
+      }
+    },
+    {
+      "id": "source-verifier-c4b9c174286aba2432650b35",
+      "root": "repo",
+      "path": "backend/tools/trace-generated-modules.cjs",
+      "role": "source-verifier",
+      "bytes": {
+        "size": 2685,
+        "sha256": "0f0f37d17de00bd4c1518bc75e44a1cd3008dd232c4f6b894a84e1cb0e8804bc"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/31b8189131b9919a8c85415de10f72193a66d7b9d2ca427985a1f00eebfe70cd.source",
+        "size": 2685,
+        "sha256": "0f0f37d17de00bd4c1518bc75e44a1cd3008dd232c4f6b894a84e1cb0e8804bc"
+      }
+    },
+    {
+      "id": "import-helper-2e771ab0469e56d07723cd82",
+      "root": "repo",
+      "path": "backend/tools/check-generated-modules.cjs",
+      "role": "import-helper",
+      "bytes": {
+        "size": 9203,
+        "sha256": "420ec019f306d8de2cf02590499345ba6e6f63a4650801fa1f25a3dcfba3c719"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/76994e38ad1cdd57fbb1e69a14781503e41e2d1311558cd76d6c598fdf3ec2b0.source",
+        "size": 9203,
+        "sha256": "420ec019f306d8de2cf02590499345ba6e6f63a4650801fa1f25a3dcfba3c719"
+      }
+    },
+    {
+      "id": "import-helper-d4eb1afe143b748a17bbc66e",
+      "root": "repo",
+      "path": "backend/tools/collect-generated-components.cjs",
+      "role": "import-helper",
+      "bytes": {
+        "size": 16205,
+        "sha256": "957bb510959eff845e1ddefafb4c58efb68ae93a4795383e781ad3f6b24760d5"
+      },
+      "packageId": null,
+      "snapshot": {
+        "path": "sources/05e0782b5479756f02f7273e5b4716f0483a04f534ab431bccb360307343cf20.source",
+        "size": 16205,
+        "sha256": "957bb510959eff845e1ddefafb4c58efb68ae93a4795383e781ad3f6b24760d5"
       }
     },
     {
@@ -9388,8 +9548,8 @@
       "path": "crabpad-tools.exe",
       "role": "compiler-executable",
       "bytes": {
-        "size": 7468032,
-        "sha256": "84c25a992e2e1899fdd3bad39c3f13a4b1784e27b2c2f626686189e1dd1b452d"
+        "size": 7520256,
+        "sha256": "68d273ab50281aa0c5abbac9834f5e6671620b78ab0879f3faa13faff403208c"
       },
       "packageId": null,
       "snapshot": null
@@ -9592,8 +9752,8 @@
     "architecture": "x64",
     "argv": [
       "--require",
-      "${repo}/target/native-autonomous-20261115/generated-data-reproduction/load-v2-preload.cjs",
-      "${repo}/tools/vue-nativec/extract-naive.mjs",
+      "${repo}/backend/tools/trace-generated-modules.cjs",
+      "${repo}/backend/tools/vue-nativec/extract-naive.mjs",
       "${repo}",
       "--out-root",
       "${output}",
@@ -9608,19 +9768,19 @@
       "CRABPAD_OUT_ROOT": "${output}"
     }
   },
-  "inputsSha256": "02226434a85a144e45bcd023413465e520ffc2c2312012781459b7a1491abc8f",
-  "derivationSha256": "8f1969628f23eeab1a9406ef4438cb52416a7630a331d1749b89c2622da4dcc5",
+  "inputsSha256": "1b36b966a2f56819f17604d0f99f03736044b2bc5c392448c59d4dc103b1e50e",
+  "derivationSha256": "ec7ff12cca122e45328fd1f7a7b05dd03ed960dc0910295f374038002d23a70c",
   "reproduction": {
     "runs": [
       {
         "label": "A",
         "receipt": {
           "path": "evidence/run-a.v1.json",
-          "size": 1199,
-          "sha256": "39cf074429f9d36db9ecd6b1f0fd4fd56f93b4a5a27d80f7a72344acaa59a919"
+          "size": 1167,
+          "sha256": "f39dd7e57641556567c7af61664376f56628824717364ba00ce8e25fbe48f6c1"
         },
         "exitCode": 0,
-        "inputsSha256": "02226434a85a144e45bcd023413465e520ffc2c2312012781459b7a1491abc8f",
+        "inputsSha256": "1b36b966a2f56819f17604d0f99f03736044b2bc5c392448c59d4dc103b1e50e",
         "output": {
           "size": 166657,
           "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
@@ -9630,11 +9790,11 @@
         "label": "B",
         "receipt": {
           "path": "evidence/run-b.v1.json",
-          "size": 1199,
-          "sha256": "1e457fb93e94880707c31132b59bd98c404091677a6e7c5874443f9cedd79b48"
+          "size": 1167,
+          "sha256": "1d282449c342ba7b21b9d201d209ede1e49ce527d9f7d83d7d58be6f5e48aec2"
         },
         "exitCode": 0,
-        "inputsSha256": "02226434a85a144e45bcd023413465e520ffc2c2312012781459b7a1491abc8f",
+        "inputsSha256": "1b36b966a2f56819f17604d0f99f03736044b2bc5c392448c59d4dc103b1e50e",
         "output": {
           "size": 166657,
           "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
@@ -9649,48 +9809,48 @@
     "trace": {
       "path": "evidence/module-trace.v2.json",
       "size": 157308,
-      "sha256": "2702c40d7ae8ea48ed91f13981893455b3279cfc39cab5a0c935948fc6677ab6"
+      "sha256": "2aff56bdb7c9b246cc8146423188fad212b85b7176468b1618afc91ee9ea1c39"
     },
     "sourceProofs": [
       {
         "path": "evidence/source-proof-01.v2.json",
-        "size": 31146,
-        "sha256": "0d170564a13d4d8df93c452a374ffc7eaa69241d26ce0e055fe84d50bc28063a"
+        "size": 27508,
+        "sha256": "b46cac04b43c69fae78a5d52098f4c70bdc47469e02472ce006b0713570cb50e"
       },
       {
         "path": "evidence/source-proof-02.v2.json",
-        "size": 31204,
-        "sha256": "548f0173625d55cfcf80fdc959e4b9d10ee6b6cf0bb44e122e13449bf45c67c8"
+        "size": 27422,
+        "sha256": "8de8f762f1adc05a1eabaff67cf961178aada340ee833091dce0667ffe2372ad"
       },
       {
         "path": "evidence/source-proof-03.v2.json",
-        "size": 31170,
-        "sha256": "a80bcaf100c33a6fd1e998bab4ad70e426c9f2b5bf5286698c1f1e709eb55b61"
+        "size": 27464,
+        "sha256": "75b108ae9e267e0da2cee92620aba1030ddfc05590bdce277f8d4b69c5d83166"
       },
       {
         "path": "evidence/source-proof-04.v2.json",
-        "size": 31212,
-        "sha256": "38351cf4bab3305c3415485df6b04fea1ec6bbaaf2f089ae9018936bbb96b3de"
+        "size": 27470,
+        "sha256": "4beb001a56c5d89ff28a2185b936889c9b67f16cce03a2fa17cacb2e1db9f280"
       },
       {
         "path": "evidence/source-proof-05.v2.json",
-        "size": 31246,
-        "sha256": "97ef0d442dae4baf61878c6d8946dd1ce7746078c3737dfb58e2b5ec446b3a60"
+        "size": 27486,
+        "sha256": "236b04ef0166d1320a8ad3291008d4fe4b51179672b05d9cd9bbd51be732a060"
       },
       {
         "path": "evidence/source-proof-06.v2.json",
-        "size": 30436,
-        "sha256": "e5311cca2c330b72c344242c26f53e0a4f95a3474fe548fd1a97474e177f15fd"
+        "size": 27263,
+        "sha256": "122d47cbce616337ba1771fb0c121a71f89f792fab507e5967c36e7c4097334c"
       },
       {
         "path": "evidence/source-proof-07.v2.json",
-        "size": 5489,
-        "sha256": "a0a5eca06c306eca7db43d41f96fd724f1db93db6b0df394ce49812a142a23b7"
+        "size": 27291,
+        "sha256": "bd7b46c94f922befd7d4d8a6f1867e2cb5006a48ebf31949a20b1a89e13ec070"
       }
     ],
     "verifier": {
-      "size": 68611,
-      "sha256": "64f8513f9d94f39834d5c23bd76412149d22ddedf76f376e3c2d39c49f5d370f"
+      "size": 68674,
+      "sha256": "f6870d7aab97e4a52c04dd51c4f44557d05ed6aab7b9fca21212f7eda4697c8d"
     },
     "events": 744,
     "declaredEntries": [

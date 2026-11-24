@@ -15,7 +15,7 @@ test('real Vue Fragment anchors do not allocate native grid cells across keyed u
   const out = fs.mkdtempSync(path.join(tmp, 'fragment-layout-'))
   const bundle = path.join(out, 'fragment.cjs')
   const built = await esbuild.build({
-    entryPoints: [path.join(root, 'tools/fixtures/fragment-layout.js')], outfile: bundle,
+    entryPoints: [path.join(root, 'backend/tools/fixtures/fragment-layout.js')], outfile: bundle,
     absWorkingDir: root, bundle: true, format: 'cjs', platform: 'neutral',
     conditions: ['require', 'default'], mainFields: ['module', 'main'],
     define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },

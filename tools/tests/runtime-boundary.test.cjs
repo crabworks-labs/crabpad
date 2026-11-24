@@ -10,7 +10,7 @@ const esbuild = require(path.join(__dirname, '../../ui/node_modules/esbuild'))
 const root = path.resolve(__dirname, '../..')
 const target = path.join(root, 'target')
 const compileTarget = cargoTestTarget('runtime', process.env)
-const manifest = path.join(root, 'crates/crabpad-runtime/Cargo.toml')
+const manifest = path.join(root, 'backend/crates/crabpad-runtime/Cargo.toml')
 
 function requireRuntime() {
   assert.ok(fs.existsSync(manifest), 'independent crabpad-runtime crate is required')
@@ -47,7 +47,7 @@ test('runtime dependency graph cannot reach product editor or meeting services',
 
 test('standalone component tree isolates styles and image resources', t => {
   requireRuntime()
-  assert.ok(fs.existsSync(path.join(root, 'crates/crabpad-runtime/tests/component-tree.rs')), 'independent component tree integration contract is required')
+  assert.ok(fs.existsSync(path.join(root, 'backend/crates/crabpad-runtime/tests/component-tree.rs')), 'independent component tree integration contract is required')
   const run = spawnSync('cargo', [
     'test', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--test', 'component-tree', '--', '--nocapture',
   ], { cwd: root, encoding: 'utf8', timeout: 600000,
@@ -60,7 +60,7 @@ test('standalone component tree isolates styles and image resources', t => {
 
 test('standalone renderer draws through the shared GPU pipeline without product roots', t => {
   requireRuntime()
-  assert.ok(fs.existsSync(path.join(root, 'crates/crabpad-runtime/src/render/mod.rs')), 'shared renderer implementation must belong to runtime')
+  assert.ok(fs.existsSync(path.join(root, 'backend/crates/crabpad-runtime/src/render/mod.rs')), 'shared renderer implementation must belong to runtime')
   const out = fs.mkdtempSync(path.join(target, 'tmp/runtime-render-'))
   const run = spawnSync('cargo', [
     'test', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--test', 'render-pipeline', '--', '--nocapture',
@@ -80,7 +80,7 @@ test('standalone QuickJS host mounts real Vue without product globals and isolat
   const out = fs.mkdtempSync(path.join(tmp, 'runtime-isolation-'))
   const bundle = path.join(out, 'runtime.cjs')
   const built = await esbuild.build({
-    entryPoints: [path.join(root, 'tools/fixtures/runtime-isolation.js')],
+    entryPoints: [path.join(root, 'backend/tools/fixtures/runtime-isolation.js')],
     absWorkingDir: root, outfile: bundle, bundle: true, format: 'cjs',
     platform: 'neutral', conditions: ['require', 'default'], mainFields: ['module', 'main'],
     define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },

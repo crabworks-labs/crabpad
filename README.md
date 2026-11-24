@@ -1,264 +1,149 @@
-# 🦀 CrabPad — 轻量文本编辑器（Rust 原生宿主 · wgpu 自绘 · Vue 运行时）
+# 🦀 CrabPad — 轻量文本编辑器
 
-Notepad++ 简化版：**Rust 原生宿主（winit + wgpu + cosmic-text + Taffy）+ QuickJS 中的
-Vue 3 运行时渲染 + Monarch 语法内核移植**，Windows 优先、单文件 exe。
-低内存、秒启动、老电脑可用。
+**Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运行时**。不使用 Chrome、Chromium 或 WebView2 作为产品运行时；Vue 组件通过原生适配层生成节点操作，Rust 负责布局、绘制、编辑与业务服务。
 
-> **2026-10-19 工程融合**：`gui/` 原生方案已定为最终形态并上提为仓库根工程
-> （原 `gui/src` → `src/`、`gui/tools` → `tools/`、`gui/assets` → `assets/`）。
-> 旧 WebView2 宿主（WebHost COM + 编辑器全量前端）已退出主干，源码仅存于 Git 历史
-> （冻结前 HEAD `e19fb49`；仓库外快照已于 2026-10-20 删除，需要时从 Git 取）。
+跨平台是路线约束，**目前只在 Windows/MSVC 上验证**。分发是目录包，不是单文件 exe：bundle、字体、插件与本地 ASR 资产放在 `crabpad.exe` 同级。缺少运行必需资产时给出可读错误，不借旧副本静默回退。
 
-## 架构
+> 旧 WebView2 架构留底在 `release/webview2`，不拷回当前工作树。2026-11 后端重组将所有 Rust 编译入口与实现归入 `backend/`；根目录保留工作区、UI、资产与全仓构建编排。
 
+## 架构与职责
+
+```text
+Cargo.toml / Cargo.lock / .cargo/     唯一工作区、锁文件与 Cargo 配置
+backend/
+  Cargo.toml / build.rs              crabpad 产品组合包与 Windows 图标资源
+  src/main.rs                       GUI 入口 → crabpad_host::entry::run
+  src/bin/crabpad-tools.rs           工具入口 → crabpad_tools::main
+  src/bin/k0.rs                      K0 入口 → crabpad_tools::k0::main
+  crates/
+    crabpad-assets                  清单与 SHA-256；无窗口或 JS 依赖
+    crabpad-text                    编码/BOM、文件读写、格式化与文件格式元数据
+    crabpad-editor                  RopeDoc/事务/导航/查找/diff/Monarch/内核桥/K0 算法
+    crabpad-workspace               目录枚举、大文件切片、跨文件查找替换
+    crabpad-store                   设置、会话、备份、恢复、数据根与缓存持久化
+    crabpad-plugins                 清单、语言注册、插件资产与卸载策略
+    crabpad-meeting                 状态/存储/迁移/设置/转写/ASR/LLM
+    crabpad-runtime                 通用 QuickJS/V 线布局绘制/输入与独立运行器
+    crabpad-stylec                  CSS 解析与原生规则表编码
+    crabpad-host                    产品窗口、平台服务、编辑表面与业务接线
+    crabpad-tools                   装载预检、覆盖率、资源对账、归档与 K0 CLI
+  tools/                            后端专项脚手架、物料工具、测试与作者夹具
+ui/                                 Vue 组件、协议、插件真源与原生 JS 适配
+platform/                           Vue/CSS-render 原生出口
+assets/                             字体、图标、许可材料与 ASR 资产
+tools/                              全仓构建/打包/窗口与跨引擎验证编排
+target/                             默认构建输出；不入库
 ```
-Rust 原生宿主（src/，单 exe）
- ├─ main.rs          无边框窗口 / 单消息循环 / 启动链 / 会议管线线程
- ├─ appshell.rs      桥命令白名单分发（与 ui/src/bridge/protocol 镜像）
- ├─ appstore.rs      settings.json 持久化（editor 子树）
- ├─ surface.rs       wgpu 绘制表面（字体图集 + 内容渲染）
- ├─ vline/           V 线：CSS 规则表 → Taffy 布局 → 图元绘制
- ├─ edit/            编辑内核：doc/rope、find、diff、monarch 语法、窗口调度
- ├─ large.rs         大文件切片模式   workspace_find.rs  跨文件查找替换
- ├─ format.rs        JSON·SQL·Markdown·XML 等格式化
- └─ meeting.rs       会议纪要：状态机 / 存储树 / 转写与纪要 / 存储根迁移
-QuickJS 运行时（rquickjs）承载 Vue 3 组件树（ui/native/entries/vline.js → vue-bundle.cjs）
-JS 桥：ui/native/** → *.cjs bundle（esbuild 产物，落 target/bundles）
-语法内核：Monarch 移植（编译器 + 16 语言定义，自 ui/public/plugins 装载）
-```
 
-## 旧 WebView2 方案对照（已冻结）
+产品 `src/` 只保留 Cargo 必需入口与组合导出，不堆放业务实现，也不为了“零文件”再包一层空代理。
+七个业务 crates 不依赖产品、wgpu、winit 或 QuickJS；通用运行时不依赖编辑器或会议服务。
+宿主消费业务与运行时，工具可以消费宿主的真实装载链，宿主不反向依赖工具。
 
-| 维度 | 旧 WebView2 宿主 | 现最终方案 |
-| --- | --- | --- |
-| 渲染 | WebView2/Chromium DOM | 自绘（wgpu Vulkan 后端 + cosmic-text） |
-| 前端 | Vite 打包 HTML/JS，浏览器渲染 | QuickJS 内 Vue 运行时 → V 线盒模型自绘 |
-| 编辑内核 | 第三方编辑器全量 | Monarch 语法内核移植 + 自研 doc/find/diff |
-| 运行时依赖 | 系统 WebView2 Runtime | 无外部运行时依赖 |
+主壳位于 `backend/crates/crabpad-host/src/appshell/`，按桥编排、后台回投递、文档、设置、工作区、会议接线、事件、绘制、调度、资源与截图 harness 聚拢。
+`AppShell` 仍持有唯一会话与可变状态；拆文件不是复制状态或协议。
 
-## 功能总览
+## 功能与边界
 
-> **口径说明（融合后）**：下面列的是**产品功能面**（旧 WebView2 版本已全量实现，原生版正在按
-> 台账 `docs/native-runtime/parity-ledger.md` 逐项对齐）。
-> 原生侧**桥命令面已 75/75 全分派**，会议域命令面全对齐；但**组件面仍有两处桩**：
-> 宿主原生大文件窗口入口（`fileLarge` 已发出、前端窗口 UI 未接线，故「大文件模式」当前
-> 不可用）与 `EditorHost` / `PreviewPane` 两个桩（编辑器宿主、预览管线未接线，
-> 故「预览」与「截图粘贴」当前不可用）。插件系统已全量落地（静态贡献解析 +
-> 第三方 `main.js` 的 `activate(ctx)` 执行形态，见 docs/plugins/）。
-> 会议存储：在会议设置里改存储路径会由**宿主自动发起整根迁移**（迁移完成后旧根清空，
-> 失败源保留在 `editor.meetingStorageHistory` 并可重试，见台账 §1.9）。
+- 多标签编辑、Rust 文本权威、撤销/重做、查找替换、diff、Monarch 16 语言高亮。
+- UTF-8/GBK/UTF-16 编码检测与写回、BOM 可见可控；保存保持输入形态，除非用户显式修改。
+- JSON/JSONC、SQL、Markdown、XML 格式化；跨文件查找替换与大文件流式切片在 Rust。
+- 工作区目录树、最近工作区与别名、设置、会话恢复、备份与恢复横幅。
+- 无边框窗口、DPI、主题、菜单与 Naive 派生组件的有界原生适配。
+- 会议手工记录与语音区域、内嵌 sherpa-onnx/SenseVoice、WASAPI 录音与回放、LLM 总结、历史检索和存储根迁移。
+- 插件静态贡献与 `main.js` 的 `activate(ctx)`；本地资产读取，不提供网络插件市场。
 
-### 编辑
-- **多标签页**：新建 / 关闭 / Ctrl+Tab 切换、脏标记圆点、标签类型图标（Lucide SVG）
-- **编码自动检测与写回**：UTF-8 / GBK / UTF-16LE / UTF-16BE（BOM 优先 → chardetng 启发式）
-- **格式识别**：JSON / SQL / Markdown / XML / YAML / INI / 脚本 / 主流编程语言语法高亮（Monarch）
-- **大文件模式**：超阈值进入只读窗口，切片编辑（偏移写回）、流式全文查找、滚动驱动自动换窗
-- **列模式**：编辑器列选择（Alt+Shift+Insert）+ Alt+滚轮纵向列选择；自动换行开关
-- **同文件分屏对照**（双视图）、彩虹括号
+**不能把桥命令分派当作完整 UI 验收。** 旧架构 75 条入站命令仍逐项对账；现有原生命令另有扩展，重组不新增或改名协议。
+大文件服务已实现，但原生大文件窗口入口尚未接线；`EditorHost`/`PreviewPane` 的产品预览面仍有明确边界。
+完整 CSS/浏览器兼容、其他组件库、非 Windows、干净机器分发、再分发许可终审和现场会议效果不能由单测代替。
 
-### 行操作与编辑增强（IDEA 键位）
-- 注释：行注释 / 块注释（Ctrl+/、Ctrl+Shift+/）
-- 大小写：大写 / 小写 / 标题（Ctrl+Shift+U/L/T）
-- 行变换：排序（数字感知）/ 去重 / 删空行 / 行转置（Alt+Shift+S/D/R/E/T）
-- 复制 / 删除 / 上下移动行（Ctrl+D / Ctrl+Y / Alt+Shift+↑↓）
-- 右键上下文菜单（含 JSON 压缩 / escape / unescape）
-
-### 格式化（经桥调 lang.rs，不重复前端实现）
-- **JSON**：格式化 / 压缩 / escape / unescape（serde 快路径 + JSONC 容错）
-- **SQL**：CASE WHEN 缩进、子查询跟随式、多字符运算符修正
-- **Markdown**：格式化
-- **XML**：格式化
-
-### 查找与替换
-- 单文件查找/替换（区分大小写、正则、命中全量高亮、失败反馈）
-- **多条件查找面板**：包含/开头/结尾/整词 × 并且/或者/排除，汉字规则组合
-- 查找历史、深浅主题
-- **跨文件查找/替换**：工作区根目录 + 通配过滤 + 全词匹配 + 部分成功语义
-
-### 预览
-- **Markdown 预览**：分屏 + 滚动同步，本地图片 base64、远程图片懒加载，GFM 表格/任务列表/嵌套列表折叠
-- **SVG 预览**：img + data URL，实时刷新，残缺 SVG 错误占位
-- **截图粘贴落盘**：微信/QQ 截图 Ctrl+V → 自动存 `assets\截图-时间戳.png` 并插入 Markdown 链接
-
-### 工作区
-- 打开文件夹为工作区、侧栏目录树（懒加载展开）
-- 最近的工作区子菜单（置顶去重截断 10，可单条删除，重启自动恢复上次工作区）
-
-### 会话与安全
-- 自动保存（可配间隔）+ 会话恢复
-- 定时备份（.bak）+ 崩溃恢复横幅（逐个恢复/忽略清除）
-- 文件丢失保存守卫（fileSaveMissing 确认重建）
-
-### UI 与设置
-- 单行标题栏菜单（文件/编辑/视图/运行/帮助）
-- 状态栏（编码 / 格式 / 光标 / 大文件徽标 / 列模式徽标）
-- 设置面板：字体 / 中文字体 / 界面字体 / 行间距四档 / 深浅主题 / 快捷键录制（冲突检测）/ 大文件阈值 / 远程图片直载
-- 深浅主题三处同步（chrome / 编辑器 / 预览）、界面语言中英文
-- 运行外部命令（宏替换）
-- 原生启动画面（消除白屏）
-
-### 分发与平台
-- 交付形态 = **exe + 同目录外置资产**（bundle / lang / fonts / `assets.manifest.json`）；
-  exe 本体约 15.6 MB，整包约 36.7 MB（含随包 CJK 兜底字体 20 MB + 16 语言包）
-- 数据根：**便携** = `Data\portable.marker` 存在 → `<包>\Data`；**安装版**（无 marker）→
-  独立 `%APPDATA%\CrabPadVline`（不与老架构同名共根，见设计规格 §6.5 改判）
-- `--shot-app-full` 全帧表截图回归基建（当前 42 帧：三主题 / 字号（settings 直写 + **菜单路径
-  增减**） / settings+find 几何 / 下拉选中 / 六菜单 / 二级与三级子菜单 / SIF / 容器滚动 /
-  会议域五帧 / 大小写变换 / **真鼠标拖选** / 窗口描边像素对账 + 任务栏图标档位）
-- 打包：`tools\build-all.ps1 -Checks -Installer` → `target\dist-app\crabpad-vline` + zip +
-  `target\installer\CrabPad-VLine-Setup-<ver>.exe`（Inno Setup 6，V 线自有脚本
-  `tools\crabpad-vline.iss`，与老版 AppId 独立可并排共存）
-- **资产对账**：exe 启动时（建窗之前）校验当前 bundle 与 `assets.manifest.json` 的 sha256，
-  不符一次性弹窗拒绝加载；清单缺席（源码树/`cargo run`/`--shot`）跳过校验
-- 可选双层代码签名（`CRABPAD_SIGNTOOL_CMD`）
-
-## 快捷键（默认，可自定义）
-
-| 快捷键 | 功能 |
-| ------ | ---- |
-| Ctrl+N / O / S / Shift+S | 新建 / 打开 / 保存 / 另存为 |
-| Ctrl+W / Ctrl+Tab | 关闭标签 / 下一个标签 |
-| Ctrl+F / Shift+F | 查找 / 跨文件查找 |
-| Ctrl+Alt+L | 格式化文档 |
-| Ctrl+Shift+V | 预览 |
-| Ctrl+G | 跳转到行 |
-| Ctrl+Z / Y | 撤销 / 重做 |
-| Ctrl + / - | 放大 / 缩小字号 |
-| Alt+Shift+Insert | 列模式 |
-| Alt+滚轮 / Alt+Z | 列选择 / 自动换行 |
-| Ctrl+(Shift+)/ | 行注释 / 块注释 |
-
-全部可自定义动作见 `ui/src/keys.ts` 的 `DEFAULT_KEYS`。
+详细能力与状态见 [模块文档](docs/README.md)、[功能对齐台账](docs/native-runtime/parity-ledger.md) 和 [脚手架兼容说明](ui/src/scaffold/COMPATIBILITY.md)。
 
 ## 构建
 
-```sh
-# 需要 rustup stable-x86_64-pc-windows-msvc + Node 22+（仅用于重打 JS bundle）
+需要已缓存的 Rust stable MSVC 与 UI npm 依赖。当前工程只使用 `--release`；debug 的 QuickJS C 编译在本机环境不可用。
+
+```powershell
 rustup default stable-x86_64-pc-windows-msvc
-cargo build --release --offline   # 生产构建（依赖已缓存可 --offline）
-target\release\crabpad.exe [file...]
+# 从零构建；先保全 target 中需要留底的证据
+pwsh -File tools/build-all.ps1 -Test -Checks
 ```
 
-JS bundle 的产出与入库口径：五档 bundle 全是构建产物，**一律落 `target/bundles/`、不入库**
-（全新克隆先打一次；未构建时宿主按「bundle 缺失」可读地 fatal，不会静默回退）。仓库根的
-`crabpad.js` 是**唯一入口**（缺省整壳）；其余四档开发/中间态入口住 `ui/native/entries/`，
-共享渲染器与宿主 shim 住 `ui/native/components/`。改动任一处都要重打（在仓库根执行）：
+该入口依次清空输出、重打五档 bundle、编译工具与规则表、测试、构建 release、封印 bundle、运行全部闸门，再组包。闸门红了不组包。
 
-```sh
-node tools/build-ui.cjs            # 五档入口 → target/bundles/*.cjs + build-id.txt
-npm run bundle                     # 等价（同一脚本）
+工作区根 `Cargo.toml` 是 virtual workspace，`default-members = ["backend"]`。
+裸 Cargo 命令保留产品默认目标；**全仓构建或测试必须加 `--workspace`**。
+需要单独排查时，在仓库根执行：
+
+```powershell
+$env:TEMP = "$PWD\target\tmp"; $env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+node tools/build-ui.cjs
+cargo build --offline --locked --release -p crabpad --bin crabpad-tools
+target/release/crabpad-tools.exe styles
+# 规则表更新后重编消费它的 Rust
+cargo build --offline --locked --release --workspace
+node tools/seal-bundles.cjs
 ```
 
-## 目录
+五档 JS 产物统一在 `<target>/bundles/`；源码入口是根 `crabpad.js` 和 `ui/native/entries/`。
+规则表在 `backend/crates/crabpad-runtime/src/vline/native-*.tbl`，仍是编译期资源；随包 bundle 则从磁盘装载。
+手工重打 bundle 后必须重新封印，build-id、banner、manifest 必须一致。
 
-```
-src/            Rust 宿主（appshell/appstore/surface/view/vline/edit/large/format/meeting…）
-  bin/k0.rs     K0 渲染基线对照工具
-tools/          检查器与回归工具（verify.cjs 一条命令、probe-*.cjs、
-                check-coverage-tools.py、package-app.ps1、build-all.ps1）
-  tests/        Node 检查器自测（node --test）
-src/tools/      覆盖率/台账/CSS 规则表/字体与 sha256 对账 + 装载预检五档 + 批次证据归档的
-                **实现**（控制台壳 `src/bin/crabpad-tools.rs` → `target\release\crabpad-tools.exe`）
-ui/             组件与协议真源（ui/src/**）、插件资源 ui/public/plugins、原生 JS 渲染器 ui/native/**
-assets/         字体 + 窗口图标
-testdata/       测试样本与 golden 基线
-docs/           模块化文档（八模块 design/ui/plan + 台账，已纳入版本管理）
-crabpad.js      唯一 JS 入口（esbuild 源；其余入口在 ui/native/entries/）
-target/bundles/ 五档 JS bundle（构建产物，不入库）
-```
+`CARGO_TARGET_DIR` 未设或为空时使用仓库 `target/`；相对值按**工作区根**解释。
+从 `backend/` 或外部目录驱动脚本不改变产物位置；PowerShell 入口通过 `tools/build-paths.ps1` 统一绑定工具、bundle、目录包和安装器。
+清理和打包拒绝源目录、仓库/磁盘根、输出重叠及链接树，先检查再删除。
 
-## 测试
+## 验证与证据
 
-```sh
-cargo test --offline --release --lib     # 宿主全量单测（当前 532 passed / 0 failed / 1 ignored）
-cargo check --offline                    # 最快编译校验
-node tools/verify.cjs                    # ★ 全套闸门一条命令：14 项逐条打印退出码/verdict，
-                                         #   任一红即 exit 1（= 下列 5 个装载预检 + 4 个工具壳
-                                         #   对账 + 口径锁 + 检查器自测 + 三套 --shot* 截图回归）
-                                         #   三套截图档退出码不对称（--shot-app-full / --shot-vline
-                                         #   失败也退 0），故闸门按「exit=0 且 stdout verdict 为真」
-                                         #   双闸收口；缺 release 二进制时截图档照记 FAIL
-                                         #   同一入口也可作为 build 的一步：tools\build-all.ps1 -Checks
-                                         #   ★ 每步原始输出留底 `target/verify/logs/<序号>-<闸门名>.txt`
-                                         #     + 一张结论表 `target/verify/verdict.txt`
-
-target\release\crabpad-tools.exe archive-evidence <批次标签>
-                                         # 收口归档：把 target/verify 整棵（结论表 + 14 份日志 +
-                                         #   三套截图）+ 打包对账搬到 .tmp/test-evidence/<批次标签>/
-                                         #   并自列 sha256 清单。四条 fail-closed 判据：缺结论表 /
-                                         #   日志数 ≠ 闸门行数 / 打包三件套不齐 / 批次目录已存在
-                                         #   ——全都在归档**之前**拒绝（build-all ⓪ 步每次清空
-                                         #   target/，不搬出来「本轮 32 帧 fails=0」就只剩一句话）
-
-# —— 单项入口（只想跑其中一条时）——
-#   ↓ 装载预检五档：2026-10-23 第十五批 D 起住 `src/tools/check.rs`，跑的是**产品真正
-#     使用的 QuickJS**（原 `tools/check-*.cjs` 是 Node V8 替身，「预检绿、真机红」的
-#     环境差就此消失）。需先有 bundle：node tools/build-ui.cjs
-target\release\crabpad-tools.exe check-bridge
-                                         # 桥通道：chrome.webview 收发语义（对象入队/保序/退订）
-target\release\crabpad-tools.exe check-app
-                                         # 真实 App.vue 整壳装载 + store 驱动重渲染
-target\release\crabpad-tools.exe check-chrome
-                                         # chrome 三件套装载 + 事件回流（末段依赖面 survey 只打印）
-target\release\crabpad-tools.exe check-kernel
-                                         # 内核桥两路：无 __kb 退化内存表 + 有 __kb 落 Rust rope
-target\release\crabpad-tools.exe check-stores
-                                         # documents store 驱动（含关闭确认结算；survey 只打印）
-#   组件场景档不在这里：MessageBox/RecoveryBanner/FileIcon/AboutDialog 四场景的判据
-#   由 --shot-ui 场景表逐条覆盖并附像素对账（`node tools/check-ui.cjs` 已随之删除）
-node --test "tools/tests/*.test.cjs"     # 闸门判据自测（当前 7 项，含 verify.cjs 的 gate 区分力
-                                         #   + 闸门表指向工具壳 + 日志留底文件名可复原）
-#   ↓ 这四条 + styles/prepare-fonts/sha256-const 同住 src/tools/，共用一个控制台壳
-#     （2026-10-23 第十五批 C 起；原 tools/*.py 与 tools/vue-nativec/* 已删）
-target\release\crabpad-tools.exe ledger-complete
-                                         # 台账完整性（无老架构 src/bridge.rs 时降级：只提示、不校验，见下）
-#   融合后 src/bridge.rs 已归档到仓库外。要真做逐条核对：
-#   git show HEAD:src/bridge.rs > <归档目录>/src/bridge.rs
-#   target\release\crabpad-tools.exe ledger-complete <归档目录>   # → 75/75 命令在台账中逐一出现
-#   A.27：显式传入的路径不可用 / 文件存在但解析不出 enum Inbound 时均非零退出，
-#   不再把它们当「已归档」降级放行
-target\release\crabpad-tools.exe coverage-bridge
-                                         # 桥覆盖率（75 条命令，当前 75/75 已分派）
-target\release\crabpad-tools.exe coverage-reach
-                                         # UI 可达性（老侧降级：不校验老分母，末段有提示）
-#   要真校验老侧分母（不必把归档文件拷回工作树）：
-#   target\release\crabpad-tools.exe coverage-reach <归档目录>   # 或 CRABPAD_OLD_BRIDGE=<归档目录|文件>
-#   注意：文件**存在但提取不到命令**时工具会非零退出（解析口径失效 ≠ 文件已归档）
-python tools/check-coverage-tools.py     # §0 口径自检（工具路径存在 + UTF-8 守卫 + 断言 C/C6–C15）
-#   A.26b：C6 会真起子进程验证「外部指向入口」确实生效
-#   A.27：C7–C12 核对**打印出来的老分母**确实取自给定归档（假归档 2 条臂 ⇒ 必须打印 2）、
-#   解析失败必须非零退出、候选按 `fn parse_inbound` 挑、真缺失仍降级 exit=0、
-#   非 UTF-8 二进制归档不得抛 traceback（须走同一 broken 归因）、
-#   显式指定的归档路径不可用必须非零退出且不得套用「已归档到仓库外」（C12）
-#   A.27 同族：C13 真跑 ledger-complete 三态——无参数且无文件⇒exit=0
-#   并明示未校验；显式给不存在目录⇒非零（argv 与 CRABPAD_OLD_BRIDGE 双入口都要）；
-#   文件存在但提取不到⇒非零
-#   A.28：C14/C15 归档**不可读**（如 src/bridge.rs 是目录 ⇒ PermissionError）不得抛
-#   #   traceback，须走 broken 归因并先打印「读取失败：<原因>」；而「读得到但无命令臂」
-#   #   绝不能也自称「读取失败」（exists() 只说明名字有东西，不说明能读出内容）
-target\release\crabpad-tools.exe coverage-sheet
-                                         # sheet.rs 手写注册 vs CSS 声明 class 对账
-                                         # （读 target/native-styles.json，先跑 … styles 生成）
-
-cd ui && node --test                    # 前端单测（当前 83 passed / 0 failed，12 个 mjs）
-cd ui && node --test "tests/*.test.mjs" # 同上（显式 glob，等价）
+```powershell
+cargo test --offline --locked --release --workspace --lib
+cargo test --offline --locked --release --workspace --bins
+# integration 与 examples 不在 --lib/--bins 的分母里
+cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1
+node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"
+npm --prefix ui test
+node tools/verify.cjs
+pwsh -File tools/smoke-window.ps1 -Suite all -WaitSec 20
 ```
 
-截图/窗口回归：`<target>\release\crabpad.exe --shot-app-full <out.png>`；
-`tools\smoke-window.ps1 -Suite all`（活窗冒烟六例一条命令）；
-`tools\probe-window.ps1 -What styles`（活窗样式/无边框判据）/ `-What content`（PrintWindow 取像，
-只能判「在不在画」，UI 保真看 `--shot*`）；
-打包一条命令 `tools\build-all.ps1 -Checks -Installer`（bundle → CSS 规则表 → cargo release →
-全套闸门 `tools\verify.cjs` → `tools\package-app.ps1` → ISCC；产物 `target\dist-app\crabpad-vline`
-（双击 `crabpad.exe` 即真实整壳，零参 == `--app-full`）+ zip +
-`target\installer\CrabPad-VLine-Setup-<ver>.exe`）。闸门红了不组包。
-脚本与打包按 `$env:CARGO_TARGET_DIR` 解析产物路径（未设则回退仓库内 `target`）。
+`verify.cjs` 保留 **18 项**：五个真实 QuickJS 装载预检、四个覆盖率/台账工具、Python 口径锁、两目录全部 Node 测试、三套截图、两条 ASR 探针、webref 与 layout。
+截图档按“退出码正常且 stdout verdict 为真”双闸判断；缺二进制、缺浏览器采集、错来源封印均是 FAIL，不缩分母。
+webref/layout 只接受官方 Browser Use 的真实采集，不从 shell 启动浏览器；layout 是 34 案例 × DPI 1/1.5/2，共 102 配对。
 
-## 环境备忘（本机）
+原始输出留在 `<target>/verify/logs/`，汇总为 `verdict.txt`。
+验收后用 `crabpad-tools.exe archive-evidence <批次标签>` 归档到 `.tmp/test-evidence/`，并复核清单哈希；编译前另保全局部 RED/GREEN 和不可再生记录。
+缺结论、日志数不符、打包对账缺件或已有非空归档目录都会拒绝。
+默认 `node tools/clean-target.cjs` 保留最新 release/bundles/webref/layoutref/样式报告，`--all` 也清构建资产；清理不是验证通过记录。
 
-1. 必须 MSVC 工具链（GNU 产物在本环境被拒绝执行）
-2. 360 杀毒会锁编译产物 `target\`，构建期间需暂停防护
-3. 排障：设 `CRABPAD_DIAG=1`，日志落盘至数据根 diag 文件
-4. `target/` 可随时重建；2026-10-20 起构建缓存已回到仓库内 `target\`（原仓库外
-   `D:\cache\code_agent\gui-build-cache\gui-target` 已整体搬入并删除该外部目录），
-   直接 `cargo` 即可，无需再设 `CARGO_TARGET_DIR`
+脱仓运行时验证：`node --test tools/tests/runtime-source-package.test.cjs` 只复制 assets/runtime/stylec 三个源码包与锁文件，在独立工作区执行全部 Cargo targets；字体明确从工作区外提供，四个父工作区二进制身份不能改变。
+
+## 脚手架与物料
+
+```powershell
+node backend/tools/create-scaffold.cjs target/my-starter
+# 在生成项目内，安装依赖后通过 native/cli.cjs 执行 dev/build/run/package
+```
+
+后端专项实现与自测位于 `backend/tools/`。根 `tools/create-scaffold.cjs` 等保留兼容入口，导出同一个实现，不复制算法。
+生成项目仍采用 `native/cli.cjs`、`native/components.tbl`、`bin/`、`target/build/` 和 `target/package/`，不把仓库的 `backend/` 前缀塞进作者项目。
+失败保留 `INCOMPLETE.txt`，dev/build/package 都拒绝未完成项目。
+
+当前物料链是实际 A/B 生成 → 七个独立模块来源/磁盘证明 → `prepareGeneratedComponentCapture` → `captureGeneratedMaterials` 唯一提升口。
+工具在 `backend/tools/{collect-generated-components,check-generated-modules,trace-generated-modules,capture-generated-components}.cjs`；真实原件与旧记录不手工改写。
+模块来源证明不等于完整 OS/非模块读闭包、历史生成认证或法律放行。候选保持 `CANDIDATE_ONLY`、`runtimeVerified:false`、`licensesComplete:false`。
+
+## 安装与数据
+
+`tools/build-all.ps1 -Checks -Installer` 在闸门通过后生成目录包/zip及 Inno Setup 安装器；版本来自 `backend/Cargo.toml`。
+包内必需字体、插件和 ASR 资产先校验再拷贝，缺件即中止。实际体积随本轮资产与构建记录报告，不拿历史体积作为当前结论。
+
+设置数据根保持现有策略：`CRABPAD_DATA_ROOT` 显式覆盖；便携包 `Data/portable.marker` 存在时用包内 `Data/`，否则使用 `%APPDATA%/CrabPadVline`。
+随包依赖位于安装目录，不意味着这次重组改变用户数据策略。
+
+## 环境备忘
+
+- 中文 PowerShell 文件必须 UTF-8 BOM；GUI 子程序必须等待真实退出。
+  `Invoke-WaitedBuildProcess` 使用 `ProcessStartInfo`、`UseShellExecute=false`，不要用 PS 5.1 的空 `ExitCode` 或陈旧 `$LASTEXITCODE`。
+- TEMP/TMP 指向当前输出的 `tmp/`；杀毒锁定或权限错误如实报告，不删闸门绕过。
+- 桌面像素真值用 BitBlt，PrintWindow 只能帮助判断窗口是否在画；由当前模型直接看图，不默认外传。
+- 守则、符号索引与已知陷阱见 [AGENTS.md](AGENTS.md)。

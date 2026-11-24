@@ -163,13 +163,14 @@ function evalInvariant(img, inv) {
     // 卡片色带定位 + 卡内亮像素计数（不用 matchFn 的色匹配）
     const match = matchFn({ kind: 'count', rgb: inv.rgb ?? [37, 37, 40], tol: inv.tol ?? 3 })
     const box = bboxMatches(img, match)
-    if (!box) return { ok: false, detail: '无匹配像素（找不到卡片盒）', box: null }
+    if (!box) return { ok: false, detail: '无匹配像素（找不到卡片盒）', box: null, count: 0 }
     const n = textBand(img, { x: box.x + 4, y: box.y + 4, w: box.w - 8, h: box.h - 8 })
     const within = !inv.w || (box.w >= inv.w[0] && box.w <= inv.w[1])
     return {
       ok: within && n >= inv.min,
       detail: `盒(${box.x},${box.y},${box.w}×${box.h}) 文字带=${n}≥${inv.min}`,
       box,
+      count: n,
     }
   }
   const match = matchFn(inv)

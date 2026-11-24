@@ -2,15 +2,17 @@
 # 前置：cargo build --release --bin crabpad + node tools/build-ui.cjs + tools/package-app.ps1
 # （日常请直接用 `tools/build-all.ps1 -Installer`，它按序跑完 ①–⑤）
 # 产物：target/installer/CrabPad-VLine-Setup-<version>.exe
-param([string]$OutDir = (Join-Path $PSScriptRoot '..\target\dist-app'))
+param([string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot 'target' }
+. (Join-Path $PSScriptRoot 'build-paths.ps1')
+$paths = Resolve-BuildPaths $repoRoot $OutDir
+$targetDir = $paths.Target
 
 # 版本号单一来源 = Cargo.toml（老仓的「三处同步」在 V 线没有必要：exe 里无 VERSIONINFO）
-$version = (Select-String -Path (Join-Path $repoRoot 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
+$version = (Select-String -Path $paths.ProductManifest -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches.Groups[1].Value
-if (-not $version) { throw 'Cargo.toml 里没读到 version' }
+if (-not $version) { throw 'backend/Cargo.toml 里没读到 version' }
 
 # 定位 ISCC.exe（per-user 安装优先，与主产品 build-installer.ps1 同一查找序）
 $iscc = @(
@@ -20,7 +22,7 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw '未找到 ISCC.exe，请先安装 Inno Setup 6（https://jrsoftware.org/isdl.php）' }
 
-$pkg = Join-Path $OutDir 'crabpad-vline'
+$pkg = $paths.Package
 if (-not (Test-Path (Join-Path $pkg 'crabpad.exe'))) {
     throw "组包产物缺失：先跑 tools/package-app.ps1（当前查找路径 $pkg）"
 }
@@ -31,7 +33,7 @@ if (-not (Test-Path (Join-Path $pkg 'assets.manifest.json'))) {
 
 $iss = Join-Path $PSScriptRoot 'crabpad-vline.iss'
 Write-Output "iscc: $iscc  version=$version  pkg=$pkg"
-& $iscc "/DMyAppVersion=$version" $iss
+& $iscc "/DMyAppVersion=$version" "/DPackageDir=$pkg" "/DInstallerDir=$($paths.Installer)" $iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC 失败（exit=$LASTEXITCODE）" }
 
 $setup = Join-Path $targetDir "installer\CrabPad-VLine-Setup-$version.exe"

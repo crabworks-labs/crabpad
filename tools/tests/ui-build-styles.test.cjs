@@ -10,8 +10,8 @@ const ROOT = path.resolve(__dirname, '../..')
 
 // 真 Rust 消费器 + 盘上的实际生成表；不是复写一份 JS 匹配器，也不恢复接受空 compound。
 function consumeNaiveFollowerTable(table) {
-  const target = cargoTestTarget('product')
-  const compile = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad', '--example', 'naive-follower'], {
+  const target = cargoTestTarget('runtime')
+  const compile = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--example', 'naive-follower'], {
     cwd: ROOT, encoding: 'utf8', timeout: 600000,
     env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: path.join(ROOT, 'target/tmp'), TMP: path.join(ROOT, 'target/tmp') },
   })
@@ -22,7 +22,7 @@ function consumeNaiveFollowerTable(table) {
 }
 
 test('naive follower GLUE: actual generated table restores child pointer-events through Rust consumer', (t) => {
-  const result = consumeNaiveFollowerTable(path.join(ROOT, 'crates/crabpad-runtime/src/vline/native-naive.tbl'))
+  const result = consumeNaiveFollowerTable(path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-naive.tbl'))
   assert.ifError(result.error)
   t.diagnostic(`${result.stdout || ''}${result.stderr || ''}`.trim())
   assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`)

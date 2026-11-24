@@ -16,7 +16,7 @@ test('real Select and Dropdown author keyboard navigation reaches native focus, 
   const result=await esbuild.build({
     absWorkingDir:root,stdin:{resolveDir:root,contents:`
       import {mountNative} from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/navigation.vue'
+      import Component from './backend/tools/fixtures/navigation.vue'
       mountNative(Component)
     `},outfile:path.join(out,'navigation.cjs'),bundle:true,format:'cjs',platform:'neutral',target:'es2020',
     conditions:['require','default'],mainFields:['module','main'],minify:true,metafile:true,
@@ -26,7 +26,7 @@ test('real Select and Dropdown author keyboard navigation reaches native focus, 
   })
   assert.equal(Object.keys(result.metafile.inputs).some(file=>/@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)),false)
   fs.writeFileSync(path.join(out,'metafile.json'),JSON.stringify(result.metafile,null,2))
-  const source=path.join(root,'tools/fixtures/navigation.vue')
+  const source=path.join(root,'backend/tools/fixtures/navigation.vue')
   const css=plugins.loadSfcStyle(source,fs.readFileSync(source,'utf8'),0)
   assert.equal(css.errors,undefined)
   fs.writeFileSync(path.join(out,'author.css'),css.contents)

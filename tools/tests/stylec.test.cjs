@@ -7,7 +7,7 @@ const { selectedTarget } = require('./helpers/cargo-target.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('stylec compiles standalone CSS with the same parser and table encoder as product styles', t => {
-  const manifest = path.join(root, 'crates/crabpad-stylec/Cargo.toml')
+  const manifest = path.join(root, 'backend/crates/crabpad-stylec/Cargo.toml')
   assert.ok(fs.existsSync(manifest), 'independent CSS compiler crate is required')
   const out = fs.mkdtempSync(path.join(root, 'target/tmp/stylec-'))
   const input = path.join(out, 'author.css')

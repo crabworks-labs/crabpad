@@ -1,28 +1,32 @@
-# gui-poc（E5 新架构）对 WebView2 老架构的功能对齐台账
+# CrabPad 原生运行时对 WebView2 老架构的功能对齐台账
 
-> 2026-11-19 迁移自已删除的历史 parity 台账（原始内容未改，
-> 工具解析面不变：`crabpad-tools ledger-complete` / `tools/check-coverage-tools.py`）。
+> **2026-11-22 当前源码入口**：产品与所有 Rust 实现在 `backend/`；桥派发权威为
+> `backend/crates/crabpad-host/src/appshell/bridge.rs::bridge_command`，工具为
+> `backend/crates/crabpad-tools/src/coverage.rs` 和 `backend/tools/check-coverage-tools.py`。
+> 根 `Cargo.toml` 是 virtual workspace，版本来自 `backend/Cargo.toml`。
 >
-> 生成时间：2026-10-14 · 轮次 32/40 · 分支 `gui/renderer-poc`（worktree `.worktrees/gui-renderer`）
+> **当前派发面 80 条，旧架构逐项分母 75 条**。目录重组未新增/改名协议；旧侧缺失时工具
+> 显式降级「未校验」，当前 80 条统计不能当作完成旧 75 条的对账。活跃架构与验收状态见
+> `backend/README.md`、`docs/build-release/plan.md`；最终计数来自本轮证据而非历史基线。
 >
-> **2026-10-19 融合**：`gui/` 原生方案定为最终形态并上提为仓库根工程（原 `gui/src`→`src/`、
-> `gui/tools`→`tools/`、`gui/assets`→`assets/`）；旧 WebView2 宿主已退出主干（Git 历史 +
-> 仓库外快照可恢复）。本表下列命令均以根工程 `src/appshell.rs` 为准。
+> 本文件 2026-11-19 迁移自历史 parity 台账。§0 更新为当前可运行入口；**§1 之后的采样值、
+> A.x 判据、旧路径/行号与曾缺失的能力均保留为当时记录**，不是要求今天旧文件还在盘上，
+> 也不是当前功能边界。原生成时间 2026-10-14 · 轮次 32/40 · 分支 `gui/renderer-poc`。
+> 2026-10-19 的 `gui/` 上提、旧 WebView2 的 Git/仓库外快照均为历史。
 >
-> **口径**：本表只写「可复现证据」。每一项的判定都能用下面这张表里的命令之一重放，
-> 不写印象、不写推断。已实测项（`已对齐 72` / `未对齐 0`）来自桥台账工具；
-> 组件面与按设计不支持项来自模块清单与前端源码行号。
+> 判定只凭可复现证据，不写印象或推断。「有分派」「可达」「功能对等」分别报告；
+> 历史 `已对齐 72` / `未对齐 0` 不改写成未经本轮验证的结论。
 
 ## 0. 复现口径（命令表）
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 桥命令 75 条 | `src/tools/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-bridge` | **已分派 75 / 75 = 100%**（A.24 起；A.23 为 74；A.35 起原 `coverage-bridge.py` 并入宿主工具壳，判据与旧脚本逐字节对账） |
-| 已实现命令的 UI 可达性 | `src/tools/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-reach [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点的事件/API 面未接 / 被大文件标签门控；原记「调用点在桩文件」的依据已于 2026-10-23 作废）（A.35 起原 `coverage-reach.py` 并入宿主工具壳，三态口径不变） |
-| 台账逐条覆盖 | `src/tools/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe ledger-complete [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 老架构 75 条命令在台账中逐一出现（原 `check-ledger-complete.py`，A.35 并入工具壳；A.35 起与 `coverage-reach` 同一三级入口，此前只认 argv——设了环境变量而它仍打「已归档到仓库外」= 同族两个工具对同一指向各说一套） |
-| 样式 class 覆盖 | `src/tools/styles.rs`+`cssrules.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-sheet`（先跑 `styles` 生成 `target/native-styles.json`） | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**；A.35 起原 `vue-nativec/coverage-sheet.py` 并入宿主工具壳） |
-| §0 口径自检（A.23 新增，A.26/A.26b/A.27/A.28 扩断言，A.35 改驱工具壳） | `tools/check-coverage-tools.py` | `python tools/check-coverage-tools.py` | **A：§0 引用的每个工具路径真实存在（含工具壳 exe）；B：`tools` 下每个残留 python 工具都带 UTF-8 输出守卫；B′：工具壳中文输出以 UTF-8 字节写出且可严格解码；C：`coverage-reach` 的老分母降级必须显式记账（`degraded` 未指定路径且文件缺失 / `broken` 存在但提取不到 / `typo` 显式指定却不可用，**三态分开**）、漂移比对须门控、降级态须向读者挑明；C5/C5b 外部指向入口且已接线；C6 行为探针——真起子进程、以 argv/env 双入口 import 模块后比对 `OLD_BRIDGE` 实际解析结果；C7–C12 数据来源行为探针——真跑工具核对**打印的老分母数字与退出码**（假归档 2 条臂⇒必须打印 2 / 解析失败⇒非零退出 / 候选按 `fn parse_inbound` 挑 / **未指定路径时**真缺失⇒降级 exit=0 / 非 UTF-8 二进制⇒不得抛 traceback 而须走同一 broken 归因 / **显式指定却不可用**⇒非零退出且不得套用「已归档到仓库外」）；C13 同族工具 `ledger-complete` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零（argv 与 env 双入口都要）/ 存在但提取不到 `enum Inbound`⇒非零）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 同族工具 `check-ledger-complete.py` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零 / 存在但提取不到 `enum Inbound`⇒非零）；**C14/C15 存在≠读得出来**——归档内 `src/bridge.rs` 若是**目录**（`exists()` 仍为 True、`open()` 抛 `PermissionError`），两工具都必须非零退出且归因「读取失败：<原因>」，**不得**折叠成「提取口径失效」，同时「读得到但没有命令臂」时**不得**出现「读取失败」（两种原因折叠会把「你给的是个目录」误导成「解析器坏了」）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 补同族工具未跟着收；A.28 补 C14/C15 防「存在但读不出来」被当成口径漂移；A.35 把 C 族从「源码字面匹配」整体改成真起 `crabpad-tools.exe` 子进程比对退出码与文案，另补 **D：无法行为化的门控保留字面锁并写明为什么抓不住**） |
-| 回归基线 | 一条命令闸门 `tools/verify.cjs`（三套截图 + 工具壳预检 + 覆盖率/台账 + 口径锁 + 闸门自测） | `node tools/verify.cjs` / `cargo test --offline --release --lib` / `tools\smoke-window.ps1 -Suite all` | **`verify.cjs` 14 项 / 失败 0**（第十四批为 15 项；第十五批 D 把六个 `check-*.cjs` 折进五个工具壳档后为 14 项）＝ 5 装载预检 + 4 覆盖率/台账对账 + 1 口径锁 + 1 闸门自测（`node --test tools/tests` 7 项）+ 3 截图档：**`--shot-app-full` 32 帧 fails=0**（A.32/§6.4 十五帧 → A.33 十八帧 → 第十批 32 帧，含 `theme-*`/`fontsize-20`/`settings_*`/`find_geometry`/`pick*`/`settings-open`/`settings-scrolled`/`sif-*`/`edge` 描边对账）、`--shot-vline` verdict 2/2、`--shot-ui` 四场景 ALL PASS；**`cargo test --lib` 532 passed / 0 failed / 1 ignored**（A.31 369 → M3.2 392 → 热修四批 419 → 七批 428 → 十批 441 → 十一批 463 → 工具壳 468 → 第十五批 `src/tools/` 六模块 +64 = 532）；活窗冒烟 `smoke-window.ps1 -Suite all` **六例 PASS**。**判据四条**：① 三套截图档退出码**不对称**（`--shot-app-full` 走 `el.exit()`、`--shot-vline` 在 join 回来的线程里 `return`，失败也退 0），闸门按「exit=0 **且** stdout verdict 为真」双闸收口；② 缺 release 二进制 / 缺 bundle 时**照记 FAIL**——缺件不能是静默绿；③ 装载预检跑的是产品真正使用的 QuickJS，A.23 那条 Node `beforeExit` 门禁随之外移：脏标签关闭确认在宿主档里靠**显式泵** `settle(n)` 结算，未结算即断言红（三条口径差写在 `src/tools/check.rs` 的「`.cjs` 用 beforeExit 兜异步驱动没跑完」注释处）；④ **每步留底 + 按批次归档**（A.35）：`target/verify/verdict.txt` 的闸门行数与 `logs/` 文件数必须成对，`crabpad-tools archive-evidence <批次>` 四条 fail-closed 判据（缺结论表 / 日志数≠闸门行数 / 打包三件套不齐 / 批次目录已存在且非空）全在写入**之前**拒绝，证据落 Git 忽略的 `.tmp/test-evidence/<批次>/` 并自列 `checksums.txt` |
+| 当前分派 / 旧架构分母 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-bridge` | **当前真实函数有 80 条分派**；旧侧 75 条仅在实际提供归档时计算交集。缺旧源输出未校验，不能当作 75/75 对账；A.24 的历史 75/75 留在 §1/A.x |
+| 已实现命令的 UI 可达性 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-reach [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点的事件/API 面未接 / 被大文件标签门控；原记「调用点在桩文件」的依据已于 2026-10-23 作废）（A.35 起原 `coverage-reach.py` 并入宿主工具壳，三态口径不变） |
+| 台账逐条覆盖 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe ledger-complete [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 老架构 75 条命令在台账中逐一出现（原 `check-ledger-complete.py`，A.35 并入工具壳；A.35 起与 `coverage-reach` 同一三级入口，此前只认 argv——设了环境变量而它仍打「已归档到仓库外」= 同族两个工具对同一指向各说一套） |
+| 样式 class 覆盖 | `backend/crates/crabpad-tools/src/styles.rs` + `backend/crates/crabpad-runtime/src/vline/cssrules.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-sheet`（先跑 `styles` 生成 `target/native-styles.json`） | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**；A.35 起原 `vue-nativec/coverage-sheet.py` 并入宿主工具壳） |
+| §0 口径自检（A.23 新增，A.26/A.26b/A.27/A.28 扩断言，A.35 改驱工具壳） | `backend/tools/check-coverage-tools.py`（根同名脚本仅兼容委托） | `python backend/tools/check-coverage-tools.py` | **A：§0 引用的每个工具路径真实存在（含工具壳 exe）；B：`tools` 下每个残留 python 工具都带 UTF-8 输出守卫；B′：工具壳中文输出以 UTF-8 字节写出且可严格解码；C：`coverage-reach` 的老分母降级必须显式记账（`degraded` 未指定路径且文件缺失 / `broken` 存在但提取不到 / `typo` 显式指定却不可用，**三态分开**）、漂移比对须门控、降级态须向读者挑明；C5/C5b 外部指向入口且已接线；C6 行为探针——真起子进程、以 argv/env 双入口 import 模块后比对 `OLD_BRIDGE` 实际解析结果；C7–C12 数据来源行为探针——真跑工具核对**打印的老分母数字与退出码**（假归档 2 条臂⇒必须打印 2 / 解析失败⇒非零退出 / 候选按 `fn parse_inbound` 挑 / **未指定路径时**真缺失⇒降级 exit=0 / 非 UTF-8 二进制⇒不得抛 traceback 而须走同一 broken 归因 / **显式指定却不可用**⇒非零退出且不得套用「已归档到仓库外」）；C13 同族工具 `ledger-complete` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零（argv 与 env 双入口都要）/ 存在但提取不到 `enum Inbound`⇒非零）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 同族工具 `check-ledger-complete.py` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零 / 存在但提取不到 `enum Inbound`⇒非零）；**C14/C15 存在≠读得出来**——归档内 `src/bridge.rs` 若是**目录**（`exists()` 仍为 True、`open()` 抛 `PermissionError`），两工具都必须非零退出且归因「读取失败：<原因>」，**不得**折叠成「提取口径失效」，同时「读得到但没有命令臂」时**不得**出现「读取失败」（两种原因折叠会把「你给的是个目录」误导成「解析器坏了」）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 补同族工具未跟着收；A.28 补 C14/C15 防「存在但读不出来」被当成口径漂移；A.35 把 C 族从「源码字面匹配」整体改成真起 `crabpad-tools.exe` 子进程比对退出码与文案，另补 **D：无法行为化的门控保留字面锁并写明为什么抓不住**） |
+| 当前完整回归入口 | `tools/verify.cjs`（18 门） | `node tools/verify.cjs` / `cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1` / `tools\smoke-window.ps1 -Suite all` | **本轮完整结果以新证据为准，不预填全绿**。18 门＝5 装载预检 + 4 覆盖率/台账 + 1 外部口径锁 + 1 全仓 Node（root/backend 两目录串行）+ 3 截图 + 2 ASR + webref + layout。截图按 exit=0 **且** verdict 真，帧/场景数从输出读取；缺二进制/bundle/官方浏览器结果照 FAIL。webref 六帧与 layout 34×DPI[1,1.5,2]=102 配对不缩分母；原始日志/结论配平和 archive-evidence 四条 fail-closed 不变 |
 
 判定用词：**已对齐** = 老架构行为在新架构有等效实现且有实测证据；**未对齐** = 老架构有、新架构没有（缺口）；**按设计不支持** = 目标架构的四项决策（Monaco / WebView2 / Vue 运行期 / JS 引擎）**有意不做**，不算缺陷——**注意这是目标态，当前运行期仍是 QuickJS + Vue runtime（编译器仅阶段 A 已落地）**，见 §3 开头的口径校正。
 

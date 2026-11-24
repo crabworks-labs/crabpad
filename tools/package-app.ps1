@@ -16,14 +16,16 @@
 #   README.md
 # （热修 §6.1：run.bat 已删除 —— exe 无参启动即 --app-full，双击 exe 就能用）
 # 并打 zip。构建前置：cargo build --release --bin crabpad + node tools/build-ui.cjs
-param([string]$OutDir = (Join-Path $PSScriptRoot '..\target\dist-app'))
+param([string]$OutDir = '')
 # 融合后（2026-10-19）本脚本就在仓库根的 tools\ 下：仓库根 = 上一级；
 # 构建产物目录可能有 CARGO_TARGET_DIR 覆盖，优先用它（否则仍按仓库根 target）。
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot 'target' }
-# bundle 是 build-ui.cjs 的产物，固定落仓库 target\bundles（与 CARGO_TARGET_DIR 无关：
-# 运行期解析器按 CARGO_MANIFEST_DIR\target\bundles 找它，exe 自身可被重定向）。
-$bundleDir = Join-Path $repoRoot 'target\bundles'
+. (Join-Path $PSScriptRoot 'build-paths.ps1')
+$paths = Resolve-BuildPaths $repoRoot $OutDir
+$targetDir = $paths.Target
+$env:CARGO_TARGET_DIR = $targetDir
+$bundleDir = $paths.Bundles
+$OutDir = $paths.Distribution
 
 $ErrorActionPreference = 'Stop'
 # 必须 GetFullPath 归一：缺省 $OutDir 里带 `..\`，未归一时它比 Get-ChildItem 的
@@ -50,7 +52,10 @@ foreach ($b in $bundles) {
     }
 }
 
-if (Test-Path $root) { Remove-Item -Recurse -Force $root }
+if (Test-Path $root) {
+    Assert-PlainBuildTree $root
+    Remove-Item -LiteralPath $root -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 
 Copy-Item $exe (Join-Path $root 'crabpad.exe')
@@ -69,9 +74,9 @@ foreach ($b in $bundles) {
 # 而它正是 prepare-fonts.ps1 被融合提交 e647f32 连带删掉后静默降级好几轮的原因。
 # 2026-10-23 第十五批 C：对账器由 tools\prepare-fonts.ps1 改为 crabpad-tools.exe prepare-fonts
 # （哈希与主程序 crates/crabpad-runtime/src/sha256.rs 同源，不再有两套实现漂移的空间；缺 exe 直接中止，不回退旧脚本）。
-$toolsExe = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'release\crabpad-tools.exe' } else { Join-Path $repoRoot 'target\release\crabpad-tools.exe' }
+$toolsExe = Join-Path $targetDir 'release\crabpad-tools.exe'
 if (-not (Test-Path $toolsExe)) { throw "工具壳缺失：$toolsExe（先 cargo build --release --bin crabpad-tools）——字体对账不能跳过" }
-& $toolsExe prepare-fonts
+& $toolsExe prepare-fonts --root $repoRoot
 if ($LASTEXITCODE -ne 0) { throw "prepare-fonts 失败（exit=$LASTEXITCODE）：随包字体不合规，打包中止" }
 Copy-Item $fontsSrc (Join-Path $root 'fonts') -Recurse
 
@@ -81,7 +86,7 @@ Copy-Item $fontsSrc (Join-Path $root 'fonts') -Recurse
 # 运行期缺件走 asr::assets::resolve_root 候选链的可读 fatal，不静默降级。
 $asrSrc = Join-Path $PSScriptRoot '..\assets\asr\approved\v1'
 if (-not (Test-Path $asrSrc)) { throw "ASR 随包资产缺失：$asrSrc（分片重组见 tools/asr/model_parts.py assemble）" }
-& $toolsExe asr-assets --asr-root $asrSrc
+& $toolsExe asr-assets --asr-root $asrSrc --root $repoRoot
 if ($LASTEXITCODE -ne 0) { throw "asr-assets 校验失败（exit=$LASTEXITCODE）：随包 ASR 资产不合规，打包中止" }
 Copy-Item $asrSrc (Join-Path $root 'asr') -Recurse
 # 分片（.parts/）是 git 入库正本，运行期只认 plain 单文件——包里排除，免得 228MiB 翻倍；
@@ -254,12 +259,12 @@ if (Test-Path $idFile) { $buildId = (Get-Content -LiteralPath $idFile -Raw).Trim
 # 必须 Start-Process -Wait：crabpad.exe 是 windows 子系统（无控制台）程序，`& exe` 在
 # PowerShell 里**不等退出**就返回，$LASTEXITCODE 还是 $null ⇒ 门控假报失败，
 # 而清单其实已经写出来了（实测：抛错之后 stdout 才刷出「manifest: saved」）。
-$manifestProc = Start-Process -FilePath (Join-Path $root 'crabpad.exe') `
+$manifestExit = Invoke-WaitedBuildProcess -FilePath (Join-Path $root 'crabpad.exe') `
     -ArgumentList @('--write-manifest', $root, '--build-id', $buildId,
                    '--generated-at', ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))) `
-    -NoNewWindow -Wait -PassThru
-if ($manifestProc.ExitCode -ne 0) {
-    throw "资产清单生成失败（exit=$($manifestProc.ExitCode)）——半套产物比没有产物更危险"
+    -WorkingDirectory $root
+if ($manifestExit -ne 0) {
+    throw "资产清单生成失败（exit=$manifestExit）——半套产物比没有产物更危险"
 }
 
 # zip

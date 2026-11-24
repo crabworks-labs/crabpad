@@ -69,7 +69,12 @@ async function main(argv = [], { log = console.log } = {}) {
     if (!browserResultsFile) throw new Error('Missing --browser-results: collect actual envelopes with official Browser Use; shell browser collection is disabled')
     const imported = readBrowserResults(path.resolve(browserResultsFile))
     const runId = imported.runId
-    outDir = options['--out'] || path.join(TARGET, 'verify', 'layout', runId)
+    outDir = options['--out']
+    if (!outDir) {
+      const directory = path.join(TARGET, 'verify', 'layout')
+      fs.mkdirSync(directory, { recursive: true })
+      outDir = fs.mkdtempSync(path.join(directory, 'run-'))
+    }
     const relative = path.relative(TARGET, outDir)
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Layout evidence must be below target')
     if (fs.existsSync(outDir) && fs.readdirSync(outDir).length) throw new Error(`Evidence directory is not empty: ${outDir}`)
@@ -82,7 +87,7 @@ async function main(argv = [], { log = console.log } = {}) {
     if (imported) for (const [key, expected] of Object.entries(browserSeals)) {
       if (imported[key] !== expected) throw new Error(`Browser results ${key}: actual=${imported[key]} expected=${expected}`)
     }
-    const authorStylesHash = sha(fs.readFileSync(path.join(ROOT, 'crates/crabpad-runtime/src/vline/native-styles.tbl')))
+    const authorStylesHash = sha(fs.readFileSync(path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl')))
     const nativeBundleHash = sha(fs.readFileSync(path.join(TARGET, 'bundles/ui-bundle.cjs')))
     const summary = {
       schemaVersion: 1, runId, sourceHash, authorStylesHash, nativeBundleHash,

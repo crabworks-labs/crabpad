@@ -1,8 +1,10 @@
 # Batch30 CSS 能力与验证边界
 
+> **当前源码指针（2026-11-22）**：共享实现现位于 `backend/crates/crabpad-runtime/` 与 `backend/crates/crabpad-stylec/`，专项作者夹具位于 `backend/tools/fixtures/`。本文 Batch30 的旧路径、日志与数值保留为历史记录，不表示旧目录或证据仍在场；后端当前索引见 [backend/README.md](../../../backend/README.md)。
+
 > **证据留痕说明（2026-11-19）**：本文引用的历史证据已随文档与构建目录整理清理，不再在盘上；结论文字保留为历史记录，git 历史可查。当前验收口径见 `docs/build-release/design.md`。
 
-> **机器可读清单注记（2026-11-15）**：[CSS 能力清单](../../../tools/css-capabilities.json) 与 [校验器](../../../tools/lib/css-capabilities.cjs) 把当前有界/定向支持及未认证范围交给 starter 作者；生成的项目保留 `native/css-capabilities.json`，非法声明在输出目录创建前失败。清单是能力边界与仓库证据引用，不是本次渲染测试通过记录，不改变本文历史数字，也不能替代缺失的浏览器、活窗或 clean 发布验收。当前公开 API 与最新兼容状态以 [README](README.md) 和 [COMPATIBILITY](COMPATIBILITY.md) 为准。
+> **机器可读清单注记（2026-11-15）**：[CSS 能力清单](../../../tools/css-capabilities.json) 与 [校验器](../../../backend/tools/lib/css-capabilities.cjs) 把当前有界/定向支持及未认证范围交给 starter 作者；生成的项目保留 `native/css-capabilities.json`，非法声明在输出目录创建前失败。清单是能力边界与仓库证据引用，不是本次渲染测试通过记录，不改变本文历史数字，也不能替代缺失的浏览器、活窗或 clean 发布验收。当前公开 API 与最新兼容状态以 [README](README.md) 和 [COMPATIBILITY](COMPATIBILITY.md) 为准。
 
 > **后续接口注记（2026-11-13）**：absolute static祖先跳过/fixed视口ICB、有界@media与!important、减弱运动、Modal/Slider/Select/Menu键盘及通知溢出已有新开发态原生/GPU合同；这些不改变本文历史102组合与浏览器缺测结果。当前状态见 [COMPATIBILITY](COMPATIBILITY.md)。
 
@@ -56,14 +58,14 @@
 
 | 能力 | 本批覆盖范围与判据 | 不应外推的范围 |
 |---|---|---|
-| 类型化长度 `px` / `%` / `auto` | `crates/crabpad-runtime/src/vline/style.rs` 的 `Dim` 保留单位；在已接线的尺寸、间距与布局属性中消费，不把百分比先伪装成 px。px 控制例逐轴检查。 | 不是所有属性、单位或复杂表达式都已支持。 |
+| 类型化长度 `px` / `%` / `auto` | `backend/crates/crabpad-runtime/src/vline/style.rs` 的 `Dim` 保留单位；在已接线的尺寸、间距与布局属性中消费，不把百分比先伪装成 px。px 控制例逐轴检查。 | 不是所有属性、单位或复杂表达式都已支持。 |
 | px padding / margin、负 margin | 简写与边长声明进入布局；`padding-margin-px`、`negative-margin` 检查位置与尺寸。 | 不认证完整块格式化上下文或 margin collapse。 |
 | 自动 margin | `margin-auto-block` 的水平居中、`margin-auto-flex` 的可用主轴空间吸收；Rust 对应测试分别断言。 | 不承诺所有书写模式、auto 组合与内在尺寸情况。 |
 | 百分比 padding / margin / gap | padding 与 margin 的上下左右百分比按包含块**宽度**解析；gap 区分行列轴。覆盖 `percentage-padding`、`percentage-margin`、`percentage-gap`。 | 不外推到不定尺寸、任意嵌套或完整百分比 sizing 算法。 |
 | `content-box` / `border-box` | 宽高是否包含 padding、border 分别验证；四边独立参与盒模型。原始未经过 CSS resolve 的旧工具树有兼容缺省，不能与 CSS 初始值混称。 | 不宣称所有替换元素和 intrinsic sizing 均符合浏览器。 |
 | Flex | 显式 row/column、主轴与交叉轴居中、`align-self:stretch`、确定空间均分，以及自动高度 column 的 `flex:1` / `flex:1 1` 省略 basis=0%；显式 0px 控制保留。 | 不是完整 flexbox 一致性认证；空盒浏览器矩阵不包含真实 Card。 |
 | Grid 居中 | `grid-center` 验证固定空盒的 `place-items:center`；其它轨道/区域实现各有 Rust 测试。 | 不能由这一个 family 推出完整 grid 排版已通过浏览器矩阵。 |
-| 跨表级联与通用选择器 | `crates/crabpad-runtime/src/vline/cssrules.rs` 合并 naive/作者表命中，先 specificity，平手按表源序与表内源序；通用选择器 `*` 及已支持的后代/子级链有行为测试。 | 分表不是 CSS cascade layers；不认证任意选择器、`@media` 或完整 `!important` 优先级。 |
+| 跨表级联与通用选择器 | `backend/crates/crabpad-runtime/src/vline/cssrules.rs` 合并 naive/作者表命中，先 specificity，平手按表源序与表内源序；通用选择器 `*` 及已支持的后代/子级链有行为测试。 | 分表不是 CSS cascade layers；不认证任意选择器、`@media` 或完整 `!important` 优先级。 |
 | 四边 border | 上右下左宽度分别到布局；长声明可以减小或清零简写的边，不再取第一边或最大边代替全部边。`border-edges` 与 Rust 布局/文本绘制测试覆盖对应路径。 | 不代表所有 border 风格、圆角与绘制组合均已认证。 |
 | `em` 与声明源序 | 已覆盖字号解析后的 em 尺寸、padding/margin 简写与长声明互相覆盖；`em-short-long`、`em-long-short` 检查顺序，Rust 测试另覆盖字号及 DPI 处理。 | 不是所有相对单位、字体环境或样式重排的浏览器认证。 |
 | 结构伪类 | `first-child` / `last-child` / `only-child` 消费 Tree 的元素首尾标记；首尾重排、移除、隐藏兄弟、注释/文本锚点与 `:not` 有行为覆盖。 | 不宣称 `nth-child`、`:has`、`+` / `~` 或完整伪类 specificity 已支持。 |

@@ -23,18 +23,19 @@ CrabPad = **Rust 原生宿主（winit + wgpu + cosmic-text + Taffy）+ QuickJS �
 
 ## 跨模块权威文档
 
-- **功能对齐台账**（75 条桥命令逐项 + A.x 判据，`crabpad-tools ledger-complete` 消费）：
+- **功能对齐台账**（当前分派 80 / 旧架构分母 75 + A.x 历史判据，`crabpad-tools ledger-complete` 消费）：
   [native-runtime/parity-ledger.md](native-runtime/parity-ledger.md)
 - **脚手架作者指南**（活文档）：`ui/src/scaffold/{README,COMPATIBILITY,CSS-SUPPORT}.md`
-- **共享运行时说明**：`crates/crabpad-runtime/README.md`、`crates/crabpad-stylec/README.md`
+- **后端职责索引**：[../backend/README.md](../backend/README.md)
+- **共享运行时说明**：[runtime](../backend/crates/crabpad-runtime/README.md)、[stylec](../backend/crates/crabpad-stylec/README.md)
 - **代理工作约定**：仓库根 `AGENTS.md`
 
 ## 快速命令
 
 ```sh
-cargo build --offline --release      # 产物 target/release/{crabpad,crabpad-tools,k0}.exe
-node tools/build-ui.cjs              # 改 JS 源后重打五档 bundle（落 target/bundles）
-target/release/crabpad-tools.exe styles   # 改 ui/src/styles.css 后重编规则表
-node tools/verify.cjs                # 18 项闸门一条命令
-node tools/clean-target.cjs          # 清理 target（保留 release 与 bundles）
+pwsh -File tools/build-all.ps1 -Test -Checks  # 从零构建；红闸不组包
+cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1
+node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"
+node tools/verify.cjs                # 18 项；缺官方浏览器采集仍 FAIL
+node tools/clean-target.cjs          # 先归档证据；默认保留最新构建与对照资产
 ```

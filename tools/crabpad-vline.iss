@@ -22,7 +22,7 @@ DefaultGroupName=CrabPad V-line
 UninstallDisplayIcon={app}\crabpad.exe
 UninstallDisplayName=CrabPad V-line（原生渲染预览）
 SetupIconFile=..\assets\crabpad.ico
-OutputDir=..\target\installer
+OutputDir={#InstallerDir}
 OutputBaseFilename=CrabPad-VLine-Setup-{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
@@ -42,7 +42,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 [Files]
 ; 整包外置资产（§6.2 布局）：exe + 三档 bundle + assets.manifest.json + lang\ + fonts\
 ; 排除 Data\（便携标记只属于解压即跑的测试包，安装版不随包带）
-Source: "..\target\dist-app\crabpad-vline\*"; DestDir: "{app}"; \
+Source: "{#PackageDir}\*"; DestDir: "{app}"; \
   Excludes: "Data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

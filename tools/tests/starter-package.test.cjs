@@ -63,7 +63,7 @@ function fixture(t) {
   const projectRoot = fs.mkdtempSync(path.join(root, 'target/tmp/package-contract-'))
   const source = path.join(projectRoot, 'target/build/test-generation')
   const runtime = path.join(projectRoot, 'native/crabpad-native.exe')
-  const generated = require('./helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(projectRoot, 'generated-fixture'))
+  const generated = require('../../backend/tools/tests/helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(projectRoot, 'generated-fixture'))
   generated.capture()
   fs.mkdirSync(path.join(source, 'fonts'), { recursive: true })
   fs.mkdirSync(path.dirname(runtime), { recursive: true })

@@ -329,10 +329,10 @@ test('layout：接入第18档，缺产品 exe 不跳过，调用姿势与专用�
 })
 
 test('工具全量闸门串行运行所有测试文件，不通过子集或缩短分母避开原生启动竞争', () => {
-  const tools = steps.find(step => step.name === 'node --test tools/tests')
+  const tools = steps.find(step => step.name === 'node --test tools/tests + backend/tools/tests')
   assert.ok(tools)
   assert.equal(tools.file, 'node')
-  assert.deepEqual(tools.args, ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs'])
+  assert.deepEqual(tools.args, ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs'])
 })
 
 test('闸门表：装载预检五档走工具壳，check-ui 档不再回来', () => {
@@ -389,7 +389,7 @@ test('工具全量调用实际传入串行参数且保留完整 glob', () => {
   const result = simulateVerifier(LAYOUT_GREEN)
   const calls = result.executions.filter(call => call.file === 'node' && call.args[0] === '--test')
   assert.equal(calls.length, 1)
-  assert.deepEqual(calls[0].args, ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs'])
+  assert.deepEqual(calls[0].args, ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs'])
 })
 
 test('layout：编排将失败日志纳入18档终态、原始留底与退出码', () => {
@@ -411,6 +411,36 @@ test('layout：终态与留底数量来自实际 steps，不写死18', () => {
   const verdict = result.written.find(({ file }) => path.basename(file) === 'verdict.txt')
   assert.match(verdict.value, /总计: 19 项 \/ 通过 19 \/ 失败 0/)
   assert.match(verdict.value, /留底: logs\/ 共 19 个文件/)
+})
+
+test('编排在首个子进程前移除旧结论，半途异常不能留下旧结论配新日志', () => {
+  const verdict = path.join(__dirname, '..', '..', 'target', 'verify', 'verdict.txt')
+  const files = new Map([[verdict, 'previous complete verdict']])
+  let launches = 0
+  const moduleStub = { exports: {} }
+  const context = vm.createContext({
+    require: (name) => {
+      if (name === 'path') return path
+      if (name === 'fs') return {
+        existsSync: () => true, mkdirSync() {}, readdirSync: () => [],
+        rmSync: (file) => files.delete(file),
+        writeFileSync: (file, value) => files.set(file, value),
+      }
+      if (name === 'child_process') return { spawnSync: () => {
+        launches += 1
+        if (launches === 2) throw new Error('interrupted gate probe')
+        return { status: 0, stdout: 'first gate output', stderr: '' }
+      } }
+      throw new Error(`Unexpected dependency ${name}`)
+    },
+    module: moduleStub, __dirname: path.join(__dirname, '..'),
+    console: { log() {} }, process: { env: {}, exit() {} },
+  })
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'verify.cjs'), 'utf8'), context)
+  assert.throws(() => vm.runInContext('runAll()', context), /interrupted gate probe/)
+  assert.equal(launches, 2)
+  assert.ok([...files.keys()].some((file) => path.basename(file) === '1-check-bridge-桥通道.txt'))
+  assert.equal(files.has(verdict), false, '本轮未完成时必须无结论表，不能配上上一轮的结论')
 })
 
 test('日志留底文件名可复原（archive-evidence 的前置：verdict.txt + logs/ 成对在场）', () => {

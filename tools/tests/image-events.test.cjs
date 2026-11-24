@@ -75,7 +75,7 @@ const source = computed(() => 'data:image/svg+xml,' + encodeURIComponent('<svg w
 
 test('JPEG orientation reaches ordinary Vue load metadata and the offscreen image', t => {
   const f = offscreenProject(t)
-  const jpeg = Buffer.from(fs.readFileSync(path.join(root, 'crates/crabpad-runtime/tests/fixtures/jpeg-orientation.base64'), 'utf8').trim(), 'base64')
+  const jpeg = Buffer.from(fs.readFileSync(path.join(root, 'backend/crates/crabpad-runtime/tests/fixtures/jpeg-orientation.base64'), 'utf8').trim(), 'base64')
   const tiff = Buffer.from('49492a0008000000010012010300010000000600000000000000', 'hex')
   const segment = Buffer.alloc(10 + tiff.length)
   segment.writeUInt16BE(0xffe1)
@@ -112,7 +112,7 @@ test('actual Vue image events traverse decoding, QuickJS, source changes and unm
     absWorkingDir: root,
     stdin: { contents: `
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/image-events.vue'
+      import Component from './backend/tools/fixtures/image-events.vue'
       mountNative(Component)
       VLINE.imageProbe = () => JSON.stringify(globalThis.__imageFixture.snapshot())
       VLINE.imageCommand = json => globalThis.__imageFixture.command(json)

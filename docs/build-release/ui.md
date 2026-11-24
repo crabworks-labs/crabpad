@@ -2,7 +2,7 @@
 
 ## 出图验收
 
-- 三套 `--shot*` 截图（帧表 `src/appshell.rs` shot_step）：app-full 46 帧 / ui 六场景 / vline。
+- 三套 `--shot*` 截图：app-full 帧表与行为在 `backend/crates/crabpad-host/src/appshell/shotreg.rs` 及子模块；ui 六场景与 vline 保留各自终态。帧数从本轮输出取，不写死历史数。
 - 活窗冒烟 `tools/smoke-window.ps1 -Suite all` 七例（BitBlt 桌面真值；含 scaffold 活窗例）。
 - webref/layout 两门：同源多帧双侧不变量 + 几何 parity（缺官方采集照记 FAIL）。
 
@@ -14,7 +14,7 @@
 
 ## 环境坑速查
 
-- PowerShell 取退出码：`Start-Process -Wait -PassThru` 读 `$p.ExitCode`（PS 5.1 `-NoNewWindow` 陷阱）。
+- PowerShell 取退出码：`tools/build-paths.ps1::Invoke-WaitedBuildProcess` 使用 ProcessStartInfo、UseShellExecute=false 并等待真实退出；不要读 PS 5.1 的空 ExitCode 或陈旧 LASTEXITCODE。
 - 含中文 `.ps1` 必须 UTF-8 带 BOM；控制台重定向落盘是 GBK。
 - agent 沙箱：新构建 exe 写 `src/`/`docs/` 可能被进程级过滤拒绝（os error 5）——
   归档直跑报拒绝即正确行为，用临时根 `--root` 绕行，别改成静默。

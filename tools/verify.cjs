@@ -20,7 +20,7 @@
 //   ⇒ 两套档的结论只在 stdout 的 verdict 行里，所以这里按「退出码 0 且 verdict 为真」
 //     双闸收口。只改 Rust 退出码并不解决「打印与判据分家」，口径写在闸门这一边。
 //
-// TEMP/TMP 指向仓库内 `.tmp`（不是 `target/`——那个每次编译前被 ⓪ 步清空）：
+// TEMP/TMP 指向选定构建目录的 tmp；验收原始输出在清空构建目录前归档到 .tmp/test-evidence。
 // 新构建的 exe 在沙箱里对 `%LOCALAPPDATA%` 无写权限，出图与测试链路会 PermissionDenied。
 
 const { spawnSync } = require('child_process')
@@ -28,9 +28,7 @@ const fs = require('fs')
 const path = require('path')
 
 const REPO = path.resolve(__dirname, '..')
-const TARGET = process.env.CARGO_TARGET_DIR
-  ? path.resolve(process.env.CARGO_TARGET_DIR)
-  : path.join(REPO, 'target')
+const TARGET = path.resolve(REPO, process.env.CARGO_TARGET_DIR || 'target')
 const EXE = path.join(TARGET, 'release', 'crabpad.exe')
 const TOOLS_EXE = path.join(TARGET, 'release', 'crabpad-tools.exe')
 const SHOT_DIR = path.join(TARGET, 'verify')
@@ -38,7 +36,7 @@ const SHOT_DIR = path.join(TARGET, 'verify')
 // 以 `verdict.txt` 在场为前置条件（缺 = 没跑过闸门，不许拿一堆陈旧截图当证据）。
 const LOG_DIR = path.join(SHOT_DIR, 'logs')
 const VERDICT = path.join(SHOT_DIR, 'verdict.txt')
-const TMP = path.join(REPO, '.tmp')
+const TMP = path.join(TARGET, 'tmp')
 
 const ENV = { ...process.env, TEMP: TMP, TMP }
 
@@ -213,10 +211,10 @@ const steps = [
     '--lang', 'zh',
     '--expect', '乡村振兴',
   ], exitOnly, true),
-  TOOL('check-coverage-tools 口径锁', 'python', [path.join('tools', 'check-coverage-tools.py')]),
+  TOOL('check-coverage-tools 口径锁', 'python', [path.join('backend', 'tools', 'check-coverage-tools.py')]),
   // Native examples create GPU devices and invoke the installed process loader;
   // run every file serially instead of racing dozens of launches for the same host.
-  TOOL('node --test tools/tests', 'node', ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs']),
+  TOOL('node --test tools/tests + backend/tools/tests', 'node', ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs']),
   // 三套截图档缺 exe 也**照记一条 FAIL**：缺件不能是静默绿。
   { ...TOOL('shot-app-full 全帧表', EXE, ['--shot-app-full', path.join(SHOT_DIR, 'app-full')], gateShotAppFull), needsExe: true },
   { ...TOOL('shot-vline V 线点击/图像', EXE, ['--shot-vline', path.join(SHOT_DIR, 'shot-vline')], gateShotVline), needsExe: true },
@@ -240,6 +238,8 @@ function runAll() {
   // 先清空上一轮的留底：闸门表改过名（第十五批 D：六个 `check-*.cjs` → 五个工具壳档）后，
   // 旧名字的日志会留在 `logs/` 里——`archive-evidence` 拿「日志数 == 闸门行数」对账时
   // 会被这份陈旧留底假配平。等价于 build-all ⓪ 步「删不干净即抛」的那条规矩。
+  // 中断轮没有自己的结论；先移除旧表，不能让旧结论配上本轮局部日志。
+  fs.rmSync(VERDICT, { force: true })
   for (const f of fs.readdirSync(LOG_DIR)) {
     if (f.endsWith('.txt')) fs.rmSync(path.join(LOG_DIR, f), { force: true })
   }

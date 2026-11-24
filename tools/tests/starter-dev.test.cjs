@@ -37,18 +37,16 @@ test('starter dev build seals template patches separately from script identity',
   fs.writeFileSync(app, fs.readFileSync(app, 'utf8').replace('ref(0)', 'ref(10)'))
   const script = build()
   assert.notEqual(script.scriptHash, template.scriptHash)
-  const rust = fs.readFileSync(path.join(root, 'tools/fixtures/starter-hmr.rs'), 'utf8')
-  const crate = path.join(parent, 'probe')
-  fs.mkdirSync(path.join(crate, 'tests'), { recursive: true })
-  fs.writeFileSync(path.join(crate, 'Cargo.toml'), `[package]\nname="starter-hmr-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\ncrabpad-runtime={path=${JSON.stringify(path.join(root, 'crates/crabpad-runtime').replace(/\\/g, '/'))}}\nserde_json="1"\n`)
-  fs.writeFileSync(path.join(crate, 'tests/hmr.rs'), rust)
-  fs.copyFileSync(path.join(root, 'Cargo.lock'), path.join(crate, 'Cargo.lock'))
-  const probe = spawnSync('cargo', ['test', '--offline', '--release', '--manifest-path', path.join(crate, 'Cargo.toml'), '--', '--nocapture'], {
+  const probe = spawnSync('cargo', ['test', '--offline', '--locked', '--release', '-p', 'crabpad-runtime',
+    '--test', 'starter-hmr', '--', '--ignored', '--exact',
+    'template_patch_preserves_component_state_and_updates_static_children', '--nocapture'], {
     cwd: root, encoding: 'utf8', timeout: 600000, maxBuffer: 16 * 1024 * 1024,
     env: { ...process.env, CARGO_TARGET_DIR: cargoTestTarget('starter-hmr'), CRABPAD_HMR_FIRST: generations[0], CRABPAD_HMR_SECOND: generations[1], TEMP: path.join(root, 'target/tmp'), TMP: path.join(root, 'target/tmp') },
   })
   fs.writeFileSync(path.join(parent, 'hmr-probe.log'), `${probe.stdout || ''}${probe.stderr || ''}`)
   assert.ifError(probe.error)
   assert.equal(probe.status, 0, probe.stderr || probe.stdout)
+  assert.match(probe.stdout, /template_patch_preserves_component_state_and_updates_static_children \.\.\. ok/)
+  assert.match(probe.stdout, /test result: ok\. 1 passed; 0 failed; 0 ignored;/)
   t.diagnostic(`Dev generation evidence=${parent}`)
 })

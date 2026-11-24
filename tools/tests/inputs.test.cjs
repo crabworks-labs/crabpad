@@ -46,7 +46,7 @@ test('real NInput Vue author renders focus input editing through QuickJS native 
     absWorkingDir: root,
     stdin: { resolveDir: root, contents: `
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/inputs.vue'
+      import Component from './backend/tools/fixtures/inputs.vue'
       mountNative(Component)
     ` },
     outfile: path.join(out, 'inputs.cjs'), bundle: true, format: 'cjs', platform: 'neutral', target: 'es2020',
@@ -56,15 +56,15 @@ test('real NInput Vue author renders focus input editing through QuickJS native 
     nodePaths: [path.join(root, 'ui/node_modules')], plugins: [plugins.nativeVuePlugin, plugins.naiveEsmPlugin, plugins.createVueSfcPlugin()], logLevel: 'silent',
   })
   assert.equal(Object.keys(result.metafile.inputs).some(file => /@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)), false)
-  const source = path.join(root, 'tools/fixtures/inputs.vue')
+  const source = path.join(root, 'backend/tools/fixtures/inputs.vue')
   const css = plugins.loadSfcStyle(source, fs.readFileSync(source, 'utf8'), 0)
   assert.equal(css.errors, undefined)
   fs.writeFileSync(path.join(out, 'author.css'), css.contents)
-  const target = cargoTestTarget('product')
+  const target = cargoTestTarget('runtime')
   const env = { ...process.env, CARGO_TARGET_DIR: target, TEMP: tmp, TMP: tmp }
   for (const [name, args] of [
     ['stylec-build', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-stylec']],
-    ['example-build', ['build', '--offline', '--locked', '--release', '-p', 'crabpad', '--example', 'inputs']],
+    ['example-build', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--example', 'inputs']],
   ]) {
     const build = spawnSync('cargo', args, { cwd: root, env, encoding: 'utf8', timeout: 600000 })
     fs.writeFileSync(path.join(out, name + '.log'), `${build.stdout || ''}${build.stderr || ''}`)

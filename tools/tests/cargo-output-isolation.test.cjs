@@ -31,7 +31,9 @@ function sourceVerification({ failed = false, drift = false, unreadable = false,
     require(name) {
       if (name === 'node:test') return (name, options, body) => registered.set(name, body || options)
       if (name === 'node:fs') return fakeFs
-      if (name === 'node:child_process') return { spawnSync() {
+      if (name === 'node:child_process') return { spawnSync(command, args) {
+        assert.equal(command, 'cargo')
+        if (args.includes('--no-run')) return { status: 0, stdout: '', stderr: '' }
         compiled = true
         return {
           status: failed ? 101 : 0, error: launchError ? new Error('synthetic launch failure') : undefined,
@@ -44,7 +46,9 @@ function sourceVerification({ failed = false, drift = false, unreadable = false,
   }, { filename: file })
   let failure
   try {
-    registered.get('runtime and style compiler compile and test after copying only their source packages')({ diagnostic() {} })
+    const body = registered.get('runtime, assets and style compiler compile and test after copying only their source packages')
+    assert.equal(typeof body, 'function', 'actual detached all-targets test must be selected')
+    body({ diagnostic() {} })
   } catch (error) { failure = error }
   return { failure, records }
 }
@@ -109,17 +113,18 @@ test('component-tree test builds away from the selected product binaries', () =>
   assert.equal(environment.CARGO_TARGET_DIR, selected, 'product selection must not be globally rewritten')
 })
 
-test('relative selected target follows the invoking cwd rather than the repository', () => {
+test('relative selected target follows the repository from checkout, backend and foreign caller directories', () => {
   const helper = path.join(__dirname, 'helpers/cargo-target.cjs')
-  const child = spawnSync(process.execPath, ['-e', `const h=require(${JSON.stringify(helper)}); console.log(JSON.stringify({ selected:h.selectedTarget(), test:h.cargoTestTarget('runtime') }))`], {
-    cwd: path.join(root, 'tools'), encoding: 'utf8',
-    env: { ...process.env, CARGO_TARGET_DIR: '../target/frozen' },
-  })
-  assert.ifError(child.error)
-  assert.equal(child.status, 0, child.stderr)
-  assert.deepEqual(JSON.parse(child.stdout), {
-    selected: path.join(root, 'target/frozen'), test: path.join(root, 'target/frozen/tools-tests/runtime'),
-  })
+  for (const cwd of [root, path.join(root, 'backend'), path.dirname(root)]) {
+    const child = spawnSync(process.execPath, ['-e', `const h=require(${JSON.stringify(helper)}); console.log(JSON.stringify({ selected:h.selectedTarget(), test:h.cargoTestTarget('runtime') }))`], {
+      cwd, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: 'target/frozen' },
+    })
+    assert.ifError(child.error)
+    assert.equal(child.status, 0, child.stderr)
+    assert.deepEqual(JSON.parse(child.stdout), {
+      selected: path.join(root, 'target/frozen'), test: path.join(root, 'target/frozen/tools-tests/runtime'),
+    }, cwd)
+  }
 })
 
 test('Cargo test families resolve below their selected target without changing product selection', () => {

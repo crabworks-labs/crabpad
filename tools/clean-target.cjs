@@ -1,45 +1,70 @@
 #!/usr/bin/env node
 'use strict'
-// target/ 清理工具（2026-11-19 起）：target 只保留最新编译产物与 bundles，
-// 测试证据/批次目录/临时 scratch 一律清理（可再生产物不留在 target）。
-//
-// 用法：
-//   node tools/clean-target.cjs          # 默认：保留 release + bundles + 样式报告，清其余
-//   node tools/clean-target.cjs --all    # 全清（连 release/bundles 也删；下次构建全量重编）
-//
-// 保留清单口径：
-//   release/            最新 release 产物（crabpad/crabpad-tools/k0 exe + 依赖增量缓存）
-//   bundles/            最新五档 bundle + assets.manifest.json（verify 闸门与运行必需）
-//   webref/ layoutref/  闸门消费的孪生/布局构建产物（build-webref/build-layoutref 输出）
-//   native-styles.json  styles 命令报告（verify 的 coverage-sheet 直接消费，无独立重跑步骤）
-//   .rustc_info.json / CACHEDIR.TAG   cargo 元数据
+// 默认保留最新产物与闸门输入；--all 清空编译产物。证据须先搬出选定 target。
+// 相对 CARGO_TARGET_DIR 相对仓库根，链接与源码目录在任何删除之前拒绝。
 const fs = require('node:fs')
 const path = require('node:path')
 const ROOT = path.resolve(__dirname, '..')
-const TARGET = path.join(ROOT, 'target')
-const ALL = process.argv.includes('--all')
-if (!fs.existsSync(TARGET)) {
-  console.log('clean-target: target/ 不存在，无需清理')
-  process.exit(0)
+const KEEP = ['release', 'bundles', 'webref', 'layoutref', 'native-styles.json', '.rustc_info.json', 'CACHEDIR.TAG']
+const SOURCES = ['backend', 'ui', 'assets', 'docs', 'tools', 'platform', 'templates', '.git', '.cargo', '.tmp']
+
+function inside(root, file) {
+  const relative = path.relative(root, file)
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
 }
-const KEEP_NAMES = ALL
-  ? new Set(['.rustc_info.json', 'CACHEDIR.TAG'])
-  : new Set(['release', 'bundles', 'webref', 'layoutref', 'native-styles.json', '.rustc_info.json', 'CACHEDIR.TAG'])
-const removed = []
-let errors = 0
-for (const entry of fs.readdirSync(TARGET, { withFileTypes: true })) {
-  if (KEEP_NAMES.has(entry.name)) continue
-  const item = path.join(TARGET, entry.name)
-  try {
-    fs.rmSync(item, { recursive: true, force: true })
-    removed.push(entry.name)
-  } catch (error) {
-    errors++
-    console.error(`clean-target: 无法删除 ${entry.name}: ${error.message}`)
+function targetDirectory(root, env) {
+  root = path.resolve(root)
+  const target = path.resolve(root, env.CARGO_TARGET_DIR || 'target')
+  if (target === path.parse(target).root || inside(target, root)
+      || SOURCES.some(name => inside(path.join(root, name), target))) {
+    throw new Error(`构建目录不能覆盖仓库、源码或磁盘根：${target}`)
+  }
+  return target
+}
+function ordinary(file) {
+  const stat = fs.lstatSync(file)
+  if (stat.isSymbolicLink() || !stat.isDirectory() && !stat.isFile()) {
+    throw new Error(`构建目录含链接或非普通文件，拒绝递归删除：${file}`)
+  }
+  return stat
+}
+function inspectTree(file) {
+  if (ordinary(file).isDirectory()) {
+    for (const name of fs.readdirSync(file)) inspectTree(path.join(file, name))
   }
 }
-console.log(`clean-target: 已清理 ${removed.length} 项${ALL ? '（--all 含 release/bundles）' : '（保留 release/bundles/样式报告）'}${removed.length ? '：\n  ' + removed.join('\n  ') : ''}`)
-if (errors) {
-  console.error(`clean-target: ${errors} 项删除失败（常见原因：360/杀软锁定或进程占用；先暂停防护或关闭占用进程后重跑）`)
-  process.exit(1)
+function cleanTarget(root = ROOT, env = process.env, all = false) {
+  const target = targetDirectory(root, env)
+  if (!fs.existsSync(target)) {
+    console.log(`clean-target: 构建目录不存在，无需清理：${target}`)
+    return { target, removed: [], errors: 0 }
+  }
+  for (let current = target; ; current = path.dirname(current)) {
+    if (!ordinary(current).isDirectory()) throw new Error(`构建目录不是目录：${current}`)
+    if (path.dirname(current) === current) break
+  }
+  const keep = new Set(all ? ['.rustc_info.json', 'CACHEDIR.TAG'] : KEEP)
+  const selected = fs.readdirSync(target).filter(name => !keep.has(name))
+  for (const name of selected) inspectTree(path.join(target, name))
+  const removed = []
+  let errors = 0
+  for (const name of selected) {
+    try {
+      fs.rmSync(path.join(target, name), { recursive: true, force: true })
+      removed.push(name)
+    } catch (error) {
+      errors++
+      console.error(`clean-target: 无法删除 ${name}: ${error.message}`)
+    }
+  }
+  console.log(`clean-target: target=${target} 已清理 ${removed.length} 项${all ? '（--all 含 release/bundles）' : '（保留 release/bundles/闸门输入）'}${removed.length ? '：\n  ' + removed.join('\n  ') : ''}`)
+  if (errors) console.error(`clean-target: ${errors} 项删除失败；请关闭占用进程后重跑`)
+  return { target, removed, errors }
+}
+module.exports = { cleanTarget, targetDirectory }
+if (require.main === module) {
+  try {
+    if (process.argv.slice(2).some(arg => arg !== '--all')) throw new Error('用法：node tools/clean-target.cjs [--all]')
+    process.exitCode = cleanTarget(ROOT, process.env, process.argv.includes('--all')).errors ? 1 : 0
+  } catch (error) { console.error(`clean-target: ${error.message}`); process.exitCode = 1 }
 }

@@ -1,44 +1,44 @@
 # 构建与发布 — 设计
 
-## 构建链（tools/build-all.ps1）
+## 工作区与入口
 
-⓪ 清空 target（cargo clean + 目录归零，删不干净即抛错）→ bundle（build-ui.cjs 五档）→
-规则表（styles）→ release 编译 → 闸门（verify.cjs）→ 组包（package-app.ps1）。
-红了别组包——30+ MB 红产物会以上一代目录包形态活到下一轮骗目检。
+根 `Cargo.toml` 是 virtual workspace：成员 `backend` 与 `backend/crates/*`，默认成员为产品 `backend`。版本来自 `backend/Cargo.toml`；根 Cargo.lock 与 .cargo 配置保持唯一。所有 Rust 编译入口与实现都在 backend，根 tools 负责全仓/UI/跨引擎编排，后端专项在 backend/tools。
 
-- 改动顺序固定：UI 源 → 重打 bundle → 重编规则表 → cargo → 闸门；bundle 与 .tbl 都是构建产物。
-- 只有 `--release` 能用（debug 在 rquickjs-sys cc-rs 步骤挂）。
-- target 清理工具：`node tools/clean-target.cjs`（保留 release 与 bundles，清其余测试/证据/临时目录；
-  `--all` 全清）。**target 只保留最新编译产物与 bundles，测试证据不留在 target**。
+裸 Cargo 只保留产品默认目标；全仓验证必须显式 `--workspace`，并分别覆盖 lib、bins、integration 与 examples。当前只使用 release；本机 debug 的 QuickJS C 编译不可用。
 
-## 五档 bundle
+## 从零构建
 
-根 `crabpad.js`（缺省整壳）→ `target/bundles/app-full-bundle.cjs`；开发/中间态入口
-`ui/native/entries/{vline,ui,app,chrome}.js`；产物一律落 `target/bundles/` 不入库。
-未重打时宿主按「bundle 缺失」可读 fatal。重打后必须重写 assets.manifest.json。
+`tools/build-all.ps1`：
 
-## 打包（tools/package-app.ps1）
+⓪ 保全独有证据后清输出（真实 cargo clean + 目录归零）→ 五档 bundle → 工具/规则表 → 可选 workspace 测试 → release workspace → bundle seal → 全部闸门 → 目录包/安装器。
 
-- 交付形态：exe + 同目录外置资产（bundle/lang/fonts/asr + `assets.manifest.json`）。
-- 硬闸：随包 CJK 字体（prepare-fonts 哈希校验后无条件拷贝，缺资产即中止）、16 语言插件树、
-  ASR 资产白名单。**「缺了就跳过」= 随机项，「缺了就 throw」才是闸**（第十二批断供血训）。
-- exe 启动时（建窗前）校验 bundle 与清单 sha256，不符一次性弹窗拒绝加载。
-- 安装包：Inno Setup 6（`tools/build-installer-vline.ps1` + crabpad-vline.iss，与老版 AppId 独立）。
-- 数据根：便携 `Data\portable.marker`；安装版独立数据根。可选双层代码签名（CRABPAD_SIGNTOOL_CMD）。
+删不干净即失败；闸门红了不组包。UI 源 → bundle → 规则表 → 消费表的 Rust → 闸门的顺序不变。
 
-## 闸门（node tools/verify.cjs，18 项）
+`tools/build-paths.ps1::Resolve-BuildPaths` 统一产物绑定：未设/空 `CARGO_TARGET_DIR` 为 checkout/target，相对值按工作区根解释；工具、bundle、包与 installer 使用同一个选定根。
+清理/打包先拒绝磁盘/仓库根、源目录、输出重叠和链接树，再执行删除/拷贝。GUI 子程序通过 `Invoke-WaitedBuildProcess` 等真实退出，不能读 PS 5.1 的空 ExitCode。
 
-5 装载预检（真 QuickJS + VlineHost）+ 4 覆盖率/台账对账 + 口径锁（check-coverage-tools.py）+
-闸门自测（node --test tools/tests）+ 三套 --shot* + 2 条 ASR 探针 + webref 跨引擎保真 +
-layout CSS 布局数学。逐条打印退出码/verdict，任一红即 exit 1。
+## bundle、表与打包
 
-- 每步留底：`target/verify/logs/<序号>-<闸门名>.txt` + `target/verify/verdict.txt`。
-- **收口归档**：`crabpad-tools.exe archive-evidence <批次标签>` 把整棵 target/verify + 打包对账
-  搬到 **`.tmp/test-evidence/<批次标签>/`**（Git 忽略；docs/ 不再存证据）并自列 checksums.txt。
-  四条 fail-closed：缺结论表 / 日志数≠闸门行数 / 打包三件套不齐 / 批次目录已存在且非空——全在写入前拒绝。
-- 闸门诚实性四条：降级态自曝 / 静态锁配行为探针 / 同族缺陷一起收 / 三种失败原因互斥。
+根 crabpad.js 与 ui/native/entries 的五档产物统一在 `<target>/bundles/`，不入库。`tools/seal-bundles.cjs` 核对 build-id/banner 并生成清单；手工重打后也必须重新 seal。
 
-## 诚实性判据（判据层规则）
+产品规则表在 `backend/crates/crabpad-runtime/src/vline/native-*.tbl`，仍为内嵌输入；独立作者包用 generation 外置表。样式/体积资产两种装载口径不能混淆。
 
-FAIL 自带归因（子判据+真值+期望）；「只打印不进 failures」的段落不得改终态；
-终态行不写死条数；缺件照记 FAIL；工具能力边界写在它自己的输出/头注释里。
+`tools/package-app.ps1` 校验必需字体、16 语言插件树与 ASR 白名单后拷贝；“缺了就跳过”不是闸。安装器版本从 backend 产品 manifest 读取，Inno 源/输出由选定 PackageDir/InstallerDir 传入。目录包与随包依赖是安装目录文件，不是单 exe 内嵌。
+
+数据根保持既有 store 策略：CRABPAD_DATA_ROOT 覆盖，Data/portable.marker 选择便携根，否则 APPDATA/CrabPadVline。重组不借文档更改运行期数据策略。
+
+## 18 项闸门与证据
+
+`node tools/verify.cjs`：五个真实 QuickJS 装载预检 + 四个覆盖率/台账工具 + backend Python 口径锁 + root/backend 两目录全部 Node 测试 + 三套 --shot* + 两条 ASR + webref + layout。
+
+退出码与 stdout verdict 双闸，任何红即 exit 1；截图退出码不对称，不能只看进程状态。webref/layout 缺官方采集仍 FAIL；layout 不缩 102 配对。
+
+每门 raw stdout/stderr 在 `<target>/verify/logs/`，结论在 verdict.txt。`crabpad-tools archive-evidence` 归档整棵验证与打包对账到 `.tmp/test-evidence/<批次>/`，自列 checksums；缺结论、日志数不符、打包三件套缺件、已有非空批次在写入前拒绝。
+
+FAIL 自带子判据、真值、期望；静态锁配能塌的行为反例。降级/破损/显式错路径与读取失败的归因不折叠；只打印段落不参与成功终态。
+
+## 清理与材料
+
+默认 `node tools/clean-target.cjs` 保留 release、bundles、webref、layoutref、native-styles.json 与 Cargo 标记；`--all` 同时清构建资产。证据与不可再生记录在清理前归档；先检查整棵待删树，链接拒绝而不跟随。清理成功不等于测试通过。
+
+物料采集/证明/prepare/唯一 promote 在 backend/tools；旧原件先归档，不改写旧 receipts/proofs 为新身份。当前源码或校验器变化必须重新真实捕获。模块来源对账不认证 OS/非模块闭包、历史生成或法律；候选仍 CANDIDATE_ONLY，干净机器、运行依赖与再分发许可未验时不得标成正式分发。

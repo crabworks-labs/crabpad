@@ -17,7 +17,7 @@ test('real QuickJS and Vue preserve native event propagation, model and unmount 
     absWorkingDir: root,
     stdin: { contents: `
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/native-events.vue'
+      import Component from './backend/tools/fixtures/native-events.vue'
       mountNative(Component)
       VLINE.eventProbe = () => JSON.stringify(globalThis.__nativeEventProbe())
       VLINE.eventAfterUnmount = () => { document.dispatchEvent({ type: 'keydown', key: 'after', bubbles: true }); return '' }

@@ -2,44 +2,41 @@
 
 ## 渲染管线
 
-```
-Vue 3 组件树（QuickJS rquickjs 承载） → 操作流（ui/native/components/renderer-ops.js）
-  → 建树 tree.rs → CSS 规则解析 resolve → Taffy 布局 layout.rs → 图元绘制 paint.rs → wgpu
+```text
+Vue 3（QuickJS） → ui/native/components/renderer-ops.js 操作流
+  → Tree → CSS resolve → Taffy layout → paint → wgpu
 ```
 
-- **crate 拆分**：共享运行时 `crates/crabpad-runtime`（vline/render/input/asset_manifest/sha256/ime）
-  + CSS 编译器 `crates/crabpad-stylec`；产品薄适配 `src/vline/`（host.rs 注入编辑内核/插件服务，
-  mod.rs re-export 共享实现）。产品通过 re-export 复用，不保留第二套渲染算法。
-- CSS 规则表：`ui/src/styles.css` → `crabpad-tools styles` → `native-styles.tbl`（编译期常量）；
-  naive 提取 `native-naive.tbl`；手写兼容注册表 `product_sheet.rs`（feature 门控）。
-  权威层 `cssrules.rs::apply_path`（逃生门 `CRABPAD_CSS_LAYER=0`）。
+共享实现为 `backend/crates/crabpad-runtime/src/` 的 `vline/`、`render/`、`input/`、`ime.rs` 等；CSS 解析与表编码为 `backend/crates/crabpad-stylec/src/`。清单与 SHA-256 只有 `backend/crates/crabpad-assets/src/` 一份实现，runtime 通过依赖/re-export 复用它们。
+
+产品薄适配在 `backend/crates/crabpad-host/src/vline/host.rs`：注入编辑内核与插件服务。通用 runtime 不依赖产品、编辑器、插件或会议，`product-compat` 仅供现有产品规则注册与回归使用。
+
+## 样式
+
+`ui/src/styles.css` 经 `crabpad-tools styles` 生成 runtime 的 `vline/native-styles.tbl`；Naive 定向提取器为 `backend/tools/vue-nativec/extract-naive.mjs`，生成 `native-naive.tbl`。两张产品表仍是编译期常量，修改后重编 Rust。
+
+独立作者项目按 generation 从校验过的外置规则表装载，不要求每次作者 CSS 修改都重编 Rust。`cssrules.rs::apply_path` 是权威级联，`CRABPAD_CSS_LAYER=0` 仅为已有诊断逃生门。
 
 ## 关键子系统
 
-- **层叠**：stacking context 树（A.41，从单层近似升级）；诊断 `crabpad-tools stacking-report`；
-  窗口内 HUD（F12 / `CRABPAD_DIAG_STACKING=1`）。
-- **CSS 动画**：transition/keyframes 走 Rust 单调时钟时间线（target/presentation 分离、
-  首挂播种、取消/反转、fill 各态、CSS 级联 animation-then-transition）；Vue Transition/
-  TransitionGroup/v-show 共享原生适配；媒体查询有界覆盖（px 视口/方向/配色/reduced-motion）。
-- **图像**：`render/image.rs` 解码/图集/后台装载；登记只在解析期；uv 稳定性 = generation +
-  retains(keys) 双查；`Scene::set_images` 必须在 `set_lines` 之后；离屏 `load_sync_all`
-  禁用于活窗 UI 线程。边界：外部 SVG 经 img 只到解码不上屏、无 GIF/WebP 动画/EXIF 方向。
-- **输入**：键盘（keydown/keyup/code/meta/repeat/composition）、指针（clickable 只按按压族判、
-  tap 单事件带坐标）、文本选择（UTF16/whole-grapheme、document.getSelection 只读契约）、
-  IME；文字选择权威在 Rust 文本模型。
-- **naive-ui 集成**：元素级 `--n-*` 变量级联 + setRects 浮层收敛环 + 三条定时通道；
-  全仓禁原生 `<select>`（NSelect naive 链路）。
+- **层叠、裁剪与命中**：stacking context 树，同源 frame/clip/transform；`crabpad-tools stacking-report` 与产品 F12 HUD 用于诊断。
+- **动画**：Rust 单调时钟的 target/presentation、transition/keyframes、取消/反转/暂停与声明边界；Vue Transition/Group/v-show 共享原生反馈，不以猜测 CSS 时长代替生命周期。
+- **图片**：`render/image.rs` 的后台读取/解码、图集与有界 SVG/动图/适配路径；解析期登记，代次和 retains 双查，`Scene::set_images` 在 `set_lines` 后。活窗不调用离屏同步装载。
+- **输入**：键盘/IME、指针、表单与静态选区、焦点、文件快照的有界合同。原生输入状态与 DOM 只读反馈不是产品业务；独立运行器合同不自动扩展为产品活窗完成。
+- **Naive**：元素级变量、ResizeObserver 收敛、定向构建锚点与组件样式；不认证任意 Naive/Web 组件替换。
 
-## 度量与观测
+完整支持范围、预算和未认证项以 `ui/src/scaffold/COMPATIBILITY.md` 当前矩阵为准；不复用已被后续实现取代的早期图片/CSS 缺口作为当前结论。
 
-- `CRABPAD_MEASURE=1`：真实首个 presentation、帧数、事件/deadline 唤醒；
-  开发态私有父管道只读快照（已登记截止、DPI/尺寸、原生节点、QuickJS 内存）。
-- 终态总数与空闲区间差量必须分开；宿主定时等待消费有限小数毫秒并向上取整。
+## 度量与测试边界
 
-## 跨引擎保真（webref / layout 闸门）
+`CRABPAD_MEASURE=1` 记录真实首帧、帧数和事件/deadline 唤醒。私有父管道读取已登记截止、DPI/尺寸、节点与 QuickJS 内存；读取不推进作者任务、不请求重绘。终态总量与空闲区间差量分开，有限小数截止向上取整。
 
-- webref：V 线 vs 官方 Browser Use 采集的同源多帧，同一不变量集双侧断言 + 几何逐轴 parity
-  （x/y/w≤12px、内容驱动 h≤24px）；工具链 `tools/build-webref.cjs` + `tools/check-webref.cjs`，
-  孪生入口 `tools/webref/entries/`。
-- layout：CSS 布局数学双引擎 34 案例 × DPI 1/1.5/2（`tools/check-layout.cjs`）。
-- 两者缺官方采集结果**照记 FAIL**（设计上的 fail-closed，不从 shell 启动浏览器）。
+Rust examples、integration 和字体支持文件由本 crate 持有。脱仓测试只复制 assets/runtime/stylec 三个源码包与锁文件，显式从工作区外提供测试字体，不把仓库 UI/产品源码作为隐藏输入。
+
+## 跨引擎保真
+
+- webref：`tools/build-webref.cjs`、`tools/check-webref.cjs`，同源场景双侧不变量与几何逐轴对账；当前阈值 x/y/w≤12px、内容驱动 h≤24px。
+- layout：`tools/check-layout.cjs`，34 案例 × DPI 1/1.5/2 = 102 配对，独立数学期望与父链、双引擎逐侧和 parity。
+- 两门只接受官方 Browser Use 的真实采集；缺结果、错 seal、漏 DPR 照记 FAIL，不从 shell 启动浏览器、不缩分母。
+
+源码包编译、离屏 GPU 和来源哈希各有证明边界，不能代替真实桌面输入、遮挡、干净机器、其他平台、性能或再分发许可验收。

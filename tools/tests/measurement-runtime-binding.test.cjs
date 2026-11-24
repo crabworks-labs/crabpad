@@ -130,6 +130,7 @@ function fixture(settings = {}) {
   }
   const lookup = name => name === 'node:fs' ? io
     : name === 'node:child_process' ? { spawn }
+    : name === 'node:path' && settings.cwd ? { ...path, resolve: (...values) => path.resolve(settings.cwd, ...values) }
     : require(name.startsWith('./') ? path.resolve(tools, name) : name)
   const module = { exports: {} }
   // Only explicitly named counterfactual cases supply sourceControl; normal cases execute current source.
@@ -178,9 +179,20 @@ test('absolute CARGO_TARGET_DIR measures selected current bytes instead of stale
   assert.equal(f.launches[0].file, f.selectedExe)
 })
 test('relative CARGO_TARGET_DIR resolves before selecting the native executable', async () => {
-  const f = fixture({ env: { CARGO_TARGET_DIR: path.join('target', 'unit-selected') } })
-  await assert.rejects(f.run(), /STOP_AT_REAL_PROCESS_BOUNDARY/)
-  assert.equal(f.launches[0].file, f.selectedExe)
+  for (const cwd of [root, path.join(root, 'backend'), path.dirname(root)]) {
+    const f = fixture({ cwd, env: { CARGO_TARGET_DIR: path.join('target', 'unit-selected') } })
+    await assert.rejects(f.run(), /STOP_AT_REAL_PROCESS_BOUNDARY/)
+    assert.equal(f.launches[0].file, f.selectedExe, cwd)
+  }
+})
+test('relative runtime selection rejects the caller-cwd counterfactual', async () => {
+  const control = code.replace("  const target=path.resolve(root,process.env.CARGO_TARGET_DIR||'target')",
+    "  const target=path.resolve(process.env.CARGO_TARGET_DIR||path.join(root,'target'))")
+  assert.notEqual(control, code, 'counterfactual must change the executed selector')
+  const f = fixture({ cwd: path.join(root, 'backend'), sourceControl: control,
+    env: { CARGO_TARGET_DIR: path.join('target', 'unit-selected') } })
+  await assert.rejects(f.run(), error => error.code === 'ENOENT')
+  assert.equal(f.launches.length, 0)
 })
 test('missing selected runtime fails before any raw output and never falls back', async () => {
   const f = chosen(); f.memory.delete(f.selectedExe)
@@ -304,9 +316,9 @@ test('same-instance behavior criterion rejects a module-load cached selector', a
   // Named counterfactual executes changed real JS logic; no source file is edited.
   // The CARGO_TARGET_DIR expression stays present, so a literal-presence lock misses it.
   const declaration = "async function measure(generation,output,{updates=[],runtimeSha256}={}){"
-  const selection = "  const target=path.resolve(process.env.CARGO_TARGET_DIR||path.join(root,'target'))"
+  const selection = "  const target=path.resolve(root,process.env.CARGO_TARGET_DIR||'target')"
   const control = code.replace(declaration,
-    "const invocationCachedTarget=path.resolve(process.env.CARGO_TARGET_DIR||path.join(root,'target'))\n" + declaration)
+    "const invocationCachedTarget=path.resolve(root,process.env.CARGO_TARGET_DIR||'target')\n" + declaration)
     .replace(selection, '  const target=invocationCachedTarget')
   assert.notEqual(control, code, 'counterfactual setup must actually change the executed program')
   await assert.rejects(selectorReevaluates(control), { code: 'ERR_ASSERTION' })
@@ -317,7 +329,7 @@ test('close-time CARGO_TARGET_DIR changes cannot reselect the frozen measured fi
 test('frozen-path behavior criterion rejects post-close target reselection', async () => {
   const original = "      const finalSha256=crypto.createHash('sha256').update(fs.readFileSync(exe)).digest('hex')"
   const control = code.replace(original,
-    "      const finalSha256=crypto.createHash('sha256').update(fs.readFileSync(path.join(path.resolve(process.env.CARGO_TARGET_DIR||path.join(root,'target')),'release/crabpad-native.exe'))).digest('hex')")
+    "      const finalSha256=crypto.createHash('sha256').update(fs.readFileSync(path.join(path.resolve(root,process.env.CARGO_TARGET_DIR||'target'),'release/crabpad-native.exe'))).digest('hex')")
   assert.notEqual(control, code, 'counterfactual setup must actually change the executed program')
   await assert.rejects(closePathStaysFrozen(control), /Runtime measurement binary changed during observation/)
 })

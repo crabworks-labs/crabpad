@@ -391,20 +391,48 @@ dependencies = [
 name = "crabpad"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
- "crabpad-runtime",
- "crabpad-stylec",
- "encoding_rs",
+ "crabpad-editor",
+ "crabpad-host",
+ "crabpad-tools",
+]
+
+[[package]]
+name = "crabpad-assets"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabpad-editor"
+version = "0.1.0"
+dependencies = [
  "fancy-regex",
  "imara-diff",
- "png",
- "pollster",
  "regex",
  "ropey",
- "rquickjs",
  "serde",
  "serde_json",
  "similar",
+]
+
+[[package]]
+name = "crabpad-host"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "crabpad-assets",
+ "crabpad-editor",
+ "crabpad-meeting",
+ "crabpad-plugins",
+ "crabpad-runtime",
+ "crabpad-store",
+ "crabpad-text",
+ "crabpad-workspace",
+ "png",
+ "rquickjs",
+ "serde_json",
  "taffy",
  "wgpu",
  "windows-sys 0.60.2",
@@ -412,10 +440,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabpad-meeting"
+version = "0.1.0"
+dependencies = [
+ "crabpad-assets",
+ "serde",
+ "serde_json",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "crabpad-plugins"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "crabpad-runtime"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "crabpad-assets",
  "etagere",
  "gif",
  "image-webp",
@@ -432,8 +478,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabpad-store"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "crabpad-stylec"
 version = "0.1.0"
+
+[[package]]
+name = "crabpad-text"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "serde_json",
+]
+
+[[package]]
+name = "crabpad-tools"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "crabpad-assets",
+ "crabpad-editor",
+ "crabpad-host",
+ "crabpad-meeting",
+ "crabpad-stylec",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabpad-workspace"
+version = "0.1.0"
+dependencies = [
+ "crabpad-editor",
+ "crabpad-text",
+ "encoding_rs",
+ "serde_json",
+]
 
 [[package]]
 name = "crc32fast"

@@ -18,7 +18,7 @@
 | `contributes.previewers[]` | language 或 `.ext` 匹配 |
 | `contributes.themes[]` | id/label/path（主题色板 JSON） |
 
-校验规则（`src/plugins.rs`）：id/name/version/engines 存在且类型正确；所有路径引用相对、
+校验规则（`backend/crates/crabpad-plugins/src/registry.rs`）：id/name/version/engines 存在且类型正确；所有路径引用相对、
 无 `..`、归一化后仍在插件目录内；清单内路径一律拒绝逃逸；重复/超长字段钳制或拒绝。
 
 ## 代码接口（PluginContext）
@@ -37,10 +37,12 @@
 - 语言 id 冲突：内置优先；插件间按 id 字典序先注册者胜，后者告警。
 - 装载顺序：id 字典序；首个文档打开前完成（语言注册必须先于建模）。
 
-## 宿主服务（src/plugins.rs）
+## 独立服务与宿主接线
 
-- `PluginRegistry::load` / `list_payload` / `lang_for_ext` / `monarch_json_for_ext` /
-  `read_asset`（`app.local/plugins/<id>/<rel>` canonicalize 前缀校验，8MB 上限）。
+- `backend/crates/crabpad-plugins/src/registry.rs`：`PluginRegistry::load_at` / `list_payload` /
+  `lang_for_ext` / `monarch_json_for_ext` / `read_asset`（`app.local/plugins/<id>/<rel>` canonicalize 前缀校验，8MB 上限）。
+- `policy.rs` 持有插件 ID、系统插件集合与卸载策略；store 只持久化 enabled 映射，不反向参与注册表策略。
+- `backend/crates/crabpad-host/src/appshell/resources.rs` 注入系统/用户根与 enabled 查询。独立插件 crate 不依赖产品数据根、UI 或渲染器；真实随包插件测试在 `backend/tests/plugins.rs`。
 - 桥命令：`pluginList` / `pluginSetEnabled`（写 `plugins.enabled` 子树，宿主持有写权）/
   `pluginUninstall`（校验 id + 拒绝系统内置插件 + remove_dir_all）。
 - 资产注入：`VlineHost::install_asset_reader` → `__crabpadPluginAsset`；

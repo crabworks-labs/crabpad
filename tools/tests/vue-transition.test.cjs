@@ -16,7 +16,7 @@ test('real Vue TransitionGroup and lifecycle share native FLIP midpoint, GPU, DO
   const built = await esbuild.build({
     absWorkingDir:root, stdin:{ resolveDir:root, contents:`
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/vue-transition.vue'
+      import Component from './backend/tools/fixtures/vue-transition.vue'
       mountNative(Component)
       VLINE.vueTransitionProbe = () => JSON.stringify(globalThis.__vueTransitionFixture.snapshot())
       VLINE.vueTransitionCommand = command => globalThis.__vueTransitionFixture.command(command)
@@ -29,7 +29,7 @@ test('real Vue TransitionGroup and lifecycle share native FLIP midpoint, GPU, DO
   })
   assert.equal(Object.keys(built.metafile.inputs).some(file => /@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)),false)
   fs.writeFileSync(path.join(out,'metafile.json'),JSON.stringify(built.metafile,null,2))
-  const source = path.join(root,'tools/fixtures/vue-transition.vue')
+  const source = path.join(root,'backend/tools/fixtures/vue-transition.vue')
   const css = plugins.loadSfcStyle(source,fs.readFileSync(source,'utf8'),0)
   assert.equal(css.errors,undefined)
   fs.writeFileSync(path.join(out,'author.css'),css.contents)

@@ -1,6 +1,6 @@
 # 组件库与渲染兼容边界
 
-更新：2026-11-13。本文针对当前工作树，不把历史绿色结果外推为完整浏览器兼容性。独立 starter 已有开发态实现与实测，完整 SDK 验收仍未完成。
+更新：2026-11-22（后端职责与指针迁移）。当前实现位于 `backend/crates/`，专项工具/作者夹具在 `backend/tools/`；Rust 探针由运行时自己的 examples/tests 持有。下文带日期的批次数值是历史结果，不是本次重新验收；完整 SDK 验收仍未完成。
 
 > **证据留痕说明（2026-11-19）**：本文引用的历史证据已随文档与构建目录整理清理，不再在盘上；各批次结论文字保留为历史记录，git 历史可查。当前验收口径见 `docs/build-release/design.md`。
 
@@ -25,7 +25,7 @@ QuickJS + Vue runtime-core
 Rust 原生窗口
 ```
 
-上图是产品内预览，不是独立项目的默认入口。它的使用命令与静态样式重编顺序见 [README](README.md)。独立项目则由 `tools/create-scaffold.cjs` 生成，作者改 `src/App.vue`，通过项目内 `native/cli.cjs` 执行 dev/build/run/package；bundle、作者样式、组件样式和清单作为同一 generation 落 `target/build/`，不要求每次 CSS 修改重编 Rust。模板/CSS 更新使用 Vue HMR，script/模块身份变化按明确的重挂载语义重置状态。
+上图是产品内预览，不是独立项目的默认入口。它的使用命令与静态样式重编顺序见 [README](README.md)。独立项目由 `backend/tools/create-scaffold.cjs` 生成（根同名脚本兼容委托），作者改生成项目的 `src/App.vue`，通过项目内 `native/cli.cjs` 执行 dev/build/run/package；bundle、作者样式、组件样式和清单作为同一 generation 落 `target/build/`，不要求每次 CSS 修改重编 Rust。模板/CSS 更新使用 Vue HMR，script/模块身份变化按明确的重挂载语义重置状态。
 
 ## 哪些组件库能用
 
@@ -40,7 +40,7 @@ Rust 原生窗口
 
 当前构建将 `vue` 指向 `platform/vue-native.js`，禁止 `@vue/runtime-dom` 进入原生包。Naive 使用组件级 ESM 深路径；`css-render` 的运行时挂载由适配层接管，样式依赖构建期提取，而不是任意网页 `<style>` 都能自动生效。
 
-关键实现：`tools/lib/ui-build-plugins.cjs::{nativeVuePlugin,naiveEsmPlugin,createVueSfcPlugin}`、`tools/vue-nativec/extract-naive.mjs`、`platform/{vue-native,cssr-native}.js`。
+关键实现：`tools/lib/ui-build-plugins.cjs::{nativeVuePlugin,naiveEsmPlugin,createVueSfcPlugin}`、`backend/tools/vue-nativec/extract-naive.mjs`、`platform/{vue-native,cssr-native}.js`。
 
 ## CSS 与视觉效果：已消费不等于浏览器完全一致
 
@@ -73,11 +73,11 @@ Rust 原生窗口
 
 实现定位：
 
-- `crates/crabpad-runtime/src/vline/style.rs::Style::apply`：属性解析与认名空分支。
-- `crates/crabpad-stylec/src/css.rs` 与 `table.rs::keyframe_rows`：规则提取、关键帧主体与定义边界编码。
-- `crates/crabpad-runtime/src/vline/paint.rs::{paint_frame,walk_inner}`：上下文、alpha、clip、阴影路径。
-- `crates/crabpad-runtime/src/render/quad.wgsl`：阴影 coverage 与 SDF 衰减。
-- `crates/crabpad-runtime/src/vline/layout.rs`：frame/flow 的命中顺序与裁剪传播。
+- `backend/crates/crabpad-runtime/src/vline/style.rs::Style::apply`：属性解析与认名空分支。
+- `backend/crates/crabpad-stylec/src/css.rs` 与 `table.rs::keyframe_rows`：规则提取、关键帧主体与定义边界编码。
+- `backend/crates/crabpad-runtime/src/vline/paint.rs::{paint_frame,walk_inner}`：上下文、alpha、clip、阴影路径。
+- `backend/crates/crabpad-runtime/src/render/quad.wgsl`：阴影 coverage 与 SDF 衰减。
+- `backend/crates/crabpad-runtime/src/vline/layout.rs`：frame/flow 的命中顺序与裁剪传播。
 
 有界布局矩阵、DPI 缺测和历史记录见 [CSS-SUPPORT](CSS-SUPPORT.md)。其中原生 102 组合通过与浏览器只取得部分 DPR 的结果必须分开陈述。
 
@@ -131,7 +131,7 @@ Rust 原生窗口
 
 ### 控件第一批与尺寸链（2026-11-12，开发增量）
 
-- `tools/fixtures/controls.vue` 是普通 Vue SFC：原 Button/Card/Checkbox/Radio/RadioGroup/Switch/Tag 对象、props/slots/v-model 与作者状态；`AppConfigProvider` 注入真实明暗主题，不以页面颜色冒充组件主题。普通与 primary 共用计数处理器，disabled/loading 同一处理器不得执行；Radio 不含作者 click 改状态的绕行。
+- `backend/tools/fixtures/controls.vue` 是普通 Vue SFC：原 Button/Card/Checkbox/Radio/RadioGroup/Switch/Tag 对象、props/slots/v-model 与作者状态；`AppConfigProvider` 注入真实明暗主题，不以页面颜色冒充组件主题。普通与 primary 共用计数处理器，disabled/loading 同一处理器不得执行；Radio 不含作者 click 改状态的绕行。
 - SVG 单轴声明（含 `%`）保留 viewBox 比例给 Taffy，在真实宽/高定值后求 auto 轴；两轴都无声明保留现役裸图标回退，显式双轴不被改写。14×100 越界、单轴 28×40 与 GPU 盒外着色三条红样 → 三DPI几何/像素/命中绿。
 - `border-radius` 单值百分比在当前统一圆角路径按 used box 求值，继承、unset、百分比动画、阴影/outline/图像/祖先裁剪与命中同源。三条新行为红绿及圆角家族12项通过；**非正方形百分比椭圆与四角半径仍不宣称标准兼容**，多值不再静默取第一值冒充支持。
 - 真实 label 的显式 `for`/隐式 control 激活经过统一事件通道；checkbox/radio pre-activation、preventDefault 回滚、按 name＋form＋根范围的互斥、disabled 与交互后代不转发有8条行为红绿。它是 DOM 交互规则，不是产品桥或前端业务；本批未认证系统键盘/焦点默认行为。
@@ -142,7 +142,7 @@ Rust 原生窗口
 
 ### 控件第二批：NInput/textarea 作者矩阵（2026-11-13，开发增量）
 
-- `tools/fixtures/inputs.vue` 是普通 Vue SFC：原 NInput（default/textarea/disabled/readonly 变体）、v-model、明暗主题注入；焦点/输入事件经宿主 input 通道（载荷与 native bin `focus_node`/`commit_input` 同形）。六例＝明暗×DPI1/1.5/2，六阶段36PNG：聚焦态（focus 类、state-border 焦点色=上游 primaryColorHover、caret 上屏）、输入往返（Insert"Hi 好"→v-model、`__inputValue` 绘制、占位符让位）、字素退格/全选替换、禁用不可聚焦/只读编辑被拒且无 input 事件、textarea 多行值与卸载清理。GPU：caret 像素≈值前景色且与合成底色对比>0.2（暗色 caret 是亮的）；字形墨水与可见底色差>60。负控删 104 条 n-input 规则照红。键盘编辑核心（Home/End/Ctrl 系/IME）由 native bin 单测持有，本批不重复认证；活窗键盘/IME 未验。
+- `backend/tools/fixtures/inputs.vue` 是普通 Vue SFC：原 NInput（default/textarea/disabled/readonly 变体）、v-model、明暗主题注入；焦点/输入事件经宿主 input 通道（载荷与 native bin `focus_node`/`commit_input` 同形）。六例＝明暗×DPI1/1.5/2，六阶段36PNG：聚焦态（focus 类、state-border 焦点色=上游 primaryColorHover、caret 上屏）、输入往返（Insert"Hi 好"→v-model、`__inputValue` 绘制、占位符让位）、字素退格/全选替换、禁用不可聚焦/只读编辑被拒且无 input 事件、textarea 多行值与卸载清理。GPU：caret 像素≈值前景色且与合成底色对比>0.2（暗色 caret 是亮的）；字形墨水与可见底色差>60。负控删 104 条 n-input 规则照红。键盘编辑核心（Home/End/Ctrl 系/IME）由 native bin 单测持有，本批不重复认证；活窗键盘/IME 未验。
 - 三项引擎级修复（各有红样）：① host-shims 补 DOM 事件构造器族——QuickJS 无 `InputEvent`，naive Input 的 `e instanceof InputEvent` 首步即 ReferenceError，v-model 输入链断；桩只承诺可实例化/可 instanceof/init 落位，派发事件仍是普通对象。② CSS specificity 计分修正（stylec + 提取器两侧）：属性选择器/伪类与类同权、伪元素按元素——此前组件 `.a.b`(2000) 压过作者同权 `.c[attr]`(1000)，浏览器平手由源序决、作者后到胜；产品表 220 行 spec 随之修正，产品三套截图全过。③ `::placeholder` 声明通道：提取层重编码为 `__placeholder-color`（naive 上游用它隐藏原生占位符、由 placeholder span 接管显示，此前伪元素被静默丢弃导致双份占位符）；引擎声明优先、缺省 0.62 降透明不变，透明声明不产字形行，caret 恒用值文本色。
 - 本切片同代：workspace 库 756/0/1（+stylec spec-scoring 2）、UI 389/389、vue-tsc 0、inputs 闸门 1/1；完整 verify 15/18（产品47帧/V线2/组件6；三条红均为已登记阻塞）。证据归档已随 2026-11-19 文档整理清理。**尚未 clean release、未认证 Select/Slider/Menu/Modal 键盘矩阵、活窗键盘/IME、reduced-motion 或 SDK 终验。**
 
@@ -207,7 +207,7 @@ Rust 原生窗口
 
 该合同与示例见 [README 的延时回调章节](README.md#延时回调与帧回调)。**真实 timer 不等于 CSS 动画或公开消息 API 已完成。** 后续消息生命周期回归已直接挂载真实 Naive Provider/useMessage：普通按钮调用、独立到期、手动关闭、空容器/记录清理，以及 Provider 子树卸载不误取消其他组件定时器均有行为测试；不是 mock 消息实现。
 
-生命周期批次补两处已有适配：平台单项 `Transition` 复用 `BaseTransition` 的 JS 生命周期；`nativeVuePlugin` 在构建时为 `MessageEnvironment` 注入卸载取消，原安装包不变，依赖源码锚点缺失/重复时拒编。测试夹具位于 `tools/fixtures/message-lifecycle.{js,rs}`，Node 与真实 QuickJS 宿主消费同一作者组件。后续展示批次增加两个公开别名、页内消息按钮与真实 message 样式提取（28模块，message 33规则）；展示/关闭/命中必须另由当批原生像素与活窗验证，不能外推全部Naive消息功能。
+生命周期批次补两处已有适配：平台单项 `Transition` 复用 `BaseTransition` 的 JS 生命周期；`nativeVuePlugin` 在构建时为 `MessageEnvironment` 注入卸载取消，原安装包不变，依赖源码锚点缺失/重复时拒编。测试夹具位于 `backend/tools/fixtures/message-lifecycle.js` 与 `backend/crates/crabpad-runtime/examples/message-lifecycle.rs`，Node 与真实 QuickJS 宿主消费同一作者组件。后续展示批次增加两个公开别名、页内消息按钮与真实 message 样式提取（28模块，message 33规则）；展示/关闭/命中必须另由当批原生像素与活窗验证，不能外推全部Naive消息功能。
 
 消息生命周期批次最终为 Rust 695/0/1、主程序11/11、UI232/232、tools186/186、原生16/16、窗口7/7及已有scaffold活窗56/56；后两者仅是共享适配的回归，不是消息视觉证据。136份校验归档及红绿/审查记录已随 2026-11-19 文档整理清理。
 

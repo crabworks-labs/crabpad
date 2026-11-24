@@ -79,6 +79,23 @@ test('final input identity includes pinned license originals and provenance, not
   }
 })
 
+test('final input identity includes every owning crate manifest, backend tool and test fixture after relocation', () => {
+  const files = evidence.inputFiles(root, path.join(root, 'target'))
+  for (const name of ['backend/Cargo.toml', 'backend/build.rs', 'backend/src/main.rs',
+    'backend/crates/crabpad-host/src/appshell/bridge.rs', 'backend/crates/crabpad-host/src/appshell/shotreg.rs',
+    'backend/crates/crabpad-assets/Cargo.toml', 'backend/crates/crabpad-editor/Cargo.toml',
+    'backend/crates/crabpad-meeting/Cargo.toml', 'backend/crates/crabpad-plugins/Cargo.toml',
+    'backend/crates/crabpad-runtime/Cargo.toml', 'backend/crates/crabpad-store/Cargo.toml',
+    'backend/crates/crabpad-stylec/Cargo.toml', 'backend/crates/crabpad-text/Cargo.toml',
+    'backend/crates/crabpad-tools/Cargo.toml', 'backend/crates/crabpad-workspace/Cargo.toml',
+    'backend/tools/lib/generated-materials.cjs', 'backend/tools/check-generated-modules.cjs',
+    'backend/tools/tests/generated-materials.test.cjs', 'backend/tools/fixtures/controls.vue',
+    '.cargo/config.toml', 'ui/package-lock.json']) {
+    assert.ok(files.includes(path.join(root, name)), `missing relocated input: ${name}`)
+  }
+  assert.equal(files.some(file => file.startsWith(path.join(root, 'src') + path.sep)), false)
+})
+
 test('evidence checksum inventory rejects malformed schema and missing inventory', t => {
   const { source } = fixture(t)
   assert.throws(() => evidence.check(source), /ENOENT/)

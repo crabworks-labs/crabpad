@@ -53,7 +53,7 @@ async function measure(generation,output,{updates=[],runtimeSha256}={}){
   if(fs.existsSync(output))throw new Error('Refusing to overwrite measurement evidence')
   const manifest=JSON.parse(fs.readFileSync(path.join(generation,'assets.manifest.json'),'utf8'))
   if(!manifest.assets.some(entry=>entry.path==='dev.json'))throw new Error('Normal close measurement requires a development generation with the local parent pipe')
-  const target=path.resolve(process.env.CARGO_TARGET_DIR||path.join(root,'target'))
+  const target=path.resolve(root,process.env.CARGO_TARGET_DIR||'target')
   const exe=path.join(target,'release/crabpad-native.exe')
   if(runtimeSha256!==undefined&&(typeof runtimeSha256!=='string'||!/^[a-f0-9]{64}$/.test(runtimeSha256)))throw new Error('Invalid expected runtime SHA-256')
   const observedSha256=crypto.createHash('sha256').update(fs.readFileSync(exe)).digest('hex')

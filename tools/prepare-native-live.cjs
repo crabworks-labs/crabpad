@@ -14,7 +14,7 @@ async function prepare(directory, options = {}) {
   const mode = options.mode === undefined ? 'interactive' : options.mode
   if (!['interactive', 'motion', 'motion-slow'].includes(mode)) throw new Error('Invalid live preparation mode')
   directory = createScaffold(directory)
-  const author = path.join(root, 'tools/fixtures/native-live-acceptance.vue')
+  const author = path.join(root, 'backend/tools/fixtures/native-live-acceptance.vue')
   const entry = path.join(directory, 'src/App.vue')
   if (mode === 'interactive') fs.copyFileSync(author, entry)
   else fs.writeFileSync(entry, motionSource(fs.readFileSync(author, 'utf8'), mode === 'motion-slow'))

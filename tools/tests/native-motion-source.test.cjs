@@ -106,7 +106,7 @@ test('unmount cancels the author interval before the six changes finish', async 
 })
 
 test('the real author fixture with a nested footer template yields an isolated working motion node', async () => {
-  const original = fs.readFileSync(path.resolve(__dirname, '../fixtures/native-live-acceptance.vue'), 'utf8')
+  const original = fs.readFileSync(path.resolve(__dirname, '../../backend/tools/fixtures/native-live-acceptance.vue'), 'utf8')
   const originalCss = parse(original).descriptor.styles[0].content
   for (const slow of [false, true]) {
     const source = motionSource(original, slow)

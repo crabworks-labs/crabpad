@@ -75,14 +75,14 @@ test('native message cleanup does not intercept provider, other environments or 
 })
 
 test('real QuickJS host executes message deadlines and subtree cleanup from the same author fixture', async (t) => {
-  const target = cargoTestTarget('product')
+  const target = cargoTestTarget('runtime')
   const tmp = path.join(root, 'target/tmp')
   const env = { ...process.env, CARGO_TARGET_DIR: target, TEMP: tmp, TMP: tmp }
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'message-quickjs-'))
   const bundle = path.join(out, 'message.cjs')
   const built = await esbuild.build({
-    entryPoints: [path.join(root, 'tools/fixtures/message-lifecycle.js')],
+    entryPoints: [path.join(root, 'backend/tools/fixtures/message-lifecycle.js')],
     absWorkingDir: root, outfile: bundle, bundle: true, format: 'cjs',
     platform: 'neutral', conditions: ['require', 'default'], mainFields: ['module', 'main'],
     define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
@@ -92,13 +92,13 @@ test('real QuickJS host executes message deadlines and subtree cleanup from the 
     plugins: [naiveEsmPlugin, nativeVuePlugin], logLevel: 'silent',
   })
   assert.equal(Object.keys(built.metafile.inputs).some(file => file.includes('@vue/runtime-dom')), false)
-  const result = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad', '--example', 'message-lifecycle'], {
+  const result = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--example', 'message-lifecycle'], {
     cwd: root, encoding: 'utf8', timeout: 600000, env,
   })
   fs.writeFileSync(path.join(out, 'compile.log'), `${result.stdout || ''}${result.stderr || ''}`)
   assert.ifError(result.error)
   assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`)
-  const oracle = spawnSync('cargo', ['test', '--offline', '--locked', '--release', '-p', 'crabpad', '--example', 'message-lifecycle', '--', '--nocapture'], {
+  const oracle = spawnSync('cargo', ['test', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--example', 'message-lifecycle', '--', '--nocapture'], {
     cwd: root, encoding: 'utf8', timeout: 600000, env,
   })
   fs.writeFileSync(path.join(out, 'alpha-oracle.log'), `${oracle.stdout || ''}${oracle.stderr || ''}`)
@@ -114,6 +114,19 @@ test('real QuickJS host executes message deadlines and subtree cleanup from the 
   for (const name of probes) assert.match(oracle.stdout, new RegExp(`${name} \\.\\.\\. ok`))
   assert.match(oracle.stdout, new RegExp(`test result: ok\\. ${probes.length} passed; 0 failed;`))
   const exe = path.join(target, 'release/examples', process.platform === 'win32' ? 'message-lifecycle.exe' : 'message-lifecycle')
+  const styleBuild = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-stylec'], {
+    cwd: root, encoding: 'utf8', timeout: 600000, env,
+  })
+  fs.writeFileSync(path.join(out, 'stylec-build.log'), `${styleBuild.stdout || ''}${styleBuild.stderr || ''}`)
+  assert.ifError(styleBuild.error)
+  assert.equal(styleBuild.status, 0, styleBuild.stderr || styleBuild.stdout)
+  const compiler = path.join(target, 'release', process.platform === 'win32' ? 'crabpad-stylec.exe' : 'crabpad-stylec')
+  const compiled = spawnSync(compiler, [path.join(root, 'backend/tools/fixtures/message-lifecycle.css'), path.join(out, 'author.tbl')], {
+    cwd: root, encoding: 'utf8', timeout: 30000, env,
+  })
+  fs.writeFileSync(path.join(out, 'stylec.log'), `${compiled.stdout || ''}${compiled.stderr || ''}`)
+  assert.ifError(compiled.error)
+  assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout)
   const run = spawnSync(exe, [bundle], { cwd: root, encoding: 'utf8', timeout: 120000, env })
   fs.writeFileSync(path.join(out, 'run.log'), `${run.stdout || ''}${run.stderr || ''}`)
   t.diagnostic(`${run.stdout || ''}${run.stderr || ''}`.trim())
@@ -122,19 +135,6 @@ test('real QuickJS host executes message deadlines and subtree cleanup from the 
   assert.equal(run.status, 0, `${run.stdout || ''}${run.stderr || ''}`)
   assert.match(run.stdout, /message-quickjs: PASS real components\/clock\/host jobs\/cleanup/)
 
-  const styleBuild = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-stylec'], {
-    cwd: root, encoding: 'utf8', timeout: 600000, env,
-  })
-  fs.writeFileSync(path.join(out, 'stylec-build.log'), `${styleBuild.stdout || ''}${styleBuild.stderr || ''}`)
-  assert.ifError(styleBuild.error)
-  assert.equal(styleBuild.status, 0, styleBuild.stderr || styleBuild.stdout)
-  const compiler = path.join(target, 'release', process.platform === 'win32' ? 'crabpad-stylec.exe' : 'crabpad-stylec')
-  const compiled = spawnSync(compiler, [path.join(root, 'tools/fixtures/message-lifecycle.css'), path.join(out, 'author.tbl')], {
-    cwd: root, encoding: 'utf8', timeout: 30000, env,
-  })
-  fs.writeFileSync(path.join(out, 'stylec.log'), `${compiled.stdout || ''}${compiled.stderr || ''}`)
-  assert.ifError(compiled.error)
-  assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout)
   const matrix = spawnSync(exe, [bundle, '--matrix'], {
     cwd: root, encoding: 'utf8', timeout: 180000, maxBuffer: 16 * 1024 * 1024, env,
   })

@@ -505,7 +505,7 @@ test('imported browser results: fail-closed parser and full-matrix CLI contract 
       nativeCalls.push({ caseId: c.id, dpi, runId: option('--layout-run'), sourceHash: option('--layout-source') })
       const result = {
         ...makeResult(c, dpi), runId: option('--layout-run'), sourceHash: option('--layout-source'),
-        authorStylesHash: sha(fs.readFileSync(path.join(ROOT, 'crates/crabpad-runtime/src/vline/native-styles.tbl'))),
+        authorStylesHash: sha(fs.readFileSync(path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl'))),
         nativeBundleHash: sha(fs.readFileSync(path.join(ROOT, 'target/bundles/ui-bundle.cjs'))),
       }
       nativeChange(result)

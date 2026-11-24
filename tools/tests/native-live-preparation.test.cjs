@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '../..')
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
 test('the live demonstration uses normal interaction timing, not a slow capture setting', () => {
-  const source = fs.readFileSync(path.join(root, 'tools/fixtures/native-live-acceptance.vue'), 'utf8')
+  const source = fs.readFileSync(path.join(root, 'backend/tools/fixtures/native-live-acceptance.vue'), 'utf8')
   const active = /\.motion-enter-active,\.motion-leave-active\s*\{([^}]+)\}/.exec(source)?.[1]
   assert.ok(active, 'the demonstrated transition must have an explicit duration')
   assert.match(active, /opacity 300ms/, 'opacity should complete in 300ms')
@@ -31,7 +31,7 @@ test('native live acceptance can be regenerated as a new sealed author dev proje
   }
   assert.equal(result.status, 'PREPARED_NOT_LIVE_ACCEPTED')
   assert.equal(result.project, project)
-  const fixture = path.join(root, 'tools/fixtures/native-live-acceptance.vue')
+  const fixture = path.join(root, 'backend/tools/fixtures/native-live-acceptance.vue')
   assert.equal(hash(path.join(project, 'src/App.vue')), hash(fixture))
   const config = JSON.parse(fs.readFileSync(path.join(project, 'native.config.json'), 'utf8'))
   assert.equal(config.title, 'Native live acceptance')

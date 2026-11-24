@@ -2,7 +2,7 @@ const path = require('node:path')
 const ROOT = path.resolve(__dirname, '../../..')
 
 function selectedTarget(env = process.env) {
-  return path.resolve(env.CARGO_TARGET_DIR || path.join(ROOT, 'target'))
+  return path.resolve(ROOT, env.CARGO_TARGET_DIR || 'target')
 }
 
 // Test compilation must not relink the executables selected as product inputs.

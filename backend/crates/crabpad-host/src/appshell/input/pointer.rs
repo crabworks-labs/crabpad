@@ -1,0 +1,271 @@
+//! 指针按压按 overlay、chrome、编辑器路由；拖动 range 与滚动条共用绘制几何。
+use super::*;
+
+impl AppShell {
+    pub(in crate::appshell) fn on_mouse_button(&mut self, state: ElementState, button: MouseButton) {
+        if button == MouseButton::Left { self.on_mouse(state); return; }
+        if button != MouseButton::Right || state != ElementState::Released { return; }
+        let (mx, my) = (self.mouse[0], self.mouse[1]);
+        let presented = if self.overlay.is_some() {
+            self.overlay_hit_tree.as_ref().zip(self.overlay_layout.as_ref())
+        } else {
+            self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref())
+        };
+        let Some(id) = presented.and_then(|(tree, layout)| layout.hit_test_deep(tree, mx, my)) else { return };
+        let app = if let Some(overlay) = self.overlay.as_mut() {
+            match overlay {
+                Overlay::Menu { app } | Overlay::Picker { app, .. } | Overlay::Dialog { app, .. } => app,
+            }
+        } else {
+            let Some(chrome) = self.chrome.as_mut() else { return };
+            chrome
+        };
+        if !current_press_target(app.tree(), id) { return; }
+        let dpi = self.scale.dpi.max(0.25);
+        let payload = json!({ "type": "contextmenu", "button": 2, "buttons": 0,
+            "x": mx / dpi, "y": my / dpi,
+            "ctrl": self.modifiers.control_key(), "shift": self.modifiers.shift_key(),
+            "alt": self.modifiers.alt_key(), "meta": self.modifiers.super_key() }).to_string();
+        app.host().ctx.with(|ctx| {
+            let vline: rquickjs::Object = ctx.globals().get("VLINE").expect("VLINE");
+            let tap: rquickjs::Function = vline.get("tap").expect("tap");
+            let _: i32 = tap.call((id, payload)).expect("contextmenu tap");
+        });
+        app.host().drain_jobs();
+        app.sync();
+        self.drain_acts();
+        self.request_redraw();
+    }
+
+    pub(in crate::appshell) fn range_drag_move(&mut self, x: f32) -> bool {
+        let Some(drag) = self.range_drag.as_ref() else { return false };
+        let value = range_sample_at(drag, x).round();
+        let payload = serde_json::json!({"id": drag.id, "value": value.to_string()}).to_string();
+        if let Some(chrome) = self.chrome.as_mut() {
+            let _ = chrome.call_str_ret_arg("inputSet", &payload);
+        }
+        true
+    }
+
+    pub(in crate::appshell) fn range_drag_finish(&mut self) {
+        let Some(drag) = self.range_drag.take() else { return };
+        let value = range_sample_at(&drag, self.mouse[0]).round();
+        if let Some(chrome) = self.chrome.as_mut() {
+            let payload = serde_json::json!({"id": drag.id, "value": value.to_string()}).to_string();
+            let _ = chrome.call_str_ret_arg("inputSet", &payload);
+            chrome.tap(drag.id, "change", self.mouse[0], self.mouse[1]);
+        }
+    }
+
+    pub(in crate::appshell) fn on_mouse(&mut self, state: ElementState) {
+        let (mx, my) = (self.mouse[0], self.mouse[1]);
+        if diag_click_on() {
+            diag_click_log(&format!("mouse {state:?} at ({mx:.0},{my:.0})"));
+        }
+        let theme = self.theme_kind();
+        let cvars = self.chrome_vars();
+        let chrome_pointer = self.pointer_state(false);
+        let overlay_pointer = self.pointer_state(true);
+        if diag_click_on() {
+            diag_click_log("prelude done");
+        }
+        match state {
+            ElementState::Pressed => {
+                let inside_context_menu = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref()).is_some_and(|(tree, layout)| {
+                    tree.find_by_class("ctx-menu").is_some_and(|menu| layout.hit_test_deep(tree, mx, my)
+                        .is_some_and(|hit| hover_path(tree, hit).contains(&menu)))
+                });
+                if !inside_context_menu { self.dismiss_context_menu(); }
+                if self.focus.take().is_some() {
+                    self.request_redraw();
+                }
+                if self.form.take().is_some() {
+                    self.preedit.clear();
+                    self.preedit_cursor = None;
+                    self.sync_blink_gate();
+                    self.request_redraw();
+                }
+                // 接层最高优先；模态漏点吞掉，不穿透到背后的编辑器。
+                if let Some(overlay) = self.overlay.as_mut() {
+                    let (app, is_menu) = match overlay {
+                        Overlay::Menu { app } => (app, true),
+                        Overlay::Picker { app, .. } => (app, true),
+                        Overlay::Dialog { app, .. } => (app, false),
+                    };
+                    let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((0, 0));
+                    let snapshot = self.overlay_hit_tree.as_ref().zip(self.overlay_layout.as_ref())
+                        .map(|(tree, layout)| (tree.clone(), layout.clone()));
+                    let snapshot = snapshot.or_else(|| {
+                        let mut tree = app.tree().clone();
+                        let dpi = self.scale.dpi.max(0.25);
+                        tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, overlay_pointer);
+                        let layout = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut())?;
+                        Some((tree, layout))
+                    });
+                    if let Some((tree, layout)) = snapshot {
+                        if let Some(hit) = layout.hit_test(&tree, mx, my) {
+                            if !current_press_target(app.tree(), hit) { return; }
+                            app.tap_press(hit, mx, my);
+                            app.sync();
+                            self.drain_acts();
+                            self.set_editor_focus(false);
+                            self.request_redraw();
+                            return;
+                        }
+                    }
+                    if !is_menu {
+                        return;
+                    }
+                    self.close_overlay();
+                }
+                let mut picker_req: Option<(u32, (f32, f32, f32, f32))> = None;
+                if let Some(chrome) = self.chrome.as_mut() {
+                    let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((0, 0));
+                    let snapshot = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref())
+                        .map(|(tree, layout)| (tree.clone(), layout.clone()));
+                    let snapshot = snapshot.or_else(|| {
+                        let mut tree = chrome.tree().clone();
+                        let dpi = self.scale.dpi.max(0.25);
+                        tree.resolve_native_styles_scaled_vars_state(theme, w as f32 / dpi, h as f32 / dpi, dpi, &cvars, chrome_pointer);
+                        let layout = VLayout::build_with_font(&tree, w as f32, h as f32, self.font.as_mut())?;
+                        Some((tree, layout))
+                    });
+                    if let Some((tree, layout)) = snapshot {
+                        if diag_click_on() { diag_click_log("using presented hit snapshot"); }
+                        let deep = layout.hit_test_deep(&tree, mx, my);
+                        if deep.is_some_and(|id| !current_press_target(chrome.tree(), id)) { return; }
+                        if let Some(id) = deep.filter(|id| {
+                            tree.get(*id).is_some_and(|n| matches!(n.tag.as_str(), "input" | "select" | "textarea"))
+                        }) {
+                            let disabled = tree.get(id).and_then(|n| n.prop("disabled")) == Some("true");
+                            if !disabled {
+                                self.focus = Some(id);
+                                let tag = tree.get(id).map(|n| n.tag.clone()).unwrap_or_default();
+                                if tag == "select" {
+                                    if let Some(r) = layout.rects.get(&id) {
+                                        picker_req = Some((id, (r.x, r.y, r.w, r.h)));
+                                    }
+                                } else if tag == "input" && tree.get(id).and_then(|n| n.prop("type")) == Some("range") {
+                                    if let Some(r) = layout.rects.get(&id) {
+                                        let min = tree.get(id).and_then(|n| n.prop("min")).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                                        let max = tree.get(id).and_then(|n| n.prop("max")).and_then(|v| v.parse().ok()).unwrap_or(100.0);
+                                        let thumb = 12.0f32.min(r.h).max(4.0);
+                                        self.range_drag = Some(RangeDrag {
+                                            id, x: r.x, width: r.w, inset: thumb / 2.0, min, max,
+                                        });
+                                        self.range_drag_move(mx);
+                                    }
+                                } else if matches!(tag.as_str(), "input" | "textarea") {
+                                    let value = tree.get(id).and_then(|n| n.prop("__inputValue")).unwrap_or("").to_string();
+                                    let mut caret = value.len();
+                                    if let (Some(node), Some(rect)) = (tree.get(id), layout.rects.get(&id)) {
+                                        if let Some(font) = self.font.as_mut() {
+                                            let stroke = node.style.border_width.max(0.0).min(rect.w.min(rect.h) / 2.0);
+                                            let font_size = node.style.font_size.unwrap_or(crate::vline::paint::DEFAULT_FONT_SIZE).max(1.0);
+                                            let line_height = tree.text_line_height(id);
+                                            let family = node.style.font_family.clone().unwrap_or_default();
+                                            let content_x = rect.x + node.style.padding.left + stroke;
+                                            caret = crate::view::byte_at_x_family(font, &value, mx, content_x, font_size, line_height, &family);
+                                        }
+                                    }
+                                    let mut input = crate::input::TextInput::new(value);
+                                    input.select(caret, caret);
+                                    self.form = Some(FormState { id, input });
+                                    self.reset_form_blink();
+                                }
+                            }
+                            self.hover = Some(id);
+                            self.set_editor_focus(false);
+                            self.request_redraw();
+                            if picker_req.is_none() { return; }
+                        } else if let Some(hit) = layout.hit_test(&tree, mx, my) {
+                            if diag_click_on() { diag_click_log(&format!("hit chrome node={hit}")); }
+                            let ops = chrome.tap_press(hit, mx, my);
+                            if diag_click_on() { diag_click_log(&format!("tap_press ops={ops:?}")); }
+                            chrome.sync();
+                            self.drain_acts();
+                            if diag_click_on() { diag_click_log("chrome tap+sync done"); }
+                            self.set_editor_focus(false);
+                            self.request_redraw();
+                            return;
+                        }
+                    }
+                }
+                if let Some((id, rect)) = picker_req {
+                    self.open_picker(id, rect);
+                    self.request_redraw();
+                    return;
+                }
+                let Some(rect) = self.editor_rect() else { return };
+                let [ex, ey, ew, eh] = rect;
+                if mx < ex || my < ey || my > ey + eh { return; }
+                let pad = self.scale.pad();
+                let track_x = ex + ew - crate::view::SCROLLBAR_W * self.scale.dpi - 2.0;
+                let (ty0, th) = (ey + pad, eh - 2.0 * pad);
+                let content_h = self.content_height();
+                let scroll_y = self.tabs.get(self.active).map(|t| t.scroll_y).unwrap_or(0.0);
+                if mx >= track_x {
+                    if let Some(sb) = crate::view::scrollbar(track_x, ty0, th, content_h, eh, scroll_y) {
+                        let slack = 6.0;
+                        if my >= sb.thumb_y - slack && my <= sb.thumb_y + sb.thumb_h + slack {
+                            self.dragging_thumb = true;
+                            self.thumb_geom = Some(sb);
+                        } else {
+                            let page = eh * 0.8;
+                            let target = if my < sb.thumb_y { scroll_y - page } else { scroll_y + page };
+                            if let Some(t) = self.tabs.get_mut(self.active) {
+                                t.scroll_y = crate::view::clamp_scroll(target, eh, content_h);
+                            }
+                        }
+                        self.request_redraw();
+                    }
+                    return;
+                }
+                let gutter_w = {
+                    let nlines = self.tabs.get(self.active).map(|t| t.surface.line_count()).unwrap_or(1);
+                    let family = self.active_font_family();
+                    let f = self.font.as_mut().expect("font ready");
+                    crate::view::gutter_width_family(f, nlines + 1, self.scale.font_size(), pad, &family)
+                };
+                if mx >= ex && mx < ex + gutter_w {
+                    let lh = self.scale.line_h();
+                    let total = self.tabs.get(self.active).map(|t| t.surface.line_count()).unwrap_or(1);
+                    let rel = my - (ey + pad) + scroll_y;
+                    let line0 = if rel < 0.0 { 0 } else { ((rel / lh).floor() as usize).min(total.saturating_sub(1)) };
+                    let pos = Pos { line: line0 + 1, col: 1 };
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        if self.modifiers.shift_key() {
+                            let anchor = t.surface.caret();
+                            t.surface.select(anchor, pos);
+                        } else {
+                            t.surface.set_caret(pos);
+                        }
+                    }
+                    self.reset_blink_phase();
+                    self.push_state();
+                    self.request_redraw();
+                } else if mx < track_x {
+                    let c = self.hit_caret_at(mx, my);
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        if self.modifiers.shift_key() {
+                            let anchor = t.surface.caret();
+                            t.surface.select(anchor, c);
+                        } else {
+                            t.surface.set_caret(c);
+                        }
+                    }
+                    self.dragging_selection = true;
+                    self.reset_blink_phase();
+                    self.push_state();
+                    self.request_redraw();
+                }
+            }
+            ElementState::Released => {
+                self.range_drag_finish();
+                self.dragging_selection = false;
+                self.dragging_thumb = false;
+                self.thumb_geom = None;
+            }
+        }
+    }
+}

@@ -61,9 +61,9 @@ public static class CrabPadWinProbe {
 # 未设回退仓库内 target。口径与 package-app.ps1 一致，四处脚本各写一遍不如这里一份
 # （原四个窗口脚本各有两份复制粘贴的 targetDir 解析）。
 function Resolve-TargetDir {
-    if ($env:CARGO_TARGET_DIR) { return $env:CARGO_TARGET_DIR }
     $repoRoot = (Resolve-Path (Join-Path $script:WinProbeRoot '..')).Path
-    return Join-Path $repoRoot 'target'
+    . (Join-Path $script:WinProbeRoot 'build-paths.ps1')
+    return (Resolve-BuildPaths $repoRoot).Target
 }
 
 # 默认取本轮刚构建的 release exe。显式给了 -Exe 就用显式的（打包内 crabpad.exe 复测走这条）

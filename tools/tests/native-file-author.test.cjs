@@ -67,7 +67,7 @@ VLINE.selectionAfter=()=>String(document.getSelection())
     nodePaths: [path.join(root, 'ui/node_modules')], plugins: [plugins.nativeVuePlugin, plugins.naiveEsmPlugin, plugins.createVueSfcPlugin()], logLevel: 'silent',
   })
   assert.equal(Object.keys(built.metafile.inputs).some(file => /@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)), false)
-  const lifecycle = path.join(root, 'tools/fixtures/native-file-drop.vue')
+  const lifecycle = path.join(root, 'backend/tools/fixtures/native-file-drop.vue')
   const lifecycleBuilt = await esbuild.build({
     absWorkingDir: root, stdin: { contents: `
 import { mountNative } from './ui/native/components/starter-runtime.js'
@@ -82,7 +82,7 @@ VLINE.fileProbe=()=>JSON.stringify(globalThis.__nativeFileProbe())
     nodePaths: [path.join(root, 'ui/node_modules')], plugins: [plugins.nativeVuePlugin, plugins.createVueSfcPlugin()], logLevel: 'silent',
   })
   assert.equal(Object.keys(lifecycleBuilt.metafile.inputs).some(file => /@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)), false)
-  const picker = path.join(root, 'tools/fixtures/native-file-picker.vue')
+  const picker = path.join(root, 'backend/tools/fixtures/native-file-picker.vue')
   const pickerBuilt = await esbuild.build({
     absWorkingDir: root, stdin: { contents: `
 import { mountNative } from './ui/native/components/starter-runtime.js'

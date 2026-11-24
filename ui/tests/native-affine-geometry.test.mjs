@@ -67,6 +67,28 @@ test('unchanged viewport frames do not emit window resize while real viewport ch
   } finally { context.VLINE.unmount() }
 })
 
+test('logical window dimensions are published before native geometry and resize callbacks', () => {
+  const context = { console }
+  runInNewContext(result.outputFiles[0].text, context, { timeout: 10000 })
+  context.VLINE.mount('', '{}')
+  try {
+    const el = context.testElement, calls = []
+    const read = () => calls.push([context.window.innerWidth, context.window.innerHeight, el.getBoundingClientRect().width])
+    context.addEventListener('resize', read)
+    const stop = el.__observeNativeGeometry(read)
+    const observer = new context.ResizeObserver(read)
+    observer.observe(el)
+    context.VLINE.setRects(JSON.stringify({ w: 960, h: 600, rects: { [el.__id]: [30, 40, 100, 20] } }))
+    assert.ok(calls.length >= 3, 'geometry, viewport and size observers must all run')
+    for (const call of calls) assert.deepEqual(call, [960, 600, 100])
+    calls.length = 0
+    context.VLINE.setRects(JSON.stringify({ w: 640, h: 360, rects: { [el.__id]: [30, 40, 100, 20] } }))
+    assert.deepEqual(calls, [[640, 360, 100]])
+    stop()
+    observer.disconnect()
+  } finally { context.VLINE.unmount() }
+})
+
 test('native geometry subscriptions use presented position without turning movement into ResizeObserver', () => {
   const context = { console }
   runInNewContext(result.outputFiles[0].text, context, { timeout: 10000 })

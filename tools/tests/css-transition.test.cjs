@@ -18,7 +18,7 @@ test('real Vue scoped CSS transitions share GPU midpoint, geometry, events and i
     absWorkingDir: root,
     stdin: { contents: `
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/css-transition.vue'
+      import Component from './backend/tools/fixtures/css-transition.vue'
       mountNative(Component)
       VLINE.transitionProbe = () => JSON.stringify(globalThis.__transitionFixture.snapshot())
       VLINE.transitionCommand = json => globalThis.__transitionFixture.command(json)
@@ -32,7 +32,7 @@ test('real Vue scoped CSS transitions share GPU midpoint, geometry, events and i
     plugins: [plugins.nativeVuePlugin, plugins.naiveEsmPlugin, plugins.createVueSfcPlugin()], logLevel: 'silent',
   })
   assert.equal(Object.keys(built.metafile.inputs).some(file => /@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)), false)
-  const component = path.join(root, 'tools/fixtures/css-transition.vue')
+  const component = path.join(root, 'backend/tools/fixtures/css-transition.vue')
   const css = plugins.loadSfcStyle(component, fs.readFileSync(component, 'utf8'), 0)
   assert.equal(css.errors, undefined)
   fs.writeFileSync(path.join(out, 'author.css'), css.contents)

@@ -10,7 +10,7 @@ const { createHash } = require('node:crypto')
 const { createRequire } = require('node:module')
 const root = path.resolve(__dirname, '../..')
 const file = path.join(root, 'tools/prepare-native-live.cjs')
-const author = fs.readFileSync(path.join(root, 'tools/fixtures/native-live-acceptance.vue'), 'utf8')
+const author = fs.readFileSync(path.join(root, 'backend/tools/fixtures/native-live-acceptance.vue'), 'utf8')
 const { parse, compileScript } = require('../../ui/node_modules/@vue/compiler-sfc')
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 

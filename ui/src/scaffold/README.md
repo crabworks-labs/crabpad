@@ -27,7 +27,7 @@ import {
 
 ## 框架能力矩阵（机器可读）
 
-[框架能力清单](../../../tools/framework-capabilities.json) 是当前脚手架的唯一框架声明，由 [框架校验器](../../../tools/lib/framework-capabilities.cjs) 在生成 starter 前严格校验；生成的项目会在 `native/framework-capabilities.json` 保留同一份清单。校验失败会在创建输出目录前终止，不会把旧产物或不完整项目报成成功。
+[框架能力清单](../../../tools/framework-capabilities.json) 是当前脚手架的唯一框架声明，由 [框架校验器](../../../backend/tools/lib/framework-capabilities.cjs) 在生成 starter 前严格校验；生成的项目会在 `native/framework-capabilities.json` 保留同一份清单。校验失败会在创建输出目录前终止，不会把旧产物或不完整项目报成成功。
 
 - **Vue 3 普通 SFC：supported / renderer-subset。** 这是当前唯一被认证的作者编译器与运行时边界；认证的是本渲染器已覆盖的有界 DOM、输入和 CSS 子集，不是完整浏览器 DOM。
 - **仓库本地 Naive 派生 API：targeted / adapter-scoped。** `App*` 与 `useApp*` 是经过审计的本地适配面，不是通用 Naive UI 兼容承诺；未列出的组件/API 不得从固定示例通过推断支持。
@@ -35,7 +35,7 @@ import {
 
 ## CSS 与反馈能力矩阵（机器可读）
 
-[CSS 能力清单](../../../tools/css-capabilities.json) 记录当前 CSS/反馈能力的证据边界，由 [CSS 校验器](../../../tools/lib/css-capabilities.cjs) 校验；生成器在创建输出目录前拒绝非法声明，并把原始清单复制到 starter 的 `native/css-capabilities.json`。两份能力清单均先读取并验证字节快照，再复制和核对同一份字节，避免校验后重新读盘把并发修改带入输出；[并发修改行为探针](../../../tools/tests/capability-snapshot.test.cjs) 覆盖这两条路径，但不是实际许可证/运行时生成验收。
+[CSS 能力清单](../../../tools/css-capabilities.json) 记录当前 CSS/反馈能力的证据边界，由 [CSS 校验器](../../../backend/tools/lib/css-capabilities.cjs) 校验；生成器在创建输出目录前拒绝非法声明，并把原始清单复制到 starter 的 `native/css-capabilities.json`。两份能力清单均先读取并验证字节快照，再复制和核对同一份字节，避免校验后重新读盘把并发修改带入输出；[并发修改行为探针](../../../backend/tools/tests/capability-snapshot.test.cjs) 覆盖这两条路径，但不是实际许可证/运行时生成验收。
 
 - 盒模型、Flex/Grid 与 scoped 样式：`bounded / renderer-subset`，仅覆盖声明的渲染器子集。
 - 阴影、过渡、消息与通知：`targeted / evidence-scoped`，仅限已有直接合同，不能外推任意浏览器效果或组件库。
@@ -106,9 +106,9 @@ node tools/native-live-session.cjs target/native-motion-slow target/native-motio
 
 [观察/CLI 行为回归](../../../tools/tests/native-motion-observation.test.cjs) 执行真实观察器和分类器，但使用假进程、内存输出与受控时钟；合成的六段 340ms 只是单元正控。反例包括退出后才到达的 stderr 输入、断管道及不响应正常关闭，不能把这些单元日志记成原生现场测量。
 
-时长分类器另有 [CSS 时钟来源反例](../../../tools/tests/native-motion-window.test.cjs)：宿主的 `nextDeadlineMs` 合并作者 timer、拖拽、图片和 CSS，不能单凭它接近到期就断言 CSS 正在动画。`transitionTimingSummary` 现在要求每条 snapshot 明确携带独立的 `cssDeadlineMs`（`null` 或有限非负毫秒数），只按该字段分段；没有该字段的旧日志明确拒绝，不回退混合时钟。原生 [measurement_snapshot](../../../crates/crabpad-runtime/src/bin/crabpad-native.rs#L223-L246) 现已直接读取现有 `VlineApp::css_deadline()`，与混合截止时间使用同一个 `Instant::now()` 换算；CSS 空闲明确为 `null`，已到期但尚未消费的截止时间饱和为 `0`，读取不推进时间轴或执行作者任务。旧二进制/旧日志仍缺该字段，必须重建运行器并重新取证，不能回退混合时钟。
+时长分类器另有 [CSS 时钟来源反例](../../../tools/tests/native-motion-window.test.cjs)：宿主的 `nextDeadlineMs` 合并作者 timer、拖拽、图片和 CSS，不能单凭它接近到期就断言 CSS 正在动画。`transitionTimingSummary` 现在要求每条 snapshot 明确携带独立的 `cssDeadlineMs`（`null` 或有限非负毫秒数），只按该字段分段；没有该字段的旧日志明确拒绝，不回退混合时钟。原生 [measurement_snapshot](../../../backend/crates/crabpad-runtime/src/bin/crabpad-native.rs) 现已直接读取现有 `VlineApp::css_deadline()`，与混合截止时间使用同一个 `Instant::now()` 换算；CSS 空闲明确为 `null`，已到期但尚未消费的截止时间饱和为 `0`，读取不推进时间轴或执行作者任务。旧二进制/旧日志仍缺该字段，必须重建运行器并重新取证，不能回退混合时钟。
 
-原生快照回归位于同一 [Rust bin 测试](../../../crates/crabpad-runtime/src/bin/crabpad-native.rs#L1653-L1751)，使用真实 QuickJS 和 transition/keyframes 时间轴、受控 `Instant` 检查空闲/仅 timer/拖拽、独立 CSS 来源、结束和只读快照。本轮真实离线 release 编译后快照回归 **7/7**；同一编译产物的完整 bin 测试 **102 passed / 0 failed / 2 ignored**（两个 sealed 作者夹具测试仍未执行），原始日志已随 2026-11-19 文档整理清理。快照回归本身不是活窗口时长、GPU 像素或空闲 CPU 证明。后续现场执行结果见下段；正常无输入正控仍未通过。构造日志里 340ms 正控与 440ms 倒计时污染反例也只证明分类器区分力，不能当成原生实测时长。
+原生快照回归位于同一 [Rust bin 测试](../../../backend/crates/crabpad-runtime/src/bin/crabpad-native.rs)，使用真实 QuickJS 和 transition/keyframes 时间轴、受控 `Instant` 检查空闲/仅 timer/拖拽、独立 CSS 来源、结束和只读快照。本轮真实离线 release 编译后快照回归 **7/7**；同一编译产物的完整 bin 测试 **102 passed / 0 failed / 2 ignored**（两个 sealed 作者夹具测试仍未执行），原始日志已随 2026-11-19 文档整理清理。快照回归本身不是活窗口时长、GPU 像素或空闲 CPU 证明。后续现场执行结果见下段；正常无输入正控仍未通过。构造日志里 340ms 正控与 440ms 倒计时污染反例也只证明分类器区分力，不能当成原生实测时长。
 
 2026-11-15 的当前 runtime/stylec 真实准备与现场执行的执行记录与原始 stderr 留痕已随 2026-11-19 文档整理清理（git 历史可查）。先前两次 `Cargo license graph failed: spawnSync cargo EPERM` 的未完成项目记录在案；随后原始 Node/Cargo 诊断实际成功，并在两个新项目走完不变的完整准备、作者构建及原生 --check，分别得到正常/慢速封存 buildId。没有用缓存 metadata 或跳过许可证检查把旧失败改绿；结果仍为 `PREPARED_NOT_LIVE_ACCEPTED`，Cargo inventory 的 `licensesComplete:false` 不是分发许可完成。
 
@@ -219,17 +219,18 @@ pwsh -File tools/build-all.ps1 -SkipPackage -Checks
 
 ```powershell
 node tools/build-ui.cjs
-cargo build --offline --release --bin crabpad-tools
+cargo build --offline --locked --release --bin crabpad-tools
 target/release/crabpad-tools.exe styles
-node tools/vue-nativec/extract-naive.mjs .
-cargo build --offline --release --bin crabpad
+node backend/tools/vue-nativec/extract-naive.mjs .
+cargo build --offline --locked --release --workspace
+node tools/seal-bundles.cjs
 ```
 
-`build-ui.cjs` 重打五档 bundle 到 `target/bundles/`。`styles` 从包含 SFC `<style>` 的 UI 源重新生成 `crates/crabpad-runtime/src/vline/native-styles.tbl`（以及 `target/native-styles.json` 报告）；`extract-naive.mjs` 重算 `native-naive.tbl`，当前31个模块含 message/notification/radio-group、Radio内点的三条窄适配规则及4个keyframes。两张规则表均由 `include_str!` 编进 Rust，**改完规则表必须再编 release**。只改 Vue/JS 源、只打 bundle 或继续看上一轮 PNG 都不算完成。仅使用 `--release`；debug 构建存在 QuickJS 工具链问题。运行/编译产物放在 `target/`，不要另建产物目录；`.tbl` 是仓库规定的生成源码输入。
+`build-ui.cjs` 重打五档 bundle 到所选 `target/bundles/`。`styles` 从包含 SFC `<style>` 的 UI 源重新生成 `backend/crates/crabpad-runtime/src/vline/native-styles.tbl`；Naive 提取器重算同目录的 `native-naive.tbl`，当前固定 33 个样式模块与三条 Follower 适配规则。两张表均由 `include_str!` 编进 Rust，**改完规则表必须再编 release**。`seal-bundles.cjs` 在重打后对账 build-id/banner/清单三者。只改源、只打 bundle 或看旧 PNG 不算完成。仅使用 release；相对 `CARGO_TARGET_DIR` 按 checkout 根解释，不能随调用 cwd 改变。表是规定的生成源码输入；当前物料身份钉住相关源码，改变后必须重跑真实 collect → prepare → capture，不手改证明。
 
 ### Windows agent 沙箱
 
-新构建的 exe 可能只能写 `target/`，直接运行 `styles` 写 `src/` 会报拒绝访问。这是进程级写过滤，不应靠 `-SkipStyles` 或吞掉错误变成绿色。应在 `target/styles-scratch/` 准备当前 `ui/src/` 的完整副本和空的 `crates/crabpad-runtime/src/vline/` 目录，再从仓库根运行：
+新构建的 exe 可能受进程级写过滤，直接运行 `styles` 写后端源码会报拒绝访问；不能靠 `-SkipStyles` 或吞错变绿。在 `target/styles-scratch/` 准备当前 `ui/src/` 的完整副本和空的 `backend/crates/crabpad-runtime/src/vline/` 目录，再从仓库根运行：
 
 ```powershell
 target/release/crabpad-tools.exe styles target/styles-scratch target/native-styles.json
@@ -238,8 +239,8 @@ target/release/crabpad-tools.exe styles target/styles-scratch target/native-styl
 成功后用 Git Bash 的 `cp` 把生成表搬回源码，并用 `cmp` 确认逐字节一致，再编译主程序：
 
 ```sh
-cp target/styles-scratch/crates/crabpad-runtime/src/vline/native-styles.tbl crates/crabpad-runtime/src/vline/native-styles.tbl
-cmp target/styles-scratch/crates/crabpad-runtime/src/vline/native-styles.tbl crates/crabpad-runtime/src/vline/native-styles.tbl
+cp target/styles-scratch/backend/crates/crabpad-runtime/src/vline/native-styles.tbl backend/crates/crabpad-runtime/src/vline/native-styles.tbl
+cmp target/styles-scratch/backend/crates/crabpad-runtime/src/vline/native-styles.tbl backend/crates/crabpad-runtime/src/vline/native-styles.tbl
 ```
 
 不要绕过失败闸门，也不要在 GUI 程序的 PowerShell 调用之后直接读 `$LASTEXITCODE`；它可能尚未退出。需要退出码时用 PowerShell 7 的 `Start-Process -NoNewWindow -Wait -PassThru` 读取进程对象的 `ExitCode`，或使用 `System.Diagnostics.Process` 等待进程。PS 5.1 的 `-NoNewWindow` 返回对象有退出码为空的已知坑。

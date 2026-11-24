@@ -18,7 +18,7 @@ test('actual Vue animated images advance GPU frames without duplicate loads and 
     absWorkingDir: root,
     stdin: { contents: `
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/image-animation.vue'
+      import Component from './backend/tools/fixtures/image-animation.vue'
       mountNative(Component)
       VLINE.animationProbe = () => JSON.stringify(globalThis.__animationFixture.snapshot())
       VLINE.animationCommand = json => globalThis.__animationFixture.command(json)

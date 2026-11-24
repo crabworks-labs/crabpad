@@ -71,6 +71,8 @@ export function createShell(options = {}) {
       const viewport = { w: number(data.w), h: number(data.h) }
       const viewportChanged = globalThis.__vlineViewport?.w !== viewport.w || globalThis.__vlineViewport?.h !== viewport.h
       globalThis.__vlineViewport = viewport
+      globalThis.innerWidth = viewport.w
+      globalThis.innerHeight = viewport.h
       const measured = []
       for (const [id, rect] of Object.entries(data.rects || {})) {
         const el = domOps.byId.get(Number(id))

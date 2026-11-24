@@ -10,17 +10,27 @@ assets/licenses/** -text
 # Captured source and upstream license text keep their original trailing spaces.
 assets/licenses/generated-components/sources/** whitespace=-blank-at-eol,cr-at-eol
 assets/licenses/rquickjs-sys-0.14.0-QUICKJS-LICENSE.txt whitespace=-blank-at-eol
-crates/crabpad-runtime/src/vline/native-*.tbl -text
-tools/lib/generated-materials.cjs -text
-tools/capture-generated-components.cjs -text
-tools/vue-nativec/*.mjs -text whitespace=cr-at-eol
+backend/crates/crabpad-runtime/src/vline/native-*.tbl -text
+backend/tools/lib/generated-materials.cjs -text
+backend/tools/capture-generated-components.cjs -text
+backend/tools/trace-generated-modules.cjs -text
+backend/tools/check-generated-modules.cjs -text
+backend/tools/collect-generated-components.cjs -text
+backend/tools/vue-nativec/*.mjs -text whitespace=cr-at-eol
+tools/vue-nativec/*.mjs whitespace=cr-at-eol
 Cargo.toml -text whitespace=cr-at-eol
 Cargo.lock -text
-build.rs -text whitespace=cr-at-eol
+backend/build.rs -text whitespace=cr-at-eol
+backend/Cargo.toml -text whitespace=cr-at-eol
 ui/package-lock.json -text whitespace=cr-at-eol
-src/tools/styles.rs -text
-src/bin/crabpad-tools.rs -text
-crates/crabpad-stylec/src/css.rs -text
-crates/crabpad-stylec/src/table.rs -text
-crates/crabpad-runtime/src/vline/style.rs -text
-crates/crabpad-runtime/src/vline/animation.rs -text
+backend/crates/crabpad-tools/Cargo.toml -text
+backend/crates/crabpad-tools/src/styles.rs -text
+backend/crates/crabpad-tools/src/lib.rs -text
+backend/src/bin/crabpad-tools.rs -text
+backend/crates/crabpad-stylec/Cargo.toml -text
+backend/crates/crabpad-stylec/src/lib.rs -text
+backend/crates/crabpad-stylec/src/css.rs -text
+backend/crates/crabpad-stylec/src/table.rs -text
+backend/crates/crabpad-stylec/src/media.rs -text
+backend/crates/crabpad-runtime/src/vline/style.rs -text
+backend/crates/crabpad-runtime/src/vline/animation.rs -text

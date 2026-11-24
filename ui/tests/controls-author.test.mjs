@@ -15,7 +15,7 @@ const built = await build({
     import { createRenderer, h, nextTick } from 'vue'
     import { createShell, createTap } from './ui/native/components/ops-core.js'
     import { installPreviewTimers } from './ui/native/components/host-shims.js'
-    import Author from './tools/fixtures/controls.vue'
+    import Author from './backend/tools/fixtures/controls.vue'
     export function mount(dark) {
       const shell = createShell(), timers = installPreviewTimers(shell.onError)
       const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps })

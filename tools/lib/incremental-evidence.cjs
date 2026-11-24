@@ -37,12 +37,11 @@ function writeNew(file, value) {
 }
 function inputFiles(root, target) {
   const extensions = new Set(['.rs', '.wgsl', '.tbl', '.js', '.mjs', '.ts', '.cjs', '.vue', '.css', '.py', '.ps1', '.json', '.base64', '.toml', '.md', '.ttf', '.otf', '.txt'])
-  const directories = ['src', 'crates/crabpad-runtime/src', 'crates/crabpad-runtime/tests',
-    'crates/crabpad-runtime/examples', 'crates/crabpad-stylec/src', 'crates/crabpad-stylec/tests',
-    'ui/native', 'ui/src', 'ui/tests', 'platform', 'tools', 'templates/vue', 'assets/fonts', 'assets/licenses']
+  const directories = ['backend', 'ui/native', 'ui/src', 'ui/tests', 'platform', 'tools',
+    'templates/vue', 'assets/fonts', 'assets/licenses']
   const selected = directories.flatMap(name => files(path.join(root, name)).filter(file => extensions.has(path.extname(file))))
-  for (const name of ['crabpad.js', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'AGENTS.md', '.gitignore',
-    'crates/crabpad-runtime/Cargo.toml', 'crates/crabpad-stylec/Cargo.toml', 'ui/package.json', 'ui/package-lock.json']) selected.push(path.join(root, name))
+  for (const name of ['crabpad.js', 'Cargo.toml', 'Cargo.lock', 'AGENTS.md', '.gitignore', '.gitattributes',
+    '.cargo/config.toml', 'ui/package.json', 'ui/package-lock.json']) selected.push(path.join(root, name))
   for (const name of ['crabpad.exe', 'crabpad-native.exe', 'crabpad-tools.exe', 'crabpad-stylec.exe']) selected.push(path.join(target, 'release', name))
   for (const name of ['app-bundle.cjs', 'app-full-bundle.cjs', 'chrome-bundle.cjs', 'ui-bundle.cjs', 'vue-bundle.cjs', 'assets.manifest.json', 'build-id.txt']) selected.push(path.join(target, 'bundles', name))
   return [...new Set(selected)].sort()

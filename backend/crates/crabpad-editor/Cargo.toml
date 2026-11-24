@@ -1,0 +1,16 @@
+[package]
+name = "crabpad-editor"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# K4 Monarch：线性引擎优先，lookaround 规则退回 fancy-regex。
+fancy-regex = "0.14"
+regex = "1"
+# K3：行级 diff 与逐字符 oracle。
+imara-diff = "0.2.0"
+similar = { version = "3.2.0", default-features = false, features = ["text", "std"] }
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

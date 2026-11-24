@@ -17,7 +17,7 @@ test('real author media queries render viewport theme and reduced motion through
     absWorkingDir: root,
     stdin: { resolveDir: root, contents: `
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/media.vue'
+      import Component from './backend/tools/fixtures/media.vue'
       mountNative(Component)
     ` },
     outfile: path.join(out, 'media.cjs'), bundle:true, format:'cjs', platform:'neutral', target:'es2020',
@@ -28,7 +28,7 @@ test('real author media queries render viewport theme and reduced motion through
   })
   assert.equal(Object.keys(result.metafile.inputs).some(file => /@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)), false)
   fs.writeFileSync(path.join(out,'metafile.json'),JSON.stringify(result.metafile,null,2))
-  const source = path.join(root,'tools/fixtures/media.vue')
+  const source = path.join(root,'backend/tools/fixtures/media.vue')
   const css = plugins.loadSfcStyle(source,fs.readFileSync(source,'utf8'),0)
   assert.equal(css.errors,undefined)
   fs.writeFileSync(path.join(out,'author.css'),css.contents)

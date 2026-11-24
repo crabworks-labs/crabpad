@@ -17,7 +17,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
     absWorkingDir: root,
     stdin: { resolveDir: root, contents: `
       import { mountNative } from './ui/native/components/starter-runtime.js'
-      import Component from './tools/fixtures/notification.vue'
+      import Component from './backend/tools/fixtures/notification.vue'
       mountNative(Component)
       VLINE.notificationProbe = () => JSON.stringify(globalThis.__notificationFixture.snapshot())
     ` },
@@ -28,7 +28,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
     nodePaths: [path.join(root, 'ui/node_modules')], plugins: [plugins.nativeVuePlugin, plugins.naiveEsmPlugin, plugins.createVueSfcPlugin()], logLevel: 'silent',
   })
   assert.equal(Object.keys(result.metafile.inputs).some(file => /@vue[\\/]runtime-dom|editor-shim|stores[\\/]documents/.test(file)), false)
-  const source = path.join(root, 'tools/fixtures/notification.vue')
+  const source = path.join(root, 'backend/tools/fixtures/notification.vue')
   const css = plugins.loadSfcStyle(source, fs.readFileSync(source, 'utf8'), 0)
   assert.equal(css.errors, undefined)
   fs.writeFileSync(path.join(out, 'author.css'), css.contents)

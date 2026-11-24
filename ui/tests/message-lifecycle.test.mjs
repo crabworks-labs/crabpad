@@ -14,7 +14,7 @@ const repoRoot = join(uiRoot, '..')
 
 // The test-only author is shared with the real QuickJS regression. Tests never
 // mutate its message state or invoke private transition completion callbacks.
-const entry = "export * from '../tools/fixtures/message-lifecycle.js'"
+const entry = "export * from '../backend/tools/fixtures/message-lifecycle.js'"
 
 const bundled = new Map()
 function entryBundle(failingHook = false) {

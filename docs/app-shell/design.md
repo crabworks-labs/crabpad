@@ -1,47 +1,49 @@
 # 应用界面与外壳 — 设计
 
-## 窗口外壳（src/main.rs + src/appshell.rs + src/appio.rs）
+## 产品入口与窗口
 
-- Rust + winit：无边框圆角窗口、边缘缩放、DPI 感知、单消息循环。
-- 边界色：向 `--text` 混 45% 取中灰、画在所有层之上、最大化时不画；失焦时向 `--surface` 退 45%
-  （渲染与像素闸共用 `frame_rgb_state`）。
-- 窗口落位：`appio::primary_work_area` + `place_in_work_area`（尺寸按请求值算）。
-- 图标：`build.rs` 编 `assets/crabpad.rc`（gen-icon.py 生成 7 PNG + 6 ICO 层）。
-- 内存修剪：`src/mem.rs`（Win32 EmptyWorkingSet，memRelease）。
+`backend/src/main.rs` 保留 Windows GUI subsystem 声明，只调用 `crabpad_host::entry::run`。旗标、裸路径关联、模式优先级及启动线程位于 `backend/crates/crabpad-host/src/entry/`，不混入业务 crates。
 
-## 桥命令派发（pump_bridge 顺序契约）
+产品窗口在 `backend/crates/crabpad-host/src/appshell/`：`mod.rs` 持有唯一 `AppShell` 状态；`events.rs` 管事件循环，`scheduler.rs` 管帧/光标调度，`input.rs` 管产品输入接线，`compose.rs` 管编辑器与 chrome 层合成。
 
-1. chrome 早退在派发前；2. `push_host(replies)`；3. `flush_auto_migrate`；4. `deliver_bg`。
-任一条移动都会让迁移结果抢在设置确认之前。入站命令面 75 条，前端协议镜像在
-`ui/src/bridge/protocol/`（新增/改名必须同批改两端并跑 `coverage-bridge`）。
+- Rust + winit：无边框圆角、边缘缩放、DPI 与单消息循环。
+- 边界色由 `compose.rs::frame_rgb_state` 统一，最大化不画，失焦向 surface 退色。
+- 平台服务在同 crate 的 `appio.rs`、`mem.rs`：对话框、剪贴板、工作区落位、短路径、fatal 弹窗与工作集修剪。
+- Windows 图标资源由 `backend/build.rs` 编译根 `assets/crabpad.rc`；图标装载在宿主 `appicon.rs`。
+- 跨平台仍是路线约束，未将本次重组冒充非 Windows 验证。
 
-## 帧调度与重绘
+## 桥与后台回投递
 
-- `FrameScheduler` / `BlinkTicker` / `request_redraw`；UI 线程只渲染，耗时命令走后台线程 + 回投递。
-- 血训：凡「状态变了但只有事件驱动才重绘」的视觉项，在事件分支里主动 `request_redraw()`。
+权威入站表和 `pump_bridge` 在 `appshell/bridge.rs`。前端镜像仍在 `ui/src/bridge/protocol/`；重组不新增或改名协议。旧架构 75 条命令的对账分母保持不变，现有原生扩展单独报告。
 
-## 主题（light / dark / green）
+不可交换的顺序：
 
-- 设置权威 `settings.editor.theme` 三值；CSS 变量单源 `ui/src/styles.css`；
-  green 为浅色系第三主题（豆沙绿 `#C7EDCC` 系）。
-- naive 接线点：App.vue `<AppConfigProvider abstract :theme="naiveTheme">`；
-  视图菜单 setTheme → store → Provider 全链（帧 13→18 暗、37→38 明即端到端证据）。
-- 主题 token 单源：chrome/surface/text/accent/border/阴影（`--shadow-menu` 统一
-  dropdown 与 select 菜单族；light/green 三层令牌：1px 定义环 + 2px 贴合 + 24px 悬浮）。
+1. chrome 早退在派发前；
+2. 全部 `push_host(replies)`；
+3. `flush_auto_migrate`；
+4. `deliver_bg`。
 
-## 设置持久化（src/appstore.rs）
+后台 proxy/outbox 与 `spawn_bg` 只有 `appshell/background.rs` 一份。慢 IO/业务在后台执行，UI 线程只接线、投递和渲染，不复制业务实现。
 
-- `settings.json` `editor` 子树透传；`MAX_RECENT_WORKSPACES=10`；
-  Scale 由 fontSize/lineHeight/uiFontSize 派生（钳位在 appshell）。
-- 快捷键录制（冲突检测）；界面语言中英文（i18n 双侧）。
+会议接线聚拢在 `appshell/meeting_host/`；会议业务在 `crabpad-meeting`。迁移 busy/RAII、活动会议 pending 放回、设置确认先于迁移回复、结果并集语义都不因文件拆分改变。
 
-## About 与内存监控
+## 帧调度与绘制
 
-- memInfo：主进程 + （历史 WebView2 期为子进程 BFS；原生版 web* 恒 0）工作集/私有提交双口径；
-  对话框打开期间 2s 轮询，关闭即停。
-- memRelease：逐进程 EmptyWorkingSet，回 (成功数, 失败数)；释放后立即补发 memInfo 刷新。
-- 清理缓存：clearBackups（即时）+ cacheClean（下次启动）组合，confirm 前置。
+`FrameScheduler`、`BlinkTicker` 与 `request_redraw` 保持事件驱动。任何视觉状态在事件分支改变后主动请求重绘；异步图片/JS/CSS 截止按现有来源调度。
 
-## 运行外部命令
+绘制与命中消费同一棵已解析副本；测量与绘制使用同一套字体/Attrs/行高。截图档独占指针，避免外部鼠标活动干扰 harness。
 
-`runCommand`（宏替换）→ `appio::run_command_detached`（CreateProcessW + DETACHED_PROCESS）。
+截图收口在 `appshell/shotreg.rs` 与其 `driver/forms/meeting/menus/panels/pixels` 子模块。出图与采样复用 `backend/crates/crabpad-runtime/src/render/shot.rs`，不在产品保留第二套 PNG 算法。
+
+## 主题与设置
+
+`ui/src/styles.css` 是 CSS 单源。light/dark/green 主题通过 store 与 AppConfigProvider 接线；Naive 派生 API 仍是有界适配，不承诺完整组件库兼容。
+
+设置投影和 Scale 在 `appshell/settings.rs`，持久化在 `backend/crates/crabpad-store/src/lib.rs`。`settings.editor`、字体字号、行高、快捷键、近期工作区与数据根保持既有语义。
+
+## 关于、内存与外部命令
+
+- memInfo 使用宿主 `mem.rs` 的工作集/私有提交；原生产品 web* 恒 0，不将其当全机无浏览器证明。
+- memRelease 修剪工作集，回实际成功/失败并更新内存信息。
+- 清理备份与下次清缓存仍有确认和持久化。
+- `runCommand` 通过 `appio::run_command_detached` 执行既有外部命令功能，未引入新封装库。

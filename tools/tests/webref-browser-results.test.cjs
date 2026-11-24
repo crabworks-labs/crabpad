@@ -611,6 +611,26 @@ test('imported parity keeps x/y/w<=12 and h<=24; every axis fails independently 
   }
 })
 
+test('text-band absolute minimum applies independently to both engines, including the observed 1339/1574 pair', () => {
+  const base = RECTS['about#2'][1], card = RECTS['about#2'][0]
+  const frame = (count) => image(960, 560, [card,
+    [base[0], base[1], 100, Math.floor(count / 100), base[4]],
+    [base[0], base[1] + Math.floor(count / 100), count % 100, 1, base[4]],
+  ])
+  for (const [nativeCount, browserCount, expectedFail] of [
+    [1500, 1500, 0], [1500, 1499, 1], [1499, 1500, 1], [1574, 1339, 1],
+  ]) {
+    const f = capture(), imported = read(f), nativeDir = nativeFiles(f)
+    write(path.join(nativeDir, 'ui-about-2.png'), frame(nativeCount))
+    imported.images.set('about#2', api('decodePng')('synthetic text-band threshold', frame(browserCount)))
+    const logs = []
+    const result = api('compareCaptures', checker)({ nativeDir, browserImages: imported.images, log: (line) => logs.push(line) })
+    assert.equal(result.pass + result.fail, 12)
+    assert.equal(result.fail, expectedFail, `native=${nativeCount} browser=${browserCount}: ${logs.join('\n')}`)
+    assert.match(logs.join('\n'), new RegExp(`文字带=${browserCount}≥1500`))
+  }
+})
+
 test('native missing/corrupt/mismatched outputs remain failures, not smaller successful comparison sets', () => {
   const f = capture(), imported = read(f), nativeDir = nativeFiles(f)
   const run = () => api('compareCaptures', checker)({ nativeDir, browserImages: imported.images, log: () => {} })

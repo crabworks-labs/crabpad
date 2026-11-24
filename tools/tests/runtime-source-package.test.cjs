@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process')
 const crypto = require('node:crypto')
 
 const ROOT = path.resolve(__dirname, '../..')
-const CRATES = ['crabpad-runtime', 'crabpad-stylec']
+const CRATES = ['crabpad-assets', 'crabpad-runtime', 'crabpad-stylec']
 function files(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(dir, entry.name)
@@ -22,7 +22,7 @@ function inside(file, root) {
 test('shared crates own every explicit Rust module, embedded asset and Cargo target', () => {
   const outside = []
   for (const name of CRATES) {
-    const root = path.join(ROOT, 'crates', name)
+    const root = path.join(ROOT, 'backend/crates', name)
     for (const file of files(root).filter(file => /\.(rs|toml)$/.test(file))) {
       const source = fs.readFileSync(file, 'utf8')
       const pattern = file.endsWith('.rs')
@@ -38,13 +38,13 @@ test('shared crates own every explicit Rust module, embedded asset and Cargo tar
   assert.deepEqual(outside, [], 'a workspace wrapper is not a source-independent SDK')
 })
 
-test('runtime and style compiler compile and test after copying only their source packages', { timeout: 600000 }, t => {
+test('runtime, assets and style compiler compile and test after copying only their source packages', { timeout: 1900000 }, t => {
   const tmp = path.join(ROOT, 'target/tmp')
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'runtime-source-package-'))
   const work = path.join(out, 'workspace')
   fs.mkdirSync(path.join(work, 'crates'), { recursive: true })
-  for (const name of CRATES) fs.cpSync(path.join(ROOT, 'crates', name), path.join(work, 'crates', name), {
+  for (const name of CRATES) fs.cpSync(path.join(ROOT, 'backend/crates', name), path.join(work, 'crates', name), {
     recursive: true, errorOnExist: true, force: false,
   })
   fs.copyFileSync(path.join(ROOT, 'Cargo.lock'), path.join(work, 'Cargo.lock'))
@@ -61,12 +61,12 @@ test('runtime and style compiler compile and test after copying only their sourc
     fonts.push({ path: name, size: after.length, sha256: crypto.createHash('sha256').update(after).digest('hex') })
   }
   fs.writeFileSync(path.join(out, 'test-fonts.json'), JSON.stringify(fonts, null, 2) + '\n', { flag: 'wx' })
-  fs.writeFileSync(path.join(work, 'Cargo.toml'), '[workspace]\nmembers = ["crates/crabpad-runtime", "crates/crabpad-stylec"]\nresolver = "3"\n')
+  fs.writeFileSync(path.join(work, 'Cargo.toml'), '[workspace]\nmembers = ["crates/crabpad-assets", "crates/crabpad-runtime", "crates/crabpad-stylec"]\nresolver = "3"\n')
   assert.equal(fs.existsSync(path.join(work, 'src')), false)
   assert.equal(fs.existsSync(path.join(work, 'ui')), false)
   assert.equal(fs.existsSync(path.join(work, 'tools')), false)
   assert.equal(fs.existsSync(path.join(work, 'assets')), false, 'test fonts are explicit external inputs, not hidden repository assets')
-  const parentTarget = process.env.CARGO_TARGET_DIR ? path.resolve(process.env.CARGO_TARGET_DIR) : path.join(ROOT, 'target')
+  const parentTarget = path.resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target')
   const target = path.join(parentTarget, 'source-package')
   assert.ok(target !== parentTarget && inside(target, parentTarget), 'detached compilation must use a separate child target, not overwrite current release binaries')
   const protectedFiles = ['crabpad.exe', 'crabpad-native.exe', 'crabpad-tools.exe', 'crabpad-stylec.exe']
@@ -76,16 +76,24 @@ test('runtime and style compiler compile and test after copying only their sourc
     catch (error) { return [file, { error: error.message }] }
   }))
   const before = identities()
-  const run = spawnSync('cargo', ['test', '--offline', '--release', '--workspace', '--all-targets'], {
-    cwd: work, encoding: 'utf8', timeout: 540000, maxBuffer: 32 * 1024 * 1024,
+  const options = {
+    cwd: work, encoding: 'utf8', timeout: 900000, maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: tmp, TMP: tmp, CRABPAD_TEST_FONT_DIR: fontDirectory },
-  })
+  }
+  const compiled = spawnSync('cargo', ['test', '--offline', '--release', '--workspace', '--all-targets', '--no-run'], options)
+  fs.writeFileSync(path.join(out, 'compile.stdout.log'), compiled.stdout || '')
+  fs.writeFileSync(path.join(out, 'compile.stderr.log'), compiled.stderr || '')
+  const run = compiled.status === 0 && !compiled.error
+    ? spawnSync('cargo', ['test', '--offline', '--release', '--workspace', '--all-targets', '--', '--test-threads=1'], options)
+    : { status: null, stdout: '', stderr: '', error: new Error('test execution blocked by failed source compilation') }
   fs.writeFileSync(path.join(out, 'stdout.log'), run.stdout || '')
   fs.writeFileSync(path.join(out, 'stderr.log'), run.stderr || '')
   const after = identities()
   fs.writeFileSync(path.join(out, 'target-identity.json'), JSON.stringify({ parentTarget, target, before, after }, null, 2) + '\n')
   t.diagnostic(`detached source packages evidence=${out}; original product/ui/tools are not copied; isolated target=${target}; explicit test fonts=${fontDirectory}`)
   const failures = []
+  if (compiled.error) failures.push(`source compilation launch/error: ${compiled.error.message}`)
+  if (compiled.status !== 0) failures.push(`source compilation exit=${compiled.status}\n${compiled.stdout || ''}${compiled.stderr || ''}`)
   const output = `${run.stdout || ''}${run.stderr || ''}`
   if (run.error) failures.push(`child launch/error: ${run.error.message}`)
   if (run.status !== 0) failures.push(`child exit=${run.status}\n${output}`)
