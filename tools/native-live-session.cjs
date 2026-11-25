@@ -3,9 +3,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { performance } = require('node:perf_hooks')
+const { StringDecoder } = require('node:string_decoder')
 const { identity, plain } = require('./lib/incremental-evidence.cjs')
 const { sample, processTree, waitForIdle } = require('./measure-scaffold.cjs')
-const { intervalCounters, idleSummary, runtimeCounters, transitionTimingSummary, nativeInputCount } = require('./lib/scaffold-metrics.cjs')
+const { intervalCounters, idleSummary, runtimeCounters, transitionTimingSummary, nativeInputWindowCount } = require('./lib/scaffold-metrics.cjs')
 const root = path.resolve(__dirname, '..')
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function collectMotionSamples(observe, buildId) {
@@ -13,6 +14,7 @@ async function collectMotionSamples(observe, buildId) {
     throw new Error('Invalid native motion sampling generation')
   }
   const start = performance.now(), intervalMs = 20, durationMs = 8000
+  let first
   for (let index = 0; index <= durationMs / intervalMs; index++) {
     const id = 'motion-' + index
     const row = await observe(id)
@@ -21,8 +23,10 @@ async function collectMotionSamples(observe, buildId) {
         || Number.isFinite(row.cssDeadlineMs) && row.cssDeadlineMs >= 0)) {
       throw new Error('Missing or invalid native motion CSS deadline provenance')
     }
+    if (!first) first = row
     const elapsed = performance.now() - start
-    if (elapsed >= durationMs) return { intervalMs, durationMs: elapsed, sampleCount: index + 1 }
+    if (elapsed >= durationMs) return { intervalMs, durationMs: elapsed, sampleCount: index + 1,
+      firstId: first.id, lastId: row.id, startMs: first.elapsedMs, endMs: row.elapsedMs }
     if (index === durationMs / intervalMs) throw new Error('Native motion sampling clock did not reach the observation boundary')
     await pause(Math.max(0, start + (index + 1) * intervalMs - performance.now()))
   }
@@ -62,15 +66,33 @@ async function run(project, output, options = {}) {
     cwd: path.join(root, 'target'), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: false,
     env: { ...process.env, CRABPAD_MEASURE: '1', CRABPAD_DIAG_POINTER: '1', CRABPAD_DIAG_IME: '1' },
   })
-  let stdout = '', log = '', partial = '', ready, failed = false, busy = false, stopped = false
+  let stdout = '', log = '', partial = '', stderrPartial = '', ready, failed = false, busy = false, stopped = false
   const waiting = new Map(), used = new Set(), handled = new Set(), protocolErrors = []
   const first = new Promise(resolve => { ready = resolve })
-  const closed = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code, signal) => resolve({ code, signal })) })
+  // stdout counters/records and unbuffered stderr diagnostics share one evidence log. Only whole
+  // lines are appended, so a diagnostic written in several pieces cannot splice a record.
+  const mergeLines = lines => {
+    if (!lines.length) return
+    log += lines.join('\n') + '\n'; fs.appendFileSync(rawLog, lines.join('\n') + '\n')
+  }
+  const outText = new StringDecoder('utf8'), errText = new StringDecoder('utf8')
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', (code, signal) => {
+      partial += outText.end(); stderrPartial += errText.end()
+      mergeLines([partial, stderrPartial].filter(Boolean))
+      partial = ''; stderrPartial = ''
+      resolve({ code, signal })
+    })
+  })
   child.stdout.on('data', bytes => {
-    const text = bytes.toString(); stdout += text; log += text
-    fs.appendFileSync(protocolLog, text); fs.appendFileSync(rawLog, text)
+    const text = outText.write(bytes)
+    if (!text) return
+    stdout += text
+    fs.appendFileSync(protocolLog, text)
     partial += text
     const lines = partial.split(/\r?\n/); partial = lines.pop()
+    mergeLines(lines)
     for (const line of lines) {
       if (line.startsWith('native-measure: first-present ')) ready()
       if (!line.startsWith('native-measure: snapshot ')) continue
@@ -80,7 +102,13 @@ async function run(project, output, options = {}) {
       } catch (error) { failed = true; protocolErrors.push(error.message); console.error(`live observation malformed snapshot: ${error.message}`) }
     }
   })
-  child.stderr.on('data', bytes => { const text = bytes.toString(); log += text; fs.appendFileSync(rawLog, text) })
+  child.stderr.on('data', bytes => {
+    const text = errText.write(bytes)
+    if (!text) return
+    stderrPartial += text
+    const lines = stderrPartial.split(/\r?\n/); stderrPartial = lines.pop()
+    mergeLines(lines)
+  })
   child.stdin.on('error', error => { failed = true; protocolErrors.push(error.message); console.error(`live observation pipe: ${error.message}`) })
   const observe = id => {
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(id) || used.has(id)) return Promise.reject(new Error(`Invalid or repeated snapshot identity: ${id}`))
@@ -103,14 +131,13 @@ async function run(project, output, options = {}) {
     } else {
       let sequence = 0
       const settling = await waitForIdle(() => observe(`${request.id}-settle-${++sequence}`))
-      const before = log.length
-      await observe(`${request.id}-start`)
+      const startSnapshot = await observe(`${request.id}-start`)
       console.log(`LIVE_IDLE_BEGIN id=${request.id} pid=${child.pid}; do not send desktop input during the interval`)
       const samples = [await sample(child.pid)]
       for (let index = 0; index < 6; index++) { await pause(5000); samples.push(await sample(child.pid)) }
-      await observe(`${request.id}-end`)
+      const endSnapshot = await observe(`${request.id}-end`)
       const interval = intervalCounters(stdout, `${request.id}-start`, `${request.id}-end`, prepared.buildId)
-      const inputs = nativeInputCount(log.slice(before))
+      const inputs = nativeInputWindowCount(stdout, prepared.buildId, startSnapshot, endSnapshot)
       result = { request, ...idleSummary(samples, inputs, interval), settling, interval, samples, processes: await processTree(child.pid) }
       if (!result.processes.ok) result.status = 'CHROMIUM_PROCESS_LEAK'
       if (result.status !== 'IDLE_CPU_BUDGET_PASS') failed = true

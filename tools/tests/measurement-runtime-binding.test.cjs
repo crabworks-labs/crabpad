@@ -84,18 +84,23 @@ function fixture(settings = {}) {
     native = new EventEmitter()
     native.pid = 15001; native.exitCode = null; native.closed = false
     native.stdout = new EventEmitter(); native.stderr = new EventEmitter()
-    let closing = false
+    let closing = false, inputSequence = 0, delayedDiagnostic = null
     const send = text => native.stdout.emit('data', Buffer.from(text))
     const command = line => {
       const value = JSON.parse(line)
       if (value.op === 'measure') {
         if (settings.nativeInput && value.id === 'idle-end') {
           const event = typeof settings.nativeInput === 'string' ? settings.nativeInput : 'CursorMoved unit-input'
-          native.stderr.emit('data', Buffer.from('[pointer-diag] incoming native_event=' + event + '\n'))
+          const focus = event.startsWith('Focused(') ? event.slice(0, event.indexOf(')') + 1) : null
+          const kind = event.startsWith('Ime(Commit') ? 'ImeCommit'
+            : event.startsWith('Ime(Preedit') ? 'ImePreedit' : focus || event.split(/[ ({]/, 1)[0]
+          send('native-measure: input ' + JSON.stringify({ schemaVersion: 1, buildId, sequence: ++inputSequence, kind, elapsedMs: now }) + '\n')
+          delayedDiagnostic = '[pointer-diag] incoming native_event=' + event + '\n'
+          if (!settings.lateDiagnostic) native.stderr.emit('data', Buffer.from(delayedDiagnostic))
         }
         send('native-measure: snapshot ' + JSON.stringify({
           id: value.id, buildId, elapsedMs: now, frames, wakeups: ++snapshots,
-          deadlineWakeups: 0, nextDeadlineMs: null, cssDeadlineMs: null,
+          deadlineWakeups: 0, inputEvents: inputSequence, nextDeadlineMs: null, cssDeadlineMs: null,
           viewport: { width: 2000, height: 1400, dpi: 2 },
           resources: { jsUsedBytes: 4096, jsAllocatedBytes: 8192, jsObjects: 10, nodes: 2 }
         }) + '\n')
@@ -104,6 +109,7 @@ function fixture(settings = {}) {
         send('dev: APPLY build=' + buildId + '\n')
       } else if (value.op === 'close' && !closing) {
         closing = true
+        if (settings.lateDiagnostic && delayedDiagnostic) native.stderr.emit('data', Buffer.from(delayedDiagnostic))
         queueMicrotask(() => {
           send('native-measure: complete frames=' + frames + ' wakeups=' + (snapshots + 1) +
             ' deadlineWakeups=0 elapsedMs=' + now + '\n')
@@ -125,7 +131,11 @@ function fixture(settings = {}) {
       }
     }
     native.stdin = { write: command, end: command }
-    queueMicrotask(() => { now += 1; send('native-measure: first-present ms=1 build=unit-generation\n') })
+    queueMicrotask(() => {
+      send('native-measure: input-coverage ' + JSON.stringify({ schemaVersion: 1, buildId, elapsedMs: 0, diagnostics: true }) + '\n')
+      now += 1
+      send('native-measure: first-present ms=1 build=unit-generation\n')
+    })
     return native
   }
   const lookup = name => name === 'node:fs' ? io
@@ -254,14 +264,23 @@ async function idleInputControl(event, sourceControl) {
     assert.equal(f.processState.exitCode, 1)
   } finally { await f.drain() }
 }
-for (const event of ['MouseWheel { delta: LineDelta(0.0, 1.0) }', 'Ime(Preedit("unit", Some((0, 4))))']) {
+for (const event of ['MouseWheel { delta: LineDelta(0.0, 1.0) }', 'Ime(Preedit("unit", Some((0, 4))))',
+  'CursorEntered { device_id: unit }', 'CursorLeft { device_id: unit }', 'Focused(true)', 'Focused(false)']) {
   test('real measurement API refuses zero-input idle for ' + event.split(/[ ({]/)[0], async () => {
     await idleInputControl(event)
   })
 }
+test('normal-close idle remains interrupted when stderr diagnostic arrives after the final snapshot', async t => {
+  const f = chosen({ lifecycle: true, nativeInput: 'Focused(false)', lateDiagnostic: true }); t.after(() => f.drain())
+  const result = await f.run({ runtimeSha256: f.expected })
+  assert.equal(result.status, 'IDLE_INTERRUPTED_BY_NATIVE_INPUT')
+  assert.equal(result.nativeInputEvents, 1)
+  assert.ok(result.log.includes('Focused(false)'))
+})
+
 test('idle measurement behavior rejects a legacy three-family counterfactual', async () => {
-  const control = code.replace('    const pointerEvents=nativeInputCount(log.slice(idleLogStart,idleLogEnd))',
-    '    const pointerEvents=(log.slice(idleLogStart,idleLogEnd).match(/incoming native_event=(?:CursorMoved|MouseInput|KeyboardInput)/g)||[]).length')
+  const control = code.replace('    const pointerEvents=normalCloseIdleInputCount(stdout,manifest.buildId,idleCounters.start,idleCounters.end)',
+    '    const pointerEvents=(log.match(/CursorMoved|MouseInput|KeyboardInput/g)||[]).length')
   assert.notEqual(control, code)
   await assert.rejects(idleInputControl('MouseWheel { delta: LineDelta(0.0, 1.0) }', control), { code: 'ERR_ASSERTION' })
 })
@@ -287,7 +306,7 @@ test('existing HMR options and snapshot helpers retain their public behavior', a
   assert.equal(result.hotUpdates.length, 1)
   assert.equal(result.hotUpdates[0].runtime.buildId, 'unit-update')
   assert.equal(result.runtime?.sha256, f.expected)
-  assert.deepEqual(Object.keys(f.api).sort(), ['measure', 'processTree', 'sample', 'waitForIdle'])
+  assert.deepEqual(Object.keys(f.api).sort(), ['measure', 'normalCloseIdleInputCount', 'processTree', 'sample', 'waitForIdle'])
 })
 test('development local-pipe prerequisite still rejects before evidence creation', async () => {
   const f = chosen()

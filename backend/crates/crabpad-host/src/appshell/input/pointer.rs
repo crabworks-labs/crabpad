@@ -179,9 +179,20 @@ impl AppShell {
                             self.request_redraw();
                             if picker_req.is_none() { return; }
                         } else if let Some(hit) = layout.hit_test(&tree, mx, my) {
-                            if diag_click_on() { diag_click_log(&format!("hit chrome node={hit}")); }
+                            if diag_click_on() {
+                                let node = tree.get(hit);
+                                diag_click_log(&format!("hit chrome node={hit} tag={} class={:?} chain={:?}",
+                                    node.map(|n| n.tag.as_str()).unwrap_or("?"),
+                                    node.and_then(|n| n.prop("class")).unwrap_or(""), tree.press_chain(hit)));
+                                for (id, node) in tree.nodes.iter().enumerate() {
+                                    let Some(node) = node else { continue; };
+                                    if node.prop("class").unwrap_or("").split_whitespace().any(|s| s == "n-dropdown-menu") {
+                                        diag_click_log(&format!("presented dropdown node={id} display={:?} rect={:?}", node.style.display, layout.rects.get(&(id as u32))));
+                                    }
+                                }
+                            }
                             let ops = chrome.tap_press(hit, mx, my);
-                            if diag_click_on() { diag_click_log(&format!("tap_press ops={ops:?}")); }
+                            if diag_click_on() { diag_click_log(&format!("tap_press ops={ops:?} runtime_diag={}", chrome.diag())); }
                             chrome.sync();
                             self.drain_acts();
                             if diag_click_on() { diag_click_log("chrome tap+sync done"); }

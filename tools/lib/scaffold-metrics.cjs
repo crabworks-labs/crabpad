@@ -11,10 +11,128 @@ function processMetrics(source) {
   }
   return value
 }
+const NATIVE_INPUT_KINDS = new Set(['CursorMoved', 'CursorEntered', 'CursorLeft', 'Focused(true)', 'Focused(false)', 'MouseInput',
+  'KeyboardInput', 'MouseWheel', 'Touch', 'ModifiersChanged', 'PinchGesture', 'PanGesture', 'RotationGesture',
+  'DoubleTapGesture', 'TouchpadPressure', 'HoveredFile', 'HoveredFileCancelled', 'DroppedFile', 'ImeCommit', 'ImePreedit'])
 function nativeInputCount(log) {
   if (typeof log !== 'string') throw new Error('Invalid native input diagnostic source')
-  const events = /incoming native_event=(?:(?:CursorMoved|MouseInput|KeyboardInput|MouseWheel|Touch|ModifiersChanged|PinchGesture|PanGesture|RotationGesture|DoubleTapGesture|TouchpadPressure|HoveredFile|HoveredFileCancelled|DroppedFile)\b|Ime\((?:Commit|Preedit)\b)/g
-  return (log.match(events) || []).length
+  const prefix = '[pointer-diag] incoming native_event='
+  return log.split('\n').filter(line => {
+    if (!line.startsWith(prefix)) return false
+    const event = line.slice(prefix.length)
+    const focus = /^Focused\((true|false)\)/.exec(event)
+    const kind = event.startsWith('Ime(Commit') ? 'ImeCommit'
+      : event.startsWith('Ime(Preedit') ? 'ImePreedit'
+        : focus ? focus[0] : event.split(/[ ({]/, 1)[0]
+    return NATIVE_INPUT_KINDS.has(kind)
+  }).length
+}
+function validateInputSnapshotWatermarks(row, startEvents, endEvents, startMs, endMs) {
+  for (const [name, events, elapsedMs] of [['start', startEvents, startMs], ['end', endEvents, endMs]]) {
+    const sequenceBeforeOrAt = row.sequence <= events
+    if (sequenceBeforeOrAt ? row.elapsedMs > elapsedMs : row.elapsedMs < elapsedMs) {
+      throw new Error(`Native input record sequence/clock disagrees with ${name} snapshot watermark`)
+    }
+  }
+}
+function nativeInputWindowCount(log, buildId, start, end) {
+  if (typeof log !== 'string' || typeof buildId !== 'string' || !/^[A-Za-z0-9+._-]{1,200}$/.test(buildId)) {
+    throw new Error('Invalid native input window generation')
+  }
+  const startMs = start?.elapsedMs, endMs = end?.elapsedMs
+  const startEvents = start?.inputEvents, endEvents = end?.inputEvents
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs
+      || start?.buildId !== buildId || end?.buildId !== buildId
+      || !Number.isSafeInteger(startEvents) || startEvents < 0
+      || !Number.isSafeInteger(endEvents) || endEvents < startEvents) {
+    throw new Error('Invalid native input window snapshots or input watermarks')
+  }
+  const lines = log.split(/\r?\n/)
+  if (!log.endsWith('\n')) lines.pop()
+  const parseRows = prefix => lines.filter(line => line.startsWith(prefix)).map(line => {
+    try { return JSON.parse(line.slice(prefix.length)) }
+    catch { throw new Error('Malformed native input window record: ' + prefix.trim()) }
+  })
+  const coverageRows = parseRows('native-measure: input-coverage ')
+  if (coverageRows.length !== 1) throw new Error('Missing or duplicate native input coverage')
+  const coverage = coverageRows[0]
+  if (!coverage || coverage.schemaVersion !== 1 || coverage.buildId !== buildId || coverage.diagnostics !== true
+      || !Number.isFinite(coverage.elapsedMs) || coverage.elapsedMs < 0 || coverage.elapsedMs > startMs) {
+    throw new Error('Invalid native input window coverage provenance')
+  }
+  const inputs = parseRows('native-measure: input ')
+  let previousMs = coverage.elapsedMs
+  for (let index = 0; index < inputs.length; index++) {
+    const row = inputs[index]
+    if (!row || row.schemaVersion !== 1 || row.buildId !== buildId || row.sequence !== index + 1
+        || !NATIVE_INPUT_KINDS.has(row.kind) || !Number.isFinite(row.elapsedMs) || row.elapsedMs < previousMs) {
+      throw new Error('Invalid or incomplete native input window sequence')
+    }
+    validateInputSnapshotWatermarks(row, startEvents, endEvents, startMs, endMs)
+    previousMs = row.elapsedMs
+  }
+  if (inputs.length < endEvents) {
+    throw new Error(`Missing native input records through end snapshot watermark: ${inputs.length}/${endEvents}`)
+  }
+  return inputs.filter(row => row.elapsedMs >= startMs && row.elapsedMs <= endMs).length
+}
+function inputWindowSummary(log, buildId, start, end) {
+  if (typeof log !== 'string' || typeof buildId !== 'string' || !/^[A-Za-z0-9+._-]{1,200}$/.test(buildId)) {
+    throw new Error('Invalid native input evidence generation')
+  }
+  const startMs = start?.elapsedMs, endMs = end?.elapsedMs
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs) {
+    throw new Error('Invalid native input snapshot interval clock')
+  }
+  const startEvents = start?.inputEvents, endEvents = end?.inputEvents
+  if (!Number.isSafeInteger(startEvents) || startEvents < 0 || !Number.isSafeInteger(endEvents)
+      || endEvents < startEvents) throw new Error('Invalid native snapshot input watermarks')
+  const lines = log.split(/\r?\n/)
+  const records = prefix => lines.filter(line => line.startsWith(prefix)).map(line => {
+    try { return JSON.parse(line.slice(prefix.length)) }
+    catch { throw new Error('Malformed native input record: ' + prefix.trim()) }
+  })
+  const coverageRows = records('native-measure: input-coverage ')
+  const completeRows = records('native-measure: input-complete ')
+  if (coverageRows.length !== 1) throw new Error('Missing or duplicate native input coverage')
+  if (completeRows.length !== 1) throw new Error('Missing or duplicate native input terminal')
+  const validate = row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || row.schemaVersion !== 1
+        || row.buildId !== buildId || !Number.isFinite(row.elapsedMs) || row.elapsedMs < 0) {
+      throw new Error('Invalid native input clock or generation provenance')
+    }
+  }
+  const coverage = coverageRows[0], complete = completeRows[0]
+  validate(coverage); validate(complete)
+  if (coverage.diagnostics !== true) throw new Error('Native input coverage requires actual pointer diagnostics')
+  if (coverage.elapsedMs > startMs || complete.elapsedMs < endMs) throw new Error('Native input terminal does not bound the snapshot interval')
+  if (!Number.isSafeInteger(complete.inputEvents) || complete.inputEvents < 0
+      || endEvents > complete.inputEvents) throw new Error('Invalid native input terminal count or snapshot watermark')
+  const kinds = NATIVE_INPUT_KINDS
+  const inputs = records('native-measure: input ')
+  let previousMs = coverage.elapsedMs, before = 0, within = 0, after = 0
+  // Focus changes count directly; winit may also report a ModifiersChanged companion on focus loss.
+  const byKind = { before: {}, within: {}, after: {} }
+  for (let index = 0; index < inputs.length; index++) {
+    const row = inputs[index]; validate(row)
+    if (row.sequence !== index + 1) throw new Error('Missing or regressing native input sequence')
+    if (!kinds.has(row.kind)) throw new Error('Invalid native input kind')
+    if (row.elapsedMs < previousMs || row.elapsedMs > complete.elapsedMs) throw new Error('Regressing native input clock')
+    validateInputSnapshotWatermarks(row, startEvents, endEvents, startMs, endMs)
+    previousMs = row.elapsedMs
+    const band = row.elapsedMs < startMs ? 'before' : row.elapsedMs > endMs ? 'after' : 'within'
+    if (band === 'before') before++
+    else if (band === 'after') after++
+    else within++
+    byKind[band][row.kind] = (byKind[band][row.kind] || 0) + 1
+  }
+  if (inputs.length !== complete.inputEvents || nativeInputCount(log) !== inputs.length) {
+    throw new Error('Missing native input records or mismatched diagnostic count')
+  }
+  if (inputs.length < endEvents) throw new Error('Missing native input records through end snapshot watermark')
+  return { buildId, interval: { startMs, endMs }, before, within, after, total: inputs.length,
+    startInputEvents: startEvents, endInputEvents: endEvents, byKind,
+    coverageMs: coverage.elapsedMs, completeMs: complete.elapsedMs }
 }
 function runtimeCounters(log) {
   const firstLines = log.split(/\r?\n/).filter(line => line.startsWith('native-measure: first-present '))
@@ -96,6 +214,7 @@ function intervalCounters(log, firstId, lastId, buildId) {
         || typeof value.buildId !== 'string' || !value.buildId || value.buildId.length > 200
         || !Number.isFinite(value.elapsedMs) || value.elapsedMs < 0
         || !['frames', 'wakeups', 'deadlineWakeups'].every(name => Number.isSafeInteger(value[name]) && value[name] >= 0)
+        || !Number.isSafeInteger(value.inputEvents) || value.inputEvents < 0
         || value.deadlineWakeups > value.wakeups
         || !(value.nextDeadlineMs === null || Number.isFinite(value.nextDeadlineMs) && value.nextDeadlineMs >= 0)) {
       throw new Error('Invalid native counter snapshot')
@@ -106,6 +225,8 @@ function intervalCounters(log, firstId, lastId, buildId) {
       throw new Error('Missing or invalid native snapshot viewport')
     }
     if (snapshots.some(row => row.id === value.id)) throw new Error(`Duplicate native counter snapshot: ${value.id}`)
+    const previous = snapshots.at(-1)
+    if (previous && value.inputEvents < previous.inputEvents) throw new Error('Regressing native input watermark')
     snapshots.push(value)
   }
   const start = snapshots.find(row => row.id === firstId)
@@ -128,6 +249,7 @@ const TRANSITION_NOMINAL_MS = 300
 const TRANSITION_DURATION_BUDGET_MS = [260, 420]
 const TRANSITION_EXPECTED_EPISODES = 6
 const TRANSITION_ACTIVE_DEADLINE_MAX_MS = 100
+const TRANSITION_MAX_SAMPLE_GAP_MS = 100
 
 function transitionTimingSummary(log, buildId) {
   if (typeof log !== 'string' || typeof buildId !== 'string'
@@ -166,6 +288,7 @@ function transitionTimingSummary(log, buildId) {
         || !/^[A-Za-z0-9._-]{1,64}$/.test(value.id || '')
         || value.buildId !== buildId || !Number.isFinite(value.elapsedMs) || value.elapsedMs < 0
         || !['frames', 'wakeups', 'deadlineWakeups'].every(name => Number.isSafeInteger(value[name]) && value[name] >= 0)
+        || !Number.isSafeInteger(value.inputEvents) || value.inputEvents < 0
         || value.deadlineWakeups > value.wakeups
         || !(value.nextDeadlineMs === null || Number.isFinite(value.nextDeadlineMs) && value.nextDeadlineMs >= 0)) {
       throw new Error('Invalid native transition snapshot')
@@ -192,7 +315,7 @@ function transitionTimingSummary(log, buildId) {
     const current = snapshots[index]
     if (viewportKey(current) !== expectedViewport) throw new Error('Native transition interval viewport changed')
     if (current.elapsedMs <= previous.elapsedMs) throw new Error('Regressing native transition clock')
-    for (const name of ['frames', 'wakeups', 'deadlineWakeups']) {
+    for (const name of ['frames', 'wakeups', 'deadlineWakeups', 'inputEvents']) {
       if (current[name] < previous[name]) throw new Error('Regressing native transition counter: ' + name)
     }
   }
@@ -207,7 +330,8 @@ function transitionTimingSummary(log, buildId) {
   const sortedGaps = [...sampleGaps].sort((left, right) => left - right)
   const samplingIntervalMs = sortedGaps[Math.floor(sortedGaps.length / 2)] || 0
   if (!(samplingIntervalMs > 0)) throw new Error('Missing native transition sampling interval')
-  const samplingGapBudgetMs = Math.max(samplingIntervalMs * 3, 50)
+  const samplingGapBudgetMs = TRANSITION_MAX_SAMPLE_GAP_MS
+  const maxSampleGapMs = Math.max(...sampleGaps)
   const isActive = row => row.cssDeadlineMs !== null && row.cssDeadlineMs <= TRANSITION_ACTIVE_DEADLINE_MAX_MS
   const episodes = []
   const makeEpisode = (startIndex, lastActiveIndex, boundaryIndex) => {
@@ -245,7 +369,16 @@ function transitionTimingSummary(log, buildId) {
 
   const failures = []
   const fail = (criterion, observed, expected) => failures.push({ criterion, observed, expected })
-  const nativeInputEvents = nativeInputCount(log)
+  const inputWindow = inputWindowSummary(log, buildId, snapshots[0], last)
+  // Aggregate timing lines are rounded to 0.001ms; input JSON keeps the native clock precision.
+  if (inputWindow.coverageMs > firstPresentMs + 0.001 || inputWindow.completeMs > terminal.elapsedMs + 0.001) {
+    throw new Error('Native input provenance disagrees with presentation or terminal clock')
+  }
+  if (maxSampleGapMs > TRANSITION_MAX_SAMPLE_GAP_MS) {
+    fail('samplingCoverage', maxSampleGapMs, '<= ' + TRANSITION_MAX_SAMPLE_GAP_MS + 'ms between native snapshots')
+  }
+  if (snapshots[0].cssDeadlineMs !== null) fail('setup', snapshots[0].id, 'inactive CSS before first transition')
+  const nativeInputEvents = inputWindow.within
   if (nativeInputEvents) fail('input', nativeInputEvents, 0)
   if (episodes.length !== TRANSITION_EXPECTED_EPISODES) {
     fail('episodes', episodes.length, TRANSITION_EXPECTED_EPISODES)
@@ -271,10 +404,12 @@ function transitionTimingSummary(log, buildId) {
     durationBudgetMs: [...TRANSITION_DURATION_BUDGET_MS],
     samplingIntervalMs,
     samplingGapBudgetMs,
+    maxSampleGapMs,
     activeDeadlineBudgetMs: TRANSITION_ACTIVE_DEADLINE_MAX_MS,
     nativeInputEvents,
+    inputWindow,
     failures,
   }
 }
 
-module.exports = { processMetrics, runtimeCounters, idleSummary, treeVerdict, intervalCounters, transitionTimingSummary, nativeInputCount }
+module.exports = { processMetrics, runtimeCounters, idleSummary, treeVerdict, intervalCounters, transitionTimingSummary, nativeInputCount, nativeInputWindowCount, inputWindowSummary }

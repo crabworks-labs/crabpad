@@ -138,6 +138,10 @@ impl ApplicationHandler<BgEvent> for AppShell {
         if let Ok(f) = std::env::var("CRABPAD_DIAG_BG_SEARCHFILE") { maybe_diag_bg_searchfile(self, &f); }
         if self.window.as_ref().is_none_or(|w| w.id() != id) { return; }
         if self.force_exit { el.exit(); return; }
+        if diag_click_on() && matches!(&event, WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. }
+            | WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }) {
+            diag_click_log(&format!("pointer_event={event:?} mouse_inside={}", self.mouse_inside));
+        }
         match event {
             WindowEvent::CloseRequested => { if self.request_exit() { el.exit(); } }
             WindowEvent::Ime(Ime::Enabled) => self.sync_ime_area(),

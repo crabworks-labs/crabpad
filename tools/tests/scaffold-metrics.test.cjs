@@ -1,9 +1,9 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { processMetrics, runtimeCounters, idleSummary, treeVerdict, intervalCounters } = require('../lib/scaffold-metrics.cjs')
+const { processMetrics, runtimeCounters, idleSummary, treeVerdict, intervalCounters, nativeInputWindowCount } = require('../lib/scaffold-metrics.cjs')
 
 const observation = (id, elapsedMs, changes = {}) => ({ id, buildId: 'actual-generation', elapsedMs,
-  frames: 3, wakeups: 8, deadlineWakeups: 0, nextDeadlineMs: null,
+  frames: 3, wakeups: 8, deadlineWakeups: 0, inputEvents: 0, nextDeadlineMs: null,
   viewport: { width: 1500, height: 1050, dpi: 1.5 }, ...changes })
 
 test('idle counter interval reads exact snapshots instead of borrowing lifetime totals', () => {
@@ -30,6 +30,31 @@ for (const [name, first, last] of [
     assert.throws(() => intervalCounters(log, 'idle-start', 'idle-end', 'actual-generation'), /snapshot|counter|interval|viewport|generation/i)
   })
 }
+
+test('idle counter interval rejects regressing input-record watermarks in intermediate snapshots', () => {
+  const first = observation('idle-start', 1500, { inputEvents: 0 })
+  const middle = observation('settling', 8000, { inputEvents: 1 })
+  const last = observation('idle-end', 32500, { inputEvents: 0 })
+  const log = [first, middle, last].map(row => `native-measure: snapshot ${JSON.stringify(row)}\n`).join('')
+  assert.throws(() => intervalCounters(log, 'idle-start', 'idle-end', 'actual-generation'), /input watermark/i)
+})
+
+test('idle input window counts only sequenced stdout records bounded by native snapshots', () => {
+  const start = observation('idle-start', 1000, { inputEvents: 1 })
+  const end = observation('idle-end', 2000, { inputEvents: 2 })
+  const coverage = { schemaVersion: 1, buildId: 'actual-generation', elapsedMs: 10, diagnostics: true }
+  const rows = [
+    { schemaVersion: 1, buildId: 'actual-generation', sequence: 1, kind: 'CursorMoved', elapsedMs: 900 },
+    { schemaVersion: 1, buildId: 'actual-generation', sequence: 2, kind: 'Focused(false)', elapsedMs: 1500 },
+    { schemaVersion: 1, buildId: 'actual-generation', sequence: 3, kind: 'MouseInput', elapsedMs: 2100 },
+  ]
+  const stdout = `native-measure: input-coverage ${JSON.stringify(coverage)}\n`
+    + rows.map(row => `native-measure: input ${JSON.stringify(row)}\n`).join('')
+  const log = stdout + '[pointer-diag] incoming native_event=MouseInput\n'
+  assert.equal(nativeInputWindowCount(log, 'actual-generation', start, end), 1)
+  const missing = stdout.replace('"sequence":2', '"sequence":3')
+  assert.throws(() => nativeInputWindowCount(missing, 'actual-generation', start, end), /sequence/i)
+})
 
 test('idle counter interval rejects duplicate, malformed or missing snapshots', () => {
   const first = `native-measure: snapshot ${JSON.stringify(observation('idle-start', 1500))}\n`

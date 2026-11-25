@@ -60,6 +60,15 @@
 
 布局960宽/DPR1的17条原脚本文本与接收包一致，但重复已有组合，旧51行矩阵输入未覆盖、缺51份仍未解决。人工查看页在独立页面展示状态、当前及测量时DPR，不改源测试/JS/CSS/封印或补数据；黑底不再是人工结果提示。详情见 [构建与发布状态](../build-release/plan.md)。
 
+## 2026-11-25 动画观测窗口与输入时钟
+
+- `crabpad-native.rs` 在 `CRABPAD_MEASURE` 门控内增加原生输入记录（`measurement_input_record` / `measurement_input_kind` / `measurement_input_complete`）：与 `measurement_snapshot` 同一时钟和 buildId，带递增序号；窗口生命周期事件（`Focused`、`RedrawRequested`、`Ime::Enabled/Disabled`）不计为输入。运行时单测 8/8，重编 exit=0，运行时 SHA-256 `e385bfc2…`。
+- 分类器 `inputWindowSummary` 以首/末实际快照为观察边界，原始事件全部保留，只有窗口内输入进入“期望 0”；`transitionTimingSummary` 另给出不改判定的 `inputWindow.byKind`。
+- 采集器 `native-live-session.cjs` 的合并证据日志改为只收整行并用 UTF-8 解码器：winit 的 stderr 诊断不带缓冲、一行分多次写，旧实现会把 stdout 记录截进诊断行中间（实窗首次观测即出现，分类器如实判证据不完整）。保存的 `native.log` 现即分类器的输入。
+- `tools/tests/native-input-provenance.test.cjs` 按新合同改写（旧格式日志只有诊断行，已被分类器改动弄红而未被跑过）：窗口内输入仍判红、非输入诊断仍不计数、无覆盖声明即证据不完整；引用被改模块的六份测试 123/123。
+- 三次正常动画实窗观测均因桌面真实输入/失焦判 FAIL；六段时长与采样间隙在受扰轮次里落在预算内，不作为验收。慢动画负控与真实指针菜单取证待无人操作的桌面。
+- 证据与分项结论见 [构建与发布状态](../build-release/plan.md) 的 2026-11-25 小节。
+
 ## 待办 / fail-closed 边界（2026-11-23历史轮次）
 
 - **总闸已恢复真实终态，但不是绿色**：`final-verify-r3` 与 `final-verify-r5` 各为 18 门 / 16 通过 / 2 失败、exit=1、signal=null、完整 Node 1189/1189。r3 的 webref 旧封印不符、layout 缺件；r5 的 webref 为 About 单红、layout 因旧输出非空拒绝执行，各轮不混算。清除旧结论表的中断 RED → GREEN/127 条探针保留。布局每轮独占目录补修经行为红样、186/186 局部回归及两轮真实矩阵复跑验证；修复后的完整 `final-verify-r6` 于 2026-11-23 05:10:02.498Z 结束，实际 Node 1191/1191、0 失败/取消/跳过，总闸仍为 16/18、exit=1、signal=null，webref About 单红、layout 本轮 102/102 执行且缺 51 份 envelope。输入前后哈希一致，原始日志及本轮截图/矩阵已保全，不将完整失败终态写成绿色收口。
@@ -74,3 +83,11 @@
 假 DOM 锚点必须带 nextElementSibling；naive 浮层收起是 v-show 不是卸载；
 VVirtualList 行要等 ResizeObserver 收敛环；`scale` 必须在 props 顶层；
 CSS 百分比 inset 进 calc() 整条失效；图像登记只在解析期；全局 image store 测试要串行化。
+
+## 2026-11-25 P0–P4 本地验证终态
+
+- native 输入记录新增单调序号、同源时间戳与 buildId，快照带 `inputEvents` 水位；idle/motion 分类共用双向序号和时钟检查，并验证事件时间落在首末快照的闭区间内。stdout/stderr 按完整行合并、UTF-8 解码；输入、窗口进入/离开及焦点变化均不忽略。动画标准仍为 300ms。
+- 定向回归：六个相关 Node 套件 181/181、窗口套件 19/19、Rust snapshot 水位测试 1/1；完整 Node 串行套件 1239/1239。正常动画三次实窗尝试均因真实桌面输入/焦点事件判 FAIL；3000ms 慢动画负控与真实指针验收未完成，实窗安静时段耗尽后未重启桌面，不能记为运行时交互通过。
+- Release workspace all-targets 测试 exit=0（4 项明确 ignored），Release workspace build exit=0；UI 435/435、`vue-tsc --noEmit` exit=0。完整 `node tools/verify.cjs` 为 18 门 / 16 PASS / 2 FAIL / exit=1。`shot-app-full` 47 帧 fails=0、V 线 2/2、原生 UI 6/6 PASS；这不抵消两项跨引擎输入失败。
+- webref 因当前 source/input seal mismatch 未接受 Browser Use 输入，未形成有效本轮双侧像素比较；layout 执行 102/102，51 行通过、51 行因 `Missing envelope` 缺 Browser envelope。历史 DPR 一致性仍未认证；不补造截图、viewport、DPR 或几何数据。
+- 总闸原始日志、结论、包对账和 checksums 已归档；分项结果及未认证边界见 [构建与发布计划](../build-release/plan.md) 的“2026-11-25 P0–P4 本地验证收口”。该轮为本机验证，不是全绿发布验收；完整活窗、浏览器采集和许可/分发认证仍未完成。

@@ -2,7 +2,7 @@
 
 ## 本次 backend 重组（2026-11-22，验收未收口）
 
-所有 Rust 编译入口在 backend；根 virtual workspace 与 Cargo.lock/.cargo/默认 target 唯一。七个业务 crates、通用 runtime/stylec/assets、host/tools 各归职责，产品入口薄化；K0 CLI 的真实输出与失败退出已核对不变。当前未暂存、未提交、未推送；正式产品打包仍受完整闸门全绿条件限制。
+所有 Rust 编译入口在 backend；根 virtual workspace 与 Cargo.lock/.cargo/默认 target 唯一。七个业务 crates、通用 runtime/stylec/assets、host/tools 各归职责，产品入口薄化；K0 CLI 的真实输出与失败退出已核对不变。**截至 2026-11-22**，当时未暂存、未提交、未推送；正式产品打包仍受完整闸门全绿条件限制。后续轮次见本计划后续日期记录。
 
 ### 已完成与实际轮次
 
@@ -134,6 +134,33 @@
 - 原布局页逐例卸载，结果只留在隐藏JSON中，黑底不是完成提示。为人工观察新增独立只读状态页 `http://127.0.0.1:8768/layout-viewer.html?width=960`（可选480），展示当前/测量DPR、进度、错误、真实记录及原文下载，**未改原index.html/JS/CSS/封印**。实际960查看页显示17条记录/0错误；当前与测量DPR差异仍如实展示，不把它当成缺失的2倍采集。原始输入、接收回执与辅助服务在 `.tmp/test-evidence/2026-11-20-backend-reorganization/editor-pointer-fixes-r1/manual-capture-r1/`。
 - 人工取证仍在使用8768/8781服务，暂不清理target。四项ASR保护、原物料捕获身份、完整活窗/干净机器/独立依赖/许可边界不变；正式包、最终归档及条件提交仍未满足。
 
+## 2026-11-25 复盘后的分项结果（过程记录；终态见末节）
+
+- **口径**：本节按已批准的复盘方案分项登记——有效旧通过、本轮新通过、真实失败、条件阻塞、认证未完成各列各的，不把局部结果拼成完整 18 门，也不宣布全项目收口。上一会话中断在动画观测窗口批的准备步骤，本节含其后的工作；截至本阶段记录形成时，改动留在工作树、未提交；最终提交状态见末节。P0 已把 123 文件 / 80,943,095 字节旧日志、红样、封印与临时源码保全到 `.tmp/test-evidence/2026-11-25-pending-tests-replan-uvrmqg/`，并还原 `crabpad-runtime` 的 `vline/host.rs` 临时回调数插桩（当前文件与 git HEAD 字节一致）。
+- **有效旧通过（磁盘回执可复核，本轮未重跑）**：Ctrl+A 两层漏接修复——快捷键映射与 `AppShell::dispatch` 接线，`appshell::input::keyboard::tests` 两条回归通过（`unfinished-shortcut-sggI42/green-r2.json`，exit=0）；真实 `Ctrl+A` → 输入 → `Ctrl+S` 后磁盘文件 47 字节、SHA-256 与预期一致（`unfinished-product-save-fixed-t9KnU8/exact-save-proof.json`）。这两项只证明各自边界。
+- **仅部分可复核的上一会话结论**：作者窗口的消息关闭、通知动作/关闭、文件读取释放、动画入/离场。磁盘上只有五份带标签的计数快照、真实 IME 提交的诊断行（`native.log` 的 `Ime(Commit("中文"))`）、76 字节样本文件与 exit=0 终态（`unfinished-native-live-r1/`）；画面结论来自会话内目视，无落盘原图，本轮不复核、不计入已验证通过。
+- **动画观测窗口（P1）的代码与分类器已闭合**：`crabpad-native.rs` 在既有 `CRABPAD_MEASURE` 门控内为原生输入输出与快照同一时钟、同一 buildId、带序号的 `native-measure: input*` 记录（`measurement_input_record` / `measurement_input_kind`），运行时单测 8/8、重编 exit=0（运行时 SHA-256 `e385bfc2…`）；`tools/lib/scaffold-metrics.cjs::inputWindowSummary` 以首/末实际快照为窗口把输入分为前/内/后，原始事件全部保留，只有窗口内输入进入“期望 0”，缺覆盖声明、终态、时间或代际不一致一律判证据不完整；`tools/native-live-session.cjs::collectMotionSamples` 记录观察边界。6 段、300ms 声明、260–420ms 预算、至少 4 帧、采样间隙与 20ms/8 秒采样条件均未改。
+- **实窗暴露并修掉的观测链缺陷**：首次实窗观测判“输入序号缺失”。运行时 stdout 上 67 条输入记录序号连续、条条完整；问题在采集器把 stdout 与不带缓冲、一行分多次写的 stderr 诊断按分块拼成一份日志，两条记录被截进诊断行中间。修法是合并日志只收整行（两路各留半行、流结束补齐）并改用 UTF-8 解码器，保存的 `native.log` 即分类器输入；同批两条交错探针、一条多字节探针与一条解码反事实对照。红样 `splice-red-r2`（2 失败 / 33 通过）→ `splice-green` 75/75。随后为 FAIL 行补上不改判定的分窗口输入类型明细 `inputWindow.byKind`（winit 每次失焦都会先发 `ModifiersChanged(空)` 再发 `Focused(false)`，不能读成按键），`attribution-green-r3` 76/76。
+- **同族补漏（上一会话漏跑的测试）**：上一会话改了分类器合同却只跑过三份相关测试，未发现 `tools/tests/native-input-provenance.test.cjs` 已被弄红 24 条（它按旧格式只喂诊断行、缺覆盖声明）。本轮按观测窗口合同改写该文件：16 种窗口内输入仍各自判红并核对类型明细，7 种非输入诊断仍不计数，另补“只有诊断行即证据不完整”的反事实。六份引用了被改模块的测试 123/123（红样 `affected-tests` 24 失败 → `affected-tests-green`）。
+- **夹具**：`target/replanned-motion-normal-r1`（buildId `4860c4c8-…`）与 `target/replanned-motion-slow-r1`（`430f22ad-…`）由官方 `create-scaffold.cjs` 建立后补完作者链，各自离线安装 46 包（npm 10.9.8，无脚本、无网络），运行时即上面那份 `e385bfc2…`。
+- **正常动画三次实窗观测全部 FAIL，判定不改**：r1 窗口内 66 条输入 + 修复前的证据截断 + 失焦后三段 66–114ms 采样间隙；r2 六段 298.8–342.0ms、间隙 ≤30.2ms，唯一红项是 1852ms 窗口失焦的伴随输入；r3 启动瞬间（首份快照之前）一次点击、随后 40 次指针移动落在窗口内并移出、失焦，六段 299.9–335.1ms、间隙 ≤35.3ms。三次都是桌面正在使用造成的真实输入；**时长与间隙达标只是受扰轮次里的观察，不是验收**。派生索引在证据批次 `originals/replanned-closeout-r1/real-window-attempts.json`。
+- **条件阻塞（需无人操作的桌面）**：3000ms 慢动画实窗负控、菜单/设置/会议的真实指针验收均未跑——三次弹窗均被打断，协调请求超时未答，不再重复弹窗。仓库自带 `tools/probe-menu-live.ps1` 的做法（真实指针分步移入、点击后原地停留、BitBlt 桌面真值）能满足“指针持续停留”条件；隔离数据根加诊断日志的取证脚本已备在 `target/verify/replanned-menu-live-r1/`（`menu-live.cjs` / `menu-pointer-capture.ps1`，仅过语法检查）。上一会话已证实菜单按钮被正确命中、mousedown 5 个与 click 1 个回调执行、随后指针回移触发 mouseleave；菜单实现是否完全正确仍不下结论。
+- **浏览器采集（P2）条件阻塞**：本轮执行环境没有合规采集能力（浏览器截图不落盘、不能设视口与倍率），像素链校准、About 重采与缺失的 51 份布局配对均未进行。About 仍是真实像素红（native 1574 / browser 1340 < 1500），不改阈值、不改样式。
+- **许可（P4）机械核对**：三个 ASR 包的 `asr-package.json` 按路径登记许可文件且文件在场，`checksums.json` 只钉模型与词表、不钉许可文本；四份被编辑的许可文本与 HEAD 不同，但不撞任何机械哈希闸（`license-mechanical-check.json`）。这只是在场与钉定核对，不是法律终审；`CANDIDATE_ONLY`、`licensesComplete:false`、`runtimeVerified:false` 不变。真实 LLM、双人会议、干净机器与独立分发仍无本轮证据。
+- **阶段证据**：`.tmp/test-evidence/2026-11-25-replanned-motion-window-r1/`，119 文件 / 14,707,939 字节，逐文件复核 SHA-256；这是此前分项批次的留底，本轮完整 18 门归档见末节。
+
+## 2026-11-25 P0–P4 本地验证收口
+
+- **P0 证据保全**：完整总闸开跑前，将旧 `target/verify` 保存到 `.tmp/test-evidence/2026-11-25-before-full-verify-r1/payload/`，71,404 文件 / 133,865,867 字节，0 哈希不匹配；旧 bundles 另存于 `.tmp/test-evidence/2026-11-25-before-bundle-rebuild-r1/bundles/`。本轮五档 bundles 已重建并 seal，buildId=`4ebf32c+2026-11-25T16-41-00-048Z`；scratch 重算样式表 797 条，与跟踪版 SHA-256 一致（`c1b6afc8154eb789acd958c542f7c0e89273b25b0c6060932d6c80bfcc1f23a9`）。
+- **P1 输入/动画观察链**：原生输入事件现带单调序号、同源时钟与 buildId，snapshot 暴露输入水位；idle 与 motion 共用双向序号/时钟一致性检查，并校验事件时刻确实位于闭区间观察窗口内，窗口边界相等仍计入。stdout/stderr 按整行合并并用 UTF-8 解码，防止分块交错切坏记录。六个相关 Node 套件 181/181、定向窗口套件 19/19、Rust snapshot 水位测试 1/1；300ms 动画标准未变。三次真实正常动画轮均被桌面输入/焦点事件正确判为 FAIL；3000ms 慢动画负控、真实指针菜单验收未完成，不能写成动画行为已验收。
+- **P2 Browser Use / layout**：webref 仍 fail-closed：输入 `target/webref-capture-final-r6/browser-results.json` 的 source/input seal 与当前源码不匹配，未作为有效采集，也未执行有效跨引擎像素比较。layout 确实执行 102/102 组，其中 51 行比较通过、51 行因 `Missing envelope` 缺少 Browser 记录；历史 `captureTimeDprConsistencyVerified:false` 保留。没有补造截图、viewport、DPR 或矩形。
+- **P3 构建与本地测试**：`cargo build --offline --locked --release --workspace` exit=0；`cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1` exit=0，4 项明确 ignored。UI `npm test` 435/435、`vue-tsc --noEmit` exit=0。完整 `node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"` 为 1239/1239、0 失败/取消/跳过，耗时 4411.3 秒。`git diff --check` exit=0，仅有既存 LF/CRLF 转换提示。
+- **P3 18 门终态**：`node tools/verify.cjs` 于本轮真实结束，18 门 / 16 PASS / 2 FAIL / exit=1，`target/verify/logs/` 正好 18 份。12 个装载/覆盖/ASR/口径门全 PASS；截图 `shot-app-full` 47 帧 fails=0、`shot-vline` 2/2、`shot-ui` 6/6 ALL PASS。两红仅为：webref 的 current source/input seal mismatch；layout 102/102 执行、51/102 比较行在场、51 个 Browser envelope 缺失。不得把它记作整体绿色或发布认证。
+- **P4 机械核对**：本轮四份受保护 ASR license 文件与候选包副本 SHA-256 一致；license 文件保持原样且排除本次提交。机械在场/哈希核对不构成许可解释或法律审查，`CANDIDATE_ONLY`、`licensesComplete:false`、`runtimeVerified:false` 不变。
+- **候选包对账（非发布认证）**：`target/dist-app/` 候选目录包 317.2 MB，zip 215,487,237 字节。归档 `package.txt` 中 Release 与包内 exe SHA-256 均为 `f43793238c5afce8ce51b7fe8023f81bfc64aad134325117752ce0e6f56fe640`（19,077,632 字节，逐字节相同）；zip SHA-256=`7a31ec836538439c84b9b965ec04641cf7c7aeef9dc6cf7548519934a9b0a7ac`，manifest SHA-256=`aa8bed650341d38e44f41a311ceb965160ba2cb6ea62b87dc4bd8105135b7b3d`。候选包不代表正式包、干净机器、独立分发或法律认证。
+- **最终归档**：完整归档位于 `.tmp/evroot/.tmp/test-evidence/2026-11-25-final-closeout-r2/`，共 82,002 个文件：82,000 份 verify 留底（含 18 份原始门日志）、`package.txt`、`checksums.txt`。原始 verify 有 54 个测试目录 junction，首轮 `archive-evidence` 因其把 junction 当文件复制而 fail-closed；未覆盖原证据或引用失败的 r1。r2 在隔离副本中不跟随 junction，所有 81,999 个普通文件经 robocopy 列表核对为零差异，并将 54 个链接路径/目标记录在 `reparse-points.json`（SHA-256=`9848077eabd595cc070983c98ec9f566acf4a7bac0def89a31933c6a10437e6d`），再由原 `archive-evidence` 工具归档。`checksums.txt` 的 82,001 条记录已逐条重算，覆盖 201,727,981 字节，0 mismatch；该文件不自列，SHA-256=`d18afcc7eadf4e5d73f9a3f98a6e70cb38f05af09f2d6afb3f4aeaa951632181`。
+- **仍未认证**：无人操作桌面下的慢动画负控与真实指针验收、有效官方 Browser Use seal、完整 layout Browser envelope/DPR 一致性、干净机器启动、真实 LLM/双人会议、独立依赖分发、ASR 许可终审均未完成。未重启真实桌面、未推送；四份 ASR license 改动留在工作树，不进入本任务提交。
+
 ## 历史基线（不是本次结果）
 
 2026-11-18/19：workspace lib 771/0/1、verify 16/18（webref/layout 缺官方采集照 FAIL）、UI 434/434、smoke 7/7。脚手架候选约 36.6 MB，不含产品完整 ASR 包；旧产品含 ASR 的体积不能与候选混算。
@@ -147,3 +174,5 @@
 ## 未完成与未认证边界
 
 完整总闸的真实失败终态已恢复，最终绿色收口仍未完成：webref About 单红、layout 缺失配对及 DPR 差异、作者文件/消息关闭/通知/IME/drop/动画和前台遮挡、产品默认轮非零退出原因及菜单/设置/会议交互、正式包内独立复核与最终证据清单仍待验收。默认/裸路径启动的局部上屏观察与各自退出回执已取得，但不能代替完整产品验收。输入来源不能归属的窗口暂停补验，其余离线核对继续；不臆断原因或参与者。干净机器、独立依赖分发、再分发许可终审及现场效果按各自证据验收。缺官方能力照 FAIL，不从 shell 启动浏览器，不弱化门控组包；条件未满足不提交未经验证的收口结论。
+
+2026-11-25 复盘后仍未完成的必需项：动画时序的未受扰实窗验证与 3000ms 慢动画负控（代码与分类器已闭合，三次实窗均被桌面输入打断）、菜单/设置/会议与异常退出的真实指针验收、About 像素红与 51 份布局配对（缺合规浏览器采集）、作者窗口画面结论的落盘原图、干净机器/独立分发/许可终审。详见上面 2026-11-25 小节。

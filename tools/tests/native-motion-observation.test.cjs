@@ -36,13 +36,43 @@ function harness(options = {}) {
   Object.assign(child, { pid: 321, exitCode: null, stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: new EventEmitter() })
   // Use actual newline bytes for the same line framing as the real runner.
   const send = (value, stderr = false) => child[stderr ? 'stderr' : 'stdout'].emit('data', Buffer.from(value + String.fromCharCode(10)))
+  let inputEvents = 0
+  const sendInput = (event, elapsedMs = 200 + state.now) => {
+    const focus = event.startsWith('Focused(') ? event.slice(0, event.indexOf(')') + 1) : null
+    const kind = event.startsWith('Ime(Commit') ? 'ImeCommit'
+      : event.startsWith('Ime(Preedit') ? 'ImePreedit' : focus || /^\w+/.exec(event)[0]
+    const record = 'native-measure: input ' + JSON.stringify({ schemaVersion: 1, buildId, sequence: ++inputEvents, kind, elapsedMs })
+    if (options.delayedDiagnostic) {
+      send(record)
+      setImmediate(() => send('[pointer-diag] incoming native_event=' + event, true))
+      return
+    }
+    if (options.splicedDiagnostic) {
+      // The real runtime writes unbuffered stderr in several pieces per diagnostic line, so a
+      // stdout record can arrive between two pieces of one line (observed in a real window).
+      const diagnostic = '[pointer-diag] incoming native_event=' + event + ' { device_id: DeviceId(DeviceId(0)) } pointer_inside=true'
+      const cut = diagnostic.indexOf(' { device_id')
+      child.stderr.emit('data', Buffer.from(diagnostic.slice(0, cut)))
+      send(record)
+      child.stderr.emit('data', Buffer.from(diagnostic.slice(cut) + String.fromCharCode(10)))
+      return
+    }
+    if (options.splitUtf8) {
+      // A pipe chunk boundary can fall inside one multi-byte character of a diagnostic line.
+      const bytes = Buffer.from('[pointer-diag] incoming native_event=' + event + String.fromCharCode(10))
+      const cut = bytes.findIndex(byte => byte >= 0xe0) + 1
+      assert.ok(cut > 1, 'the diagnostic must contain a multi-byte character')
+      child.stderr.emit('data', bytes.subarray(0, cut)); child.stderr.emit('data', bytes.subarray(cut))
+    } else send('[pointer-diag] incoming native_event=' + event, true)
+    send(record)
+  }
   const snapshot = id => {
     const elapsedMs = 200 + state.now, phase = elapsedMs % 1000
     const active = !options.interactive && elapsedMs >= 1000 && elapsedMs < 6000 + (options.slow ? 1700 : 340)
       && (options.slow || phase < 340)
     if (active && (!options.endpointsOnly || phase === 0 || phase === 320)) { state.frames++; state.deadlineWakeups++ }
     const row = { id, buildId: options.wrongBuild ? 'wrong-build' : buildId, elapsedMs, frames: state.frames,
-      wakeups: ++state.wakeups, deadlineWakeups: state.deadlineWakeups,
+      wakeups: ++state.wakeups, deadlineWakeups: state.deadlineWakeups, inputEvents,
       nextDeadlineMs: active ? 10 : options.interactive ? null : 500, cssDeadlineMs: options.timerOnly ? null : active ? 10 : null,
       viewport: { width: 960, height: 760, dpi: 1 } }
     if (options.missingCss) delete row.cssDeadlineMs
@@ -53,10 +83,10 @@ function harness(options = {}) {
   child.stdin.write = bytes => {
     const request = JSON.parse(bytes); requests.push(request)
     assert.equal(request.op, 'measure', 'observer must never synthesize an author/UI operation')
-    if (!options.dropSnapshot) send('native-measure: snapshot ' + JSON.stringify(snapshot(request.id)))
     if (options.input && (options.interactive ? request.id === 'unit-end' : requests.length === 40)) {
-      send('incoming native_event=' + (typeof options.input === 'string' ? options.input : 'CursorMoved'), true)
+      sendInput(typeof options.input === 'string' ? options.input : 'CursorMoved')
     }
+    if (!options.dropSnapshot) send('native-measure: snapshot ' + JSON.stringify(snapshot(request.id)))
     if (options.pipeError && requests.length === 40) child.stdin.emit('error', new Error('Unit broken observation pipe'))
     return true
   }
@@ -64,11 +94,13 @@ function harness(options = {}) {
     assert.deepEqual(JSON.parse(bytes), { op: 'close' })
     state.closed++; child.stdin.writable = false
     const finish = () => {
+      if (options.postWindowInput) sendInput('MouseInput', 200.5 + state.now)
+      if (!options.noInputTerminal) send('native-measure: input-complete ' + JSON.stringify({ schemaVersion: 1, buildId, inputEvents, elapsedMs: 201 + state.now }))
       if (!options.noTerminal) send('native-measure: complete frames=' + state.frames + ' wakeups=' + state.wakeups
         + ' deadlineWakeups=' + state.deadlineWakeups + ' elapsedMs=' + (201 + state.now))
       child.exitCode = options.exit || 0; child.emit('exit', child.exitCode, null)
       queueMicrotask(() => {
-        if (options.lateInput) send('incoming native_event=MouseInput', true)
+        if (options.lateInput) send('[pointer-diag] incoming native_event=MouseInput', true)
         child.emit('close', child.exitCode, null)
       })
     }
@@ -123,7 +155,11 @@ function harness(options = {}) {
   const localRequire = name => name === 'node:fs' ? outputFs
     : name === 'node:child_process' ? { spawn(exe, args) {
       assert.equal(exe, runtime); assert.deepEqual(Array.from(args), ['--root', generation, '--dev-pipe'])
-      state.spawned++; queueMicrotask(() => send('native-measure: first-present ms=125 build=' + buildId)); return child
+      state.spawned++; queueMicrotask(() => {
+        if (!options.noInputCoverage) send('native-measure: input-coverage ' + JSON.stringify({ schemaVersion: 1, buildId, elapsedMs: 0, diagnostics: true }))
+        if (options.startupInput) sendInput('CursorMoved', 100)
+        send('native-measure: first-present ms=125 build=' + buildId)
+      }); return child
     } }
     : name === 'node:perf_hooks' ? { performance: { now: () => state.now } }
     : name === './lib/incremental-evidence.cjs' ? { identity, plain: name => {
@@ -177,7 +213,8 @@ test('interactive idle control executes real settling and idle classifiers befor
   assert.equal(result.budgetPass, true)
   assert.equal(result.samples.length, 7)
 })
-for (const input of ['MouseWheel { delta: LineDelta(0.0, 1.0) }', 'Ime(Commit("unit"))']) {
+for (const input of ['MouseWheel { delta: LineDelta(0.0, 1.0) }', 'Ime(Commit("unit"))',
+  'CursorEntered { device_id: unit }', 'CursorLeft { device_id: unit }', 'Focused(true)', 'Focused(false)']) {
   test('interactive idle API refuses zero-input evidence for ' + input.split(/[ ({]/)[0], async () => {
     const { h, result } = await interactiveIdle({ input })
     assert.equal(result.status, 'IDLE_INTERRUPTED_BY_NATIVE_INPUT')
@@ -185,10 +222,20 @@ for (const input of ['MouseWheel { delta: LineDelta(0.0, 1.0) }', 'Ime(Commit("u
     assert.equal(h.state.exitCode, 1)
   })
 }
+test('idle input records remain authoritative when their stderr diagnostic arrives after the end snapshot', async () => {
+  const { h, result } = await interactiveIdle({
+    input: 'MouseInput { state: Pressed }', delayedDiagnostic: true,
+  })
+  assert.equal(result.nativeInputEvents, 1)
+  assert.equal(result.status, 'IDLE_INTERRUPTED_BY_NATIVE_INPUT')
+  assert.equal(result.budgetPass, false)
+  assert.equal(h.state.exitCode, 1)
+})
+
 test('interactive idle criterion rejects a legacy three-family parser counterfactual', async () => {
   const current = fs.readFileSync(file, 'utf8')
-  const control = current.replace('      const inputs = nativeInputCount(log.slice(before))',
-    '      const inputs = (log.slice(before).match(/incoming native_event=(?:CursorMoved|MouseInput|KeyboardInput)/g) || []).length')
+  const control = current.replace('const inputs = nativeInputWindowCount(stdout, prepared.buildId, startSnapshot, endSnapshot)',
+    'const inputs = (log.match(/\\[pointer-diag\\] incoming native_event=(?:CursorMoved|MouseInput|KeyboardInput)/g) || []).length')
   assert.notEqual(control, current)
   const { result } = await interactiveIdle({ input: 'MouseWheel { delta: LineDelta(0.0, 1.0) }', sourceControl: control })
   assert.throws(() => assert.equal(result.status, 'IDLE_INTERRUPTED_BY_NATIVE_INPUT'), { code: 'ERR_ASSERTION' })
@@ -204,7 +251,69 @@ test('bounded sampler schedules existing measure requests every 20ms for 8000ms'
   assert.equal(result.intervalMs, 20)
   assert.ok(result.durationMs >= 8000)
   assert.equal(result.sampleCount, 401)
+  assert.equal(result.firstId, ids[0])
+  assert.equal(result.lastId, ids.at(-1))
+  assert.equal(result.startMs, 200)
+  assert.equal(result.endMs, 8200)
 })
+
+for (const [name, options, before, after] of [
+  ['startup native input', { startupInput: true }, 1, 0],
+  ['post-window native input', { postWindowInput: true }, 0, 1],
+]) {
+  test('timing classifies but does not discard ' + name, async () => {
+    const h = await observe(options), result = h.report()
+    assert.equal(result.budgetPass, true)
+    assert.deepEqual([result.inputWindow.before, result.inputWindow.within, result.inputWindow.after], [before, 0, after])
+    assert.equal(result.nativeInputEvents, 0)
+    assert.match(h.disk.get(path.join(h.output, 'native.log')).toString(), /incoming native_event=/)
+  })
+}
+
+for (const [name, options, expected] of [
+  ['startup input', { startupInput: true }, { status: 'TRANSITION_WINDOW_TIMING_PASS', window: [1, 0, 0], failures: [] }],
+  ['in-window input', { input: true }, { status: 'TRANSITION_WINDOW_TIMING_FAIL', window: [0, 1, 0], failures: ['input'] }],
+]) {
+  test('stderr diagnostic pieces around a stdout record cannot splice ' + name + ' evidence', async () => {
+    const h = await observe({ ...options, splicedDiagnostic: true }), result = h.report()
+    assert.equal(result.status, expected.status, JSON.stringify(result))
+    assert.deepEqual([result.inputWindow.before, result.inputWindow.within, result.inputWindow.after], expected.window)
+    assert.deepEqual(result.failures.map(row => row.criterion), expected.failures)
+    // The saved evidence log is the classifier's input: each record and each diagnostic stays on its own line.
+    const saved = h.disk.get(path.join(h.output, 'native.log')).toString()
+    assert.equal(saved.split(/\r?\n/).filter(line => line.startsWith('native-measure: input ')).length, 1)
+    assert.match(saved, /\[pointer-diag\] incoming native_event=CursorMoved \{ device_id: DeviceId\(DeviceId\(0\)\) \} pointer_inside=true/)
+    assert.equal(metrics.transitionTimingSummary(saved, buildId).status, expected.status)
+  })
+}
+
+test('a multi-byte diagnostic character split across pipe chunks stays intact in the evidence', async () => {
+  const h = await observe({ input: 'Ime(Commit("中文"))', splitUtf8: true }), result = h.report()
+  assert.deepEqual([result.inputWindow.before, result.inputWindow.within, result.inputWindow.after], [0, 1, 0])
+  assert.deepEqual(result.failures.map(row => row.criterion), ['input'])
+  const saved = h.disk.get(path.join(h.output, 'native.log')).toString()
+  assert.match(saved, /\[pointer-diag\] incoming native_event=Ime\(Commit\("中文"\)\)/)
+  assert.doesNotMatch(saved, /\uFFFD/)
+})
+
+test('evidence decoding counterfactual: plain per-chunk toString corrupts the split character', async () => {
+  const current = fs.readFileSync(file, 'utf8')
+  const control = current.replace('outText.write(bytes)', 'bytes.toString()').replace('errText.write(bytes)', 'bytes.toString()')
+  assert.notEqual(control, current)
+  const h = await observe({ input: 'Ime(Commit("中文"))', splitUtf8: true, sourceControl: control }), result = h.report()
+  const saved = h.disk.get(path.join(h.output, 'native.log')).toString()
+  assert.match(saved, /\uFFFD/, 'the intact-character assertion must be able to fail')
+  assert.deepEqual(result.failures.map(row => row.criterion), ['input'])
+})
+
+for (const options of [{ noInputCoverage: true }, { noInputTerminal: true }]) {
+  test('timing cannot certify missing native input provenance ' + JSON.stringify(options), async () => {
+    const h = await observe(options), result = h.report()
+    assert.equal(result.budgetPass, false)
+    assert.ok(result.failures.some(row => row.criterion === 'evidence'))
+    assert.match(result.error, /input.*coverage|input.*terminal/i)
+  })
+}
 
 test('motion mode records six classified spans from its actual protocol and closes normally', async () => {
   const h = await observe(), result = h.report()
@@ -241,7 +350,7 @@ for (const [name, options, criterion] of [
   ['slow overlapping control', { slow: true, fixture: 'motion-slow' }, 'duration'],
   ['endpoint-only presentation', { endpointsOnly: true }, 'frames'],
   ['stderr native input', { input: true }, 'input'],
-  ['stderr input after process exit', { lateInput: true }, 'input'],
+  ['unpaired stderr input after process exit', { lateInput: true }, 'evidence'],
   ['broken observation pipe', { pipeError: true }, 'protocol'],
   ['nonzero runtime exit', { exit: 7 }, 'exit'],
 ]) {

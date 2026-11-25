@@ -203,6 +203,7 @@ struct App {
     scroll: crabpad_runtime::scroll::ScrollState,
     system_media: [bool;2],
     measurement_started: Option<Instant>,
+    measured_input_events: u64,
     rendered_frames: u64,
     measured_wakeups: u64,
     measured_deadline_wakeups: u64,
@@ -220,6 +221,24 @@ impl App {
         }
     }
 
+    fn measurement_input_record(&mut self, event: &WindowEvent) -> Option<serde_json::Value> {
+        let kind = measurement_input_kind(event)?;
+        let started = self.measurement_started?;
+        self.measured_input_events = self.measured_input_events.checked_add(1).expect("native input counter overflow");
+        Some(serde_json::json!({
+            "schemaVersion": 1, "buildId": self.last_build, "sequence": self.measured_input_events,
+            "elapsedMs": started.elapsed().as_secs_f64() * 1000.0, "kind": kind,
+        }))
+    }
+
+    fn measurement_input_complete(&self) -> Option<serde_json::Value> {
+        let started = self.measurement_started?;
+        Some(serde_json::json!({
+            "schemaVersion": 1, "buildId": self.last_build, "inputEvents": self.measured_input_events,
+            "elapsedMs": started.elapsed().as_secs_f64() * 1000.0,
+        }))
+    }
+
     fn measurement_snapshot(&self, id: &str) -> Option<serde_json::Value> {
         let started = self.measurement_started?;
         if id.is_empty() || id.len() > 64
@@ -235,6 +254,7 @@ impl App {
             "elapsedMs": now.duration_since(started).as_secs_f64() * 1000.0,
             "frames": self.rendered_frames, "wakeups": self.measured_wakeups,
             "deadlineWakeups": self.measured_deadline_wakeups,
+            "inputEvents": self.measured_input_events,
             "nextDeadlineMs": self.measured_next_deadline.map(|at| at.saturating_duration_since(now).as_secs_f64() * 1000.0),
             "cssDeadlineMs": self.app.css_deadline().map(|at| at.saturating_duration_since(now).as_secs_f64() * 1000.0),
             "viewport": viewport,
@@ -1366,15 +1386,35 @@ impl App {
 }
 
 // Diagnostic classification does not dispatch input or schedule work.
+fn measurement_input_kind(event: &WindowEvent) -> Option<&'static str> {
+    match event {
+        WindowEvent::CursorEntered { .. } => Some("CursorEntered"),
+        WindowEvent::CursorLeft { .. } => Some("CursorLeft"),
+        WindowEvent::Focused(focused) => Some(if *focused { "Focused(true)" } else { "Focused(false)" }),
+        WindowEvent::CursorMoved { .. } => Some("CursorMoved"),
+        WindowEvent::MouseInput { .. } => Some("MouseInput"),
+        WindowEvent::KeyboardInput { .. } => Some("KeyboardInput"),
+        WindowEvent::MouseWheel { .. } => Some("MouseWheel"),
+        WindowEvent::Touch(_) => Some("Touch"),
+        WindowEvent::ModifiersChanged(_) => Some("ModifiersChanged"),
+        WindowEvent::PinchGesture { .. } => Some("PinchGesture"),
+        WindowEvent::PanGesture { .. } => Some("PanGesture"),
+        WindowEvent::RotationGesture { .. } => Some("RotationGesture"),
+        WindowEvent::DoubleTapGesture { .. } => Some("DoubleTapGesture"),
+        WindowEvent::TouchpadPressure { .. } => Some("TouchpadPressure"),
+        WindowEvent::HoveredFile(_) => Some("HoveredFile"),
+        WindowEvent::HoveredFileCancelled => Some("HoveredFileCancelled"),
+        WindowEvent::DroppedFile(_) => Some("DroppedFile"),
+        WindowEvent::Ime(Ime::Commit(_)) => Some("ImeCommit"),
+        WindowEvent::Ime(Ime::Preedit(_, _)) => Some("ImePreedit"),
+        _ => None,
+    }
+}
+
 fn diagnostic_native_event(event: &WindowEvent) -> bool {
-    matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::CursorMoved { .. }
-        | WindowEvent::KeyboardInput { .. } | WindowEvent::CursorEntered { .. }
-        | WindowEvent::CursorLeft { .. } | WindowEvent::Focused(_) | WindowEvent::RedrawRequested
-        | WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_) | WindowEvent::TouchpadPressure { .. }
-        | WindowEvent::ModifiersChanged(_) | WindowEvent::PinchGesture { .. } | WindowEvent::PanGesture { .. }
-        | WindowEvent::RotationGesture { .. } | WindowEvent::DoubleTapGesture { .. }
-        | WindowEvent::HoveredFile(_) | WindowEvent::HoveredFileCancelled | WindowEvent::DroppedFile(_)
-        | WindowEvent::Ime(Ime::Commit(_) | Ime::Preedit(_, _)))
+    measurement_input_kind(event).is_some()
+        || matches!(event, WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. }
+            | WindowEvent::Focused(_) | WindowEvent::RedrawRequested)
 }
 
 impl ApplicationHandler<HostEvent> for App {
@@ -1434,6 +1474,9 @@ impl ApplicationHandler<HostEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(record) = self.measurement_input_record(&event) {
+            println!("native-measure: input {record}");
+        }
         if std::env::var("CRABPAD_DIAG_POINTER").ok().as_deref() == Some("1")
             && diagnostic_native_event(&event) {
             let dpi = self.window.as_ref().map(|window| window.scale_factor() as f32).unwrap_or(1.0);
@@ -1576,8 +1619,19 @@ fn run() -> Result<(), String> {
     let mut window_app = App { app, font, swash, scene: canvas, window: None, renderer: None, snapshot: None, loader: None, animation_visible: true, animation_visibility: Default::default(),
         pointer: (0.0, 0.0), pointer_tracker: PointerTracker::default(), pointer_inside: true, pointer_syncing: false, keyboard_pressed: None, selecting: false, document_selection: None, file_worker: Some(file_worker), picker_worker: Some(picker_worker), pending_picker: None, picker_request: 0, file_hover_target: None, file_hover_active: false, file_hover_accepted: false,
             pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title, size, error: None,
-        dev_error: None, script_hash, dev_revision, last_build: package.build_id, focus: None, form: None, modifiers: ModifiersState::empty(), scroll, system_media:preferences, measurement_started, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None };
+        dev_error: None, script_hash, dev_revision, last_build: package.build_id, focus: None, form: None, modifiers: ModifiersState::empty(), scroll, system_media:preferences, measurement_started, measured_input_events:0, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None };
+    if let Some(started) = window_app.measurement_started {
+        let coverage = serde_json::json!({
+            "schemaVersion": 1, "buildId": window_app.last_build,
+            "elapsedMs": started.elapsed().as_secs_f64() * 1000.0,
+            "diagnostics": std::env::var("CRABPAD_DIAG_POINTER").as_deref() == Ok("1"),
+        });
+        println!("native-measure: input-coverage {coverage}");
+    }
     event_loop.run_app(&mut window_app).map_err(|e| e.to_string())?;
+    if let Some(input) = window_app.measurement_input_complete() {
+        println!("native-measure: input-complete {input}");
+    }
     if let Some(started)=window_app.measurement_started {
         println!("native-measure: complete frames={} wakeups={} deadlineWakeups={} elapsedMs={:.3}",
             window_app.rendered_frames, window_app.measured_wakeups, window_app.measured_deadline_wakeups, started.elapsed().as_secs_f64()*1000.0);
@@ -1688,16 +1742,18 @@ mod tests {
             app.rendered_frames = 7;
             app.measured_wakeups = 12;
             app.measured_deadline_wakeups = 2;
-            let before = (app.rendered_frames, app.measured_wakeups, app.measured_deadline_wakeups, app.next_deadline(started));
+            app.measured_input_events = 7;
+            let before = (app.rendered_frames, app.measured_wakeups, app.measured_deadline_wakeups, app.measured_input_events, app.next_deadline(started));
             let snapshot = app.measurement_snapshot("idle-start").expect("gated real measurement snapshot");
             assert_eq!(snapshot["id"], "idle-start");
             assert_eq!(snapshot["buildId"], "A");
             assert_eq!(snapshot["frames"], 7);
             assert_eq!(snapshot["wakeups"], 12);
             assert_eq!(snapshot["deadlineWakeups"], 2);
+            assert_eq!(snapshot["inputEvents"], 7);
             assert!(snapshot["elapsedMs"].as_f64().is_some_and(|value| value >= 0.0));
             assert_eq!(snapshot["nextDeadlineMs"], serde_json::Value::Null);
-            assert_eq!(before, (app.rendered_frames, app.measured_wakeups, app.measured_deadline_wakeups, app.next_deadline(started)),
+            assert_eq!(before, (app.rendered_frames, app.measured_wakeups, app.measured_deadline_wakeups, app.measured_input_events, app.next_deadline(started)),
                 "observation cannot pump callbacks, redraw, increment counters or add a deadline");
             for invalid in ["", "../idle", "line\nbreak", &"x".repeat(65)] {
                 assert!(app.measurement_snapshot(invalid).is_none(), "bounded snapshot identity: {invalid:?}");
@@ -1875,6 +1931,70 @@ mod tests {
     }
 
     #[test]
+    fn measurement_input_records_are_gated_and_share_the_snapshot_clock() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let mut state = state("globalThis.VLINE={mount(){return ''},take(){return ''},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}");
+            let event = WindowEvent::Ime(Ime::Commit("中文".into()));
+            assert!(state.measurement_input_record(&event).is_none());
+            assert!(state.measurement_input_complete().is_none());
+            assert_eq!(state.measured_input_events, 0);
+            state.measurement_started = Some(Instant::now() - Duration::from_millis(20));
+            let first = state.measurement_input_record(&event).unwrap();
+            let snapshot = state.measurement_snapshot("input-boundary").unwrap();
+            let second = state.measurement_input_record(&WindowEvent::Ime(Ime::Preedit("中".into(), None))).unwrap();
+            let complete = state.measurement_input_complete().unwrap();
+            assert_eq!(first["buildId"], snapshot["buildId"]);
+            assert_eq!(first["sequence"], 1);
+            assert_eq!(snapshot["inputEvents"], 1, "the snapshot watermark must include every earlier input record");
+            assert_eq!(second["sequence"], 2);
+            assert_eq!(first["kind"], "ImeCommit");
+            assert_eq!(second["kind"], "ImePreedit");
+            assert_eq!(complete["inputEvents"], 2);
+            assert!(first["elapsedMs"].as_f64().unwrap() >= 20.0);
+            assert!(first["elapsedMs"].as_f64().unwrap() <= snapshot["elapsedMs"].as_f64().unwrap());
+            assert!(snapshot["elapsedMs"].as_f64().unwrap() <= second["elapsedMs"].as_f64().unwrap());
+            assert!(second["elapsedMs"].as_f64().unwrap() <= complete["elapsedMs"].as_f64().unwrap());
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn measurement_input_records_include_window_entry_exit_and_focus_changes() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let device_id = winit::event::DeviceId::dummy();
+            let mut state = state(r#"globalThis.VLINE={mount(){return ''},take(){return ''},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}"#);
+            state.measurement_started = Some(Instant::now());
+            let events = [WindowEvent::CursorEntered { device_id }, WindowEvent::CursorLeft { device_id },
+                WindowEvent::Focused(true), WindowEvent::Focused(false)];
+            let expected = ["CursorEntered", "CursorLeft", "Focused(true)", "Focused(false)"];
+            for (event, expected) in events.into_iter().zip(expected) {
+                let record = state.measurement_input_record(&event)
+                    .unwrap_or_else(|| panic!("window/focus input was not recorded: {event:?}"));
+                assert_eq!(record["kind"], expected);
+            }
+            assert_eq!(state.measured_input_events, 4);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn measurement_input_records_do_not_count_redraw_or_ime_lifecycle_as_input() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let mut state = state("globalThis.VLINE={mount(){return ''},take(){return ''},timerWaitMs(){return '-1'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}");
+            state.measurement_started = Some(Instant::now());
+            for event in [WindowEvent::RedrawRequested,
+                WindowEvent::Ime(Ime::Enabled), WindowEvent::Ime(Ime::Disabled)] {
+                assert!(state.measurement_input_record(&event).is_none());
+            }
+            assert_eq!(state.measured_input_events, 0);
+            let record = state.measurement_input_record(&WindowEvent::HoveredFileCancelled).unwrap();
+            assert_eq!(record["kind"], "HoveredFileCancelled");
+            assert_eq!(record["sequence"], 1);
+            assert_eq!(state.rendered_frames, 0);
+            assert_eq!(state.measured_wakeups, 0);
+            assert!(state.measured_next_deadline.is_none());
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn explicit_media_configuration_and_system_preferences_are_readable_and_validated() {
         let mut package=package("M",1);
         package.files.insert("native.config.json".into(),br#"{"colorScheme":"dark","reducedMotion":"reduce"}"#.to_vec());
@@ -1897,7 +2017,7 @@ mod tests {
             loader: None, animation_visible: true, animation_visibility: Default::default(), pointer: (0.0, 0.0), pointer_tracker: PointerTracker::default(), pointer_inside: true, pointer_syncing: false, keyboard_pressed: None, selecting: false, document_selection: None, file_worker: None, picker_worker: None, pending_picker: None, picker_request: 0, file_hover_target: None, file_hover_active: false, file_hover_accepted: false,
             pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title: String::new(), size: (960, 640), error: None,
             dev_error: None, script_hash: Some("a".repeat(64)), dev_revision: Some(DevRevision { session_id: "test-session".into(), revision: 1 }),
-            last_build: "A".into(), focus: None, form: None, modifiers: ModifiersState::empty(), scroll: Default::default(), system_media:[false,false], measurement_started:None, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None }
+            last_build: "A".into(), focus: None, form: None, modifiers: ModifiersState::empty(), scroll: Default::default(), system_media:[false,false], measurement_started:None, measured_input_events:0, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None }
     }
 
     #[test]

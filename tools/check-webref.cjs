@@ -168,7 +168,7 @@ function evalInvariant(img, inv) {
     const within = !inv.w || (box.w >= inv.w[0] && box.w <= inv.w[1])
     return {
       ok: within && n >= inv.min,
-      detail: `盒(${box.x},${box.y},${box.w}×${box.h}) 文字带=${n}≥${inv.min}`,
+      detail: `盒(${box.x},${box.y},${box.w}×${box.h}) 文字带=${n}${n >= inv.min ? '≥' : '<'}${inv.min}`,
       box,
       count: n,
     }

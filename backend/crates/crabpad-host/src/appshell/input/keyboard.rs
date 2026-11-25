@@ -1,6 +1,58 @@
 //! 全局快捷键与编辑器导航。表单先消费 keydown，不误改背后的文档。
 use super::*;
 
+fn keyboard_action(key: &Key, ctrl: bool, shift: bool) -> Option<&'static str> {
+    if !ctrl { return None; }
+    let Key::Character(c) = key else { return None };
+    if c.eq_ignore_ascii_case("n") { Some("file.new") }
+        else if c.eq_ignore_ascii_case("a") { Some("editor.action.selectAll") }
+        else if c.eq_ignore_ascii_case("o") { Some("file.open") }
+        else if c.eq_ignore_ascii_case("s") { if shift { Some("file.saveAs") } else { Some("file.save") } }
+        else if c.eq_ignore_ascii_case("z") && !shift { Some("edit.undo") }
+        else if c.eq_ignore_ascii_case("y") || (c.eq_ignore_ascii_case("z") && shift) { Some("edit.redo") }
+        else if c.eq_ignore_ascii_case("c") { Some("edit.copy") }
+        else if c.eq_ignore_ascii_case("x") { Some("edit.cut") }
+        else if c.eq_ignore_ascii_case("v") { Some("edit.paste") }
+        else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_a_selects_the_native_document_without_inserting_text() {
+        for character in ["a", "A"] {
+            let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+            app.new_tab();
+            let text = "中文😀 first\n第二行 abc\n末行";
+            app.tabs[app.active].surface.replace_all(text);
+            let action = keyboard_action(&Key::Character(character.into()), true, false);
+            assert_eq!(action, Some("editor.action.selectAll"));
+            app.dispatch(action.unwrap());
+            assert_eq!(app.tabs[app.active].surface.selection_text(), text);
+            assert_eq!(app.tabs[app.active].surface.text(), text);
+            assert!(!app.tabs[app.active].dirty);
+        }
+    }
+
+    #[test]
+    fn keyboard_action_preserves_existing_commands_and_plain_a() {
+        assert_eq!(keyboard_action(&Key::Character("a".into()), false, false), None);
+        assert_eq!(keyboard_action(&Key::Character("A".into()), false, true), None);
+        assert_eq!(keyboard_action(&Key::Named(NamedKey::Escape), true, false), None);
+        for (character, shift, expected) in [
+            ("n", false, "file.new"), ("o", false, "file.open"),
+            ("s", false, "file.save"), ("S", true, "file.saveAs"),
+            ("z", false, "edit.undo"), ("z", true, "edit.redo"),
+            ("y", false, "edit.redo"), ("c", false, "edit.copy"),
+            ("x", false, "edit.cut"), ("v", false, "edit.paste"),
+        ] {
+            assert_eq!(keyboard_action(&Key::Character(character.into()), true, shift), Some(expected));
+        }
+    }
+}
+
 impl AppShell {
     pub(in crate::appshell) fn dismiss_context_menu(&mut self) -> bool {
         let Some(chrome) = self.chrome.as_mut() else { return false };
@@ -52,24 +104,11 @@ impl AppShell {
             if self.form.is_some() { self.blur_form(); return; }
         }
         if self.form.is_some() { self.on_form_key(event); return; }
-        if ctrl {
-            if let Key::Character(c) = &event.logical_key {
-                let action = if c.eq_ignore_ascii_case("n") { Some("file.new") }
-                    else if c.eq_ignore_ascii_case("o") { Some("file.open") }
-                    else if c.eq_ignore_ascii_case("s") { if shift { Some("file.saveAs") } else { Some("file.save") } }
-                    else if c.eq_ignore_ascii_case("z") && !shift { Some("edit.undo") }
-                    else if c.eq_ignore_ascii_case("y") || (c.eq_ignore_ascii_case("z") && shift) { Some("edit.redo") }
-                    else if c.eq_ignore_ascii_case("c") { Some("edit.copy") }
-                    else if c.eq_ignore_ascii_case("x") { Some("edit.cut") }
-                    else if c.eq_ignore_ascii_case("v") { Some("edit.paste") }
-                    else { None };
-                if let Some(action) = action {
-                    let was_exit = action == "app.exit";
-                    self.dispatch(action);
-                    if was_exit && self.force_exit { el.exit(); }
-                    return;
-                }
-            }
+        if let Some(action) = keyboard_action(&event.logical_key, ctrl, shift) {
+            let was_exit = action == "app.exit";
+            self.dispatch(action);
+            if was_exit && self.force_exit { el.exit(); }
+            return;
         }
         let mut edited = false;
         match &event.logical_key {

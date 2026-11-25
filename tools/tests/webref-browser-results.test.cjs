@@ -611,14 +611,14 @@ test('imported parity keeps x/y/w<=12 and h<=24; every axis fails independently 
   }
 })
 
-test('text-band absolute minimum applies independently to both engines, including the observed 1339/1574 pair', () => {
+test('text-band absolute minimum and diagnostics apply independently to both engines, including the observed 1340/1574 pair', () => {
   const base = RECTS['about#2'][1], card = RECTS['about#2'][0]
   const frame = (count) => image(960, 560, [card,
     [base[0], base[1], 100, Math.floor(count / 100), base[4]],
     [base[0], base[1] + Math.floor(count / 100), count % 100, 1, base[4]],
   ])
   for (const [nativeCount, browserCount, expectedFail] of [
-    [1500, 1500, 0], [1500, 1499, 1], [1499, 1500, 1], [1574, 1339, 1],
+    [1500, 1500, 0], [1500, 1499, 1], [1499, 1500, 1], [1574, 1339, 1], [1574, 1340, 1],
   ]) {
     const f = capture(), imported = read(f), nativeDir = nativeFiles(f)
     write(path.join(nativeDir, 'ui-about-2.png'), frame(nativeCount))
@@ -627,7 +627,8 @@ test('text-band absolute minimum applies independently to both engines, includin
     const result = api('compareCaptures', checker)({ nativeDir, browserImages: imported.images, log: (line) => logs.push(line) })
     assert.equal(result.pass + result.fail, 12)
     assert.equal(result.fail, expectedFail, `native=${nativeCount} browser=${browserCount}: ${logs.join('\n')}`)
-    assert.match(logs.join('\n'), new RegExp(`文字带=${browserCount}≥1500`))
+    assert.match(logs.join('\n'), new RegExp(`native .*文字带=${nativeCount}${nativeCount >= 1500 ? '≥' : '<'}1500`))
+    assert.match(logs.join('\n'), new RegExp(`web .*文字带=${browserCount}${browserCount >= 1500 ? '≥' : '<'}1500`))
   }
 })
 

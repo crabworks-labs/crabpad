@@ -2,7 +2,7 @@ const fs=require('node:fs')
 const path=require('node:path')
 const {spawn}=require('node:child_process')
 const crypto=require('node:crypto')
-const {processMetrics,runtimeCounters,idleSummary,treeVerdict,intervalCounters,nativeInputCount}=require('./lib/scaffold-metrics.cjs')
+const {processMetrics,runtimeCounters,idleSummary,treeVerdict,intervalCounters,nativeInputWindowCount}=require('./lib/scaffold-metrics.cjs')
 const root=path.resolve(__dirname,'..')
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 async function sample(pid){
@@ -45,6 +45,9 @@ async function waitForIdle(observe,{clock=()=>Date.now(),sleep:pause=sleep}={}){
     await pause(Math.min(1000,Math.max(250,value.nextDeadlineMs===null?250:value.nextDeadlineMs)))
   }
   throw new Error('Native startup did not settle within 30 seconds; no idle interval was certified')
+}
+function normalCloseIdleInputCount(stdout, buildId, start, end){
+  return nativeInputWindowCount(stdout, buildId, start, end)
 }
 async function measure(generation,output,{updates=[],runtimeSha256}={}){
   generation=path.resolve(generation);output=path.resolve(output)
@@ -89,14 +92,12 @@ async function measure(generation,output,{updates=[],runtimeSha256}={}){
     const parentFirstPresentMs=performance.now()-started
     await sleep(1500)
     const settling=await waitForIdle(observe)
-    const idleLogStart=log.length
     await observe('idle-start')
     const samples=[await sample(child.pid)]
     for(let index=0;index<6;index++){await sleep(5000);samples.push(await sample(child.pid))}
     await observe('idle-end')
     const idleCounters=intervalCounters(stdout,'idle-start','idle-end',manifest.buildId)
-    const idleLogEnd=log.length
-    const pointerEvents=nativeInputCount(log.slice(idleLogStart,idleLogEnd))
+    const pointerEvents=normalCloseIdleInputCount(stdout,manifest.buildId,idleCounters.start,idleCounters.end)
     const idle=idleSummary(samples,pointerEvents,idleCounters)
     const processes=await processTree(child.pid)
     const hotUpdates=[]
@@ -146,5 +147,5 @@ async function measure(generation,output,{updates=[],runtimeSha256}={}){
   if(result.status!=='IDLE_CPU_BUDGET_PASS')process.exitCode=1
   return result
 }
-module.exports={measure,sample,processTree,waitForIdle}
+module.exports={measure,sample,processTree,waitForIdle,normalCloseIdleInputCount}
 if(require.main===module)measure(process.argv[2],process.argv[3]).catch(error=>{console.error(`native-measure: FAIL ${error.stack||error}`);process.exitCode=1})

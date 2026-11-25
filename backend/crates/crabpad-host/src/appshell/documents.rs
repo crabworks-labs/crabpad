@@ -232,6 +232,7 @@ impl AppShell {
             "file.save" => self.save_active(),
             "file.saveAs" => self.action_save_as(),
             "app.exit" => { if self.request_exit() { self.force_exit = true; } Ok(()) }
+            "editor.action.selectAll" => { self.run_editor_action(action); Ok(()) }
             "edit.undo" => { if let Some(t) = self.tabs.get_mut(self.active) { t.surface.undo(); } Ok(()) }
             "edit.redo" => { if let Some(t) = self.tabs.get_mut(self.active) { t.surface.redo(); } Ok(()) }
             "edit.copy" => {

@@ -6,30 +6,42 @@ const metrics = require('../lib/scaffold-metrics.cjs')
 const preparation = require('../prepare-native-live.cjs')
 
 const buildId = 'motion-observation-r1'
-function counterLog({ duration = 340, count = 6, endpointsOnly = false, unfinished = false } = {}) {
+function counterLog({ duration = 340, count = 6, endpointsOnly = false, unfinished = false, intervalMs = 20 } = {}) {
   const rows = []
   let time = 300, frames = 3, wakeups = 8, deadlineWakeups = 0
   const push = (active, painted) => {
-    if (painted) { frames++; deadlineWakeups++ }
+    if (painted) { frames += painted; deadlineWakeups++ }
     rows.push({ id: rows.length ? `motion-${rows.length}` : 'timing-start', buildId,
       elapsedMs: time, frames, wakeups: ++wakeups, deadlineWakeups,
       nextDeadlineMs: active ? 10 : 500,
       cssDeadlineMs: active ? 10 : null,
       viewport: { width: 960, height: 760, dpi: 1 } })
-    time += 20
+    time += intervalMs
   }
   for (let index = 0; index < 15; index++) push(false, false)
   for (let cycle = 0; cycle < count; cycle++) {
-    const steps = duration / 20
-    for (let index = 0; index < steps; index++) push(true, !endpointsOnly || index === 0 || index === steps - 1)
-    if (!(unfinished && cycle === count - 1)) for (let index = 0; index < 30; index++) push(false, false)
+    const steps = duration / intervalMs
+    for (let index = 0; index < steps; index++) {
+      const painted = !endpointsOnly || index === 0 || index === steps - 1
+      push(true, painted ? Math.max(1, Math.round(intervalMs / 20)) : 0)
+    }
+    if (!(unfinished && cycle === count - 1)) for (let index = 0; index < 30; index++) push(false, 0)
   }
   return rows
 }
-function serialize(rows) {
+function serialize(rows, inputs = []) {
   const last = rows.at(-1)
-  return `native-measure: first-present ms=125 build=${buildId}\n`
-    + rows.map(row => `native-measure: snapshot ${JSON.stringify(row)}\n`).join('')
+  const coverage = { schemaVersion: 1, buildId, elapsedMs: 0, diagnostics: true }
+  const complete = { schemaVersion: 1, buildId, elapsedMs: last.elapsedMs + 1, inputEvents: inputs.length }
+  const snapshots = rows.map(row => ({
+    ...row, inputEvents: inputs.filter(input => input.elapsedMs <= row.elapsedMs).length,
+  }))
+  return `native-measure: input-coverage ${JSON.stringify(coverage)}\n`
+    + `native-measure: first-present ms=125 build=${buildId}\n`
+    + inputs.map((input, index) => `[pointer-diag] incoming native_event=${input.kind}\n`
+      + `native-measure: input ${JSON.stringify({ schemaVersion: 1, buildId, sequence: index + 1, ...input })}\n`).join('')
+    + snapshots.map(row => `native-measure: snapshot ${JSON.stringify(row)}\n`).join('')
+    + `native-measure: input-complete ${JSON.stringify(complete)}\n`
     + `native-measure: complete frames=${last.frames} wakeups=${last.wakeups} deadlineWakeups=${last.deadlineWakeups} elapsedMs=${last.elapsedMs + 1}\n`
 }
 function summary(log) {
@@ -48,6 +60,19 @@ test('motion timing reads six complete native deadline spans and multiple presen
   assert.equal(result.nominalMs, 300)
   assert.deepEqual(result.durationBudgetMs, [260, 420])
   assert.deepEqual(result.failures, [])
+})
+
+test('fixed 100ms sampling coverage accepts 80ms and 100ms gaps but rejects 101ms', () => {
+  for (const [gapMs, expectedPass] of [[80, true], [100, true], [101, false]]) {
+    const rows = counterLog()
+    for (let index = 1; index < rows.length; index++) rows[index].elapsedMs += gapMs - 20
+    const result = summary(serialize(rows))
+    assert.equal(result.samplingGapBudgetMs, 100)
+    assert.equal(result.maxSampleGapMs, gapMs)
+    assert.equal(result.episodes[0].durationMs, 340, 'changing one inactive sampling gap must not change the 300ms transition evidence')
+    assert.equal(result.budgetPass, expectedPass)
+    assert.equal(result.failures.some(value => value.criterion === 'samplingCoverage'), !expectedPass)
+  }
 })
 
 for (const [name, options, reason] of [
@@ -99,10 +124,51 @@ for (const value of [-1, '10']) {
 }
 
 test('native input during the sampled interval invalidates timing instead of being discarded', () => {
-  const log = serialize(counterLog()).replace('native-measure: snapshot {"id":"motion-20"', 'incoming native_event=CursorMoved\nnative-measure: snapshot {"id":"motion-20"')
+  const log = serialize(counterLog(), [{ kind: 'CursorMoved', elapsedMs: 900 }])
   const result = summary(log)
   assert.equal(result.budgetPass, false)
   assert.ok(result.failures.some(value => value.criterion.includes('input')))
+  assert.deepEqual(result.inputWindow.byKind, { before: {}, within: { CursorMoved: 1 }, after: {} })
+})
+
+test('the focus-loss companion ModifiersChanged is attributed by kind but still invalidates the window', () => {
+  // winit sends ModifiersChanged(empty) immediately before Focused(false) on every focus loss.
+  const input = { schemaVersion: 1, buildId, sequence: 1, kind: 'ModifiersChanged', elapsedMs: 1500 }
+  const focusInput = { schemaVersion: 1, buildId, sequence: 2, kind: 'Focused(false)', elapsedMs: 1500 }
+  const log = serialize(counterLog(), [input, focusInput])
+    .replace('[pointer-diag] incoming native_event=ModifiersChanged\n',
+      '[pointer-diag] incoming native_event=ModifiersChanged(Modifiers { state: ModifiersState(0x0), pressed_mods: ModifiersKeys(0x0) }) x=1\n')
+  assert.match(log, /ModifiersChanged\(Modifiers[^\n]*\n[^\n]*\n\[pointer-diag\] incoming native_event=Focused\(false\)/)
+  const result = summary(log)
+  assert.equal(result.budgetPass, false)
+  assert.deepEqual(result.failures.map(value => value.criterion), ['input'])
+  assert.deepEqual([result.inputWindow.before, result.inputWindow.within, result.inputWindow.after], [0, 2, 0])
+  assert.deepEqual(result.inputWindow.byKind, { before: {}, within: { ModifiersChanged: 1, 'Focused(false)': 1 }, after: {} })
+  const clean = summary(serialize(counterLog()))
+  assert.equal(clean.budgetPass, true)
+  assert.deepEqual(clean.inputWindow.byKind, { before: {}, within: {}, after: {} })
+})
+
+test('timing refuses an already active first snapshot instead of certifying a partial setup', () => {
+  const rows = counterLog(); rows[0].cssDeadlineMs = 10
+  const result = summary(serialize(rows))
+  assert.equal(result.budgetPass, false)
+  assert.ok(result.failures.some(value => value.criterion === 'setup'))
+})
+
+test('roughly 200ms sampling cannot relax the coverage budget and certify motion', () => {
+  const result = summary(serialize(counterLog({ duration: 400, intervalMs: 200 })))
+  assert.equal(result.budgetPass, false)
+  assert.ok(result.failures.some(value => /sampling/i.test(value.criterion)), JSON.stringify(result.failures))
+  assert.equal(result.samplingIntervalMs, 200)
+})
+
+test('input coverage must agree with the native presentation and completion clocks', () => {
+  const log = serialize(counterLog())
+  assert.throws(() => summary(log.replace('"elapsedMs":0,"diagnostics"', '"elapsedMs":200,"diagnostics"')), /input.*clock|provenance/i)
+  const complete = log.split('\n').find(line => line.startsWith('native-measure: input-complete '))
+  const row = JSON.parse(complete.slice('native-measure: input-complete '.length)); row.elapsedMs += 100
+  assert.throws(() => summary(log.replace(complete, 'native-measure: input-complete ' + JSON.stringify(row))), /input.*clock|provenance/i)
 })
 
 test('undersampled snapshots cannot certify a short animation', () => {
@@ -111,6 +177,17 @@ test('undersampled snapshots cannot certify a short animation', () => {
   const result = summary(serialize(rows))
   assert.equal(result.budgetPass, false)
   assert.ok(result.failures.some(value => value.criterion.includes('sampling')))
+})
+
+test('transition timing rejects a regressing native input watermark between snapshots', () => {
+  const log = serialize(counterLog()).split('\n').map(line => {
+    if (!line.startsWith('native-measure: snapshot ')) return line
+    const row = JSON.parse(line.slice('native-measure: snapshot '.length))
+    if (row.id === 'motion-20') row.inputEvents = 1
+    if (row.id === 'motion-21') row.inputEvents = 0
+    return 'native-measure: snapshot ' + JSON.stringify(row)
+  }).join('\n')
+  assert.throws(() => summary(log), /Regressing native transition counter: inputEvents/)
 })
 
 for (const [name, change] of [
