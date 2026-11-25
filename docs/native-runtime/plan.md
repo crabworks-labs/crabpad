@@ -91,3 +91,4 @@ CSS 百分比 inset 进 calc() 整条失效；图像登记只在解析期；全�
 - Release workspace all-targets 测试 exit=0（4 项明确 ignored），Release workspace build exit=0；UI 435/435、`vue-tsc --noEmit` exit=0。完整 `node tools/verify.cjs` 为 18 门 / 16 PASS / 2 FAIL / exit=1。`shot-app-full` 47 帧 fails=0、V 线 2/2、原生 UI 6/6 PASS；这不抵消两项跨引擎输入失败。
 - webref 因当前 source/input seal mismatch 未接受 Browser Use 输入，未形成有效本轮双侧像素比较；layout 执行 102/102，51 行通过、51 行因 `Missing envelope` 缺 Browser envelope。历史 DPR 一致性仍未认证；不补造截图、viewport、DPR 或几何数据。
 - 总闸原始日志、结论、包对账和 checksums 已归档；分项结果及未认证边界见 [构建与发布计划](../build-release/plan.md) 的“2026-11-25 P0–P4 本地验证收口”。该轮为本机验证，不是全绿发布验收；完整活窗、浏览器采集和许可/分发认证仍未完成。
+- 委派审阅回执 7/7 usable、0 failed/stopped/empty；审阅缺陷均与修复及行为测试对照，专门的 Ctrl+A `on_key` 事件路由探针未单独实现。读代码/回执审阅不构成实窗或浏览器验收；具体覆盖和未覆盖原因见同日构建发布计划的“委派审阅对账”。
