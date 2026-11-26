@@ -477,6 +477,7 @@ const ZH: Dict = {
   'pv.imgFail': '图片无法显示',
   'pv.imgLoading': '图片加载中…',
   'pv.loadFail': '加载失败',
+  'pv.remoteUnavailable': '原生预览不支持加载外链图片',
   'pv.exitFullscreen': '退出全屏',
   // ---- 设置对话框 ----
   'st.title': '设置',
@@ -1117,6 +1118,7 @@ const EN: Dict = {
   'pv.imgFail': 'Image unavailable',
   'pv.imgLoading': 'Loading image…',
   'pv.loadFail': 'Failed to load',
+  'pv.remoteUnavailable': 'External images are unavailable in native preview',
   'pv.exitFullscreen': 'Exit Full Screen',
   'st.title': 'Settings',
   'st.editor': 'Editor',

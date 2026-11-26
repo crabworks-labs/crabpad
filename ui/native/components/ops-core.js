@@ -49,7 +49,7 @@ export function createShell(options = {}) {
   const domOps = createDomOps({ SEP_F, pushOp, handlers: HANDLERS, fmt, getRoot: () => rootRef.node,
     requestFilePicker: options.requestFilePicker,
     onError: errors => { errs.error = errors.join(' ;; ') } })
-  const patchProp = createPatchProp({ SEP_F, pushOp, handlers: HANDLERS, fmt })
+  const patchProp = createPatchProp({ SEP_F, pushOp, handlers: HANDLERS, fmt, setInnerHTML: domOps.setInnerHTML })
 
   const shell = {
     ops,

@@ -2246,3 +2246,14 @@ SHA-256=`705641e7cfb54489dfcbda03667339a136d0c06796270e64a0cc817a7f9033dc` 与 G
 新增浏览器孪生场景，因此既有 webref 通过不外推为 scaffold 的浏览器 parity。样式用
 普通 `<style>` + `scaffold-*` 前缀，当前不承诺 scoped CSS；操作说明在
 `ui/src/scaffold/README.md`。没有提交或推送。
+
+
+### A.45 —— 原生预览与系统动态插件适配（2026-11-27）
+
+**范围**：新架构下系统插件复核，聚焦 JSON、Markdown、SQL、SVG、XML 五个带动态入口的插件；其余 11 个静态语言插件核对 manifest、入口资源引用与格式化命令台账。
+
+**修复**：QuickJS 原生 document shim 不具备 DOMParser/完整 DOM，DOMPurify 因此不提供 sanitize；Markdown 改为仅在 sanitizer 可用时调用，否则把 HTML 交给最终原生 v-html 白名单解析器。白名单限制标签、属性及 URL，丢弃脚本/危险子树。PreviewPane 的图片改写不再调用 DOMParser/querySelectorAll/replaceWith；本地图片继续走 readImage，SVG data 图片继续由原生 img 解码；补齐 children/offsetTop 查询。未改桥协议或新增依赖/网络能力。
+
+**判据与证据**：本轮临时原生插件兼容回归覆盖五个动态插件、Markdown 的 QuickJS 降级与危险 HTML 过滤、隐藏图片请求、预览锚点几何；3/3 通过（按收口要求删除临时测试源，保留运行日志）。完整 UI 测试 438/438，vue-tsc 退出码 0，UI bundle 构建成功。证据目录：`D:/cache/code_agent/.tmp/te/plugin-compatibility-20261127/`。
+
+**未闭合**：原生预览按离线 IO 约束不下载 HTTP(S) 图片，界面显示明确不支持提示；Rust 插件注册测试为 1 passed / 10 failed，失败均落在临时目录创建的 Windows `PermissionDenied (OS code 5)`，未能取得该 crate 的绿轮。debug formatter 桥测试编译还遇 MSVC/QuickJS `D8050`，release 定向桥测试 1/1 通过。以上都不得改写成全量通过。Webref/Layout/完整框架闸门本批未重复执行。

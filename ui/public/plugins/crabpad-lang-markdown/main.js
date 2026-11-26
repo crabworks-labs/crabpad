@@ -19,7 +19,16 @@
       })
       ctx.preview.register('markdown', function (text) {
         return loadLibs(ctx).then(function () {
-          return g.DOMPurify.sanitize(g.marked.parse(text), { USE_PROFILES: { html: true } })
+          var html = g.marked.parse(text)
+          // The native QuickJS document shim intentionally has no HTML parser/tree
+          // implementation, so DOMPurify reports isSupported=false and omits sanitize.
+          // Native v-html expands this string through renderer-ops' closed tag/attribute/
+          // URL allowlist. Keep DOMPurify for DOM-capable hosts, but do not fail preview
+          // merely because that optional browser sanitizer is unavailable.
+          var purify = g.DOMPurify
+          return purify && typeof purify.sanitize === 'function'
+            ? purify.sanitize(html, { USE_PROFILES: { html: true } })
+            : html
         })
       })
     },

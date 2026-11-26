@@ -1,10 +1,9 @@
 <script setup lang="ts">
 /** 预览面板（P3→内置格式插件化收敛）：右侧分屏渲染当前标签（插件预览器唯一通道）。
  * - 渲染管线：pluginPreviewerFor 命中 → 渲染函数（可异步，如 markdown 插件装载
- *   vendored marked+DOMPurify 后净化）→ DOMParser 离散文档改写 <img>
- *   （data: URL 跳过；远程 → 懒加载占位盒；本地 → 挂起占位盒，src 不落入 DOM，
- *   浏览器不会先行拉取）→ v-html 挂载后消费占位盒
- *   （本地经 readImage 桥取 data URL 并缓存；远程点击或 autoLoadRemoteImages 直载）。
+ *   vendored marked+DOMPurify 后净化）→ DOM 无关的 img 标签改写器（避免依赖原生
+ *   QuickJS 不提供的 DOMParser）→ v-html 由 V 线展开为白名单真实节点树；本地图由
+ *   readImage 桥异步取回后重渲染，data: 图直接交原生图像管线。
  * - img 加载失败（残缺 SVG 等）：容器捕获期 error 委托 → 错误提示盒，不打断输入。
  * - 重渲染：documents.contentVersion / activeIndex 变化 → 300ms 防抖；
  *   渲染代数隔离迟到图片回包；渲染期冻结滚动同步，完成后块级锚点重测。
@@ -27,6 +26,8 @@ import { onHostMessage, sendReadImage } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
 import { pluginPreviewerFor } from '../plugins/registry'
+import { msgState } from '../msgbox'
+import { escapeHtmlAttribute, escapeHtmlText, rewriteHtmlImageTags } from '../preview/htmlImages'
 import { lineRatioToScrollTop, measureAnchors, scrollTopToLineRatio } from '../preview/anchorSync'
 import { useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
@@ -63,9 +64,9 @@ async function render(): Promise<void> {
     return
   }
   renderFrozen = true // 渲染/换树期间冻结双向滚动同步（防半树状态下的错位回写）
-  // 插件预览分支（P-C）：ctx.preview.register 的渲染函数（完全信任模型，不净化；
-  // string 按 HTML 走 v-html 管线，HTMLElement 序列化 outerHTML——v-html 单通道
-  // 统一渲染，避免 DOM 直挂与 Vue 响应式互相打架；渲染抛错显示错误盒不打断输入）
+  // 插件渲染结果一律视为不可信：字符串与 HTMLElement 序列化结果共用 v-html，
+  // 由原生 renderer-ops 的白名单解析器在最终插入点过滤标签、属性与 URL；渲染抛错
+  // 显示安全转义后的错误盒，不打断输入。
   const pluginRender = pluginPreviewerFor({ path: tab.path, languageId: tab.model.getLanguageId() })
   if (pluginRender === null) {
     html.value = ''
@@ -76,14 +77,24 @@ async function render(): Promise<void> {
     const out = await pluginRender(tab.model.getValue())
     if (gen !== renderGeneration) return // 异步等待期间又排了新渲染
     const raw = typeof out === 'string' ? out : out.outerHTML
-    html.value = transformImages(raw, tab.path)
+    const requestedImages = new Set<string>()
+    html.value = transformImages(raw, tab.path, requestedImages)
+    await nextTick()
+    if (gen !== renderGeneration || body.value === null) return
+    for (const path of requestedImages) {
+      if (imageCache.has(path) || pendingImages.has(path)) continue
+      pendingImages.add(path)
+      sendReadImage(path)
+    }
   } catch (err) {
-    html.value = `<p class="preview-fatal">${err instanceof Error ? err.message : String(err)}</p>`
+    if (gen !== renderGeneration) return
+    const message = err instanceof Error ? err.message : String(err)
+    html.value = `<p class="preview-fatal">${escapeHtmlText(message)}</p>`
+    renderFrozen = false
     return
   }
   await nextTick()
   if (gen !== renderGeneration || body.value === null) return
-  consumeImageSlots(gen)
   restoreScroll(ratioBeforeRender())
   scheduleAnchors() // 新内容块级锚点重测（rAF 合并；img 异步加载后再补测）
   renderFrozen = false
@@ -118,54 +129,35 @@ function restoreScroll(ratio: number): void {
   el.scrollTop = ratio * (el.scrollHeight - el.clientHeight)
 }
 
-/** 净化 HTML → DOMParser 离散文档里改写 img（离散文档不触发资源加载）：
- * 远程（http/https）→ .remote-img 占位盒（点击/自动加载）；本地 → .img-pending
- * 占位盒（挂起等待 readImage 回包）；无法解析（未保存标签/空 src）→ 直接错误盒 */
-function transformImages(sanitized: string, basePath: string | null): string {
-  const doc = new DOMParser().parseFromString(sanitized, 'text/html')
-  for (const img of Array.from(doc.querySelectorAll('img'))) {
-    const src = img.getAttribute('src') ?? ''
-    if (src.startsWith('data:')) continue // data URL（SVG 预览等）原样保留，不进占位盒管线
-    if (src.startsWith('http://') || src.startsWith('https://')) {
-      const box = doc.createElement('div')
-      box.className = 'remote-img'
-      box.dataset.src = src
-      box.textContent = t('pv.remote')
-      img.replaceWith(box)
-      continue
+/** 在 DOM 无关的字符串层改写图片：本地走 readImage；外网资源保持占位或显式失败。
+ * Vline 不联网，且其 DOMParser/querySelectorAll/replaceWith 是刻意缺省的浏览器面。 */
+function transformImages(sanitized: string, basePath: string | null, requested: Set<string>): string {
+  return rewriteHtmlImageTags(sanitized, (attrs) => {
+    const src = attrs.src?.trim() ?? ''
+    const alt = attrs.alt ?? ''
+    const error = (message: string): string => `<div class="img-error">${escapeHtmlText(message)}</div>`
+    if (src === '') return error(t('pv.imgFail'))
+    if (/^data:image\//i.test(src)) {
+      if (failedImageSources.has(src)) return error(t('pv.imgFail'))
+      return `<img src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(alt)}" />`
+    }
+    if (/^data:/i.test(src)) return error(t('pv.imgFail'))
+    if (/^https?:\/\//i.test(src)) {
+      // Vline image IO is deliberately offline and accepts only data/file/app.local sources.
+      // Keep an explicit placeholder instead of issuing a request that the host must reject.
+      if (settings.editor.autoLoadRemoteImages || remoteLoadFailures.has(src)) return error(t('pv.remoteUnavailable'))
+      return `<div class="remote-img" data-src="${escapeHtmlAttribute(src)}">${escapeHtmlText(t('pv.remote'))}</div>`
     }
     const resolved = resolveLocalPath(src, basePath)
-    if (resolved === null) {
-      const box = doc.createElement('div')
-      box.className = 'img-error'
-      box.textContent = t('pv.imgFail')
-      img.replaceWith(box)
-      continue
-    }
-    // 已加载过的本地图直接复用缓存 data URL——重渲染不再打回占位盒再换回
-    // （scrollHeight 剧烈跳变是滚动卡顿主因之一；缓存空串 = 已知错误盒）
+    if (resolved === null) return error(t('pv.imgFail'))
     const cached = imageCache.get(resolved)
-    if (cached !== undefined) {
-      if (cached === '') {
-        const box = doc.createElement('div')
-        box.className = 'img-error'
-        box.textContent = t('pv.imgFail')
-        img.replaceWith(box)
-      } else {
-        const reuse = doc.createElement('img')
-        reuse.src = cached
-        reuse.alt = ''
-        img.replaceWith(reuse)
-      }
-      continue
+    if (cached === undefined) {
+      requested.add(resolved)
+      return `<div class="img-pending" data-src="${escapeHtmlAttribute(resolved)}">${escapeHtmlText(t('pv.imgLoading'))}</div>`
     }
-    const box = doc.createElement('div')
-    box.className = 'img-pending'
-    box.dataset.src = resolved
-    box.textContent = t('pv.imgLoading')
-    img.replaceWith(box)
-  }
-  return doc.body.innerHTML
+    if (cached === '' || failedImageSources.has(cached)) return error(t('pv.imgFail'))
+    return `<img src="${escapeHtmlAttribute(cached)}" alt="${escapeHtmlAttribute(alt)}" />`
+  })
 }
 
 /** 相对图片路径 → 基于 md 文件目录的绝对路径；绝对路径原样（正反斜杠宿主均可处理）；
@@ -183,105 +175,49 @@ function resolveLocalPath(src: string, basePath: string | null): string | null {
 
 /** 图片 data URL 缓存（path → dataUrl；空串 = 已知错误，避免重复请求） */
 const imageCache = new Map<string, string>()
-/** 在途 readImage 请求（path 回包匹配 + 代数/连接性校验后替换 DOM） */
-const pendingSlots: { path: string; slot: HTMLElement; gen: number }[] = []
+/** 在途本地图路径；readImage 回包后缓存并重渲染 HTML 片段，不改假 DOM 子树。 */
+const pendingImages = new Set<string>()
+/** 原生图片解码失败的 data URL；避免重渲染后再次触发同一失败。 */
+const failedImageSources = new Set<string>()
+/** 外网图片不由 Vline 联网；用户点击后显示明确失败态。 */
+const remoteLoadFailures = new Set<string>()
 
 /** 挂载后消费占位盒：本地 → readImage（缓存命中直接替换）；远程 → 按设置自动加载 */
-function consumeImageSlots(gen: number): void {
-  const el = body.value
-  if (el === null) return
-  for (const slot of Array.from(el.querySelectorAll<HTMLElement>('.img-pending'))) {
-    const path = slot.dataset.src
-    if (path === undefined) continue
-    const cached = imageCache.get(path)
-    if (cached !== undefined) {
-      applyImage(slot, cached)
-      continue
-    }
-    pendingSlots.push({ path, slot, gen })
-    sendReadImage(path)
-  }
-  if (settings.editor.autoLoadRemoteImages) {
-    for (const box of Array.from(el.querySelectorAll<HTMLElement>('.remote-img'))) loadRemote(box)
-  }
-}
-
-/** imageData 回包：入缓存 + 替换所有同 path 在途占位盒（脱管元素跳过） */
 function onHostMsg(msg: HostMessage): void {
   if (msg.t !== 'imageData') return
-  const dataUrl = msg.error !== undefined ? '' : msg.dataUrl
-  imageCache.set(msg.path, dataUrl)
-  for (let i = pendingSlots.length - 1; i >= 0; i--) {
-    const it = pendingSlots[i]
-    if (it.path !== msg.path) continue
-    pendingSlots.splice(i, 1)
-    if (it.gen === renderGeneration && it.slot.isConnected) applyImage(it.slot, dataUrl)
-  }
+  pendingImages.delete(msg.path)
+  imageCache.set(msg.path, msg.error !== undefined ? '' : msg.dataUrl)
+  scheduleRender()
 }
 
-/** 占位盒 → 真 img（dataUrl）；空 dataUrl = 已知错误 → 错误盒 */
-function applyImage(slot: HTMLElement, dataUrl: string): void {
-  if (!slot.isConnected) return
-  if (dataUrl === '') {
-    slot.className = 'img-error'
-    slot.textContent = t('pv.imgFail')
-    return
-  }
-  const img = document.createElement('img')
-  img.src = dataUrl
-  img.alt = ''
-  img.addEventListener('load', scheduleAnchors) // 图片高度落定后锚点补测
-  slot.replaceWith(img)
-}
-
-/** 远程占位盒 → 真实 img（点击 / autoLoadRemoteImages 直载）；失败换红框 */
-function loadRemote(box: HTMLElement): void {
-  const src = box.dataset.src
-  if (src === undefined || box.classList.contains('loading')) return
-  box.classList.add('loading')
-  box.textContent = t('pv.imgLoading')
-  const img = document.createElement('img')
-  img.addEventListener('load', () => {
-    box.replaceWith(img)
-    scheduleAnchors()
-  })
-  img.addEventListener('error', () => {
-    box.classList.remove('loading')
-    box.classList.add('img-error')
-    box.textContent = t('pv.loadFail')
-  })
-  img.src = src
-}
-
-/** 容器级点击委托：远程占位盒点击加载；li 本体点击折叠/展开嵌套子列表 */
 function onBodyClick(ev: MouseEvent): void {
-  const t = ev.target
-  if (!(t instanceof Element)) return
-  const remote = t.closest('.remote-img')
-  if (remote instanceof HTMLElement) {
-    loadRemote(remote)
+  const target = ev.target as HTMLElement | null
+  if (target === null || typeof target.tagName !== 'string') return
+  if (target.classList?.contains('remote-img') || String(target.getAttribute('class') ?? '').split(/\s+/).includes('remote-img')) {
+    const src = target.getAttribute('data-src')
+    if (src) {
+      remoteLoadFailures.add(src)
+      scheduleRender()
+    }
     return
   }
-  // 嵌套列表折叠（Task 9）：仅响应点击 li 元素本体（含 ::marker 区）；
-  // 子元素（文字/复选框/代码块）点击不触发，正在框选文字时也跳过
-  if (t.tagName === 'LI' && window.getSelection()?.toString() === '') {
-    const li = t as HTMLLIElement
-    if (li.querySelector(':scope > ul, :scope > ol') !== null) {
-      li.classList.toggle('collapsed')
-      scheduleAnchors() // 折叠改变内容高度，锚点重测
+  // Keep nested-list folding without relying on browser-only Element.closest/querySelector.
+  if (target.tagName === 'LI' && (window.getSelection?.()?.toString() ?? '') === '') {
+    const hasNestedList = Array.from(target.children ?? []).some((child) => child.tagName === 'UL' || child.tagName === 'OL')
+    if (hasNestedList) {
+      target.classList.toggle('collapsed')
+      scheduleAnchors()
     }
   }
 }
 
-/** v-html 内 img 加载失败（SVG data URL 残缺等）：img 换错误提示盒
- * （capture：onerror 不冒泡；data: 标记防替换后的二次触发） */
 function onImgError(ev: Event): void {
-  const img = ev.target
-  if (!(img instanceof HTMLImageElement)) return
-  const box = document.createElement('div')
-  box.className = 'img-error'
-  box.textContent = t('pv.imgFail')
-  img.replaceWith(box)
+  const img = ev.target as HTMLElement | null
+  if (img === null || String(img.tagName ?? '').toUpperCase() !== 'IMG') return
+  const src = img.getAttribute('src') ?? ''
+  if (src === '') return
+  failedImageSources.add(src)
+  scheduleRender()
 }
 
 /* ---- 滚动同步（锚点版）：方向锁双保险 + 渲染冻结 + 块级锚点插值 ---- */
@@ -339,7 +275,7 @@ function onPreviewScroll(): void {
 /** 预览全屏：Esc 退出（弹窗/查找面板打开时让位，不抢 Esc） */
 function onGlobalKeydown(ev: KeyboardEvent): void {
   if (ev.key !== 'Escape' || !ui.previewFullscreen) return
-  if (document.querySelector('.msgbox-overlay') !== null) return
+  if (msgState.current !== null) return
   if (ui.findPanelVisible) return
   ui.exitPreviewFullscreen()
   ev.stopPropagation()
@@ -360,13 +296,18 @@ watch(
   () => scheduleRender(),
 )
 
+watch(
+  () => settings.editor.autoLoadRemoteImages,
+  () => scheduleRender(),
+)
+
 onBeforeUnmount(() => {
   offHost?.()
   window.removeEventListener('keydown', onGlobalKeydown)
   if (renderTimer !== undefined) window.clearTimeout(renderTimer)
   if (anchorsRaf !== 0) cancelAnimationFrame(anchorsRaf)
   if (reverseRaf !== 0) cancelAnimationFrame(reverseRaf)
-  pendingSlots.length = 0
+  pendingImages.clear()
 })
 </script>
 

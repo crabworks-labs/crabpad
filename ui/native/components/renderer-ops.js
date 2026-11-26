@@ -38,6 +38,30 @@ const VOID_TAGS = new Set([
   'link', 'meta', 'param', 'source', 'track', 'wbr',
 ])
 
+// V-html is used for Markdown/meeting preview content. The browser DOMPurify build
+// cannot operate in QuickJS's deliberately small DOM, so the native renderer keeps
+// the content grammar closed here instead of forwarding arbitrary attributes/tags.
+const SAFE_VHTML_TAGS = new Set([
+  'a', 'abbr', 'b', 'blockquote', 'br', 'code', 'del', 'div', 'em',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'img', 'li', 'ol', 'p',
+  'pre', 's', 'span', 'strong', 'sub', 'sup', 'table', 'tbody', 'td',
+  'th', 'thead', 'tr', 'ul',
+])
+const DROP_VHTML_CONTENT_TAGS = new Set([
+  'audio', 'button', 'canvas', 'embed', 'form', 'iframe', 'math', 'object',
+  'noembed', 'noframes', 'noscript', 'plaintext', 'script', 'select', 'style',
+  'svg', 'template', 'textarea', 'title', 'video', 'xmp',
+])
+const SAFE_VHTML_GLOBAL_ATTRS = new Set(['class', 'id', 'lang', 'role', 'title', 'dir', 'data-src'])
+const SAFE_VHTML_TAG_ATTRS = {
+  a: new Set(['href', 'target', 'rel']),
+  img: new Set(['src', 'alt', 'width', 'height', 'loading']),
+  ol: new Set(['start', 'type']),
+  li: new Set(['value']),
+  td: new Set(['align', 'colspan', 'rowspan']),
+  th: new Set(['align', 'colspan', 'rowspan', 'scope']),
+}
+
 /** 解析 HTML 属性串：name / name="v" / name='v' / name=v（去引号，实体解码） */
 function parseAttrs(s) {
   const out = []
@@ -91,6 +115,39 @@ function decodeEntities(s) {
     .replace(/&amp;/g, '&')
 }
 
+function escapeHtmlAttribute(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function safeVHtmlUrl(name, value) {
+  const compact = String(value).replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
+  if (compact.startsWith('javascript:') || compact.startsWith('vbscript:') || compact.startsWith('data:text/')) return false
+  if (name === 'href') {
+    if (/^https?:\/\//i.test(compact) || /^(mailto|tel):/i.test(compact)) return true
+    if (/^[a-z][a-z0-9+.-]*:/i.test(compact) || compact.startsWith('//')) return false
+    return true
+  }
+  if (name === 'src') {
+    if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml)(?:;|,)/i.test(compact)) return true
+    if (/^https?:\/\//i.test(compact)) return /^https?:\/\/app\.local\//i.test(compact)
+    if (/^[a-z][a-z0-9+.-]*:/i.test(compact) || compact.startsWith('//')) return false
+  }
+  return true
+}
+
+function safeVHtmlAttributes(tag, source) {
+  const allowed = SAFE_VHTML_TAG_ATTRS[tag] || new Set()
+  const result = []
+  for (const [rawName, value] of parseAttrs(source)) {
+    const name = rawName.toLowerCase()
+    if (!SAFE_VHTML_GLOBAL_ATTRS.has(name) && !allowed.has(name)) continue
+    if ((name === 'href' || name === 'src') && !safeVHtmlUrl(name, value)) continue
+    if (['width', 'height', 'colspan', 'rowspan', 'start', 'value'].includes(name) && !/^\d{1,5}$/.test(value.trim())) continue
+    result.push(`${name}="${escapeHtmlAttribute(value)}"`)
+  }
+  return result.join(' ')
+}
+
 /**
  * 把 HTML 片段解析成节点树并插入 parent（anchor 之前）。
  *
@@ -98,11 +155,13 @@ function decodeEntities(s) {
  *
  * @param ctx { createElement, createTextNode, insertChild }
  */
-function insertHtmlFragment(content, parent, anchor, ctx) {
+function insertHtmlFragment(content, parent, anchor, ctx, options = {}) {
   const raw = String(content == null ? '' : content)
   if (raw.length === 0) return [null, null]
 
   const { createElement, createTextNode, insertChild } = ctx
+  const sanitize = options.sanitize === true
+  const dropped = []
   const stack = []
   let root = parent
   let first = null
@@ -118,10 +177,11 @@ function insertHtmlFragment(content, parent, anchor, ctx) {
   let i = 0
   const n = raw.length
   while (i < n) {
+    if (sanitize && dropped[dropped.length - 1] === 'plaintext') break
     const lt = raw.indexOf('<', i)
     if (lt < 0) {
       // 尾部纯文本
-      const text = decodeEntities(raw.slice(i))
+      const text = sanitize && dropped.length > 0 ? '' : decodeEntities(raw.slice(i))
       if (text.length > 0) {
         const t = createTextNode(text)
         insertChild(t, root, anchor)
@@ -129,8 +189,8 @@ function insertHtmlFragment(content, parent, anchor, ctx) {
       }
       break
     }
-    // 标签前的文本
-    if (lt > i) {
+    // 标签前的文本（危险元素子树整体丢弃）
+    if (lt > i && (!sanitize || dropped.length === 0)) {
       const text = decodeEntities(raw.slice(i, lt))
       if (text.length > 0) {
         const t = createTextNode(text)
@@ -139,12 +199,14 @@ function insertHtmlFragment(content, parent, anchor, ctx) {
       }
     }
     if (raw.startsWith('<!--', lt)) {
-      // 注释节点：控件层忽略视觉但仍占位（Vue 用注释做锚点）
+      // 注释节点：静态模板保留锚点；用户 v-html 内容则丢弃注释。
       const end = raw.indexOf('-->', lt + 4)
       const stop = end < 0 ? n : end + 3
-      const c = createElement('comment', '')
-      insertChild(c, root, anchor)
-      note(c)
+      if (!sanitize) {
+        const c = createElement('comment', '')
+        insertChild(c, root, anchor)
+        note(c)
+      }
       i = stop
       continue
     }
@@ -161,7 +223,30 @@ function insertHtmlFragment(content, parent, anchor, ctx) {
     // 取标签名与属性串
     const sp = tagSrc.search(/\s/)
     const name = (sp < 0 ? tagSrc : tagSrc.slice(0, sp)).toLowerCase()
-    const attrSrc = sp < 0 ? '' : tagSrc.slice(sp)
+    let attrSrc = sp < 0 ? '' : tagSrc.slice(sp)
+
+    if (sanitize) {
+      if (dropped.length > 0) {
+        if (closed && dropped[dropped.length - 1] === name) dropped.pop()
+        else if (!closed && DROP_VHTML_CONTENT_TAGS.has(name) && !VOID_TAGS.has(name)
+          && !(name === 'svg' && selfClosing)) dropped.push(name)
+        i = gt + 1
+        continue
+      }
+      if (DROP_VHTML_CONTENT_TAGS.has(name)) {
+        // HTML ignores a trailing slash on ordinary elements (notably script).
+        // Void elements such as embed must not suppress all later siblings; SVG
+        // is foreign content and honors its self-closing syntax.
+        if (!closed && !VOID_TAGS.has(name) && !(name === 'svg' && selfClosing)) dropped.push(name)
+        i = gt + 1
+        continue
+      }
+      if (!SAFE_VHTML_TAGS.has(name)) {
+        i = gt + 1
+        continue
+      }
+      attrSrc = safeVHtmlAttributes(name, attrSrc)
+    }
 
     if (closed) {
       // 闭合标签：弹栈到匹配处
@@ -571,8 +656,12 @@ function syncStyleAttribute(node) {
  *   kebab 映射后写入当前样式表；对象只撤旧 vnode 声明，cssText/移除 style 才整表替换。
  */
 export function createPatchProp(opts) {
-  const { SEP_F, pushOp, handlers, fmt } = opts
+  const { SEP_F, pushOp, handlers, fmt, setInnerHTML } = opts
   return (node, key, prev, next) => {
+    if (key === 'innerHTML' && node.__tag !== 'svg' && typeof setInnerHTML === 'function') {
+      setInnerHTML(node, next)
+      return
+    }
     if (key === 'src' && node.__resetImageSource) {
       if (next == null) node.removeAttribute('src')
       else node.setAttribute('src', String(next))
@@ -1055,6 +1144,13 @@ export function createDomOps(opts) {
       nodeType: { get: () => 1 },
       nodeName: { get: () => el.tagName },
       childNodes: { get: () => el.__children },
+      children: { get: () => el.__children.filter(isElementNode) },
+      offsetTop: { get: () => {
+        const rect = el.getBoundingClientRect()
+        const parent = el.parentElement
+        if (!parent) return rect.top
+        return rect.top - parent.getBoundingClientRect().top + (parent.scrollTop || 0)
+      } },
       tabIndex: { get: () => {
         const declared=el.getAttribute('tabindex') ?? el.getAttribute('tabIndex')
         if (declared !== null) { const value=Number(declared); return Number.isInteger(value) ? value : -1 }
@@ -1333,6 +1429,22 @@ export function createDomOps(opts) {
   }
 
   // ── RendererOptions（全量，11 必需 + 3 可选）──
+  function setInnerHTML(el, content) {
+    const html = String(content == null ? '' : content)
+    if (el.innerHTML === html) return
+    for (const child of [...el.__children]) {
+      clearNativeGeometry(child)
+      removeChild(child)
+    }
+    el.textContent = ''
+    el.innerHTML = html
+    insertHtmlFragment(html, el, null, {
+      createElement: (tag, attrs) => makeElement(tag, attrs.trim()),
+      createTextNode: (text) => makeText(text),
+      insertChild,
+    }, { sanitize: true })
+  }
+
   const nodeOps = {
     // ① createElement(type, namespace?, isCustomizedBuiltIn?, vnodeProps?)
     createElement(tag, namespace, is, vnodeProps) {
@@ -1457,5 +1569,6 @@ export function createDomOps(opts) {
     nodeOps,
     makeRoot,
     byId,
+    setInnerHTML,
   }
 }
