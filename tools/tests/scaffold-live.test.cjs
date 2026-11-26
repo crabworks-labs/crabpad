@@ -180,7 +180,7 @@ for (const failure of ['', 'reference', 'early', 'wakeup', 'cancel']) {
   })
 }
 
-for (const failure of ['', 'reference', 'wrong-closed', 'missing', 'success-color', 'close-color', 'stuck']) {
+for (const failure of ['', 'entry-in-progress', 'reference', 'wrong-closed', 'missing', 'success-color', 'close-color', 'stuck']) {
   test(`live scaffold message: ${failure || 'green'} checks visible pixels before idle expiry`, () => {
     const output = runFunctions(['Assert-Pixels', 'Confirm-MessageAutoClose'], `
 $script:Checks=0; $script:Failures=0; $script:InputSteps=0
@@ -207,7 +207,8 @@ function Compare-Region([string]$Actual,[string]$Expected,[int[]]$Rect) {
   $changed=0
   if ($name -eq 'base.png' -and [IO.Path]::GetFileName($Expected) -eq 'open.png') { $changed=if($failure -eq 'reference'){0}else{9000} }
   elseif ($name -eq 'closed.png' -and $failure -eq 'wrong-closed') { $changed=9000 }
-  elseif ($name -eq 'input-00-message.png' -and $failure -eq 'missing') { $changed=9000 }
+  elseif ($failure -eq 'missing' -and $name -match '^(input-00-message|scaffold-message-visible-[0-9]+)[.]png$') { $changed=9000 }
+  elseif ($failure -eq 'entry-in-progress' -and $name -in @('input-00-message.png', 'scaffold-message-visible-01.png')) { $changed=9000 }
   elseif ($name -eq 'scaffold-message-auto-closed.png' -and $failure -eq 'stuck') { $changed=9000 }
   return [pscustomobject]@{Changed=$changed;Total=10720;Max=$(if($changed){220}else{0})}
 }
@@ -215,12 +216,16 @@ $rejected=$false
 try { Confirm-MessageAutoClose } catch { $rejected=$true }
 if($failure -in @('reference', 'wrong-closed')) {
   if(-not $rejected -or $script:InputSteps -ne 0){throw 'Invalid message reference accepted'}
-} elseif($failure -in @('missing', 'success-color', 'close-color')) {
-  if(-not $rejected -or $script:Failures -ne 1 -or ($script:Events -join ',') -match 'wait:'){throw 'Missing or wrong-colored message accepted as automatic close'}
+} elseif($failure -eq 'missing') {
+  if(-not $rejected -or $script:Checks -ne 2 -or $script:Failures -ne 1 -or ($script:Events -join ',') -match 'wait:2200'){throw 'Message absence did not fail closed before auto-close'}
+  if(($script:Events -join ',') -notmatch 'click,compare:input-00-message[.]png,.*wait:100,compare:scaffold-message-visible-08[.]png'){throw "Missing message did not stop after the bounded retry count: $script:Events"}
+} elseif($failure -in @('success-color', 'close-color')) {
+  if(-not $rejected -or $script:Failures -ne 1 -or ($script:Events -join ',') -match 'wait:2200'){throw 'Missing or wrong-colored message accepted as automatic close'}
 } else {
   $want=if($failure -eq 'stuck'){1}else{0}
   if($rejected -or $script:Checks -ne 5 -or $script:Failures -ne $want){throw "Wrong message verdict: checks=$script:Checks failed=$script:Failures rejected=$rejected"}
-  if(($script:Events -join ',') -notmatch 'click,compare:input-00-message[.]png,wait:2200,compare:scaffold-message-auto-closed[.]png'){throw "Wrong idle sequence: $script:Events"}
+  if(($script:Events -join ',') -notmatch 'click,compare:input-00-message[.]png,.*wait:2200,compare:scaffold-message-auto-closed[.]png'){throw "Wrong idle sequence: $script:Events"}
+  if($failure -eq 'entry-in-progress' -and ($script:Events -join ',') -notmatch 'wait:100,compare:scaffold-message-visible-01[.]png,.*wait:100,compare:scaffold-message-visible-02[.]png'){throw "No bounded resample of the entry frame: $script:Events"}
 }
 'message probe behavior: PASS'
 `)

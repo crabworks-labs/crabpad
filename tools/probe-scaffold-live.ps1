@@ -421,10 +421,32 @@ function Confirm-MessageAutoClose {
     Assert-Pixels 'message/baseline' $baseline $refs['message-base'] $regions['message'] 0.003
     if ($script:Failures -ne $before) { throw 'Live message baseline differs from the current reference' }
     Click-Target 'message' 200
+    $sample = 0
     $checkpoint = Join-Path $OutDir ("input-{0:D2}-message.png" -f ($script:InputSteps - 1))
-    $before = $script:Failures
-    Assert-Pixels 'message/visible' $checkpoint $refs['message-open'] $regions['message'] 0.003
-    if ($script:Failures -ne $before) { throw 'Message is not visibly present; refusing an ambiguous automatic-close result' }
+    $allowed = [long][Math]::Floor($signal.Total * 0.003)
+    $visible = $false
+    # A 2s message may be captured during its 300ms native entry transition.
+    # Retry only inside a bounded ~1s window; transient frames are observations,
+    # not failed assertions. The final stable-frame verdict still enters failures.
+    for ($attempt = 0; $attempt -le 8; $attempt++) {
+        if ($attempt -gt 0) {
+            Start-Sleep -Milliseconds 100
+            $b = Assert-LiveWindow
+            $checkpoint = Join-Path $OutDir ("scaffold-message-visible-{0:D2}.png" -f $attempt)
+            [CrabPadScaffoldLive]::Capture($checkpoint,$b.X,$b.Y,960,640)
+        }
+        $observed = Compare-Region $checkpoint $refs['message-open'] $regions['message']
+        Write-Host ("live-scaffold: message/visible-sample-{0:D2} OBSERVE changed={1}/{2} max={3} allowed={4}" -f
+            $attempt,$observed.Changed,$observed.Total,$observed.Max,$allowed)
+        $sample = $attempt
+        if ($observed.Changed -le $allowed) { $visible = $true; break }
+    }
+    $script:Checks++
+    if (-not $visible) { $script:Failures++ }
+    $verdict = if ($visible) { 'PASS' } else { 'FAIL' }
+    Write-Host ("live-scaffold: message/visible {0} sample={1:D2} frame=960x640 expected={2}" -f
+        $verdict,$sample,$refs['message-open'])
+    if (-not $visible) { throw 'Message did not reach the visible reference within the bounded transition window' }
     $before = $script:Failures
     # Theme truth is independent of the native reference PNG, so shared black icons fail.
     Assert-IconColor 'message/success-color' $checkpoint $regions['messageSuccessIcon'] @(99,226,183) 100
