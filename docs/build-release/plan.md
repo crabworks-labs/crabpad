@@ -192,3 +192,10 @@
 样本和原始计数见 `D:/cache/code_agent/.tmp/te/self-service-20261127/idle-message-window-only.log`。原作者夹具证据见 `D:/cache/code_agent/.tmp/te/framework-closeout-20261127/preserved/framework-idle-watermark-20261127/results/`。
 
 既有候选包与本轮 Release 主程序的 27 条 PE DLL 导入记录一致，含 `VCRUNTIME140.dll` 与 UCRT API 集。候选包内三个 ASR 运行库在场。干净 Windows 上的运行库、图形驱动及独立启动继续待验。对账原始输出见 `D:/cache/code_agent/.tmp/te/self-service-20261127/candidate-dependencies.log`。
+
+### Release 预览与剩余验收（2026-11-27）
+
+- 分批框架证据已复核。Webref 在 DPR 1 的六帧上通过 12 项判据，Layout 通过 102 组配对，脚手架消息实窗通过 61 项判据。已通过的轮次沿用原始回执，后续只在改动影响对应行为时定向复验。[框架证据索引](D:/cache/code_agent/.tmp/te/framework-closeout-20261127/test-index.md)
+- Release `a4a1a47` 的 Markdown 和 SVG 实窗分屏均通过图像核对，两个测试进程退出码均为 0。默认 bundle 清单的 6 项资产 SHA-256 与大小逐项匹配。[插件复核](../plugins/plan.md)
+- 跨窗口拖放仍待实机操作。验收需要从资源管理器将测试文件拖入脚手架作者窗口，核对 `Released` 从 1 增到 2，并确认 `dropped` 与 `release-ack`。当前 Computer Use 拒绝将另一进程的窗口作为拖动落点。
+- 候选包仍处于 `CANDIDATE_ONLY`。正式包的干净 Windows 启动、独立依赖分发及 ASR 许可终审待对应环境和审核。真实 LLM 和现场双人会议待实测。
