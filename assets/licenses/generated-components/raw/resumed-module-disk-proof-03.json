@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "status": "PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK",
-  "started": "2026-11-22T08:26:29.092Z",
-  "finished": "2026-11-22T08:26:29.716Z",
+  "started": "2026-11-27T14:14:03.434Z",
+  "finished": "2026-11-27T14:14:03.915Z",
   "input": {
-    "path": "target/generated-components-backend-r3/resumed-observed-module-inputs-03.json",
+    "path": "target/generated-components-verify18-current-20261127/resumed-observed-module-inputs-03.json",
     "sha256": "4f9c1245d96b17e43516bff93a444eb534f94ea0829b590cc3c7eddce65403d8"
   },
   "traceIdentity": {
-    "bytes": 286239,
-    "sha256": "987bee834a9944bc796112b5ad729edbe3800f92fcb17a26a85c93b5f35dfb43",
+    "bytes": 286254,
+    "sha256": "de895c699bbbda0c9f06c722ee8d83a668480804599417d90146d631ee5ead9a",
     "eventCount": 744
   },
   "checked": 106,

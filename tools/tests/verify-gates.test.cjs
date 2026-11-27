@@ -328,11 +328,14 @@ test('layout：接入第18档，缺产品 exe 不跳过，调用姿势与专用�
   assert.equal(layout[0].args[2], shotUi.file)
 })
 
+const NODE_ARGS = ['--test', '--test-concurrency=1', '--test-reporter=./tools/lib/node-file-receipts.cjs',
+  'tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs']
+
 test('工具全量闸门串行运行所有测试文件，不通过子集或缩短分母避开原生启动竞争', () => {
   const tools = steps.find(step => step.name === 'node --test tools/tests + backend/tools/tests')
   assert.ok(tools)
   assert.equal(tools.file, 'node')
-  assert.deepEqual(tools.args, ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs'])
+  assert.deepEqual(tools.args, NODE_ARGS)
 })
 
 test('闸门表：装载预检五档走工具壳，check-ui 档不再回来', () => {
@@ -354,30 +357,51 @@ test('闸门表：装载预检五档走工具壳，check-ui 档不再回来', ()
   assert.ok(!names.some((n) => n.startsWith('check-ui')), 'check-ui.cjs 已删：判据在 --shot-ui 与 scene_mbox 的 frame0_no_dialog')
 })
 
-function simulateVerifier(layoutOutput, extraStep = false) {
+const nodeFiles = ['tools/tests/ui.test.cjs', 'backend/tools/tests/backend.test.cjs']
+const counts = tests => ({ tests, passed: tests, failed: 0, cancelled: 0, skipped: 0, todo: 0, topLevel: tests, suites: 0 })
+function journalRows() {
+  return [
+    { kind: 'run-begin', pid: 137 },
+    ...nodeFiles.flatMap(file => [
+      { kind: 'file-begin', file }, { kind: 'file-end', file, status: 'PASS', counts: counts(1) },
+    ]),
+    { kind: 'runner-summary', counts: counts(2), success: true, openFiles: [] },
+  ].map(row => ({ version: 1, run: '5555d021-b583-4728-986e-f941140caff4', ...row }))
+}
+
+const NODE_TAP = 'TAP version 13\nok 1 - a\nok 2 - b\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2.3\n'
+function simulateVerifier(layoutOutput, extraStep = false, { rows = journalRows(), files = nodeFiles, status = 0,
+  stdout = NODE_TAP, stderr = '', env = {} } = {}) {
   const printed = [], written = [], exits = [], executions = []
   const moduleStub = { exports: {} }
   const requireStub = (name) => {
     if (name === 'path') return path
     if (name === 'fs') return {
       existsSync: () => true, mkdirSync() {}, readdirSync: () => [], rmSync() {},
+      globSync: pattern => files.filter(f => path.posix.dirname(f) === path.posix.dirname(pattern)),
+      readFileSync: file => {
+        assert.equal(path.basename(file), 'node-test-files.jsonl')
+        if (rows === null) throw Error('ENOENT: node-test-files.jsonl')
+        return typeof rows === 'string' ? rows : rows.map(r => JSON.stringify(r)).join('\n') + '\n'
+      },
       writeFileSync: (file, value) => written.push({ file, value }),
     }
-    if (name === 'child_process') return { spawnSync: (_file, args) => {
-      executions.push({ file: _file, args: [...args] })
+    if (name === 'child_process') return { spawnSync: (_file, args, options) => {
+      executions.push({ file: _file, args: [...args], env: { ...options.env } })
       let out = ''
       if (args[0] === path.join('tools', 'check-layout.cjs')) out = layoutOutput
       if (args[0] === '--shot-app-full') out = APP_FULL_GREEN
       if (args[0] === '--shot-vline') out = 'shot-vline: PASS(点击回流生效)\nshot-vline: PASS(img 解码像素上屏)'
       if (args[0] === '--shot-ui') out = UI_GREEN
-      return { status: 0, stdout: out, stderr: '' }
+      if (args[0] === '--test') return { pid: 137, status, stdout, stderr }
+      return { pid: 137, status: 0, stdout: out, stderr: '' }
     } }
     throw new Error(`Unexpected dependency ${name}`)
   }
   const context = vm.createContext({
     require: requireStub, module: moduleStub, __dirname: path.join(__dirname, '..'),
     console: { log: (value = '') => printed.push(value) },
-    process: { env: {}, exit: (code) => exits.push(code) },
+    process: { env: { CARGO_TARGET_DIR: 'selected target', CRABPAD_NODE_TEST_JOURNAL: 'stale-from-caller', ...env }, exit: (code) => exits.push(code) },
   })
   // 真跑 verify 编排与写证据逻辑，仅隔离外部进程/磁盘，绝不调浏览器或清理真实 logs。
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'verify.cjs'), 'utf8'), context)
@@ -389,7 +413,135 @@ test('工具全量调用实际传入串行参数且保留完整 glob', () => {
   const result = simulateVerifier(LAYOUT_GREEN)
   const calls = result.executions.filter(call => call.file === 'node' && call.args[0] === '--test')
   assert.equal(calls.length, 1)
-  assert.deepEqual(calls[0].args, ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs'])
+  assert.deepEqual(calls[0].args, NODE_ARGS)
+  assert.equal(calls[0].env.CRABPAD_NODE_TEST_JOURNAL, path.resolve(__dirname, '../../selected target/verify/node-test-files.jsonl'))
+  assert.ok(result.executions.filter(c => c !== calls[0]).every(c => !('CRABPAD_NODE_TEST_JOURNAL' in c.env)))
+})
+
+test('Node 门同时要求本次进程退出 0 和完整逐文件留底', () => {
+  const good = simulateVerifier(LAYOUT_GREEN)
+  assert.deepEqual(good.exits, [0])
+  assert.match(good.out, /PASS\s+node --test[^\n]*exit=0[^\n]*文件=2\/2/)
+  const rows = journalRows()
+  for (const [cause, data] of [
+    ['缺回执', { rows: null }], ['截断 JSON', { rows: '{"kind":' }], ['缺整轮终态', { rows: rows.slice(0, -1) }],
+    ['旧 PID', { rows: [{ ...rows[0], pid: 138 }, ...rows.slice(1)] }],
+    ['混轮', { rows: [rows[0], { ...rows[1], run: 'other' }, ...rows.slice(2)] }],
+    ['少文件', { rows: [rows[0], rows[1], rows[2], rows.at(-1)] }],
+    ['重复文件替代另一文件', { rows: [rows[0], rows[1], rows[2], rows[1], rows[2], rows.at(-1)] }],
+    ['文件未完成', { rows: rows.filter((_, i) => i !== 4) }],
+    ['无用例', { rows: rows.map((r, i) => i === 2 ? { ...r, status: 'NO_CASE_SUMMARY', counts: null } : r) }],
+    ['进程后置失败', { rows: rows.map((r, i) => i === 2 ? { ...r, status: 'FAIL' } : r) }],
+    ['汇总数与文件数不符', { rows: [...rows.slice(0, -1), { ...rows.at(-1), counts: counts(3) }] }],
+    ['一个目录没有测试文件', { files: nodeFiles.slice(0, 1) }],
+    ['绿回执不能覆盖非零退出码', { status: 1 }],
+  ]) {
+    const result = simulateVerifier(LAYOUT_GREEN, false, data)
+    assert.deepEqual(result.exits, [1], cause)
+    assert.match(result.out, /FAIL\s+node --test/, cause)
+  }
+})
+
+test('Node 真实失败的用例不能抹掉已完成的文件数或失败文件名', () => {
+  const rows = journalRows()
+  rows[4] = { ...rows[4], status: 'FAIL', counts: { ...counts(1), passed: 0, failed: 1 } }
+  rows[5] = { ...rows[5], success: false, counts: { ...counts(2), passed: 1, failed: 1 } }
+  const result = simulateVerifier(LAYOUT_GREEN, false, { rows, status: 1 })
+  assert.match(result.out, /FAIL\s+node --test[^\n]*exit=1[^\n]*文件=2\/2/)
+  assert.ok(result.out.includes(nodeFiles[1]))
+  assert.deepEqual(result.exits, [1])
+})
+
+test('Node 的标准 TAP 终态必须在 stdout 且与当前回执一致，截断不能误判通过', () => {
+  for (const data of [{ stdout: '' }, { stdout: '', stderr: NODE_TAP },
+    { stdout: NODE_TAP.replace('# pass 2\n# fail 0', '# pass 1\n# fail 1') },
+    { stdout: NODE_TAP.replace('1..2', '1..1') }, { stdout: NODE_TAP.replace('# todo 0\n', '') }]) {
+    const result = simulateVerifier(LAYOUT_GREEN, false, data)
+    assert.deepEqual(result.exits, [1], JSON.stringify(data))
+    assert.match(result.out, /TAP/)
+  }
+})
+
+test('Node 串行文件区间不可重叠，五类结果之和必须等于用例数', () => {
+  const rows = journalRows()
+  for (const [evidence, cause] of [
+    [{ rows: [rows[0], rows[1], rows[3], rows[2], rows[4], rows[5]] }, /串行文件回执顺序无效/],
+    [{ rows: rows.map(v => v.counts ? { ...v, counts: { ...v.counts, passed: 0 } } : v),
+      stdout: NODE_TAP.replace('# pass 2', '# pass 0') }, /文件结果数不配平/],
+  ]) {
+    const result = simulateVerifier(LAYOUT_GREEN, false, evidence)
+    assert.deepEqual(result.exits, [1])
+    assert.match(result.out, cause)
+  }
+})
+
+test('Node 末行损坏仍保留已刷盘前缀的真实计数，始终 exit 1', () => {
+  const r = journalRows().slice(0, 4).map(row => JSON.stringify(row)).join('\n')
+  for (const tail of ['{"kind"', '{broken}\n']) {
+    const result = simulateVerifier(LAYOUT_GREEN, false, { rows: r + '\n' + tail })
+    assert.match(result.out, /FAIL\s+node --test[^\n]*文件=1\/2[^\n]*用例=1/)
+    assert.match(result.out, /第 5 行/)
+    assert.deepEqual(result.exits, [1])
+  }
+})
+
+test('Node 全量闸门拒绝继承 runner 选项，不启动受影响的测试子进程', () => {
+  for (const env of [{ NODE_OPTIONS: '--test-skip-pattern=fixture' }, { Node_Options: '--test-reporter-destination=elsewhere' },
+    { NODE_TEST_CONTEXT: 'child-v8' }]) {
+    const result = simulateVerifier(LAYOUT_GREEN, false, { env })
+    assert.deepEqual(result.exits, [1])
+    assert.ok(!result.executions.some(c => c.args[0] === '--test'))
+    assert.match(result.out, /NODE_OPTIONS|NODE_TEST_CONTEXT/i)
+  }
+  const clean = simulateVerifier(LAYOUT_GREEN, false, { env: { Crabpad_Node_Test_Journal: 'foreign' } })
+  assert.ok(clean.executions.every(c => !('Crabpad_Node_Test_Journal' in c.env)))
+})
+
+test('真实 verify 在从外部 cwd 选择的 target 落下两目录回执，原始 TAP 仍单独归档', t => {
+  const base = fs.realpathSync(require('node:os').tmpdir())
+  const root = fs.mkdtempSync(path.join(base, 'crabpad-gate13-'))
+  t.after(() => {
+    const safe = fs.realpathSync(root)
+    assert.equal(path.dirname(safe), base)
+    assert.ok(path.basename(safe).startsWith('crabpad-gate13-'))
+    fs.rmSync(safe, { recursive: true, force: true })
+  })
+  const tools = path.join(root, 'tools')
+  for (const dir of ['tools/tests', 'tools/lib', 'backend/tools/tests']) fs.mkdirSync(path.join(root, dir), { recursive: true })
+  fs.copyFileSync(path.join(__dirname, '../verify.cjs'), path.join(tools, 'verify.cjs'))
+  const reporter = 'lib/node-file-receipts.cjs'
+  if (fs.existsSync(path.join(__dirname, '..', reporter))) fs.copyFileSync(path.join(__dirname, '..', reporter), path.join(tools, reporter))
+  for (const file of nodeFiles) fs.writeFileSync(path.join(root, file), `require('node:test')('real fixture', () => {})\n`)
+  const selected = 'selected target'
+  const verifyDir = path.join(root, selected, 'verify')
+  fs.mkdirSync(verifyDir, { recursive: true })
+  const journal = path.join(verifyDir, 'node-test-files.jsonl')
+  fs.writeFileSync(journal, 'stale previous run\n')
+  const env = { ...process.env, CARGO_TARGET_DIR: selected, CRABPAD_NODE_TEST_JOURNAL: path.join(root, 'caller.jsonl') }
+  delete env.NODE_TEST_CONTEXT
+  const child = spawnSync(process.execPath, [path.join(tools, 'verify.cjs')], {
+    env, cwd: base, encoding: 'utf8', timeout: 30000, windowsHide: true,
+  })
+  assert.ifError(child.error)
+  // Fixture deliberately has no release executables. The only green we assert is gate 13.
+  assert.equal(child.status, 1)
+  assert.match(child.stdout, /PASS\s+node --test[^\n]*文件=2\/2/)
+  const rows = fs.readFileSync(journal, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(rows.filter(r => r.kind === 'file-end').map(r => r.file).sort(), [...nodeFiles].sort())
+  assert.equal(rows.at(-1).counts.tests, 2)
+  assert.equal(fs.existsSync(env.CRABPAD_NODE_TEST_JOURNAL), false)
+  assert.equal(fs.existsSync(path.join(root, 'target')), false)
+  const logs = fs.readdirSync(path.join(verifyDir, 'logs'))
+  assert.equal(logs.length, 18)
+  assert.match(fs.readFileSync(path.join(verifyDir, 'logs', logs.find(n => n.startsWith('13-'))), 'utf8'), /^TAP version 13[\s\S]*# pass 2\b/m)
+  const filtered = spawnSync(process.execPath, [path.join(tools, 'verify.cjs')], {
+    env: { ...env, NODE_OPTIONS: '--test-name-pattern=does-not-match-fixture' }, cwd: base,
+    encoding: 'utf8', timeout: 30000, windowsHide: true,
+  })
+  assert.ifError(filtered.error)
+  assert.equal(filtered.status, 1)
+  assert.match(filtered.stdout, /FAIL\s+node --test[^\n]*NODE_OPTIONS/)
+  assert.equal(fs.existsSync(journal), false, '拒绝过滤的这轮不能留下上轮的绿色回执')
 })
 
 test('layout：编排将失败日志纳入18档终态、原始留底与退出码', () => {
@@ -415,7 +567,8 @@ test('layout：终态与留底数量来自实际 steps，不写死18', () => {
 
 test('编排在首个子进程前移除旧结论，半途异常不能留下旧结论配新日志', () => {
   const verdict = path.join(__dirname, '..', '..', 'target', 'verify', 'verdict.txt')
-  const files = new Map([[verdict, 'previous complete verdict']])
+  const journal = path.join(path.dirname(verdict), 'node-test-files.jsonl')
+  const files = new Map([[verdict, 'previous complete verdict'], [journal, 'previous file receipts']])
   let launches = 0
   const moduleStub = { exports: {} }
   const context = vm.createContext({
@@ -441,6 +594,7 @@ test('编排在首个子进程前移除旧结论，半途异常不能留下旧�
   assert.equal(launches, 2)
   assert.ok([...files.keys()].some((file) => path.basename(file) === '1-check-bridge-桥通道.txt'))
   assert.equal(files.has(verdict), false, '本轮未完成时必须无结论表，不能配上上一轮的结论')
+  assert.equal(files.has(journal), false, '即使第 13 项没开跑，也不能把上轮逐文件回执误认为本轮进度')
 })
 
 test('日志留底文件名可复原（archive-evidence 的前置：verdict.txt + logs/ 成对在场）', () => {

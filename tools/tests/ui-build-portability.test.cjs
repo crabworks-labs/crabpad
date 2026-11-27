@@ -178,7 +178,9 @@ test('relocated build uses copied author sources and writes all five bundles fro
   const marker = 'relocated-author-marker-verified'
   const app = path.join(root, 'ui/src/scaffold/App.vue')
   fs.writeFileSync(app, fs.readFileSync(app, 'utf8').replace('Component scaffold', marker))
-  const env = { ...process.env, CRABPAD_PORTABILITY_ROOT: root, CRABPAD_PORTABILITY_SOURCE: ROOT, CRABPAD_PORTABILITY_LOG: log }
+  // A caller's absolute build target belongs to the caller, not to this copy.
+  const env = { ...process.env, CARGO_TARGET_DIR: path.join(root, 'target'),
+    CRABPAD_PORTABILITY_ROOT: root, CRABPAD_PORTABILITY_SOURCE: ROOT, CRABPAD_PORTABILITY_LOG: log }
   try {
     fs.symlinkSync(path.join(ROOT, 'ui/node_modules'), deps, process.platform === 'win32' ? 'junction' : 'dir')
     const loaded = spawnSync(process.execPath, ['-e', 'const p=require(process.argv[1]);process.stdout.write(JSON.stringify({root:p.ROOT,ui:p.UI_ROOT}))', path.join(root, 'tools/lib/ui-build-plugins.cjs')], {

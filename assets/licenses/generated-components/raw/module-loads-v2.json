@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "mechanism": "node:module.registerHooks synchronous load around nextLoad",
   "node": "v22.23.1",
-  "execPath": "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-backend-r3\\node\\node.exe",
+  "execPath": "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\node\\node.exe",
   "repo": "D:\\cache\\code_agent\\workspace\\te",
   "exitCode": 0,
   "closedNormally": true,

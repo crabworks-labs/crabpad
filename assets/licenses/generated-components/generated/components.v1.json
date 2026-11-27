@@ -9040,14 +9040,14 @@
       "path": "Cargo.toml",
       "role": "manifest",
       "bytes": {
-        "size": 103,
-        "sha256": "dda9315c3973e741bbc87e727b6bbd5712d3250883a20f9e19dd79378c985238"
+        "size": 315,
+        "sha256": "0b70fae1c3789f3741e8442e350ba9939c4c3130d62927ed59bd7946f419a4dd"
       },
       "packageId": null,
       "snapshot": {
         "path": "sources/2e9d962a08321605940b5a657135052fbcef87b5e360662bb527c96d9a615542.source",
-        "size": 103,
-        "sha256": "dda9315c3973e741bbc87e727b6bbd5712d3250883a20f9e19dd79378c985238"
+        "size": 315,
+        "sha256": "0b70fae1c3789f3741e8442e350ba9939c4c3130d62927ed59bd7946f419a4dd"
       }
     },
     {
@@ -9548,8 +9548,8 @@
       "path": "crabpad-tools.exe",
       "role": "compiler-executable",
       "bytes": {
-        "size": 7520256,
-        "sha256": "68d273ab50281aa0c5abbac9834f5e6671620b78ab0879f3faa13faff403208c"
+        "size": 7516672,
+        "sha256": "26c40c32b3730677fbc6264e22801e55e109df29c8be88bc514d106cc52fd6af"
       },
       "packageId": null,
       "snapshot": null
@@ -9768,8 +9768,8 @@
       "CRABPAD_OUT_ROOT": "${output}"
     }
   },
-  "inputsSha256": "1b36b966a2f56819f17604d0f99f03736044b2bc5c392448c59d4dc103b1e50e",
-  "derivationSha256": "ec7ff12cca122e45328fd1f7a7b05dd03ed960dc0910295f374038002d23a70c",
+  "inputsSha256": "f22d1e9ab6f93105f742ad8a9d85a25e71f9246e9bcc831ec6dcf9ae5958d726",
+  "derivationSha256": "433b6d96dcf02616cc946044bf582d4f31c437a9f6cb65f2b120498b4d7b6b46",
   "reproduction": {
     "runs": [
       {
@@ -9777,10 +9777,10 @@
         "receipt": {
           "path": "evidence/run-a.v1.json",
           "size": 1167,
-          "sha256": "f39dd7e57641556567c7af61664376f56628824717364ba00ce8e25fbe48f6c1"
+          "sha256": "64883e0de4214af126884d6d90f37f92a076b6932e2806dd240e31786a502720"
         },
         "exitCode": 0,
-        "inputsSha256": "1b36b966a2f56819f17604d0f99f03736044b2bc5c392448c59d4dc103b1e50e",
+        "inputsSha256": "f22d1e9ab6f93105f742ad8a9d85a25e71f9246e9bcc831ec6dcf9ae5958d726",
         "output": {
           "size": 166657,
           "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
@@ -9791,10 +9791,10 @@
         "receipt": {
           "path": "evidence/run-b.v1.json",
           "size": 1167,
-          "sha256": "1d282449c342ba7b21b9d201d209ede1e49ce527d9f7d83d7d58be6f5e48aec2"
+          "sha256": "d7f074b62d5a91fbd1e42af0cc91f08bb66001b97ecb06447216150f921f3294"
         },
         "exitCode": 0,
-        "inputsSha256": "1b36b966a2f56819f17604d0f99f03736044b2bc5c392448c59d4dc103b1e50e",
+        "inputsSha256": "f22d1e9ab6f93105f742ad8a9d85a25e71f9246e9bcc831ec6dcf9ae5958d726",
         "output": {
           "size": 166657,
           "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
@@ -9809,43 +9809,43 @@
     "trace": {
       "path": "evidence/module-trace.v2.json",
       "size": 157308,
-      "sha256": "2aff56bdb7c9b246cc8146423188fad212b85b7176468b1618afc91ee9ea1c39"
+      "sha256": "03378a4d655e42055441139f84c7471a83c3b73b1318a08c320e7d90312226f5"
     },
     "sourceProofs": [
       {
         "path": "evidence/source-proof-01.v2.json",
         "size": 27508,
-        "sha256": "b46cac04b43c69fae78a5d52098f4c70bdc47469e02472ce006b0713570cb50e"
+        "sha256": "d29b73215e2ff6ba9ea8177ad5ceae43227e4c1a16b1f8cd8b90bc7cedaed263"
       },
       {
         "path": "evidence/source-proof-02.v2.json",
         "size": 27422,
-        "sha256": "8de8f762f1adc05a1eabaff67cf961178aada340ee833091dce0667ffe2372ad"
+        "sha256": "5addd499fc7f9572606e2d7c00d360402e021d21b3e12585511621047570b7f3"
       },
       {
         "path": "evidence/source-proof-03.v2.json",
         "size": 27464,
-        "sha256": "75b108ae9e267e0da2cee92620aba1030ddfc05590bdce277f8d4b69c5d83166"
+        "sha256": "553faa69a4980455a077e7ba1b921c9f657a2b428d9a03aea4d81842895fa35f"
       },
       {
         "path": "evidence/source-proof-04.v2.json",
         "size": 27470,
-        "sha256": "4beb001a56c5d89ff28a2185b936889c9b67f16cce03a2fa17cacb2e1db9f280"
+        "sha256": "c9ecbd83d9240af26baed54b0f2427dd6ed11b1e01b86e4aa9ff30ca367f1ea9"
       },
       {
         "path": "evidence/source-proof-05.v2.json",
         "size": 27486,
-        "sha256": "236b04ef0166d1320a8ad3291008d4fe4b51179672b05d9cd9bbd51be732a060"
+        "sha256": "0c9ad5f656246f154b4b16429e1e6f4fa4b3f761b2c2a0c0a1e84aace4b52b09"
       },
       {
         "path": "evidence/source-proof-06.v2.json",
         "size": 27263,
-        "sha256": "122d47cbce616337ba1771fb0c121a71f89f792fab507e5967c36e7c4097334c"
+        "sha256": "6bff5ce771c797d5ff6f47c03602d4d328e4fd011c2c6f2d7f444b878fcd7c00"
       },
       {
         "path": "evidence/source-proof-07.v2.json",
         "size": 27291,
-        "sha256": "bd7b46c94f922befd7d4d8a6f1867e2cb5006a48ebf31949a20b1a89e13ec070"
+        "sha256": "2249ff9e3a45a804aa9ae5ccb7bc098dd0eaa50304a14bd7a3fc6cb7254d17a0"
       }
     ],
     "verifier": {

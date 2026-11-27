@@ -114,6 +114,14 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `build-all.ps1` 的 ⓪ 步每次编译前清空 `target/`（防陈旧目检素材，规矩在第十二批），
   不搬则「本轮 32 帧 fails=0」只剩一句口头结论。四条 fail-closed 判据：缺结论表 /
   日志数 ≠ 闸门行数 / 打包三件套不齐 / 批次目录已存在且非空——全在写入**之前**拒绝
+- 第 13 项保持一个 Node runner、两个完整 glob、文件并发 1。正式入口使用
+  `tools/lib/node-file-receipts.cjs`，每个文件开始和结束时刷盘到所选
+  `target/verify/node-test-files.jsonl`（不占 `logs/` 的 18 个门日志名额）。
+  中断时只看该轮完整行；`file-begin` 不等于完成，截断末行不作数，旧轮不能用于跳测。
+  通过还要核对同一 PID、全体文件、真实 TAP 终态和子进程退出码。以 Node 22.23.1 验证；
+  全量入口拒绝外部 `NODE_OPTIONS` / `NODE_TEST_CONTEXT` 改变用例选择或报告目的地。
+  **`tools/verify.cjs` 自身在 Webref 源清单内**：即使只是改门控编排，也要在新源码上重新采集；
+  上版浏览器图片不能改哈希后复用。
 - 单项入口：所选 target/release 下的 `crabpad-tools.exe`，子命令包括
   `check-bridge` / `check-app` / `check-chrome` / `check-kernel` / `check-stores`、四个 coverage/ledger、
   `styles` / `prepare-fonts` / `check-asr` / `sha256-const` / `archive-evidence`。

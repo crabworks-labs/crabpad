@@ -115,8 +115,20 @@ for (const scene of ['mbox', 'banner', 'about', 'fileicon', 'select']) {
 `)
   return { root, captureRoot: path.join(root, 'target/capture'), webrefDir: path.join(root, 'target/webref') }
 }
+function prepareFixtureCapture(options) {
+  // The real synchronous preparer reads process.env and its builder inherits it.
+  // Bind only their target; keep all compiler-override and seal checks in force.
+  const previous = process.env.CARGO_TARGET_DIR
+  try {
+    process.env.CARGO_TARGET_DIR = path.join(options.root, 'target')
+    return api('prepareBrowserCapture')(options)
+  } finally {
+    if (previous === undefined) delete process.env.CARGO_TARGET_DIR
+    else process.env.CARGO_TARGET_DIR = previous
+  }
+}
 function prepare(f = fixture()) {
-  const result = api('prepareBrowserCapture')({ ...f, runId: 'synthetic-node-import-contract', baseUrl: 'http://127.0.0.1:43199/capture/' })
+  const result = prepareFixtureCapture({ ...f, runId: 'synthetic-node-import-contract', baseUrl: 'http://127.0.0.1:43199/capture/' })
   const manifestPath = path.join(f.captureRoot, 'capture-manifest.json')
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   return { ...f, result, manifestPath, manifest }
@@ -195,15 +207,15 @@ test('preparation freshly builds, seals source/dependencies and SRI-bound pages 
     assert.equal(result.imageHash, null)
   }
   assert.throws(() => api('readBrowserResults')(template, { root: f.root }), /provenance|capture|viewport|DPR|dpi/i)
-  assert.throws(() => api('prepareBrowserCapture')({ ...f }), /empty|exist/i)
+  assert.throws(() => prepareFixtureCapture(f), /empty|exist/i)
 })
 
 test('preparation rejects non-target roots, linked roots and sources that change during the real build', () => {
   const outside = fixture()
-  assert.throws(() => api('prepareBrowserCapture')({ ...outside, captureRoot: path.join(outside.root, 'outside') }), /target/i)
+  assert.throws(() => prepareFixtureCapture({ ...outside, captureRoot: path.join(outside.root, 'outside') }), /target/i)
   const f = fixture()
   fs.appendFileSync(path.join(f.root, 'tools/build-webref.cjs'), "\nfs.appendFileSync(path.join(root, 'ui/src/Fixture.vue'), ' changed-during-build')\n")
-  assert.throws(() => api('prepareBrowserCapture')({ ...f }), /source.*changed.*build/i)
+  assert.throws(() => prepareFixtureCapture(f), /source.*changed.*build/i)
   assert.equal(fs.existsSync(path.join(f.captureRoot, 'capture-manifest.json')), false, 'failed preparation cannot publish a seal')
 })
 
@@ -211,7 +223,7 @@ test('preparation refuses stale artifacts left by a builder that exits successfu
   const f = prepare()
   write(path.join(f.root, 'tools/build-webref.cjs'), '// successful no-op; old artifacts must not receive a new seal\n')
   const captureRoot = path.join(f.root, 'target/second-capture')
-  assert.throws(() => api('prepareBrowserCapture')({ ...f, captureRoot }), /fresh|rebuilt|stale|build.*write/i)
+  assert.throws(() => prepareFixtureCapture({ ...f, captureRoot }), /fresh|rebuilt|stale|build.*write/i)
   assert.equal(fs.existsSync(path.join(captureRoot, 'capture-manifest.json')), false)
 })
 
@@ -219,7 +231,7 @@ test('preparation rejects linked capture roots without executing the builder', (
   const f = fixture(), real = path.join(f.root, 'target/real-capture')
   fs.mkdirSync(real, { recursive: true })
   fs.symlinkSync(real, f.captureRoot, process.platform === 'win32' ? 'junction' : 'dir')
-  assert.throws(() => api('prepareBrowserCapture')({ ...f }), /link/i)
+  assert.throws(() => prepareFixtureCapture(f), /link/i)
   assert.equal(fs.existsSync(f.webrefDir), false)
 })
 
@@ -409,7 +421,7 @@ test('review R1: effective TypeScript configs and inherited dependency overrides
     const previous = process.env[name], changed = fixture()
     try {
       process.env[name] = name === 'NODE_OPTIONS' ? '--conditions=unsealed' : path.join(changed.root, 'alternate-inputs')
-      assert.throws(() => api('prepareBrowserCapture')({ ...changed }), /override|environment|input|config/i, name)
+      assert.throws(() => prepareFixtureCapture(changed), /override|environment|input|config/i, name)
       assert.equal(fs.existsSync(changed.captureRoot), false, `${name}: reject before creating output`)
     } finally {
       if (previous === undefined) delete process.env[name]
@@ -428,7 +440,7 @@ test('review R1: config inheritance or external resolution outside the supported
     const f = fixture()
     json(path.join(f.root, 'ui/tsconfig.json'), config)
     json(path.join(f.root, 'external-config.json'), { compilerOptions: { target: 'ES2020' } })
-    assert.throws(() => api('prepareBrowserCapture')({ ...f }), /extends|config|resolution/i)
+    assert.throws(() => prepareFixtureCapture(f), /extends|config|resolution/i)
     assert.equal(fs.existsSync(f.webrefDir), false)
   }
 })
@@ -451,7 +463,7 @@ test('review R2: missing leaves below junctions are rejected without redirected 
     fs.mkdirSync(path.dirname(link), { recursive: true })
     fs.symlinkSync(redirected, link, process.platform === 'win32' ? 'junction' : 'dir')
     if (variant === 'capture-parent') f.captureRoot = path.join(link, 'new-capture')
-    assert.throws(() => api('prepareBrowserCapture')({ ...f }), /link/i, variant)
+    assert.throws(() => prepareFixtureCapture(f), /link/i, variant)
     assert.equal(fs.existsSync(marker), false, `${variant}: builder cannot run before ancestor validation`)
     assert.deepEqual(fs.readdirSync(redirected), [], `${variant}: rejection must not leave redirected output`)
   }
@@ -645,7 +657,7 @@ test('native missing/corrupt/mismatched outputs remain failures, not smaller suc
 // validation, filesystem, decoder and all twelve predicates run unchanged.
 function runner(f) {
   const localRequire = createRequire(CHECKER), module = { exports: {} }, calls = []
-  const env = { ...process.env }; delete env.CRABPAD_WEBREF_BROWSER_RESULTS
+  const env = { ...process.env, CARGO_TARGET_DIR: path.join(f.root, 'target') }; delete env.CRABPAD_WEBREF_BROWSER_RESULTS
   let nativeStatus = 0
   let emitFrames = true
   let nativeOutput = 'shot-ui: scenes=[mbox,banner,fileicon,about,naiveselect,scaffold] failed=[] ALL PASS'
@@ -748,7 +760,7 @@ test('real Node CLI exits nonzero with an attributable import failure without la
   api('main', checker)
   const missing = path.join(RUN, 'real-cli-missing.json')
   const result = spawnSync(process.execPath, [CHECKER, '--skip-build', '--browser-results', missing], {
-    cwd: ROOT, env: { ...process.env, CRABPAD_WEBREF_BROWSER_RESULTS: '' }, encoding: 'utf8', timeout: 10000,
+    cwd: ROOT, env: { ...process.env, CARGO_TARGET_DIR: path.join(RUN, 'target'), CRABPAD_WEBREF_BROWSER_RESULTS: '' }, encoding: 'utf8', timeout: 10000,
   })
   write(path.join(RUN, 'real-cli-missing.stdout.txt'), result.stdout || '')
   write(path.join(RUN, 'real-cli-missing.stderr.txt'), result.stderr || '')

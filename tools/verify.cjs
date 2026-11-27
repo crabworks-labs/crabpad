@@ -8,7 +8,8 @@
 // 都是「说不清的红」的另一种形态。
 //
 // 判据分层（这是本文件唯一不显然的地方）：
-//   · Rust 工具壳（含装载预检五档）/Python 口径锁与 node --test：退出码就是结论。
+//   · Rust 工具壳（含装载预检五档）/Python 口径锁：退出码就是结论。
+//     Node 自测还要求本次子进程的逐文件回执覆盖两个 glob；回执永远不能覆盖非零退出码。
 //     2026-10-23 起四条覆盖率/台账闸门由 `python tools/*.py` 改为
 //     `target/release/crabpad-tools.exe <子命令>`（缺壳 = 该条记 FAIL，不静默绿）；
 //     同日 `check-{bridge,app,chrome,kernel,stores}.cjs` 也改成同一壳的 `check-<面>`
@@ -36,20 +37,27 @@ const SHOT_DIR = path.join(TARGET, 'verify')
 // 以 `verdict.txt` 在场为前置条件（缺 = 没跑过闸门，不许拿一堆陈旧截图当证据）。
 const LOG_DIR = path.join(SHOT_DIR, 'logs')
 const VERDICT = path.join(SHOT_DIR, 'verdict.txt')
+const NODE_JOURNAL = path.join(SHOT_DIR, 'node-test-files.jsonl')
+const NODE_GLOBS = ['tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs']
 const TMP = path.join(TARGET, 'tmp')
 
 const ENV = { ...process.env, TEMP: TMP, TMP }
+for (const key of Object.keys(ENV)) {
+  if (key.toUpperCase() === 'CRABPAD_NODE_TEST_JOURNAL') delete ENV[key]
+}
 
-function exec(file, args) {
+function exec(file, args, env = ENV) {
   const t0 = Date.now()
   const r = spawnSync(file, args, {
     cwd: REPO,
-    env: ENV,
+    env,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   })
   return {
+    stdout: r.stdout ?? '',
     out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+    pid: r.pid,
     status: r.status,
     error: r.error,
     secs: (Date.now() - t0) / 1000,
@@ -71,6 +79,91 @@ function tailLines(out, n = 12) {
 const exitOnly = (out, res) => {
   const ok = res.status === 0 && !res.error
   return { ok, detail: `exit=${res.status}`, badLines: ok ? [] : tailLines(out) }
+}
+
+// 在启动前按 Node 的 glob 语义取得本轮分母。仍将原 glob 原样交给同一个串行 runner。
+function execNodeTests(step) {
+  const expected = []
+  let discoveryError
+  try {
+    for (const glob of NODE_GLOBS) {
+      const matches = fs.globSync(glob, { cwd: REPO })
+      if (!matches.length) throw Error(`没有测试文件匹配 ${glob}`)
+      expected.push(...matches.map(f => f.split(path.sep).join('/')))
+    }
+  } catch (e) { discoveryError = e }
+  // The runner must not inherit test selection, redirection or worker mode from its caller.
+  const override = Object.keys(ENV).find(k => /^(?:NODE_OPTIONS|NODE_TEST_CONTEXT)$/i.test(k) && ENV[k]?.trim())
+  if (override) {
+    const error = Error(`正式 Node 自测拒绝继承 ${override}`)
+    return { expected, discoveryError: error, error, out: '', stdout: '', status: null, secs: 0 }
+  }
+  return { ...exec(step.file, step.args, { ...ENV, CRABPAD_NODE_TEST_JOURNAL: NODE_JOURNAL }), expected, discoveryError }
+}
+
+function checkNodeTap(stdout, summary) {
+  const text = stdout.replace(/\r\n/g, '\n').trimEnd()
+  const footer = text.split('\n').slice(-9)
+  const pattern = /^1\.\.(\d+)\n# tests (\d+)\n# suites (\d+)\n# pass (\d+)\n# fail (\d+)\n# cancelled (\d+)\n# skipped (\d+)\n# todo (\d+)\n# duration_ms \d+(?:\.\d+)?$/
+  const m = pattern.exec(footer.join('\n'))
+  if (!text.startsWith('TAP version 13\n') || (text.match(/^1\.\.\d+$/gm) || []).length !== 1 || !m) throw Error('stdout 缺少唯一完整 TAP 13 终态')
+  for (const [i, k] of ['topLevel', 'tests', 'suites', 'passed', 'failed', 'cancelled', 'skipped', 'todo'].entries()) {
+    if (Number(m[i + 1]) !== summary.counts?.[k]) throw Error(`TAP ${k}=${m[i + 1]}，Node 终态=${summary.counts?.[k]}`)
+  }
+}
+
+function gateNodeTests(out, res) {
+  const bad = [], pending = new Set(res.expected)
+  const sums = { tests: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 }
+  let completed = 0, active = null, terminal, run
+  try {
+    if (res.discoveryError) throw res.discoveryError
+    // 先处理已经刷盘的完整前缀；坏的尾行翻红，但不能抹掉之前的文件进度。
+    const lines = fs.readFileSync(NODE_JOURNAL, 'utf8').split('\n')
+    const fragment = lines.pop()
+    for (let i = 0; i < lines.length; i++) {
+      let r
+      try { r = JSON.parse(lines[i]) } catch { throw Error(`回执第 ${i + 1} 行 JSON 损坏`) }
+      if (i === 0) {
+        if (r.kind !== 'run-begin' || !Number.isInteger(res.pid) || res.pid <= 0 || r.pid !== res.pid || typeof r.run !== 'string' || !r.run) {
+          throw Error(`回执进程不符：observed=${r.pid} expected=${res.pid}`)
+        }
+        run = r.run
+      }
+      if (r.version !== 1 || r.run !== run) throw Error(`回执第 ${i + 1} 行版本错误或混轮`)
+      if (i === 0) continue
+      if (terminal) throw Error(`终态之后还有回执：第 ${i + 1} 行`)
+      if (r.kind === 'runner-summary') { terminal = r; continue }
+      const f = r.file
+      if (!pending.has(f)) throw Error(`非本轮或重复的文件回执：${f ?? r.kind}`)
+      if (r.kind === 'file-begin' && active === null) { active = f; continue }
+      if (r.kind !== 'file-end' || active !== f) throw Error(`串行文件回执顺序无效：${f} ${r.kind} active=${active}`)
+      active = null; pending.delete(f); completed++
+      if (r.status !== 'PASS' || !(r.counts?.tests > 0) || r.counts.failed !== 0 || r.counts.cancelled !== 0) {
+        bad.push(`文件未通过：${f} status=${r.status} counts=${JSON.stringify(r.counts)}`)
+      }
+      if (r.counts == null) continue // 装载失败时没有用例汇总，但确实收到该文件的结束事件。
+      for (const k of Object.keys(sums)) {
+        if (!Number.isSafeInteger(r.counts[k]) || r.counts[k] < 0) throw Error(`文件计数无效：${f} ${k}=${r.counts[k]}`)
+        sums[k] += r.counts[k]
+      }
+      const c = r.counts
+      if (c.tests !== c.passed + c.failed + c.cancelled + c.skipped + c.todo) throw Error(`文件结果数不配平：${f} ${JSON.stringify(c)}`)
+    }
+    if (fragment) throw Error(`回执第 ${lines.length + 1} 行不完整`)
+    if (pending.size) bad.push(`缺文件终态：${[...pending].join(', ')}`)
+    if (terminal?.success !== true || !Array.isArray(terminal.openFiles) || terminal.openFiles.length) bad.push('缺少完整绿色 Node 终态')
+    if (terminal) {
+      checkNodeTap(res.stdout, terminal)
+      // 模块装载失败时，Node 另计合成失败用例，不能当作文件实际执行的断言。
+      if (terminal.success === true) for (const [k, total] of Object.entries(sums)) {
+        if (terminal.counts[k] !== total) throw Error(`Node 计数不符：${k} 文件合计=${total} 终态=${terminal.counts[k]}`)
+      }
+    }
+  } catch (e) { bad.push(`逐文件回执：${e.message}`) }
+  const ok = res.status === 0 && !res.error && bad.length === 0
+  if (res.status !== 0 || res.error) bad.push(...tailLines(out))
+  return { ok, detail: `exit=${res.status} 文件=${completed}/${res.expected.length} 用例=${sums.tests}`, badLines: bad }
 }
 
 const gateShotAppFull = (out, res) => {
@@ -214,7 +307,8 @@ const steps = [
   TOOL('check-coverage-tools 口径锁', 'python', [path.join('backend', 'tools', 'check-coverage-tools.py')]),
   // Native examples create GPU devices and invoke the installed process loader;
   // run every file serially instead of racing dozens of launches for the same host.
-  TOOL('node --test tools/tests + backend/tools/tests', 'node', ['--test', '--test-concurrency=1', 'tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs']),
+  TOOL('node --test tools/tests + backend/tools/tests', 'node',
+    ['--test', '--test-concurrency=1', '--test-reporter=./tools/lib/node-file-receipts.cjs', ...NODE_GLOBS], gateNodeTests),
   // 三套截图档缺 exe 也**照记一条 FAIL**：缺件不能是静默绿。
   { ...TOOL('shot-app-full 全帧表', EXE, ['--shot-app-full', path.join(SHOT_DIR, 'app-full')], gateShotAppFull), needsExe: true },
   { ...TOOL('shot-vline V 线点击/图像', EXE, ['--shot-vline', path.join(SHOT_DIR, 'shot-vline')], gateShotVline), needsExe: true },
@@ -240,6 +334,7 @@ function runAll() {
   // 会被这份陈旧留底假配平。等价于 build-all ⓪ 步「删不干净即抛」的那条规矩。
   // 中断轮没有自己的结论；先移除旧表，不能让旧结论配上本轮局部日志。
   fs.rmSync(VERDICT, { force: true })
+  fs.rmSync(NODE_JOURNAL, { force: true })
   for (const f of fs.readdirSync(LOG_DIR)) {
     if (f.endsWith('.txt')) fs.rmSync(path.join(LOG_DIR, f), { force: true })
   }
@@ -252,6 +347,8 @@ function runAll() {
     if (missing) {
       const gone = step.needsToolsExe && !haveToolsExe ? TOOLS_EXE : EXE
       res = { out: '', status: null, error: new Error(`缺二进制 ${gone}`), secs: 0 }
+    } else if (step.gate === gateNodeTests) {
+      res = execNodeTests(step)
     } else {
       res = exec(step.file, step.args)
     }
