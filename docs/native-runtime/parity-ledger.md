@@ -2257,3 +2257,6 @@ SHA-256=`705641e7cfb54489dfcbda03667339a136d0c06796270e64a0cc817a7f9033dc` 与 G
 **判据与证据**：本轮临时原生插件兼容回归覆盖五个动态插件、Markdown 的 QuickJS 降级与危险 HTML 过滤、隐藏图片请求、预览锚点几何；3/3 通过（按收口要求删除临时测试源，保留运行日志）。完整 UI 测试 438/438，vue-tsc 退出码 0，UI bundle 构建成功。证据目录：`D:/cache/code_agent/.tmp/te/plugin-compatibility-20261127/`。
 
 **未闭合**：原生预览按离线 IO 约束不下载 HTTP(S) 图片，界面显示明确不支持提示；Rust 插件注册测试为 1 passed / 10 failed，失败均落在临时目录创建的 Windows `PermissionDenied (OS code 5)`，未能取得该 crate 的绿轮。debug formatter 桥测试编译还遇 MSVC/QuickJS `D8050`，release 定向桥测试 1/1 通过。以上都不得改写成全量通过。Webref/Layout/完整框架闸门本批未重复执行。
+
+
+**产品实窗复核（2026-11-27）**：Markdown UMD 装载和 SVG 圆角已用真实文档触发并修复。Debug 桥接验证、图像写入权限归因及当前边界见 [插件实施状态](../plugins/plan.md#产品实窗补验2026-11-27)。

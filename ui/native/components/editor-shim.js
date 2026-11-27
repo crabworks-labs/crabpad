@@ -641,7 +641,16 @@
         code = ''
       }
       if (!code) return false
+      // 产品 bundle 使用 CommonJS。插件资源模拟浏览器 <script>，UMD 应走全局分支。
+      // 暂时隐藏加载器绑定，保留顶层 this 和全局声明语义，脚本抛错也恢复宿主绑定。
+      var loaderGlobals = ['module', 'exports', 'define']
+      var savedGlobals = loaderGlobals.map(function (name) {
+        return Object.getOwnPropertyDescriptor(G, name)
+      })
       try {
+        for (var i = 0; i < loaderGlobals.length; i++) {
+          if (savedGlobals[i]) Object.defineProperty(G, loaderGlobals[i], { value: undefined })
+        }
         ;(0, eval)(code)
         return true
       } catch (e) {
@@ -649,6 +658,10 @@
           G.console.warn('[editor-shim] 插件脚本执行失败: ' + String(src))
         }
         return false
+      } finally {
+        for (var i = 0; i < loaderGlobals.length; i++) {
+          if (savedGlobals[i]) Object.defineProperty(G, loaderGlobals[i], savedGlobals[i])
+        }
       }
     }
     // vueuc Follower 的 `ensureViewBoundingRect()` 在文档里找不到

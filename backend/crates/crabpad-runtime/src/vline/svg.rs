@@ -342,8 +342,9 @@ fn point_list(value: &str) -> Vec<Point> {
     nums.chunks_exact(2).map(|p| (p[0], p[1])).collect()
 }
 
-fn element_geometry<'a>(kind: &str, get: impl Fn(&str) -> Option<&'a str>) -> Vec<Polyline> {
-    let num = |key: &str| get(key).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+fn element_geometry<'a>(kind: &str, get: impl Fn(&str) -> Option<&'a str>, round_rects: bool) -> Vec<Polyline> {
+    let number = |key: &str| get(key).and_then(|v| v.parse::<f32>().ok());
+    let num = |key: &str| number(key).unwrap_or(0.0);
     match kind {
         "path" => get("d").map(flatten_path).unwrap_or_default(),
         "circle" | "ellipse" => {
@@ -358,7 +359,28 @@ fn element_geometry<'a>(kind: &str, get: impl Fn(&str) -> Option<&'a str>) -> Ve
         }
         "rect" => {
             let (x, y, w, h) = (num("x"), num("y"), num("width"), num("height"));
-            let mut points = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+            let (rx, ry) = if round_rects {
+                let rx = number("rx");
+                let ry = number("ry");
+                (rx.or(ry).unwrap_or(0.0).min(w / 2.0), ry.or(rx).unwrap_or(0.0).min(h / 2.0))
+            } else {
+                (0.0, 0.0)
+            };
+            let mut points = if rx > 0.0 && ry > 0.0 {
+                // Walk the ellipse at each corner. The segments between corners are the straight edges.
+                let centers = [(x + w - rx, y + ry), (x + w - rx, y + h - ry),
+                    (x + rx, y + h - ry), (x + rx, y + ry)];
+                let mut rounded = Vec::with_capacity(53);
+                for (corner, (cx, cy)) in centers.into_iter().enumerate() {
+                    for step in 0..=12 {
+                        let angle = (corner as f32 - 1.0 + step as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
+                        rounded.push((cx + rx * angle.cos(), cy + ry * angle.sin()));
+                    }
+                }
+                rounded
+            } else {
+                vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+            };
             points.push(points[0]);
             vec![Polyline { points, closed: true }]
         }
@@ -388,7 +410,7 @@ fn paint_geometry(polys: &[Polyline], can_fill: bool, state: PaintState, rect: A
 }
 
 fn paint_element<'a>(kind: &str, get: impl Fn(&str) -> Option<&'a str>, state: PaintState, rect: AbsRect, view: [f32; 4], out: &mut Vec<QuadInstance>) {
-    if state.visible { paint_geometry(&element_geometry(kind, get), kind != "line", state, rect, view, out); }
+    if state.visible { paint_geometry(&element_geometry(kind, get, false), kind != "line", state, rect, view, out); }
 }
 
 fn paint_ordered_element<'a>(
@@ -584,7 +606,7 @@ impl ImageDocument {
                     "x" | "y" | "width" | "height" | "x1" | "x2" | "y1" | "y2" | "cx" | "cy" | "r" | "rx" | "ry" => {
                         let allowed = match kind {
                             "svg" => matches!(key, "width" | "height"),
-                            "rect" => matches!(key, "x" | "y" | "width" | "height"),
+                            "rect" => matches!(key, "x" | "y" | "width" | "height" | "rx" | "ry"),
                             "circle" => matches!(key, "cx" | "cy" | "r"),
                             "ellipse" => matches!(key, "cx" | "cy" | "rx" | "ry"),
                             "line" => matches!(key, "x1" | "x2" | "y1" | "y2"),
@@ -640,7 +662,7 @@ impl ImageDocument {
             if blocked { state.visible = false; }
             let grouped = !blocked && opacity < 1.0;
             if grouped { result.commands.push(ImageOp::PushOpacity(opacity)); }
-            let polys = element_geometry(kind, get);
+            let polys = element_geometry(kind, get, true);
             points += polys.iter().map(|p| p.points.len()).sum::<usize>();
             if points > 8192 || polys.iter().flat_map(|p| &p.points).any(|(x, y)| !x.is_finite() || !y.is_finite()) {
                 return Err(image_error("geometry limit exceeded or nonfinite path"));

@@ -184,3 +184,11 @@
 - **脚手架实窗消息探针修复**：原活窗脚本仅在点击后 200ms 采样一次，可能落在 300ms 原生入场过渡中，把动画中间帧误报为消息显示失败。现在保留首帧，并最多每 100ms 重采 8 次（总观察窗口约 1 秒）；瞬态帧标记为 OBSERVE，不计失败，最终可见帧继续执行原像素、主题图标色和自动关闭断言；窗口内始终无额外输入。`tools/tests/scaffold-live.test.cjs` 定向行为测试 **17/17 PASS**，含入场过渡负例、限定重试次数/缺消息 fail-closed、错误图标色及关闭未完成反例。随后已重跑完整真实桌面探针，原始日志与帧见 `D:/cache/code_agent/.tmp/te/framework-closeout-20261127/scaffold-message-fixed-live.log` 及 `target/verify/framework-live-scaffold-message-20261127/`（以终态记录为准）。
 - **记录后续性能问题（未在本批修产品）**：`target/verify/framework-idle-watermark-20261127/results/01-foreground.json` 显示当前源码前台作者夹具稳定空闲 **35.941s**，单核 **1.652%**，超过 **0.5%** 预算；区间内原生输入 **0**、渲染帧 **0**、截止时间唤醒 **0**，一般事件循环 wakeups 增 **10,165**。同夹具完整遮挡 `02-occluded.json` 为 **37.454s / 0.167% / 8 wakeups / 0 输入 / 0 帧**，预算通过。问题单待后续定位前台周期性唤醒/忙等来源，再修代码和复测；不得把遮挡通过当作前台通过。本批没有改产品运行时代码。
 - 本增量只运行 `tools/tests/scaffold-live.test.cjs`（17/17）；未重跑 Rust/UI/全仓 Node/18 门/Webref/Layout。既有 ASR license 与键盘文件改动保持不变。
+
+### 前台空闲唤醒补查（2026-11-27）
+
+沿用作者夹具的前台 **1.652%** 失败和完整遮挡 **0.167%** 对照。在同一桌面上，前台最小 winit 窗口使用 `ControlFlow::Wait` 和 `DeviceEvents::Never`，35.0 秒消耗 CPU 484 ms（单核 **1.38%**），一般唤醒 9,712 次，应用窗口事件和设备事件均为 0。窗口过程观测到 `WM_GETOBJECT` 6,808 次，其中 2,072 次由非本线程发出。下次在独立桌面追踪查询发送方，并复测原作者夹具的 **0.5%** 预算。性能验收保留待处理。
+
+样本和原始计数见 `D:/cache/code_agent/.tmp/te/self-service-20261127/idle-message-window-only.log`。原作者夹具证据见 `D:/cache/code_agent/.tmp/te/framework-closeout-20261127/preserved/framework-idle-watermark-20261127/results/`。
+
+既有候选包与本轮 Release 主程序的 27 条 PE DLL 导入记录一致，含 `VCRUNTIME140.dll` 与 UCRT API 集。候选包内三个 ASR 运行库在场。干净 Windows 上的运行库、图形驱动及独立启动继续待验。对账原始输出见 `D:/cache/code_agent/.tmp/te/self-service-20261127/candidate-dependencies.log`。
