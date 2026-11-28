@@ -26,7 +26,8 @@ impl AppShell {
     }
 
     pub(in crate::appshell) fn meeting_storage_migrate(&mut self, target: &Path) -> (BridgeOutcome, bool) {
-        if MEETING_MIGRATE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if crate::meeting::asr::controller().is_some_and(|c| c.is_busy())
+            || MEETING_MIGRATE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return (BridgeOutcome::Reply(crate::meeting::out_storage_migrate_result(false, true, &serde_json::json!([]))), false);
         }
         let sources = self.meeting_migrate_sources(target);
@@ -39,7 +40,11 @@ impl AppShell {
             let sources_json: Vec<(String, crate::meeting::MigrationReport)> = outcomes.iter()
                 .map(|o| (o.source.clone(), o.report.clone())).collect();
             let retryable = total.retryable();
-            crate::meeting::out_storage_migrate_result(!retryable, retryable, &total.to_sources_json(&sources_json))
+            let mut receipt = crate::meeting::storage_migrate_result(!retryable, retryable, &total.to_sources_json(&sources_json));
+            // 内部收据必须钉住这轮实际目的地；应用设置可能在回包前已换到下一根。
+            // deliver_bg 在交给 UI 前消费并摘掉这个字段。
+            receipt["_migrationTarget"] = json!(target.to_string_lossy());
+            receipt.to_string()
         });
         (BridgeOutcome::Deferred, true)
     }
@@ -92,18 +97,29 @@ impl AppShell {
         crate::meeting::meeting_settings_doc(&self.store.editor())
     }
 
-    pub(in crate::appshell) fn persist_meeting_settings(&mut self, doc: &serde_json::Value) -> (bool, Option<PathBuf>) {
-        let old_root_key = self.meeting_root_key();
+    pub(in crate::appshell) fn persist_meeting_settings(&mut self, doc: &serde_json::Value) -> Result<(bool, Option<PathBuf>), &'static str> {
         let mut editor = self.store.editor();
         if !editor.is_object() { editor = serde_json::json!({}); }
         editor["meeting"] = doc.clone();
         let storage = doc.get("storageDir").and_then(serde_json::Value::as_str).unwrap_or("");
         editor["meetingStorageDir"] = serde_json::json!(storage);
+        self.publish_settings_at_root(editor)
+    }
+
+    /// 两个设置入口共用同一提交点。无盘时允许普通显示/引擎设置只在内存生效，
+    /// 但绝不发布无法在重启时找回的存储根，也不交出迁移目标。
+    pub(in crate::appshell) fn publish_settings_at_root(&mut self, mut editor: serde_json::Value)
+        -> Result<(bool, Option<PathBuf>), &'static str>
+    {
+        let new = Self::meeting_root_for(&self.store, &editor);
+        let changed = new.as_deref().map(crate::meeting::storage_path_key) != self.meeting_root_key();
         self.record_meeting_root_change(&mut editor);
-        self.store.set_editor(&editor);
-        let persisted = self.store.persist_checked();
-        let migrate_to = if self.meeting_root_key() == old_root_key { None } else { self.meeting_root() };
-        (persisted, migrate_to)
+        let mut candidate = self.store.clone();
+        candidate.set_editor(&editor);
+        let persisted = candidate.persist_checked();
+        if changed && !persisted { return Err("设置写入失败，会议存储根未更改，未发起迁移"); }
+        self.store = candidate;
+        Ok((persisted, if changed { new } else { None }))
     }
 
     pub(in crate::appshell) fn meeting_profiles(&self) -> serde_json::Value {

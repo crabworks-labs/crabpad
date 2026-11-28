@@ -107,15 +107,26 @@
   function fireContentChanged(id, isFlush, changes) {
     var m = models.get(id)
     if (!m) return
+    m.version++
     for (var i = 0; i < m.listeners.length; i++) {
       var fn = m.listeners[i]
       if (typeof fn === 'function') {
         fn({
+          versionId: m.version,
           isFlush: isFlush === true,
           changes: changes || [],
         })
       }
     }
+  }
+
+  // Private AppFull state feedback. This revision counts native edits only; JS
+  // writes already fire synchronously below. Never look up by active tab/path.
+  G.__crabpadNativeEdit = function (handle, revision) {
+    var m = models.get(handle)
+    if (!m || !Number.isSafeInteger(revision) || revision <= m.nativeRevision) return
+    m.nativeRevision = revision
+    fireContentChanged(handle, false, [])
   }
 
   // —— 文本工具（与编辑器语义对齐）——
@@ -200,16 +211,12 @@
     // 这里整体覆盖会让退化路径的 `getValue()` 返回 undefined（血训：Node 预检自带
     // 假 `__kb`，从不走这条分支，所以缺陷一直活着——搬进宿主预检才第一次被跑到）。
     var rec = models.get(handle)
-    if (rec) {
-      rec.langId = langId
-      rec.uriStr = uriStr
-      rec.listeners = listeners
-    } else {
-      models.set(handle, { langId: langId, uriStr: uriStr, listeners: listeners })
-    }
+    if (!rec) models.set(handle, rec = {})
+    Object.assign(rec, { langId: langId, uriStr: uriStr, listeners: listeners, version: 1, nativeRevision: 0 })
 
     var model = {
       __kbHandle: handle,
+      getVersionId: function () { return rec.version },
       getValue: function () {
         return kbGetValue(handle)
       },
@@ -336,10 +343,11 @@
     },
     /** 编辑器实例面（R1：控件树由 vline 承载，此处只满足 store/组件的调用点）。
      *  键位由宿主 winit 侧按 keys.ts 键位表分发，JS 侧不注册键位命令。 */
-    create: function () {
+    create: function (_element, options) {
+      var selected = options && options.model || null
       var inst = {
-        getModel: function () { return null },
-        setModel: function () {},
+        getModel: function () { return selected },
+        setModel: function (model) { selected = model || null },
         /** 编辑命令：内核在宿主 Rust 侧，转发经入口注入的 __crabpadEditorAction
          *  （chrome 私有 act 通道 → AppShell::run_editor_action）。 */
         getAction: function (id) {
@@ -361,10 +369,10 @@
         hasTextFocus: function () { return false },
         updateOptions: function () {},
         layout: function () {},
-        dispose: function () {},
+        dispose: function () { selected = null },
         getOption: function () { return undefined },
-        setValue: function () {},
-        getValue: function () { return '' },
+        setValue: function (text) { if (selected) selected.setValue(text) },
+        getValue: function () { return selected ? selected.getValue() : '' },
         executeEdits: function () { return true },
         pushUndoStop: function () { return true },
         getScrollTop: function () { return 0 },

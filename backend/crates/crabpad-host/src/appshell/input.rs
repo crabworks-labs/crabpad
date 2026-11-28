@@ -227,10 +227,10 @@ impl AppShell {
     }
 
     pub(super) fn editor_rect(&self) -> Option<[f32; 4]> {
-        let chrome = self.chrome.as_ref()?;
+        let tree = self.chrome_hit_tree.as_ref()?;
         let layout = self.chrome_layout.as_ref()?;
         let (w, h) = self.renderer.as_ref()?.size();
-        editor_rect_from(chrome.tree(), layout, w, h)
+        editor_rect_from(tree, layout, w, h)
     }
 
     pub(super) fn content_height(&self) -> f32 {

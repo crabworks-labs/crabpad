@@ -74,7 +74,6 @@ struct DocTab {
     bom: bool,
     dirty: bool,
     scroll_y: f32,
-    pending_save_as: bool,
     large_total_lines: Option<usize>,
 }
 
@@ -120,6 +119,7 @@ pub struct AppShell {
     overlay: Option<Overlay>,
     tabs: Vec<DocTab>,
     active: usize,
+    active_model_handle: Option<u32>,
     next_tab_id: u64,
     pending: Option<PendingAction>,
     force_exit: bool,
@@ -206,6 +206,7 @@ impl AppShell {
             overlay: None,
             tabs: Vec::new(),
             active: 0,
+            active_model_handle: None,
             next_tab_id: 1,
             pending: None,
             force_exit: false,

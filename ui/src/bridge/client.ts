@@ -248,11 +248,17 @@ export function sendSearchInFiles(
   caseSensitive: boolean,
   wholeWord: boolean,
   filters: string[],
+  previewId?: number,
 ): void {
-  send({ t: 'searchInFiles', root, pattern, caseSensitive, wholeWord, filters })
+  send({ t: 'searchInFiles', root, pattern, caseSensitive, wholeWord, filters, previewId })
 }
 
 /** 跨文件替换（P4；宿主回 replaceInFilesResult；替换前文本由宿主留底备份） */
+/** 取消指定 previewId 的跨文件扫描，不影响大文件查找。 */
+export function sendSearchInFilesCancel(previewId: number): void {
+  send({ t: 'searchCancel', scope: 'inFiles', previewId })
+}
+
 export function sendReplaceInFiles(
   root: string,
   pattern: string,
@@ -260,8 +266,9 @@ export function sendReplaceInFiles(
   caseSensitive: boolean,
   wholeWord: boolean,
   filters: string[],
+  previewId: number,
 ): void {
-  send({ t: 'replaceInFiles', root, pattern, replacement, caseSensitive, wholeWord, filters })
+  send({ t: 'replaceInFiles', root, pattern, replacement, caseSensitive, wholeWord, filters, previewId })
 }
 
 /** 运行外部命令（P4 运行菜单；宿主分离启动，回 runCommandResult） */

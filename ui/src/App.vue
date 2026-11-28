@@ -410,6 +410,7 @@ onHostMessage((msg) => {
       void docs.handleFileSaveMissing(msg.path)
       break
     case 'fileIOError':
+      if (msg.op === 'saveAs') docs.clearPendingSaveAs()
       void alertBox(tf('doc.ioFail', ioOpLabel(msg.op), msg.error), { kind: 'error' })
       break
     case 'settingsLoaded':
@@ -429,7 +430,8 @@ onHostMessage((msg) => {
       docs.setRecentWorkspaces(msg.paths, msg.aliases)
       break
     case 'fileOpenCancelled':
-      break // 用户取消对话框，静默
+      docs.clearPendingSaveAs() // 打开与另存为共用取消回包
+      break
     case 'diffLoaded':
       // P4 文件对比：挂活动标签 diffTarget（大文件标签已被菜单置灰，此处再防御一层）
       void docs.startDiff(msg.path, msg.text)

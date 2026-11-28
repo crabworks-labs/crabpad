@@ -9,8 +9,58 @@ pub enum BgEvent {
 pub(super) static BG_PROXY: std::sync::Mutex<Option<winit::event_loop::EventLoopProxy<BgEvent>>> =
     std::sync::Mutex::new(None);
 pub(super) static BG_OUTBOX: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-// searchCancel 只取消大文件 searchFile，不作用于 searchInFiles。
+// searchCancel 默认取消大文件 searchFile；scope=inFiles 按 previewId 取消跨文件扫描。
 pub(super) static SEARCH_SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+struct ActiveWorkspaceSearch {
+    preview_id: Option<u64>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default)]
+struct WorkspaceSearchTasks {
+    active: Option<ActiveWorkspaceSearch>,
+}
+
+impl WorkspaceSearchTasks {
+    fn start(&mut self, preview_id: Option<u64>) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        if let Some(active) = self.active.take() {
+            active.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.active = Some(ActiveWorkspaceSearch { preview_id, cancel: cancel.clone() });
+        cancel
+    }
+
+    fn cancel(&self, preview_id: Option<u64>) {
+        if let Some(active) = self.active.as_ref()
+            && preview_id.is_none_or(|id| active.preview_id == Some(id))
+        {
+            active.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn finish(&mut self, cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        if self.active.as_ref().is_some_and(|active| std::sync::Arc::ptr_eq(&active.cancel, cancel)) {
+            self.active = None;
+        }
+    }
+}
+
+static WORKSPACE_SEARCH_TASKS: std::sync::Mutex<WorkspaceSearchTasks> =
+    std::sync::Mutex::new(WorkspaceSearchTasks { active: None });
+
+pub(super) fn start_search_in_files(preview_id: Option<u64>) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    WORKSPACE_SEARCH_TASKS.lock().unwrap_or_else(|e| e.into_inner()).start(preview_id)
+}
+
+pub(super) fn cancel_search_in_files(preview_id: Option<u64>) {
+    WORKSPACE_SEARCH_TASKS.lock().unwrap_or_else(|e| e.into_inner()).cancel(preview_id);
+}
+
+pub(super) fn finish_search_in_files(cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    WORKSPACE_SEARCH_TASKS.lock().unwrap_or_else(|e| e.into_inner()).finish(cancel);
+}
 
 pub fn set_bg_proxy(proxy: winit::event_loop::EventLoopProxy<BgEvent>) {
     if let Ok(mut g) = BG_PROXY.lock() {
@@ -103,7 +153,10 @@ pub(super) fn deliver_bg(app: &mut AppShell) -> usize {
     let mut forward: Vec<String> = Vec::new();
     for m in &msgs {
         apply_lines_read(&mut app.tabs, m);
-        apply_storage_migrate(app, m);
+        if let Some(wire) = apply_storage_migrate(app, m) {
+            forward.push(wire);
+            continue;
+        }
         if m.contains("\"t\":\"meetingLlmResult\"") {
             if let Some(reply) = apply_meeting_llm(app, m) { forward.push(reply); }
             continue;
@@ -121,4 +174,23 @@ pub(super) fn deliver_bg(app: &mut AppShell) -> usize {
         chrome.push_host(m);
     }
     forward.len()
+}
+#[cfg(test)]
+mod workspace_search_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn replacement_cancels_old_task_and_scoped_cancel_targets_the_current_preview() {
+        let mut tasks = WorkspaceSearchTasks::default();
+        let first = tasks.start(Some(41));
+        let second = tasks.start(Some(42));
+
+        assert!(first.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!second.load(std::sync::atomic::Ordering::Acquire));
+        tasks.finish(&first);
+        tasks.cancel(Some(41));
+        assert!(!second.load(std::sync::atomic::Ordering::Acquire));
+        tasks.cancel(Some(42));
+        assert!(second.load(std::sync::atomic::Ordering::Acquire));
+    }
 }

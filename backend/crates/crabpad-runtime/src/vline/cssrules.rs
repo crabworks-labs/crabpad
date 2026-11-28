@@ -308,11 +308,16 @@ impl StyleSheet {
             }
             let f: Vec<&str> = line.split('\t').collect();
             if line.starts_with('@') {
-                if f[0]=="@media" {
+                // A declared animation may itself be named "media" or "endmedia".
+                // A stop has a progress and declaration pairs; control records do not.
+                let named_stop = f.len() >= 4 && f.len() % 2 == 0
+                    && f[1].parse::<u32>().is_ok_and(|x| x <= 10000)
+                    && keyframes.last().is_some_and(|k| k.name == &f[0][1..]);
+                if f[0]=="@media" && !named_stop {
                     conditions.push(if f.len()==2 && conditions.len()<16 { MediaCondition::parse(f[1]) } else { None });
                     continue;
                 }
-                if f[0]=="@endmedia" { conditions.pop(); continue; }
+                if f[0]=="@endmedia" && !named_stop { if f.len() == 1 { conditions.pop(); } continue; }
                 if f.len() == 2 && f[0] == "@keyframes" {
                     let name = f[1].trim();
                     if !name.is_empty() && name.len() <= 128 && keyframes.len() < 128 {

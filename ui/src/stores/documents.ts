@@ -251,7 +251,25 @@ export const useDocuments = defineStore('documents', {
       if (!this.sessionRestored) this.pendingFocusPath = msg.path
       const dup = this.tabs.findIndex((t) => t.path === msg.path)
       if (dup >= 0) {
+        const tab = this.tabs[dup]
         this.activeIndex = dup
+        const wasLarge = tab.large === true
+        if (wasLarge) {
+          const editorApi = await loadEditorApi()
+          const currentIndex = this.tabs.indexOf(tab)
+          if (currentIndex < 0) return
+          this.activeIndex = currentIndex
+          delete tab.large
+          delete tab.largeState
+          editorApi.editor.setModelLanguage(tab.model, langIdFromPath(msg.path))
+        }
+        if ((wasLarge || !tab.dirty) && tab.model.getValue() !== msg.text) {
+          tab.model.setValue(msg.text)
+          tab.dirty = false
+        }
+        tab.encoding = msg.encoding
+        tab.format = msg.format
+        tab.bom = msg.bom
         this.flushPendingReveal(msg.path)
         return
       }
@@ -265,7 +283,20 @@ export const useDocuments = defineStore('documents', {
       if (!this.sessionRestored) this.pendingFocusPath = msg.path
       const dup = this.tabs.findIndex((t) => t.path === msg.path)
       if (dup >= 0) {
+        const tab = this.tabs[dup]
         this.activeIndex = dup
+        const editorApi = await loadEditorApi()
+        const currentIndex = this.tabs.indexOf(tab)
+        if (currentIndex < 0) return
+        this.activeIndex = currentIndex
+        tab.encoding = msg.encoding
+        tab.format = msg.format
+        tab.bom = msg.bom
+        tab.dirty = false
+        tab.large = true
+        tab.largeState = { startLine: 1, windowLines: 0, totalLines: 0, windowSize: LARGE_WINDOW_LINES, pending: true }
+        editorApi.editor.setModelLanguage(tab.model, 'plaintext')
+        sendReadLines(msg.path, msg.encoding, 1, LARGE_WINDOW_LINES)
         this.flushPendingReveal(msg.path)
         return
       }
@@ -803,6 +834,11 @@ export const useDocuments = defineStore('documents', {
       if (!tab) return
       this.saveAsModel = tab.model
       sendFileSaveAs(tab.model.getValue(), tab.encoding, tab.bom)
+    },
+
+    /** 另存为取消或写入失败：只释放在途 model，保留原路径和 dirty。 */
+    clearPendingSaveAs(): void {
+      this.saveAsModel = null
     },
 
     /** fileSaved → 清 dirty；另存为场景替换标签路径（model URI 保持不变，P1 可接受） */

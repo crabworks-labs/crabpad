@@ -202,7 +202,9 @@ export function createShell(options = {}) {
       return ops.join(SEP_OPS)
     },
     /** 排空 ops 队列 → 一帧 ops 串（宿主 take 的 JS 侧等价物） */
-    take() {
+    take(beforeTake) {
+      domOps.releaseRemoved()
+      beforeTake?.()
       if (!ops.length) return ''
       const s = ops.join(SEP_OPS)
       ops.length = 0

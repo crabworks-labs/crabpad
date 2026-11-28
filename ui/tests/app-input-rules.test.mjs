@@ -4,17 +4,21 @@
  * 空值一律放行（必填与否由 required 规则另管）。
  * 跑法：ui 的 npm test 在 Node 22（无原生 TS 剥离），用 ui 自带的 esbuild
  * （vite 传递依赖）把 appInputRules.ts 连同 i18n/vue 打成单文件 mjs 落
- * target/tmp 再 import——与生产同一打包器，避免测试口径漂移。
+ * 所选 target/tmp 再 import——与生产同一打包器，避免测试口径漂移。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { build } from 'esbuild'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const outfile = join(here, '..', '..', 'target', 'tmp', 'app-input-rules.test.bundle.mjs')
+const projectRoot = resolve(here, '..', '..')
+const targetDir = resolve(projectRoot, process.env.CARGO_TARGET_DIR || 'target')
+const testTemp = join(targetDir, 'tmp')
+mkdirSync(testTemp, { recursive: true })
+const outfile = join(testTemp, 'app-input-rules.test.bundle.mjs')
 
 const bundleUrl = await build({
   entryPoints: [join(here, '..', 'src', 'components', 'appInputRules.ts')],

@@ -459,9 +459,13 @@ fn parse_compound(raw: &str, combinator: &str) -> Option<Compound> {
                 }
                 j = k + 1;
             }
-            // 函数式伪类保留实参（`:not(.disabled)`）——否则「排除禁用」永远无法判定；
-            // 实参内空白剥掉：TSV 以空格分隔伪类 token，且 CSS 选择器空白无语义。
-            let name = drop_ws(&s[i..j.min(s.len())].iter().collect::<String>());
+            // 逗号旁的空白可压缩；compound 之间的空格是后代组合符。
+            // 保留后者交给 supported_selector 拒绝，不可把 `.a .b` 编成 `.a.b`。
+            let raw = s[i..j].iter().collect::<String>();
+            let descendant = [":is(", ":not(", ":where("].iter().any(|prefix|
+                raw.strip_prefix(prefix).and_then(|x| x.strip_suffix(')')).is_some_and(|args|
+                    split_top(args, ',').iter().any(|arm| split_top(trim(arm), ' ').len() > 1)));
+            let name = if descendant { raw } else { drop_ws(&raw) };
             if is_element {
                 out.pseudo_elements.push(name);
             } else {

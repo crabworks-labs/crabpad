@@ -2,6 +2,31 @@
 use super::*;
 
 impl AppShell {
+    /// 表单、宿主浮层和 context menu 保留既有 Escape 优先级。其余 Escape 从
+    /// 已挂载元素进 Vue capture/bubble；即便只 stopPropagation 也不能再派发一次。
+    pub(super) fn route_window_key(&mut self, state: ElementState, key: &Key, native: impl FnOnce(&mut Self)) {
+        if state != ElementState::Pressed { return; }
+        if matches!(key, Key::Named(NamedKey::Escape)) && self.overlay.is_none() && self.form.is_none() {
+            if let Some(chrome) = self.chrome.as_mut() {
+                let tree = chrome.tree();
+                if tree.find_by_class("ctx-menu").is_none() && chrome.host().has_fn("key") {
+                    let target = self.focus.filter(|id| crate::input::PointerTracker::connected(tree, *id)).or(tree.root);
+                    if let Some(id) = target {
+                        let payload = json!({ "id":id, "key":"Escape", "code":"Escape",
+                            "ctrl":self.modifiers.control_key(), "shift":self.modifiers.shift_key(),
+                            "alt":self.modifiers.alt_key(), "meta":self.modifiers.super_key(),
+                            "composing":!self.preedit.is_empty() });
+                        chrome.call_str_ret_arg("key", &payload.to_string());
+                        self.drain_acts();
+                        self.request_redraw();
+                        return;
+                    }
+                }
+            }
+        }
+        native(self);
+    }
+
     fn show_boot_window(&mut self) {
         if !self.boot_hidden { return; }
         self.boot_hidden = false;
@@ -143,7 +168,9 @@ impl ApplicationHandler<BgEvent> for AppShell {
             diag_click_log(&format!("pointer_event={event:?} mouse_inside={}", self.mouse_inside));
         }
         match event {
-            WindowEvent::CloseRequested => { if self.request_exit() { el.exit(); } }
+            WindowEvent::CloseRequested => {
+                if self.request_exit() { el.exit(); } else { self.request_redraw(); }
+            }
             WindowEvent::Ime(Ime::Enabled) => self.sync_ime_area(),
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
                 self.preedit = text; self.preedit_cursor = cursor.map(|(s, _)| s);
@@ -163,7 +190,9 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 if let Some(w) = &self.window { w.set_ime_allowed(true); }
                 self.sync_ime_area(); self.request_redraw();
             }
-            WindowEvent::KeyboardInput { event, .. } => { if event.state == ElementState::Pressed { self.on_key(&event, el); } }
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.route_window_key(event.state, &event.logical_key, |app| app.on_key(&event, el));
+            }
             WindowEvent::ModifiersChanged(m) => { self.modifiers = m.state(); }
             WindowEvent::Focused(f) => self.on_window_focus_changed(f),
             // 截图指针独占，不能被桌面光标掠过时的 mouseleave 链改变帧序。

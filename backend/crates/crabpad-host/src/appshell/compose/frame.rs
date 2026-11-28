@@ -40,6 +40,7 @@ impl AppShell {
     }
 
     pub(in crate::appshell) fn compose_at(&mut self, sync_decode: bool, now: Option<Instant>) {
+        if self.shot.is_none() && !self.animation_visible { return; }
         let live_frames = now.is_some();
         if live_frames {
             if let Some(c) = self.chrome.as_mut() {
@@ -90,9 +91,9 @@ impl AppShell {
         let (w, h) = renderer.size();
         let mut scene = Scene::new(font);
         let overlay_now = if shot.is_some() { overlay.as_ref().map(|overlay| overlay.app().host().frame_clock().now()) } else { now };
-        if shot.is_some() {
+        if live_frames || shot.is_some() {
             if let Some(Overlay::Menu { app } | Overlay::Picker { app, .. } | Overlay::Dialog { app, .. }) = overlay.as_mut() {
-                app.pump_timers();
+                if app.has_pump_timers() { app.pump_timers(); }
             }
         }
         let dpi = scale.dpi.max(0.25);
@@ -116,12 +117,6 @@ impl AppShell {
         let form_selection = form_selection.filter(|_| form_valid);
         let form_preedit_caret = form_preedit_caret.filter(|_| form_valid);
         let preedit_text = if form_valid { preedit_text } else { String::new() };
-        // 下发绝对截止时刻；持续输入不能重新起算组件的延时。
-        if live_frames && chrome.has_pump_timers() {
-            if let Some(wait) = timer_wait_ms(&chrome.timer_wait_ms()) {
-                if let Some(tx) = timer_tx.as_ref() { let _ = tx.send(blink_now_ms() + wait); }
-            }
-        }
         if let Some((id, (start, end), affinity)) = form_selection {
             if let Some(node) = tree.nodes.get_mut(id as usize).and_then(Option::as_mut) {
                 node.props.insert("__selectionStart".into(), Some(start.to_string()));
@@ -131,13 +126,8 @@ impl AppShell {
             }
         }
         if let Some(form) = form.as_mut() {
-            if let (Some(node), Some(rect)) = (tree.get(form.id), layout.content_rect(form.id)) {
-                let mut value = crate::input::TextPresentation::new(form.input.text(), form.input.selection(), &preedit_text, form_preedit_caret);
-                if value.composition.is_none() { value.affinity = form.input.affinity(); }
-                let mut geometry = crate::input::TextGeometry::with_tracking(font, &value.text, [rect.x, rect.y, rect.w, rect.h],
-                    node.style.font_size.unwrap_or(24.0), tree.text_line_height(form.id), node.style.bold,
-                    node.style.font_family.as_deref().unwrap_or(&[]), node.tag == "textarea", None, value.affinity,
-                    node.style.letter_spacing.unwrap_or(0.0));
+            let value = form.presentation(&preedit_text, form_preedit_caret);
+            if let Some(mut geometry) = form.geometry(&tree, &layout, font, &value) {
                 form.input.reveal(&mut geometry, &value);
                 if let Some(node) = tree.nodes.get_mut(form.id as usize).and_then(Option::as_mut) {
                     node.props.insert("__inputScrollX".into(), Some(geometry.scroll()[0].to_string()));
@@ -160,6 +150,7 @@ impl AppShell {
         } else {
             crate::vline::paint::paint_with_form(&tree, &layout, font, form_paint.as_ref())
         };
+        let editor = editor_rect_from(&tree, &layout, w, h);
         *chrome_hit_tree = Some(tree);
         let chrome_raised_from = chrome_painted.raised_from;
         let (chrome_base, chrome_floats) = chrome_painted.split_raised();
@@ -176,7 +167,6 @@ impl AppShell {
             overlay_scroll.clear(); overlay_scroll_x.clear(); overlay_scroll_ranges.clear();
         }
         // 没有已知视口就整层不画，不能把行号和当前行色带盖到 chrome 上。
-        let editor = editor_rect_from(chrome.tree(), &layout, w, h);
         let mut plan = None;
         if let (Some(ed), Some(tab)) = (editor, tabs.get_mut(*active)) {
             let vp = Viewport { width: ed[2], height: ed[3], font_size: scale.font_size(), line_h: scale.line_h(), pad: scale.pad() };
@@ -214,12 +204,17 @@ impl AppShell {
             key: &frame.key, rect: image.rect, alpha: image.alpha, asset: frame.asset.as_deref(),
         }).collect::<Vec<_>>();
         scene.set_images(&renderer.queue, &mut renderer.images, &ispecs);
-        if live_frames {
-            let css = chrome.css_deadline().into_iter().chain(overlay.as_ref().and_then(|overlay| overlay.app().css_deadline()));
-            let deadline = image_context.animation_deadline().into_iter().chain(css).min();
-            if let (Some(deadline), Some(tx)) = (deadline, timer_tx.as_ref()) {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                let _ = tx.send(blink_now_ms() + wait.as_millis() as u64 + 1);
+        if let Some(tx) = timer_tx.as_ref().filter(|_| live_frames && shot.is_none()) {
+            // 每个 QuickJS 实例有自己的 rAF/timer 队列。两层的几何反馈都可能新排任务；
+            // 收敛后才统一取最早截止，没有任何待办就不唤醒。
+            let layers = std::iter::once(&*chrome).chain(overlay.as_ref().map(Overlay::app));
+            let js_wait = layers.clone().filter(|app| app.has_pump_timers())
+                .filter_map(|app| timer_wait_ms(&app.timer_wait_ms())).min();
+            let motion_wait = layers.filter_map(|app| app.css_deadline())
+                .chain(image_context.animation_deadline()).min()
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()).as_millis() as u64 + 1);
+            if let Some(wait) = js_wait.into_iter().chain(motion_wait).min() {
+                let _ = tx.send(blink_now_ms().saturating_add(wait));
             }
         }
         scene.scroll = [0.0, 0.0];

@@ -251,6 +251,8 @@ pub(crate) struct StatusShared {
 #[derive(Clone)]
 pub(crate) struct JobLease {
     job_id: String,
+    meeting_id: String,
+    dir: PathBuf,
     cancel: Arc<AtomicBool>,
 }
 
@@ -331,6 +333,8 @@ impl Controller {
             }
             *g = Some(JobLease {
                 job_id: job.job_id.clone(),
+                meeting_id: job.meeting_id.clone(),
+                dir: job.dir.clone(),
                 cancel: cancel.clone(),
             });
         }
@@ -352,6 +356,8 @@ impl Controller {
             }
             *g = Some(JobLease {
                 job_id: job.job_id.clone(),
+                meeting_id: job.meeting_id.clone(),
+                dir: job.dir.clone(),
                 cancel: cancel.clone(),
             });
         }
@@ -378,9 +384,19 @@ impl Controller {
         false
     }
 
-    /// 释放租约 + 状态落位（worker 终态消息由 UI 线程 apply 后调用）
-    pub fn release_lease(&self) {
-        self.set_lease(None);
+    /// 作业提交时捕获的权威目录；UI 切换会话、同时间戳的另一项目都不改变它。
+    pub fn job_dir(&self, meeting_id: &str, job_id: &str) -> Option<PathBuf> {
+        let guard = self.lease.lock().ok()?;
+        guard.as_ref().filter(|l| l.meeting_id == meeting_id && l.job_id == job_id).map(|l| l.dir.clone())
+    }
+
+    /// 检查与释放在同一把锁内；迟到终态及不持租约的 live 作业不能释放后来任务。
+    pub fn finish_job(&self, meeting_id: &str, job_id: &str) {
+        if let Ok(mut guard) = self.lease.lock() {
+            if guard.as_ref().is_some_and(|l| l.meeting_id == meeting_id && l.job_id == job_id) {
+                *guard = None;
+            }
+        }
     }
 
     /// worker 队列直入队通道（实时采集片专用：绕租约——采集片是自动作业，

@@ -105,6 +105,7 @@ fn read_json(path: &Path) -> Option<Value> {
 pub struct AppStore {
     root: Option<PathBuf>,
     doc: Value,
+    use_install_paths: bool,
 }
 
 impl AppStore {
@@ -115,12 +116,23 @@ impl AppStore {
             .and_then(|r| read_json(&r.join("settings.json")))
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
-        Self { root, doc }
+        Self { root, doc, use_install_paths: false }
     }
 
     /// 真实数据根加载
     pub fn load() -> Self {
-        Self::at(data_root())
+        Self { use_install_paths: true, ..Self::at(data_root()) }
+    }
+
+    pub fn set_portable_mode(&self, enabled: bool) -> Result<(), String> {
+        if self.use_install_paths {
+            // 正常安装由 exe/AppData 分别定位；进程显式给的数据根覆盖也由同一函数处理。
+            set_portable(enabled)
+        } else {
+            // with_store/截图等显式注入的根不能触碰真实安装；无根实例绝不触盘。
+            let root = self.root().ok_or("无数据根目录，无法切换便携模式")?;
+            set_portable_at(root, Some(root), enabled)
+        }
     }
 
     /// 无根（纯内存）实例：绝不触盘——单测与隔离场景用
@@ -478,7 +490,7 @@ pub fn set_portable_at(
         let dst = appdata_root.ok_or_else(|| "无 APPDATA 环境，无法迁回".to_string())?;
         std::fs::create_dir_all(dst).map_err(|e| format!("创建设置目录失败: {e}"))?;
         migrate_data_between(&data, dst)?;
-        let _ = std::fs::remove_file(&marker);
+        std::fs::remove_file(&marker).map_err(|e| format!("移除便携标记失败: {e}"))?;
         Ok(())
     }
 }
@@ -567,36 +579,37 @@ fn index_path(dir: &Path) -> PathBuf {
     dir.join("index.json")
 }
 
-fn load_index(dir: &Path) -> BTreeMap<String, String> {
-    let Some(Value::Object(map)) = read_json(&index_path(dir)) else {
-        return BTreeMap::new();
-    };
-    map.into_iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-        .collect()
-}
+// 后台跨文件替换与 UI 的草稿备份/清理共用同一份 index；读改写必须串行。
+static BACKUP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn save_index(dir: &Path, index: &BTreeMap<String, String>) {
-    let map: serde_json::Map<String, Value> = index
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
-    let _ = write_atomic(&index_path(dir), Value::Object(map).to_string().as_bytes());
-}
-
-/// 写入一条备份（UTF-8 无 BOM——备份是恢复工件而非往返文件）并登记 index
-pub fn write_backup(root: Option<&Path>, full_path: &str, text: &str) {
-    let Some(dir) = backup_dir(root) else { return };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
+fn load_index(dir: &Path) -> std::io::Result<BTreeMap<String, String>> {
+    match std::fs::read(index_path(dir)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
     }
+}
+
+fn save_index(dir: &Path, index: &BTreeMap<String, String>) -> std::io::Result<()> {
+    write_atomic(&index_path(dir), &serde_json::to_vec(index)?)
+}
+
+/// Ok = 原文（UTF-8 无 BOM）及其恢复索引均已落盘；承诺备份的调用者必须检查结果。
+pub fn write_backup(root: Option<&Path>, full_path: &str, text: &str) -> Result<(), String> {
+    let _guard = BACKUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = backup_dir(root).ok_or("无数据根目录，无法备份")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建备份目录 {} 失败：{e}", dir.display()))?;
+    let mut index = load_index(&dir).map_err(|e| format!("读取备份索引失败：{e}"))?;
     let name = backup_name(full_path);
-    if std::fs::write(dir.join(&name), text.as_bytes()).is_err() {
-        return;
+    if index.get(&name).is_some_and(|p| p != full_path) {
+        return Err(format!("备份名称冲突：{name} 已登记给其他文件"));
     }
-    let mut index = load_index(&dir);
-    index.insert(name, full_path.to_string());
-    save_index(&dir, &index);
+    write_atomic(&dir.join(&name), text.as_bytes()).map_err(|e| format!("写入备份副本 {name} 失败：{e}"))?;
+    if !index.contains_key(&name) {
+        index.insert(name, full_path.to_string());
+        save_index(&dir, &index).map_err(|e| format!("写入备份索引失败：{e}"))?;
+    }
+    Ok(())
 }
 
 /// 读回备份文本（确定性命名定位，无需 index；不存在/读失败 → Err）
@@ -617,7 +630,7 @@ pub fn list_recoverable(root: Option<&Path>) -> Vec<(String, String)> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (name, original) in load_index(&dir) {
+    for (name, original) in load_index(&dir).unwrap_or_default() {
         let (Ok(bak_meta), Ok(file_meta)) =
             (std::fs::metadata(dir.join(&name)), std::fs::metadata(&original))
         else {
@@ -636,17 +649,19 @@ pub fn list_recoverable(root: Option<&Path>) -> Vec<(String, String)> {
 
 /// 删除指定路径的备份（该文件保存成功后调用——文件已比 bak 新，备份使命完成）
 pub fn clear_for(root: Option<&Path>, full_path: &str) {
+    let _guard = BACKUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(dir) = backup_dir(root) else { return };
     let name = backup_name(full_path);
     let _ = std::fs::remove_file(dir.join(&name));
-    let mut index = load_index(&dir);
+    let Ok(mut index) = load_index(&dir) else { return };
     if index.remove(&name).is_some() {
-        save_index(&dir, &index);
+        let _ = save_index(&dir, &index);
     }
 }
 
 /// 清空备份目录（正常退出 / 横幅「忽略并清除」）：*.bak + index.json
 pub fn clear_all(root: Option<&Path>) {
+    let _guard = BACKUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(dir) = backup_dir(root) else { return };
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
@@ -838,6 +853,25 @@ mod tests {
 
     /// 备份全周期：FNV 向量 / 命名形状 / 往返 / 候选 mtime 判据 / 单清 / 全清
     #[test]
+    fn backup_write_reports_copy_and_index_failures_without_discarding_a_bad_index() {
+        let root = temp_root("backup_errors");
+        let dir = root.join("backup");
+        let path = "C:/docs/one.txt";
+        let bak = dir.join(backup_name(path));
+        std::fs::create_dir_all(&bak).unwrap();
+        assert!(write_backup(Some(&root), path, "old").unwrap_err().contains("副本"));
+        assert!(!index_path(&dir).exists());
+        std::fs::remove_dir(&bak).unwrap();
+        std::fs::create_dir(dir.join("index.tmp-write")).unwrap();
+        assert!(write_backup(Some(&root), path, "old").unwrap_err().contains("索引"));
+        assert!(!index_path(&dir).exists());
+        std::fs::write(index_path(&dir), b"{damaged").unwrap();
+        assert!(write_backup(Some(&root), path, "new").unwrap_err().contains("读取备份索引"));
+        assert_eq!(std::fs::read(index_path(&dir)).unwrap(), b"{damaged");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn backup_lifecycle() {
         assert_eq!(fnv1a(b""), 0x811c_9dc5);
         assert_eq!(fnv1a(b"a"), 0xe40c_292c);
@@ -860,7 +894,7 @@ mod tests {
         std::fs::write(&a, "old").unwrap();
         set_mtime(&a, SystemTime::now() - Duration::from_secs(10));
 
-        write_backup(Some(&root), &a.to_string_lossy(), "recovered text");
+        write_backup(Some(&root), &a.to_string_lossy(), "recovered text").unwrap();
         assert_eq!(
             read_backup(Some(&root), &a.to_string_lossy()).unwrap(),
             "recovered text"
@@ -883,19 +917,18 @@ mod tests {
 
         std::fs::write(&a, "v2").unwrap();
         set_mtime(&a, SystemTime::now() - Duration::from_secs(10));
-        write_backup(Some(&root), &a.to_string_lossy(), "v3");
+        write_backup(Some(&root), &a.to_string_lossy(), "v3").unwrap();
         assert_eq!(list_recoverable(Some(&root)).len(), 1);
         clear_for(Some(&root), &a.to_string_lossy());
         assert!(list_recoverable(Some(&root)).is_empty());
         assert!(read_backup(Some(&root), &a.to_string_lossy()).is_err());
 
-        write_backup(Some(&root), &a.to_string_lossy(), "v4");
+        write_backup(Some(&root), &a.to_string_lossy(), "v4").unwrap();
         clear_all(Some(&root));
         assert!(list_recoverable(Some(&root)).is_empty());
         assert!(!root.join("backup").join("index.json").exists(), "index 应一并清除");
 
-        // 无根静默
-        write_backup(None, "C:/x", "y");
+        assert!(write_backup(None, "C:/x", "y").unwrap_err().contains("数据根"));
         clear_all(None);
         assert!(read_backup(None, "C:/x").is_err());
 
@@ -917,7 +950,7 @@ mod tests {
         let a = src.join("same-ms.md");
         std::fs::write(&a, "disk-old").unwrap();
 
-        write_backup(Some(&root), &a.to_string_lossy(), "draft-same-ms");
+        write_backup(Some(&root), &a.to_string_lossy(), "draft-same-ms").unwrap();
 
         // 确定性构造竞态终态：把 bak 的 mtime 拨到与原文件**完全相等**。
         // 真实路径是「同一毫秒内两次写入」（实测 177/200 相等），此处显式钉死，

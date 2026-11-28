@@ -223,6 +223,42 @@ pub fn line_hits(conds: &[Condition], line: &str) -> Vec<HitSpan> {
     out
 }
 
+/// 统计单个条件的可见命中，达到上限即停止。工作区搜索只使用单一条件，
+/// 这里复用 line_hits 的字符与重叠语义，但不为整行构造、排序全部命中区间。
+pub fn line_hit_count_up_to(condition: &Condition, line: &str, limit: usize) -> usize {
+    if limit == 0 || condition.text.is_empty() {
+        return 0;
+    }
+    let (hay, needle) = if condition.case_sensitive {
+        (line.chars().collect::<Vec<char>>(), condition.text.chars().collect::<Vec<char>>())
+    } else {
+        (norm(line), norm(&condition.text))
+    };
+    let n = needle.len();
+    if n == 0 { return 0; }
+    match condition.rule {
+        Rule::NotContains => 0,
+        Rule::StartsWith => usize::from(n <= hay.len() && hay[..n] == needle[..]),
+        Rule::EndsWith => usize::from(n <= hay.len() && hay[hay.len() - n..] == needle[..]),
+        Rule::Contains | Rule::WholeWord => {
+            let mut count = 0;
+            let mut from = 0;
+            loop {
+                let found = match condition.rule {
+                    Rule::Contains => find_sub(&hay, &needle, from),
+                    Rule::WholeWord => whole_word_hit(&hay, &needle, from),
+                    _ => unreachable!(),
+                };
+                let Some(start) = found else { break };
+                count += 1;
+                if count == limit { return count; }
+                from = start + n;
+            }
+            count
+        }
+    }
+}
+
 /// 行内首个可见命中（用于跳转后的光标定位/选中）：
 /// 取各条件文本在该行的最早出现处；仅靠否定规则成立的行无可见命中，返回 None
 pub fn first_hit(conds: &[Condition], line: &str) -> Option<HitSpan> {
@@ -408,6 +444,20 @@ mod tests {
     }
 
     // ── line_hits（行内全部可见命中）──
+
+    #[test]
+    fn bounded_line_hit_count_matches_visible_spans_and_stops_at_limit() {
+        for rule in [Rule::Contains, Rule::WholeWord, Rule::StartsWith, Rule::EndsWith, Rule::NotContains] {
+            let condition = cond(None, rule, "a", false);
+            let line = "a aaaaa a";
+            let expected = line_hits(std::slice::from_ref(&condition), line).len();
+            for limit in 0..=expected + 1 {
+                assert_eq!(line_hit_count_up_to(&condition, line, limit), expected.min(limit), "{rule:?}, limit={limit}");
+            }
+        }
+        let frequent = cond(None, Rule::Contains, "a", true);
+        assert_eq!(line_hit_count_up_to(&frequent, &"a".repeat(100_000), 7), 7);
+    }
 
     #[test]
     fn line_hits_contains_multiple() {

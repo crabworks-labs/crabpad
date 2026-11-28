@@ -20,6 +20,24 @@ pub fn is_link_metadata(metadata: &std::fs::Metadata) -> bool {
     { metadata.file_type().is_symlink() }
 }
 
+/// Refuse in-place replacement when another directory entry shares this file's contents.
+pub fn ensure_single_link(file: &std::fs::File) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return Err(format!("无法确认文件硬链接数：{}", std::io::Error::last_os_error()));
+    }
+    if info.nNumberOfLinks != 1 {
+        return Err(format!("文件存在 {} 个硬链接，无法安全替换", info.nNumberOfLinks));
+    }
+    Ok(())
+}
+
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain([0]).collect()
 }
@@ -39,36 +57,35 @@ pub fn fatal_message_box(title: &str, message: &str) {
 /// 打开文件对话框（comdlg32 GetOpenFileNameW；独占模态自泵消息循环，
 /// 与宿主单消息循环约定不冲突——对话框期间宿主事件暂停）。
 pub fn open_dialog() -> Option<std::path::PathBuf> {
-    file_dialog(false, None)
+    file_dialog_filtered(None, false, None, "").ok().flatten()
 }
 
-/// 另存为对话框（缺省文件名）
-pub fn save_dialog(default_name: &str) -> Option<std::path::PathBuf> {
-    file_dialog(true, Some(default_name))
+/// 所有者显式绑定本产品窗口；系统对话框故障不是用户取消。
+pub fn save_dialog(owner: Option<&winit::window::Window>, default_name: &str) -> Result<Option<std::path::PathBuf>, String> {
+    file_dialog_filtered(owner, true, Some(default_name), "")
 }
 
 /// WAV 录音选择对话框（会议域「导入录音」；带类型过滤器，收 16k/单声道/PCM16）
 pub fn open_wav_dialog() -> Option<std::path::PathBuf> {
-    file_dialog_filtered(false, None, "WAV 录音（16kHz 单声道 PCM）\0*.wav\0所有文件\0*.*\0")
-}
-
-fn file_dialog(save: bool, default_name: Option<&str>) -> Option<std::path::PathBuf> {
-    file_dialog_filtered(save, default_name, "")
+    file_dialog_filtered(None, false, None, "WAV 录音（16kHz 单声道 PCM）\0*.wav\0所有文件\0*.*\0").ok().flatten()
 }
 
 fn file_dialog_filtered(
+    owner: Option<&winit::window::Window>,
     save: bool,
     default_name: Option<&str>,
     filter: &str,
-) -> Option<std::path::PathBuf> {
+) -> Result<Option<std::path::PathBuf>, String> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+        CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_NOCHANGEDIR,
+        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
     };
     // 多次尝试缓冲（长路径截断重试是桌面惯例；MVP 单次 32K 宽字符足够）
     let mut buf = [0u16; 32 * 1024];
     if let Some(name) = default_name {
         let wide = to_wide(name);
-        let n = wide.len().min(buf.len());
+        let n = wide.len().min(buf.len() - 1);
         buf[..n].copy_from_slice(&wide[..n]);
     }
     // 过滤器转为宽字符双 NUL 结尾（"desc\0pattern\0" × n + 终止 NUL）
@@ -82,26 +99,31 @@ fn file_dialog_filtered(
     };
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwndOwner = std::ptr::null_mut();
+    if let Some(owner) = owner {
+        let handle = owner.window_handle().map_err(|e| format!("无法取得文件对话框所属窗口：{e}"))?;
+        let RawWindowHandle::Win32(h) = handle.as_raw() else { return Err("文件对话框需要 Win32 窗口".into()) };
+        ofn.hwndOwner = h.hwnd.get() as _;
+    }
     ofn.lpstrFile = buf.as_mut_ptr();
     ofn.nMaxFile = buf.len() as u32;
     if !filter_wide.is_empty() {
         ofn.lpstrFilter = filter_wide.as_ptr();
     }
-    ofn.Flags = OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { 0 };
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | if save { OFN_OVERWRITEPROMPT } else { 0 };
     let ok = if save {
         unsafe { GetSaveFileNameW(&mut ofn) }
     } else {
         unsafe { GetOpenFileNameW(&mut ofn) }
     };
     if ok == 0 {
-        return None; // 用户取消（0 = cancel/error；MVP 不区分）
+        let code = unsafe { CommDlgExtendedError() };
+        return if code == 0 { Ok(None) } else { Err(format!("文件对话框失败（0x{code:04x}）")) };
     }
     let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
     if len == 0 {
-        return None;
+        return Err("文件对话框未返回文件名".into());
     }
-    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
+    Ok(Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]))))
 }
 
 /// 目录选择对话框（R4 工作区「打开文件夹为工作区」）。
@@ -386,5 +408,29 @@ mod tests {
             place_in_work_area((-1920, 0, -100, 1000), 800, 600),
             (-1410, 200, 800, 600)
         );
+    }
+
+    #[test]
+    fn ensure_single_link_rejects_hard_linked_files() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("crabpad-hardlinks-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shown.txt");
+        std::fs::write(&path, b"shared contents").unwrap();
+
+        let file = std::fs::File::open(&path).unwrap();
+        ensure_single_link(&file).unwrap();
+        drop(file);
+
+        std::fs::hard_link(&path, dir.join("hidden.md")).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let error = ensure_single_link(&file).unwrap_err();
+        assert!(error.contains("硬链接"), "{error}");
+
+        drop(file);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

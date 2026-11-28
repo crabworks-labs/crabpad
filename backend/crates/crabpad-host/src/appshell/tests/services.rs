@@ -157,6 +157,23 @@ fn bridge_search_file_streams_batches_then_done() {
 }
 
 #[test]
+fn bridge_search_cancel_scopes_workspace_search_by_preview_id() {
+    let _guard = BG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cancel = start_search_in_files(Some(73));
+    let mut app = AppShell::new(None);
+    let default = app.bridge_command(r#"{"t":"searchCancel"}"#);
+    let default_kept_workspace_scan = !cancel.load(std::sync::atomic::Ordering::Acquire);
+    let scoped = app.bridge_command(r#"{"t":"searchCancel","scope":"inFiles","previewId":73}"#);
+    let scoped_cancelled_workspace_scan = cancel.load(std::sync::atomic::Ordering::Acquire);
+    finish_search_in_files(&cancel);
+
+    assert!(matches!(default, BridgeOutcome::Silent));
+    assert!(default_kept_workspace_scan, "旧 searchCancel 仍只取消大文件搜索");
+    assert!(matches!(scoped, BridgeOutcome::Silent));
+    assert!(scoped_cancelled_workspace_scan, "inFiles scope 应按 previewId 取消扫描");
+}
+
+#[test]
 fn bridge_search_cancel_silent_and_extract_full_lines() {
     let dir = std::env::temp_dir().join(format!("crabpad-br-se-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

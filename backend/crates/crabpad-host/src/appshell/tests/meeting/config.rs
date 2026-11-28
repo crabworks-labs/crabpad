@@ -235,7 +235,7 @@ fn bridge_meeting_storage_history_retains_all_unmigrated_roots() {
                         "deleted":true, "error":null}]
         })
         .to_string();
-        assert!(apply_storage_migrate(&mut app, &result));
+        assert!(apply_storage_migrate(&mut app, &result).is_some());
     }
     assert_eq!(
         app.store.editor()["meetingStorageHistory"],

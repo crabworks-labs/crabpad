@@ -14,6 +14,20 @@ pub(super) use pixels::shadow_ramp_stats;
 pub(super) const SHOT_MEETING_TITLE: &str = "季度评审会";
 pub(super) const SHOT_CASE_TEXT: &str = "hello World";
 
+// 帧名与终态的预期帧序列同源；验收端另核对逐帧回执，漏帧不能靠 fails=0 过关。
+const APP_FULL_FRAMES: &[&str] = &[
+    "base", "menu", "dialog", "dialog-hold", "settings",
+    "settings-hold", "find-frame", "find", "workspace-frame", "workspace",
+    "tabs", "theme-light", "theme-green", "theme-dark", "fontsize-20",
+    "pick-frame", "pick", "pick-applied", "menu-real-0", "menu-real-1",
+    "menu-real-2", "menu-real-3", "menu-real-4", "menu-real-5", "menu-sub",
+    "sif-open", "sif-typed", "sif-replace", "sif-closed", "settings-open",
+    "settings-scrolled", "meeting-entry", "meeting-home", "meeting-create", "meeting-typed",
+    "meeting-workbench", "case-upper", "menu-theme-open", "theme-light-applied", "fontsize-up",
+    "fontsize-down", "drag-select", "menu-gap-cross", "toggle-click", "meeting-settings",
+    "meeting-settings-scrolled", "meeting-menu",
+];
+
 pub(super) struct ShotState {
     pub(super) dir: String,
     pub(super) step: usize,
@@ -34,56 +48,7 @@ impl AppShell {
             r.draw(&view);
             r.read_offscreen()
         }).unwrap_or((0, 0, Vec::new()));
-        let name = match step {
-            0 => "base",
-            1 => "menu",
-            2 => "dialog",
-            3 => "dialog-hold",
-            4 => "settings",
-            5 => "settings-hold",
-            6 => "find-frame",
-            7 => "find",
-            8 => "workspace-frame",
-            9 => "workspace",
-            10 => "tabs",
-            11 => "theme-light",
-            12 => "theme-green",
-            13 => "theme-dark",
-            14 => "fontsize-20",
-            15 => "pick-frame",
-            16 => "pick",
-            17 => "pick-applied",
-            18 => "menu-real-0",
-            19 => "menu-real-1",
-            20 => "menu-real-2",
-            21 => "menu-real-3",
-            22 => "menu-real-4",
-            23 => "menu-real-5",
-            24 => "menu-sub",
-            25 => "sif-open",
-            26 => "sif-typed",
-            27 => "sif-replace",
-            28 => "sif-closed",
-            29 => "settings-open",
-            30 => "settings-scrolled",
-            31 => "meeting-entry",
-            32 => "meeting-home",
-            33 => "meeting-create",
-            34 => "meeting-typed",
-            35 => "meeting-workbench",
-            36 => "case-upper",
-            37 => "menu-theme-open",
-            38 => "theme-light-applied",
-            39 => "fontsize-up",
-            40 => "fontsize-down",
-            41 => "drag-select",
-            42 => "menu-gap-cross",
-            43 => "toggle-click",
-            44 => "meeting-settings",
-            45 => "meeting-settings-scrolled",
-            46 => "meeting-menu",
-            _ => "done",
-        }.to_string();
+        let name = APP_FULL_FRAMES.get(step).copied().unwrap_or("done").to_owned();
         let path = format!("{}/app-{name}.png", dir.trim_end_matches('/'));
         crate::shot::write(&path, rw, rh, &data);
         let mut ok = self.shot_assert(&name, rw, rh, &data);

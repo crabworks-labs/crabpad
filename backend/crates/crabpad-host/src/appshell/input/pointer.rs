@@ -1,6 +1,26 @@
 //! 指针按压按 overlay、chrome、编辑器路由；拖动 range 与滚动条共用绘制几何。
 use super::*;
 
+#[cfg(test)]
+#[path = "../tests/preview_pointer.rs"]
+mod preview_pointer_tests;
+
+/// The press hit accepts the gesture (disabled controls/modal blockers included).
+/// Its listener need not be the DOM target. Only dispatch down that same live
+/// path, promoting a text run to its element; never click an unrelated layer.
+fn tap_presented_press(app: &mut VlineApp, presented: &Tree, owner: u32, deep: Option<u32>,
+    x: f32, y: f32) -> Option<usize> {
+    let hit = deep?;
+    let node = presented.get(hit)?;
+    let target = if node.kind == crate::vline::tree::Kind::Element { hit } else { node.parent? };
+    if !current_press_target(app.tree(), target)
+        || !presented.ancestors_inclusive(target).contains(&owner)
+        || !app.tree().ancestors_inclusive(target).contains(&owner) { return None; }
+    let events: Vec<_> = app.tree().press_chain(owner).iter().map(|&event| (target, event)).collect();
+    if events.is_empty() { return None; }
+    Some(app.tap_batch(&events, x, y))
+}
+
 impl AppShell {
     pub(in crate::appshell) fn on_mouse_button(&mut self, state: ElementState, button: MouseButton) {
         if button == MouseButton::Left { self.on_mouse(state); return; }
@@ -79,12 +99,13 @@ impl AppShell {
                 if self.focus.take().is_some() {
                     self.request_redraw();
                 }
-                if self.form.take().is_some() {
-                    self.preedit.clear();
+                let previous_form = self.form.take();
+                let previous_preedit = if previous_form.is_some() {
                     self.preedit_cursor = None;
                     self.sync_blink_gate();
                     self.request_redraw();
-                }
+                    std::mem::take(&mut self.preedit)
+                } else { String::new() };
                 // 接层最高优先；模态漏点吞掉，不穿透到背后的编辑器。
                 if let Some(overlay) = self.overlay.as_mut() {
                     let (app, is_menu) = match overlay {
@@ -104,8 +125,7 @@ impl AppShell {
                     });
                     if let Some((tree, layout)) = snapshot {
                         if let Some(hit) = layout.hit_test(&tree, mx, my) {
-                            if !current_press_target(app.tree(), hit) { return; }
-                            app.tap_press(hit, mx, my);
+                            tap_presented_press(app, &tree, hit, layout.hit_test_deep(&tree, mx, my), mx, my);
                             app.sync();
                             self.drain_acts();
                             self.set_editor_focus(false);
@@ -156,21 +176,14 @@ impl AppShell {
                                         self.range_drag_move(mx);
                                     }
                                 } else if matches!(tag.as_str(), "input" | "textarea") {
-                                    let value = tree.get(id).and_then(|n| n.prop("__inputValue")).unwrap_or("").to_string();
-                                    let mut caret = value.len();
-                                    if let (Some(node), Some(rect)) = (tree.get(id), layout.rects.get(&id)) {
-                                        if let Some(font) = self.font.as_mut() {
-                                            let stroke = node.style.border_width.max(0.0).min(rect.w.min(rect.h) / 2.0);
-                                            let font_size = node.style.font_size.unwrap_or(crate::vline::paint::DEFAULT_FONT_SIZE).max(1.0);
-                                            let line_height = tree.text_line_height(id);
-                                            let family = node.style.font_family.clone().unwrap_or_default();
-                                            let content_x = rect.x + node.style.padding.left + stroke;
-                                            caret = crate::view::byte_at_x_family(font, &value, mx, content_x, font_size, line_height, &family);
-                                        }
+                                    let value = tree.get(id).and_then(|n| n.prop("__inputValue")).unwrap_or("");
+                                    let retained = previous_form.filter(|f| f.id == id && f.input.text() == value);
+                                    let preedit = if retained.is_some() { previous_preedit.as_str() } else { "" };
+                                    let mut form = retained.unwrap_or_else(|| FormState { id, input: crate::input::TextInput::new(value.into()) });
+                                    if let Some(font) = self.font.as_mut() {
+                                        form.place_caret(&tree, &layout, font, [mx, my], preedit);
                                     }
-                                    let mut input = crate::input::TextInput::new(value);
-                                    input.select(caret, caret);
-                                    self.form = Some(FormState { id, input });
+                                    self.form = Some(form);
                                     self.reset_form_blink();
                                 }
                             }
@@ -191,7 +204,7 @@ impl AppShell {
                                     }
                                 }
                             }
-                            let ops = chrome.tap_press(hit, mx, my);
+                            let ops = tap_presented_press(chrome, &tree, hit, deep, mx, my);
                             if diag_click_on() { diag_click_log(&format!("tap_press ops={ops:?} runtime_diag={}", chrome.diag())); }
                             chrome.sync();
                             self.drain_acts();
@@ -209,7 +222,7 @@ impl AppShell {
                 }
                 let Some(rect) = self.editor_rect() else { return };
                 let [ex, ey, ew, eh] = rect;
-                if mx < ex || my < ey || my > ey + eh { return; }
+                if mx < ex || mx >= ex + ew || my < ey || my >= ey + eh { return; }
                 let pad = self.scale.pad();
                 let track_x = ex + ew - crate::view::SCROLLBAR_W * self.scale.dpi - 2.0;
                 let (ty0, th) = (ey + pad, eh - 2.0 * pad);

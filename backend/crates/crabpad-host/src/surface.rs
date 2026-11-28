@@ -68,6 +68,7 @@ pub struct EditorSurface {
     is_large: bool,
     win_tokens: Vec<Vec<TokenSpan>>,
     window_dirty: bool,
+    native_revision: u32,
     caret: Pos,
     anchor: Option<Pos>,
     find_conds: Vec<Condition>,
@@ -111,6 +112,7 @@ impl EditorSurface {
             is_large,
             win_tokens: Vec::new(),
             window_dirty: true,
+            native_revision: 0,
             caret: Pos { line: 1, col: 1 },
             anchor: None,
             find_conds: Vec::new(),
@@ -133,7 +135,27 @@ impl EditorSurface {
         theme: Theme,
         window_size: usize,
     ) -> Result<Self, String> {
-        let mut s = Self::new(window_text, lang_json, theme, window_size)?;
+        let doc = Rc::new(RefCell::new(RopeTxn::new(window_text)));
+        Self::new_windowed_with_doc(doc, window_text, total_lines, start_line, lang_json, theme, window_size)
+    }
+
+    /// 转换已有标签到窗口模式时保留前端模型绑定的共享 rope。
+    pub fn new_windowed_with_doc(
+        doc: SharedDoc,
+        window_text: &str,
+        total_lines: usize,
+        start_line: usize,
+        lang_json: Option<&str>,
+        theme: Theme,
+        window_size: usize,
+    ) -> Result<Self, String> {
+        {
+            let mut document = doc.borrow_mut();
+            let len = document.len_chars();
+            if len > 0 { document.remove(0..len); }
+            if !window_text.is_empty() { document.insert(0, window_text); }
+        }
+        let mut s = Self::new_with(doc, lang_json, theme, window_size)?;
         s.is_large = true;
         s.win = WindowScheduler::new(total_lines.max(1), window_size.max(1));
         s.win.start_line = start_line.max(1);
@@ -219,6 +241,12 @@ impl EditorSurface {
     pub fn doc_handle(&self) -> SharedDoc {
         self.doc.clone()
     }
+    pub fn native_revision(&self) -> u32 {
+        self.native_revision
+    }
+    fn note_native_edit(&mut self) {
+        self.native_revision = self.native_revision.saturating_add(1);
+    }
     pub fn caret(&self) -> Pos {
         self.caret
     }
@@ -296,13 +324,23 @@ impl EditorSurface {
     pub fn undo(&mut self) -> bool {
         let before = self.doc.borrow().text();
         self.doc.borrow_mut().undo();
-        self.doc.borrow().text() != before
+        let changed = self.doc.borrow().text() != before;
+        if changed {
+            self.note_native_edit();
+            self.invalidate_lines(1);
+        }
+        changed
     }
 
     pub fn redo(&mut self) -> bool {
         let before = self.doc.borrow().text();
         self.doc.borrow_mut().redo();
-        self.doc.borrow().text() != before
+        let changed = self.doc.borrow().text() != before;
+        if changed {
+            self.note_native_edit();
+            self.invalidate_lines(1);
+        }
+        changed
     }
 
     pub fn set_caret_offset(&mut self, offset: usize) {
@@ -322,6 +360,7 @@ impl EditorSurface {
         let (s, e) = nav::order_pos(a, b);
         let from = s.line;
         self.doc.borrow_mut().delete_range(s, e);
+        self.note_native_edit();
         self.caret = s;
         self.anchor = None;
         self.invalidate_lines(from);
@@ -337,6 +376,7 @@ impl EditorSurface {
             return false;
         }
         let from = c.line;
+        self.note_native_edit();
         self.caret = c;
         self.anchor = None;
         self.invalidate_lines(from);
@@ -402,6 +442,9 @@ impl EditorSurface {
     pub fn insert_at_caret(&mut self, text: &str) -> Pos {
         let from = self.caret.line;
         self.caret = self.doc.borrow_mut().insert_text_at(self.caret, text);
+        if !text.is_empty() {
+            self.note_native_edit();
+        }
         self.invalidate_lines(from);
         self.caret
     }
@@ -984,6 +1027,20 @@ mod tests {
         assert!(s.is_large());
         s.set_window(1, 100, "c");
         assert!(s.is_large());
+    }
+
+    #[test]
+    fn switching_to_windowed_mode_keeps_the_model_rope_and_replaces_its_excerpt() {
+        let full = "line one\nline two\nline three";
+        let original = EditorSurface::new(full, None, Theme::dark(), LARGE_WINDOW).unwrap();
+        let doc = original.doc_handle();
+        let windowed = EditorSurface::new_windowed_with_doc(
+            doc.clone(), "line two", 3, 2, None, Theme::dark(), LARGE_WINDOW,
+        ).unwrap();
+        assert!(Rc::ptr_eq(&doc, &windowed.doc_handle()));
+        assert_eq!(windowed.text(), "line two");
+        assert!(windowed.is_large());
+        assert_eq!(doc.borrow().capture().0.as_deref(), Some("line two"));
     }
 
     #[test]

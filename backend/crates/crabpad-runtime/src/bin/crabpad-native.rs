@@ -6,6 +6,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, StartCause, WindowEvent, Ime, MouseScrollDelta};
 use winit::keyboard::{Key, NamedKey, ModifiersState};
 use crabpad_runtime::input::{FocusedInput, TextInput, Movement, InputAction, PointerTracker, PointerEvent, PointerKind};
+use crabpad_runtime::input::file_drop::{FileEvent, FileReply};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 use crabpad_runtime::package::PackageSnapshot;
@@ -181,6 +182,7 @@ struct App {
     selecting: bool,
     document_selection: Option<DocumentSelection>,
     file_worker: Option<crabpad_runtime::input::file_drop::FileWorker>,
+    deferred_file_replies: Vec<(u64, FileReply)>,
     picker_worker: Option<crabpad_runtime::input::file_picker::PickerWorker>,
     pending_picker: Option<PendingPicker>,
     picker_request: u64,
@@ -774,8 +776,7 @@ impl App {
         if let Some(window) = &self.window { window.request_redraw(); }
     }
 
-    fn file_event(&mut self, event: crabpad_runtime::input::file_drop::FileEvent) {
-        use crabpad_runtime::input::file_drop::FileEvent;
+    fn file_event(&mut self, event: FileEvent) {
         let Some(current) = self.file_worker.as_ref().map(|worker| worker.generation()) else { return; };
         match event {
             FileEvent::Admitted { generation, target, files } => {
@@ -815,7 +816,12 @@ impl App {
                     Err(error) => { eprintln!("file drop: {error}"); self.file_drag_error(target, &error); }
                 }
             },
-            FileEvent::Reply { generation, reply } if generation == current && self.dev_error.is_none() => {
+            FileEvent::Reply { generation, reply } if generation == current => {
+                if self.dev_error.is_some() {
+                    // Already acknowledged: the live VM will not ask for this result again.
+                    self.deferred_file_replies.push((generation, reply));
+                    return;
+                }
                 self.app.call_str_ret_arg("fileResult", &reply.json().to_string());
                 self.sync_file_requests();
             },
@@ -1219,6 +1225,10 @@ impl App {
         self.dev_revision = Some(revision);
         self.last_build = package.build_id;
         self.dev_error = None;
+        // A template repair keeps its waiters; a remount has reset the worker generation.
+        for (generation, reply) in std::mem::take(&mut self.deferred_file_replies) {
+            self.file_event(FileEvent::Reply { generation, reply });
+        }
         println!("dev: APPLY build={} revision={} kind={}", self.last_build, self.dev_revision.as_ref().unwrap().revision, if can_patch { "patch" } else { "remount" });
         Ok(())
     }
@@ -1618,7 +1628,7 @@ fn run() -> Result<(), String> {
         move |event| { let _ = picker_proxy.send_event(HostEvent::Picker(event)); });
     let mut window_app = App { app, font, swash, scene: canvas, window: None, renderer: None, snapshot: None, loader: None, animation_visible: true, animation_visibility: Default::default(),
         pointer: (0.0, 0.0), pointer_tracker: PointerTracker::default(), pointer_inside: true, pointer_syncing: false, keyboard_pressed: None, selecting: false, document_selection: None, file_worker: Some(file_worker), picker_worker: Some(picker_worker), pending_picker: None, picker_request: 0, file_hover_target: None, file_hover_active: false, file_hover_accepted: false,
-            pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title, size, error: None,
+            deferred_file_replies: Vec::new(), pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title, size, error: None,
         dev_error: None, script_hash, dev_revision, last_build: package.build_id, focus: None, form: None, modifiers: ModifiersState::empty(), scroll, system_media:preferences, measurement_started, measured_input_events:0, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None };
     if let Some(started) = window_app.measurement_started {
         let coverage = serde_json::json!({
@@ -2015,7 +2025,7 @@ mod tests {
         let scene = Scene::new(&mut font);
         App { app, font, swash: SwashCache::new(), scene, window: None, renderer: None, snapshot: None,
             loader: None, animation_visible: true, animation_visibility: Default::default(), pointer: (0.0, 0.0), pointer_tracker: PointerTracker::default(), pointer_inside: true, pointer_syncing: false, keyboard_pressed: None, selecting: false, document_selection: None, file_worker: None, picker_worker: None, pending_picker: None, picker_request: 0, file_hover_target: None, file_hover_active: false, file_hover_accepted: false,
-            pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title: String::new(), size: (960, 640), error: None,
+            deferred_file_replies: Vec::new(), pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title: String::new(), size: (960, 640), error: None,
             dev_error: None, script_hash: Some("a".repeat(64)), dev_revision: Some(DevRevision { session_id: "test-session".into(), revision: 1 }),
             last_build: "A".into(), focus: None, form: None, modifiers: ModifiersState::empty(), scroll: Default::default(), system_media:[false,false], measurement_started:None, measured_input_events:0, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None }
     }
@@ -3746,6 +3756,54 @@ mod tests {
     }
 
     #[test]
+    fn development_file_reply_during_error_settles_once_after_same_runtime_recovers() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            use crabpad_runtime::input::file_drop::{FileEvent, FileReply, FileWorker};
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let path = root.join("README.md");
+            let expected = std::fs::read_to_string(&path).unwrap();
+            let mut app = mouse_state();
+            app.app.host().ctx.with(|ctx| ctx.eval::<(), _>(r#"
+                let ack=[], receipts=[], outcomes=[], yes, no;
+                new Promise((resolve,reject)=>{yes=resolve;no=reject}).then(v=>outcomes.push(v),e=>outcomes.push(e));
+                VLINE.fileAck=json=>{ack.push(...JSON.parse(json));return ''};
+                VLINE.fileResult=json=>{const r=JSON.parse(json);receipts.push(r.request);r.ok?yes(r.text):no(r.error);return ''};
+                VLINE.fileStatus=()=>JSON.stringify([ack,receipts,outcomes]);
+                VLINE.devPatch=()=>'';
+            "#).unwrap());
+            let status = |app: &App| serde_json::from_str::<serde_json::Value>(&app.app.call_str_ret("fileStatus")).unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            let (resume, pause) = std::sync::mpsc::channel();
+            app.file_worker = Some(FileWorker::spawn(move |event| {
+                let admitted = matches!(&event, FileEvent::Admitted { .. });
+                send.send(event).unwrap();
+                if admitted { pause.recv_timeout(Duration::from_secs(5)).unwrap(); }
+            }));
+            app.file_worker.as_ref().unwrap().admit(2, vec![path]).unwrap();
+            let FileEvent::Admitted { generation, files: Ok(files), .. } = receive.recv_timeout(Duration::from_secs(5)).unwrap()
+                else { panic!("expected local file admission") };
+            let read = serde_json::json!({"request": 1, "handle": files[0].handle, "mode": "text"});
+            app.app.tree_mut().apply(&crabpad_runtime::vline::tree::Op::PatchProp {
+                id: 1, key: "__fileRequest".into(), value: Some(read.to_string()),
+            });
+            app.sync_file_requests();
+            assert_eq!(status(&app), serde_json::json!([[1], [], []]), "admission is not a terminal response");
+            app.dev_error = Some("template build failed".into());
+            resume.send(()).unwrap(); // The worker can only read after the error page is active.
+            app.file_event(FileEvent::Reply { generation: generation - 1, reply: FileReply {
+                request: 1, mode: "text".into(), result: Ok("obsolete".into()),
+            } });
+            app.file_event(receive.recv_timeout(Duration::from_secs(5)).expect("accepted local read must finish"));
+            assert_eq!(status(&app), serde_json::json!([[1], [], []]), "do not run the author continuation behind the error page");
+            app.update(root.into(), package("B", 2)).unwrap();
+            let settled = serde_json::json!([[1], [1], [expected]]);
+            assert_eq!(status(&app), settled, "the original request must receive its own text exactly once");
+            app.update(root.into(), package("C", 3)).unwrap();
+            assert_eq!(status(&app), settled, "another template patch must not replay the result");
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn file_drop_host_consumes_one_bounded_request_batch_without_losing_concurrent_reads() {
         std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
             let mut app = mouse_state();
@@ -4190,18 +4248,25 @@ mod tests {
     #[test]
     fn file_drop_remount_retires_queued_admission_and_cannot_deliver_into_the_next_runtime() {
         std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
-            use crabpad_runtime::input::file_drop::{FileWorker, FileEvent, DroppedFile};
+            use crabpad_runtime::input::file_drop::{FileWorker, FileEvent, FileReply, DroppedFile};
             let mut app = mouse_state();
             app.file_worker = Some(FileWorker::spawn(|_| {}));
             let generation = app.file_worker.as_ref().unwrap().generation();
             app.admitted_file_target = Some((generation, 2, [10.0, 10.0]));
+            let old_reply = || FileEvent::Reply { generation, reply: FileReply {
+                request: 1, mode: "text".into(), result: Ok("old content".into()),
+            } };
+            app.dev_error = Some("build failed".into());
+            app.file_event(old_reply());
             let mut next = package("B", 2);
-            next.bundle = "let events=[];globalThis.VLINE={mount(){return ''},take(){return ''},input(json){events.push(JSON.parse(json));return '0'},events(){return JSON.stringify(events)},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}".into();
+            next.bundle = "let events=[];globalThis.VLINE={mount(){return ''},take(){return ''},input(json){events.push(JSON.parse(json));return '0'},fileResult(json){events.push(JSON.parse(json));return ''},events(){return JSON.stringify(events)},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}".into();
             let mut identity: serde_json::Value = serde_json::from_slice(&next.files["dev.json"]).unwrap();
             identity["scriptHash"] = serde_json::Value::String("b".repeat(64));
             next.files.insert("dev.json".into(), identity.to_string().into_bytes());
-            app.update(std::env::current_dir().unwrap().join("target/tmp/new-generation"), next).unwrap();
+            let scratch = paths::scratch();
+            app.update(scratch.join("new-generation"), next).unwrap();
             assert_ne!(app.file_worker.as_ref().unwrap().generation(), generation);
+            app.file_event(old_reply());
             app.file_event(FileEvent::Admitted { generation, target: 2, files: Ok(vec![DroppedFile {
                 handle: "drop-1-1-1".into(), name: "old.txt".into(), size: 0, last_modified: 0, mime: "text/plain".into(),
             }]) });

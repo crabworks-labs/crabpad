@@ -757,6 +757,16 @@ export const useMeeting = defineStore('meeting', {
     /** 会议历史列表（进入模式/返回首页时刷新） */
     handleListResult(msg: MeetingListResultMessage): void {
       this.history = msg.sessions.map((c) => ({ ...c }))
+      if (!this.dir || !this.meetingId) return
+      // 迁移回包触发的列表刷新只对账界面路径；失败源或重名的其它项目不能接管。
+      const key = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+      const old = key(this.dir)
+      const moved = this.storageMigrationSources.find((s) =>
+        s.error === null && s.copied && s.verified && s.deleted && old.startsWith(`${key(s.source)}/`))
+      if (!moved) return
+      const suffix = old.slice(key(moved.source).length)
+      const matches = msg.sessions.filter((row) => row.id === this.meetingId && key(row.dir).endsWith(suffix))
+      if (matches.length === 1) this.dir = matches[0]!.dir
     },
 
     /** 会议模式打开（App.vue 进模式即调）：本地 ASR 子进程自动拉起 + 列表刷新

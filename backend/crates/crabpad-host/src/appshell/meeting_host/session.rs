@@ -16,9 +16,8 @@ impl AppShell {
     }
 
     pub(in crate::appshell) fn meeting_save_with(&self, session: &crate::meeting::MeetingSession) -> Result<(), String> {
-        match self.meeting_dir.as_deref() {
-            Some(dir) => crate::meeting::save_session_atomic(dir, session), None => Ok(()),
-        }
+        let dir = self.meeting_dir.as_deref().ok_or("会话目录缺失")?;
+        crate::meeting::save_session_atomic(dir, session)
     }
 
     pub(in crate::appshell) fn meeting_save(&self) -> Result<(), String> {
@@ -115,38 +114,37 @@ impl AppShell {
 
     pub(in crate::appshell) fn meeting_ev(&mut self, ev: crate::meeting::MeetingEv, action: &str) -> BridgeOutcome {
         let now = crate::meeting::now_unix();
-        let Some(session) = self.meeting.as_mut() else {
+        let Some(mut candidate) = self.meeting.clone() else {
             return BridgeOutcome::Reply(self.meeting_action(action, false, Some("无进行中的会议")));
         };
-        match crate::meeting::advance(session, ev, now) {
-            crate::meeting::MeetingOut::Error(e) => BridgeOutcome::Reply(self.meeting_action(action, false, Some(&e))),
-            crate::meeting::MeetingOut::StateChanged(phase) => {
-                if let Err(e) = self.meeting_save() {
-                    return BridgeOutcome::Reply(self.meeting_action(action, false, Some(&e)));
-                }
-                match phase {
-                    crate::meeting::Phase::Paused => { if let Some(r) = self.recording.as_ref() { r.pause(); } }
-                    crate::meeting::Phase::Recording => { if let Some(r) = self.recording.as_ref() { r.resume(); } }
-                    crate::meeting::Phase::Stopping | crate::meeting::Phase::Cancelled => self.stop_recording(),
-                    _ => {}
-                }
-                let mut out = vec![self.meeting_event("stateChanged", serde_json::json!({ "state": phase.as_str() }))];
-                if phase == crate::meeting::Phase::Stopping {
-                    let finished = match self.meeting.as_mut() {
-                        Some(s) => crate::meeting::advance(s, crate::meeting::MeetingEv::Finish, now),
-                        None => crate::meeting::MeetingOut::Error("无会话".into()),
-                    };
-                    if let crate::meeting::MeetingOut::StateChanged(done) = finished {
-                        if let Err(e) = self.meeting_save() {
-                            return BridgeOutcome::Reply(self.meeting_action(action, false, Some(&e)));
-                        }
-                        out.push(self.meeting_event("stateChanged", serde_json::json!({ "state": done.as_str() })));
-                    }
-                }
-                out.push(self.meeting_action(action, true, None));
-                BridgeOutcome::Replies(out)
+        use crate::meeting::{MeetingEv, MeetingOut, Phase, advance};
+        let phase = match advance(&mut candidate, ev, now) {
+            MeetingOut::StateChanged(phase) => phase,
+            MeetingOut::Error(e) => return BridgeOutcome::Reply(self.meeting_action(action, false, Some(&e))),
+        };
+        // Stop 的两条 UI 事件是一笔持久化事务；第二次写盘失败不能留下无法重试的 stopping。
+        let final_phase = if phase == Phase::Stopping {
+            match advance(&mut candidate, MeetingEv::Finish, now) {
+                MeetingOut::StateChanged(done) => done,
+                MeetingOut::Error(e) => return BridgeOutcome::Reply(self.meeting_action(action, false, Some(&e))),
             }
+        } else { phase };
+        if let Err(e) = self.meeting_save_with(&candidate) {
+            return BridgeOutcome::Reply(self.meeting_action(action, false, Some(&e)));
         }
+        self.meeting = Some(candidate);
+        match phase {
+            Phase::Paused => { if let Some(r) = self.recording.as_ref() { r.pause(); } }
+            Phase::Recording => { if let Some(r) = self.recording.as_ref() { r.resume(); } }
+            Phase::Stopping | Phase::Cancelled => self.stop_recording(),
+            _ => {}
+        }
+        let mut out = vec![self.meeting_event("stateChanged", json!({"state":phase.as_str()}))];
+        if final_phase != phase {
+            out.push(self.meeting_event("stateChanged", json!({"state":final_phase.as_str()})));
+        }
+        out.push(self.meeting_action(action, true, None));
+        BridgeOutcome::Replies(out)
     }
 
     pub(in crate::appshell) fn meeting_status_reply(&self) -> String {
@@ -167,6 +165,8 @@ impl AppShell {
 
     pub(in crate::appshell) fn meeting_notes(&self, text: &str) -> String {
         match self.meeting_dir.as_deref() {
+            Some(dir) if MEETING_MIGRATE_BUSY.load(std::sync::atomic::Ordering::SeqCst) || !dir.join("meeting.json").is_file() =>
+                self.meeting_action("notes", false, Some("会话目录尚不可用，笔记未写入，请重试")),
             Some(dir) => match crate::meeting::save_notes(dir, text) {
                 Ok(()) => self.meeting_action("notes", true, None), Err(e) => self.meeting_action("notes", false, Some(&e)),
             },

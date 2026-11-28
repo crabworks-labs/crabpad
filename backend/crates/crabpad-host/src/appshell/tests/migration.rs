@@ -60,7 +60,7 @@ fn bridge_meeting_settings_set_auto_migrates_default_root_into_new_path() {
 
     let reply = replies[migrate_at].clone();
     assert!(
-        apply_storage_migrate(&mut app, &reply),
+        apply_storage_migrate(&mut app, &reply).is_some(),
         "回包应被识别为迁移结果并改写历史: {reply}"
     );
     let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
@@ -101,7 +101,7 @@ fn bridge_meeting_settings_set_auto_migrates_default_root_into_new_path() {
     assert_eq!(app.store.editor()["meetingStorageHistory"], json!([]), "迁移成功后历史源应清空");
 
     let again = bridge_cmd(&mut app, r#"{"t":"meetingStorageMigrate"}"#).unwrap();
-    apply_storage_migrate(&mut app, &again);
+    let _ = apply_storage_migrate(&mut app, &again);
     let av: serde_json::Value = serde_json::from_str(&again).unwrap();
     assert_eq!(av["ok"], true, "二次迁移无源可迁仍是成功: {again}");
     assert_eq!(crate::meeting::find_sessions(&new_root, false).len(), 2, "二次迁移不得影响已搬完的会议");
@@ -161,7 +161,7 @@ fn bridge_meeting_storage_migrate_keeps_failed_source_in_history() {
     )
     .unwrap();
     let reply = bridge_cmd(&mut app, r#"{"t":"meetingStorageMigrate"}"#).unwrap();
-    assert!(apply_storage_migrate(&mut app, &reply), "应识别为迁移结果: {reply}");
+    assert!(apply_storage_migrate(&mut app, &reply).is_some(), "应识别为迁移结果: {reply}");
     let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(v["ok"], false, "有失败源 → ok=false: {reply}");
     assert_eq!(v["retryable"], true);
@@ -208,7 +208,7 @@ fn apply_storage_migrate_keeps_unmentioned_and_failed_sources() {
         }]
     })
     .to_string();
-    assert!(apply_storage_migrate(&mut app, &a));
+    assert!(apply_storage_migrate(&mut app, &a).is_some());
     assert_eq!(
         app.store.editor()["meetingStorageHistory"],
         json!(["C:/历史根甲", "C:/历史根乙"]),
@@ -222,16 +222,16 @@ fn apply_storage_migrate_keeps_unmentioned_and_failed_sources() {
         }]
     })
     .to_string();
-    assert!(apply_storage_migrate(&mut app, &b));
+    assert!(apply_storage_migrate(&mut app, &b).is_some());
     assert_eq!(app.store.editor()["meetingStorageHistory"], json!(["C:/历史根甲"]), "只有搬干净且源侧已清空的源才摘除");
 
     let mut app2 = r4_app(&root);
     let mut editor2 = app2.store.editor();
     editor2["meetingStorageHistory"] = json!(["C:/历史根甲", "C:/历史根乙"]);
     app2.store.set_editor(&editor2);
-    assert!(apply_storage_migrate(&mut app2, &b));
+    assert!(apply_storage_migrate(&mut app2, &b).is_some());
     assert_eq!(app2.store.editor()["meetingStorageHistory"], json!(["C:/历史根甲"]), "B 先到：只摘乙");
-    assert!(apply_storage_migrate(&mut app2, &a));
+    assert!(apply_storage_migrate(&mut app2, &a).is_some());
     assert_eq!(app2.store.editor()["meetingStorageHistory"], json!(["C:/历史根甲"]), "A 后到不得把甲重复登记或抹掉其余源");
 
     let mut app3 = r4_app(&root);
@@ -248,7 +248,7 @@ fn apply_storage_migrate_keeps_unmentioned_and_failed_sources() {
             "sources": sources
         })
         .to_string();
-        assert!(apply_storage_migrate(&mut app3, &msg));
+        assert!(apply_storage_migrate(&mut app3, &msg).is_some());
         assert_eq!(
             app3.store.editor()["meetingStorageHistory"],
             json!(["C:/历史根丙"]),
@@ -265,7 +265,7 @@ fn apply_storage_migrate_keeps_unmentioned_and_failed_sources() {
         "sources": [{"source":"C:/历史根丁","copied":true,"verified":true,"deleted":true,"error":null}]
     })
     .to_string();
-    assert!(apply_storage_migrate(&mut app4, &clean));
+    assert!(apply_storage_migrate(&mut app4, &clean).is_some());
     assert_eq!(app4.store.editor()["meetingStorageHistory"], json!([]), "无数据根时干净源仍应被摘除（只是不能误伤其它源）");
     std::fs::remove_dir_all(&root).ok();
 }
@@ -347,8 +347,8 @@ fn apply_storage_migrate_ignores_other_messages() {
     let mut editor = app.store.editor();
     editor["meetingStorageHistory"] = json!(["C:/保留的旧根"]);
     app.store.set_editor(&editor);
-    assert!(!apply_storage_migrate(&mut app, r#"{"t":"linesRead","path":"x"}"#));
-    assert!(!apply_storage_migrate(&mut app, "不是 JSON"));
+    assert!(apply_storage_migrate(&mut app, r#"{"t":"linesRead","path":"x"}"#).is_none());
+    assert!(apply_storage_migrate(&mut app, "不是 JSON").is_none());
     assert_eq!(app.store.editor()["meetingStorageHistory"], json!(["C:/保留的旧根"]), "非迁移消息不得改写历史");
     std::fs::remove_dir_all(&root).ok();
 }

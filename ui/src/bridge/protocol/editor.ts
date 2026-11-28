@@ -163,8 +163,8 @@ export interface SearchFileMessage {
   encoding: string
   conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[]
 }
-/** 取消在途大文件查找（P4 后台化；面板关闭/切标签等不再有新查询的场景）；宿主不回包 */
-export interface SearchCancelMessage { t: 'searchCancel' }
+/** 取消在途查找；省略 scope 时取消大文件查找，inFiles 时按 previewId 取消跨文件扫描。 */
+export interface SearchCancelMessage { t: 'searchCancel'; scope?: 'inFiles'; previewId?: number }
 /** 命中行提取（查找面板「导出命中行」）：条件语义同 searchFile；宿主后台流式复扫，
  * 收集命中行全文（行数 10000 + 字符 800 万双上限截断）→ searchExtractResult 回包 */
 export interface SearchFileExtractMessage {
@@ -201,6 +201,7 @@ export interface PickFolderMessage { t: 'pickFolder' }
 /** 跨文件查找（P4；filters = 通配模式列表（空 = 全部）；宿主回 searchInFilesResult） */
 export interface SearchInFilesMessage {
   t: 'searchInFiles'
+  previewId?: number
   root: string
   pattern: string
   caseSensitive: boolean
@@ -210,6 +211,7 @@ export interface SearchInFilesMessage {
 /** 跨文件替换（P4；载荷语义同 searchInFiles + replacement；宿主回 replaceInFilesResult） */
 export interface ReplaceInFilesMessage {
   t: 'replaceInFiles'
+  previewId: number
   root: string
   pattern: string
   replacement: string
@@ -380,7 +382,8 @@ export interface FolderPickedMessage { t: 'folderPicked'; path: string | null }
  * truncated = 超 2000 命中截断；scanned/skipped = 扫描与跳过（二进制/超限）文件数 */
 export interface SearchInFilesResultMessage {
   t: 'searchInFilesResult'
-  results: { path: string; hits: { line: number; text: string }[] }[]
+  previewId?: number
+  results: { path: string; occurrences?: number; hits: { line: number; text: string }[] }[]
   truncated: boolean
   scanned: number
   skipped: number
@@ -389,6 +392,7 @@ export interface SearchInFilesResultMessage {
 /** 跨文件替换结果（P4）：errors = 逐文件失败信息（部分成功语义） */
 export interface ReplaceInFilesResultMessage {
   t: 'replaceInFilesResult'
+  previewId?: number
   files: number
   replacements: number
   errors: string[]
@@ -624,9 +628,11 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
         : null
     case 'searchInFilesResult':
       return Array.isArray(o.results) && typeof o.truncated === 'boolean'
+        && (o.previewId === undefined || (typeof o.previewId === 'number' && Number.isSafeInteger(o.previewId) && o.previewId > 0))
         && typeof o.scanned === 'number' && typeof o.skipped === 'number'
         && o.results.every((r) => typeof r === 'object' && r !== null
           && typeof (r as Record<string, unknown>).path === 'string'
+          && (r.occurrences === undefined || (Number.isSafeInteger(r.occurrences) && r.occurrences > 0))
           && Array.isArray((r as Record<string, unknown>).hits)
           && ((r as Record<string, unknown>).hits as unknown[]).every((h) => typeof h === 'object' && h !== null
             && typeof (h as Record<string, unknown>).line === 'number'
@@ -634,7 +640,8 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
         && (o.error === undefined || typeof o.error === 'string')
         ? {
             t: 'searchInFilesResult',
-            results: o.results as { path: string; hits: { line: number; text: string }[] }[],
+            previewId: o.previewId,
+            results: o.results as SearchInFilesResultMessage['results'],
             truncated: o.truncated,
             scanned: o.scanned,
             skipped: o.skipped,
@@ -643,10 +650,12 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
         : null
     case 'replaceInFilesResult':
       return typeof o.files === 'number' && typeof o.replacements === 'number'
+        && (o.previewId === undefined || (typeof o.previewId === 'number' && Number.isSafeInteger(o.previewId) && o.previewId > 0))
         && Array.isArray(o.errors) && o.errors.every((e) => typeof e === 'string')
         && (o.error === undefined || typeof o.error === 'string')
         ? {
             t: 'replaceInFilesResult',
+            previewId: o.previewId,
             files: o.files,
             replacements: o.replacements,
             errors: o.errors as string[],

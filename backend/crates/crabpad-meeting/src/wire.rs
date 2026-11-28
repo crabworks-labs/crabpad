@@ -152,10 +152,13 @@ pub fn out_summary_result(
 
 /// 存储迁移回包（老 `outbound_meeting_storage_migrate_result` 同形）
 pub fn out_storage_migrate_result(ok: bool, retryable: bool, sources: &Value) -> String {
+    storage_migrate_result(ok, retryable, sources).to_string()
+}
+
+pub fn storage_migrate_result(ok: bool, retryable: bool, sources: &Value) -> Value {
     json!({
         "t": "meetingStorageMigrateResult", "ok": ok, "retryable": retryable, "sources": sources,
     })
-    .to_string()
 }
 
 /// 检索回包（老 `outbound_meeting_search_result` 同形；`degraded` 表示宿主检索不可用/

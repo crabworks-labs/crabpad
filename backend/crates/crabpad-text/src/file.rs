@@ -1,5 +1,16 @@
 //! 文件格式元数据（与宿主/大文件共用的五值显示口径）。
 
+/// 只有明确的另存为/确认重建可以创建文件。不先 exists 后 write，以免已移走的文件被悄悄重建。
+pub fn write_document(path: &std::path::Path, text: &str, encoding: &str,
+    bom: Option<bool>, create: bool) -> std::io::Result<bool> {
+    use std::io::Write;
+    let bom = crate::codec::save_bom(encoding, bom);
+    let bytes = crate::codec::save_encode_with_bom(text, encoding, bom);
+    let mut file = std::fs::OpenOptions::new().write(true).create(create).truncate(true).open(path)?;
+    file.write_all(&bytes)?;
+    Ok(bom)
+}
+
 /// 宿主「纯文本识别名」——**逐字照抄老 `lang.rs::Format::name` 的五个值**
 /// （Plain/Markdown/Json/Log/Sql，见旧 src/lang.rs:126-149）。
 ///

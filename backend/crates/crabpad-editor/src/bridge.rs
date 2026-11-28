@@ -54,6 +54,8 @@ pub struct KernelBridge {
     langs: HashMap<u32, String>,
     /// 宿主登记：规范化 URI → Surface 的共享 rope（A.17 单一 rope 的接线处）
     by_uri: HashMap<String, SharedDoc>,
+    /// 模型句柄创建时的规范化 URI；标签切换凭此定位 Rust surface。
+    uris: HashMap<u32, String>,
     /// 未实现调用记录（诊断：shim 的 __missing 对账用）
     disposed_count: usize,
 }
@@ -65,6 +67,7 @@ impl KernelBridge {
             next_id: 1,
             langs: HashMap::new(),
             by_uri: HashMap::new(),
+            uris: HashMap::new(),
             disposed_count: 0,
         }
     }
@@ -88,11 +91,24 @@ impl KernelBridge {
     /// 命中宿主登记（同 URI）→ **绑定同一份 rope**（单一权威，忽略入参 text：
     /// 宿主已把文件内容装进 Surface）；未命中 → 新建独立 rope。
     pub fn create_for(&mut self, text: &str, lang_id: &str, uri: &str) -> u32 {
-        let bound = self.by_uri.get(&norm_uri(uri)).cloned();
-        match bound {
+        let key = norm_uri(uri);
+        let bound = self.by_uri.get(&key).cloned();
+        let id = match bound {
             Some(doc) => self.attach(doc, lang_id),
             None => self.create(text, lang_id),
-        }
+        };
+        self.uris.insert(id, key);
+        id
+    }
+
+    /// 返回模型实际持有的共享 rope；不存在或已释放的句柄为 None。
+    pub fn shared_doc(&self, id: u32) -> Option<SharedDoc> {
+        self.docs.get(&id).cloned()
+    }
+
+    /// 返回模型创建时绑定的规范化 URI。
+    pub fn uri(&self, id: u32) -> Option<&str> {
+        self.uris.get(&id).map(String::as_str)
     }
 
     /// 直接把一份 rope 挂到新句柄上（不复制文本）
@@ -206,6 +222,7 @@ impl KernelBridge {
             self.disposed_count += 1;
         }
         self.langs.remove(&id);
+        self.uris.remove(&id);
     }
 
     /// 活跃句柄数（诊断）

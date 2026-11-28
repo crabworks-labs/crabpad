@@ -3,6 +3,20 @@ use crabpad_runtime::vline::{Tree,StyleSet,parse_ops,cssrules::{StyleSheet,Key,V
     animation::{TransitionTimeline,AnimationTimeline}};
 
 #[test]
+fn keyframe_names_do_not_open_or_close_media_scopes() {
+    for name in ["media", "endmedia"] {
+        let table = format!("@media\tw<=600\n@keyframes\t{name}\n@{name}\t0\topacity\t0\n@{name}\t10000\topacity\t1\n1000\t,,,card,,,\twidth\t42px\n@endmedia\n1000\t,,,card,,,\theight\t19px\n");
+        let sheet = StyleSheet::parse(&table);
+        for width in [360.0, 960.0] {
+            let mut style = Style::default();
+            sheet.apply_path_vp(&HashMap::new(), &[Key::new("div", &["card"])], &mut style, Viewport{w:width,h:640.0});
+            assert_eq!(style.width, (width < 600.0).then_some(crabpad_runtime::vline::style::Dim::Px(42.0)), "{name} {width}");
+            assert_eq!(style.height, Some(crabpad_runtime::vline::style::Dim::Px(19.0)), "{name} {width}");
+        }
+    }
+}
+
+#[test]
 fn media_rules_use_current_css_viewport_instead_of_leaking_into_every_frame() {
     let sheet = StyleSheet::parse(concat!(
         "1000\t,,,card,,,\twidth\t100px\n",

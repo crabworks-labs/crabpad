@@ -108,9 +108,8 @@ impl AppShell {
     }
 
     // 独立会议配置已有权威时，编辑器旧全量快照不得覆盖会议子树和迁移历史。
-    pub(super) fn settings_put(&mut self, editor: &serde_json::Value) -> Option<PathBuf> {
-        if !editor.is_object() { return None; }
-        let old_root_key = self.meeting_root_key();
+    pub(super) fn settings_put(&mut self, editor: &serde_json::Value) -> Result<Option<PathBuf>, &'static str> {
+        if !editor.is_object() { return Ok(None); }
         let current = self.store.editor();
         let meeting_authority = current.get("meeting").is_some();
         let snapshot_keys = editor.as_object().map(|o| o.len()).unwrap_or(0);
@@ -124,13 +123,9 @@ impl AppShell {
                 dst.insert(k.clone(), v.clone());
             }
         }
-        self.record_meeting_root_change(&mut merged);
-        self.store.set_editor(&merged);
-        self.store.persist();
+        let (_, migrate_to) = self.publish_settings_at_root(merged)?;
         self.apply_render_settings();
-        let new_root_key = self.meeting_root_key();
-        if new_root_key == old_root_key { return None; }
-        self.meeting_root()
+        Ok(migrate_to)
     }
 
     pub(super) fn apply_render_settings(&mut self) {

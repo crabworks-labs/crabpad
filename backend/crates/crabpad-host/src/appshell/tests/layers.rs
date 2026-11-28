@@ -90,7 +90,8 @@ fn compose_layers_remaps_shadows_independently_of_quad_and_text_slots() {
     assert_eq!(quads.len(), 5);
     assert!(texts.is_empty() && images.is_empty());
     assert_eq!(order, vec![
-        SceneDraw::Shadow(0), SceneDraw::Quad(0), SceneDraw::Quad(1),
+        SceneDraw::Shadow(0), SceneDraw::Quad(0),
+        SceneDraw::Clip(Some([0.0, 30.0, 100.0, 100.0])), SceneDraw::Quad(1), SceneDraw::Clip(None),
         SceneDraw::Shadow(1), SceneDraw::Quad(2), SceneDraw::Shadow(2), SceneDraw::Quad(3),
         SceneDraw::Shadow(3), SceneDraw::Quad(4),
     ]);
@@ -156,7 +157,8 @@ fn compose_layers_order_mapping() {
     assert_eq!(imgs[1].src, "menu.png");
     assert_eq!(order, vec![
         SceneDraw::Quad(0), SceneDraw::Text(0), SceneDraw::Text(1), SceneDraw::Image(0),
-        SceneDraw::Quad(1), SceneDraw::Text(2), SceneDraw::Quad(2), SceneDraw::Text(3),
+        SceneDraw::Clip(Some([0.0, 30.0, 800.0, 600.0])), SceneDraw::Quad(1), SceneDraw::Text(2), SceneDraw::Clip(None),
+        SceneDraw::Quad(2), SceneDraw::Text(3),
         SceneDraw::Quad(3), SceneDraw::Text(4), SceneDraw::Image(1),
     ]);
 }

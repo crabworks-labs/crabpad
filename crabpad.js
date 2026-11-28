@@ -15,7 +15,7 @@
 
 import './ui/native/components/host-shims.js'
 import './ui/native/components/editor-shim.js'
-import { createRenderer, h, Transition, TransitionGroup } from 'vue'
+import { createRenderer, h, Transition, TransitionGroup, watch } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 // 机制壳（假 DOM + prop 通道 + 事件派发）：第十五批 B 起五个入口共用一份
 import { SEP_F, createShell, createTransport, createTap } from './ui/native/components/ops-core.js'
@@ -155,6 +155,7 @@ const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps }
 let app = null
 let mode = ''
 let pinia = null
+let stopModelWatch = null
 
 function makeApp(root) {
   const a = renderer.createApp(root)
@@ -181,14 +182,18 @@ const VLINE = {
       setActivePinia(pinia)
     }
     app = makeApp(App)
+    const docs = useDocuments()
+    stopModelWatch = watch(() => docs.activeTab?.model, model => {
+      if (model) act('tab.switch', JSON.stringify({ handle: model.__kbHandle }))
+    }, { immediate: true })
     // makeRoot 内聚「ROOT 恒占 id=1」血训：计数器归零后建根，Vue 的
     // createElement 从 2 起，不会复用 id=1 把根覆盖掉
     app.mount(shell.makeRoot('ROOT'))
     return shell.join()
   },
   setProps(json) {
-    // App.vue 不需要宿主 props（状态全走真实 store + 桥协议）
-    void json
+    const edit = JSON.parse(json).nativeEdit
+    if (edit) globalThis.__crabpadNativeEdit(edit.handle, edit.revision)
   },
   act(json) {
     const o = JSON.parse(json)
@@ -652,11 +657,14 @@ const VLINE = {
   animationEvent: shell.animationEvent,
   tap: createTap(shell),
   take() {
-    syncInputs()
-    syncSelects()
-    return shell.take()
+    return shell.take(() => {
+      syncInputs()
+      syncSelects()
+    })
   },
   unmount() {
+    stopModelWatch?.()
+    stopModelWatch = null
     if (app) app.unmount()
     return shell.join()
   },

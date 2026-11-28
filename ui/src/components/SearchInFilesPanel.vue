@@ -1,3 +1,8 @@
+<script lang="ts">
+// 跨面板挂载递增：旧面板后台扫描的迟到回包不得命中新面板。
+let nextPreviewId = 0
+</script>
+
 <script setup lang="ts">
 /** 跨文件查找/替换面板（P4 Find in Files，N++ 对齐）：
  * 单模式串 + 大小写/整词选项 + 通配过滤器（如 *.md;*.txt，空 = 全部）；
@@ -20,21 +25,13 @@ import {
   sendPickFolder,
   sendReplaceInFiles,
   sendSearchInFiles,
+  sendSearchInFilesCancel,
 } from '../bridge/client'
-import type { HostMessage } from '../bridge/protocol'
+import type { HostMessage, SearchInFilesResultMessage } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { basename, useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
-
-interface Hit {
-  line: number
-  text: string
-}
-interface FileResult {
-  path: string
-  hits: Hit[]
-}
 
 const docs = useDocuments()
 const ui = useUi()
@@ -48,11 +45,31 @@ const filters = ref('')
 
 const searching = ref(false)
 const replacing = ref(false)
-const results = ref<FileResult[]>([])
+const results = ref<SearchInFilesResultMessage['results']>([])
 const searched = ref(false)
 const truncated = ref(false)
 const scanned = ref(0)
 const skipped = ref(0)
+const previewId = ref<number | null>(null)
+const confirming = ref(false)
+let pendingSearch: number | null = null
+let pendingReplace: number | null = null
+let confirmationRevision = 0
+
+function invalidatePreview(): void {
+  if (pendingSearch !== null) sendSearchInFilesCancel(pendingSearch)
+  previewId.value = null
+  pendingSearch = null
+  searching.value = false
+  searched.value = false
+  results.value = []
+  truncated.value = false
+  confirmationRevision++
+}
+
+// 同一 tick 改回原值也必须失效。替换词不影响查找，但会改变已经弹出的确认。
+watch([root, pattern, caseSensitive, wholeWord, filters], invalidatePreview, { flush: 'sync' })
+watch(replacement, () => { confirmationRevision++ }, { flush: 'sync' })
 
 const replaceOpen = ref(false)
 const scopeOpen = ref(false)
@@ -73,7 +90,7 @@ function defaultRoot(): string {
 watch(
   () => ui.searchFilesVisible,
   (visible) => {
-    if (!visible) return
+    if (!visible) { invalidatePreview(); return }
     if (root.value === '') root.value = defaultRoot()
     focusPattern()
   },
@@ -116,46 +133,47 @@ function ensureRoot(): boolean {
 }
 
 /** 选完目录后要接着执行的动作（runSearch 入口不因缺目录而丢失意图） */
-let pendingAction: 'search' | 'replace' | null = null
+let searchAfterPick = false
 
 function runSearch(): void {
-  if (!canSearch.value || searching.value) return
+  if (!canSearch.value || searching.value || replacing.value || confirming.value) return
   if (!ensureRoot()) {
-    pendingAction = 'search'
+    searchAfterPick = true
     browse()
     return
   }
+  invalidatePreview()
   searching.value = true
-  searched.value = false
-  results.value = []
-  sendSearchInFiles(root.value.trim(), pattern.value, caseSensitive.value, wholeWord.value, parseFilters())
+  pendingSearch = ++nextPreviewId
+  sendSearchInFiles(root.value.trim(), pattern.value, caseSensitive.value, wholeWord.value, parseFilters(), pendingSearch)
 }
+
+const canReplace = computed(() => previewId.value !== null && !confirming.value && !replacing.value)
 
 async function runReplace(): Promise<void> {
-  if (!canSearch.value || replacing.value) return
-  if (!ensureRoot()) {
-    pendingAction = 'replace'
-    browse()
-    return
+  const id = previewId.value
+  if (id === null || !canReplace.value || !ui.searchFilesVisible) return
+  const args = [root.value.trim(), pattern.value, replacement.value, caseSensitive.value,
+    wholeWord.value, parseFilters(), id] as const
+  const revision = confirmationRevision
+  const fields = [results.value.length, totalHits.value, args[1], args[2]]
+  // 一次性插值：用户输入的 "$&" / "{3}" 也是普通文本，不应在确认框中再次展开。
+  const msg = `${t('sif.dir')}: ${args[0]}\n` +
+    t('sif.confirm').replace(/\{([0-3])\}/g, (_, key: string) => String(fields[Number(key)]))
+  confirming.value = true
+  try {
+    if (!(await confirmBox(msg, { kind: 'warn', confirmLabel: t('common.continue'), danger: true }))) return
+    if (revision !== confirmationRevision || previewId.value !== id || !ui.searchFilesVisible) return
+    invalidatePreview()
+    replacing.value = true
+    pendingReplace = id
+    sendReplaceInFiles(...args)
+  } finally {
+    confirming.value = false
   }
-  const n = totalHits.value
-  const f = results.value.length
-  const msg = n > 0
-    ? tf('sif.confirm', f, n, pattern.value, replacement.value)
-    : tf('sif.confirmNoPreview', root.value.trim(), pattern.value)
-  if (!(await confirmBox(msg, { kind: 'warn', confirmLabel: t('common.continue') }))) return
-  replacing.value = true
-  sendReplaceInFiles(
-    root.value.trim(),
-    pattern.value,
-    replacement.value,
-    caseSensitive.value,
-    wholeWord.value,
-    parseFilters(),
-  )
 }
 
-const totalHits = computed(() => results.value.reduce((acc, f) => acc + f.hits.length, 0))
+const totalHits = computed(() => results.value.reduce((acc, f) => acc + (f.occurrences ?? f.hits.length), 0))
 
 /** 主行右侧的命中计数（参考设计的 0/0 位）：未搜索留白，搜索中省略号 */
 const counterText = computed(() => {
@@ -234,12 +252,15 @@ function toggleReplace(): void {
 }
 
 function close(): void {
+  invalidatePreview()
   ui.searchFilesVisible = false
 }
 
 function handleMsg(msg: HostMessage): void {
   switch (msg.t) {
     case 'searchInFilesResult':
+      if (pendingSearch === null || msg.previewId !== pendingSearch) return
+      pendingSearch = null
       searching.value = false
       if (msg.error !== undefined) {
         void alertBox(tf('sif.fail', msg.error), { kind: 'error' })
@@ -250,8 +271,13 @@ function handleMsg(msg: HostMessage): void {
       scanned.value = msg.scanned
       skipped.value = msg.skipped
       searched.value = true
+      if (!msg.truncated && msg.results.length > 0 && msg.results.every(f => f.occurrences !== undefined)) {
+        previewId.value = msg.previewId
+      }
       break
     case 'replaceInFilesResult':
+      if (pendingReplace === null || msg.previewId !== pendingReplace) return
+      pendingReplace = null
       replacing.value = false
       if (msg.error !== undefined) {
         void alertBox(tf('sif.replaceFail', msg.error), { kind: 'error' })
@@ -270,13 +296,9 @@ function handleMsg(msg: HostMessage): void {
         picking = false
         if (msg.path !== null && !searching.value) {
           root.value = msg.path
-          const action = pendingAction
-          pendingAction = null
-          if (action === 'search') runSearch()
-          else if (action === 'replace') void runReplace()
-        } else {
-          pendingAction = null
+          if (searchAfterPick) runSearch()
         }
+        searchAfterPick = false
       }
       break
   }
@@ -310,6 +332,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  invalidatePreview()
   window.removeEventListener('keydown', onWindowKeydown)
   offHost?.()
   offHost = null
@@ -364,7 +387,7 @@ onBeforeUnmount(() => {
         size="small"
         type="primary"
         :dashed="!canSearch"
-        :disabled="!canSearch || searching"
+        :disabled="!canSearch || searching || replacing || confirming"
         :title="t('sif.searchAll')"
         @click="runSearch"
       >
@@ -405,9 +428,9 @@ onBeforeUnmount(() => {
       <AppButton
         size="small"
         type="primary"
-        :dashed="!canSearch"
-        :disabled="!canSearch || replacing"
-        :title="t('sif.replaceHint')"
+        :dashed="!canReplace"
+        :disabled="!canReplace"
+        :title="t(previewId === null ? 'sif.searchAll' : 'sif.replaceHint')"
         @click="runReplace"
       >
         {{ replacing ? t('sif.replacingShort') : t('sif.replaceShort') }}
@@ -466,7 +489,7 @@ onBeforeUnmount(() => {
         <div class="sif-file-head" :title="f.path">
           <span class="sif-file-name">{{ basename(f.path) }}</span>
           <span v-if="relDir(f.path) !== ''" class="sif-file-dir">{{ relDir(f.path) }}</span>
-          <span class="sif-file-count">{{ tf('sif.fileCount', f.hits.length) }}</span>
+          <span class="sif-file-count">{{ tf('sif.fileCount', f.occurrences ?? f.hits.length) }}</span>
         </div>
         <div
           v-for="h in f.hits"

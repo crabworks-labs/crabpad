@@ -1,9 +1,17 @@
 //! 标签会话与编辑器文档接线。UI 模型按 URI 登记并绑定同一份 rope。
 use super::*;
+use crate::edit::bridge::SharedDoc;
 
 pub(super) use crabpad_text::file_format_display;
 
 impl DocTab {
+    fn require_whole_document(&self) -> std::io::Result<()> {
+        if self.large_total_lines.is_some() {
+            return Err(std::io::Error::other("大文件为只读窗口模式，不支持整文件保存；请使用区间写回"));
+        }
+        Ok(())
+    }
+
     pub(super) fn title(&self) -> String {
         self.path.as_ref().and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "未命名".into())
@@ -59,17 +67,33 @@ impl AppShell {
         s
     }
 
+    pub(super) fn make_surface_with_doc(&self, doc: SharedDoc, ext: &str) -> EditorSurface {
+        let monarch = self.plugins().monarch_json_for_ext(ext);
+        let mut surface = EditorSurface::new_with(doc, monarch.as_deref(), self.editor_theme(), LARGE_WINDOW)
+            .unwrap_or_else(|e| panic!("monarch 编译失败: {e}"));
+        surface.set_font_family(self.editor_font_family());
+        surface
+    }
+
     pub(super) fn new_tab(&mut self) {
+        self.active_model_handle = None;
         let surface = self.make_surface("", "");
         self.tabs.push(DocTab {
             id: self.next_tab_id, surface, path: None, encoding: "UTF-8".to_string(),
-            bom: false, dirty: false, scroll_y: 0.0, pending_save_as: false, large_total_lines: None,
+            bom: false, dirty: false, scroll_y: 0.0, large_total_lines: None,
         });
         self.next_tab_id += 1;
         self.active = self.tabs.len() - 1;
     }
 
     pub(super) fn open_path(&mut self, path: &Path) -> Result<(), String> {
+        let current = self.tab_at_path(path);
+        if let Some(idx) = current.filter(|&idx| self.tabs[idx].dirty) {
+            // 打开已有草稿就是激活，不从磁盘覆盖尚未保存的 rope。
+            if idx != self.active { self.active_model_handle = None; }
+            self.active = idx;
+            return Ok(());
+        }
         let meta = std::fs::metadata(path).map_err(|e| format!("无法读取文件元数据：{e}"))?;
         if meta.len() > appio::MAX_OPEN_BYTES {
             let info = crate::large::sniff_large(&path.to_string_lossy())?;
@@ -77,15 +101,23 @@ impl AppShell {
             let w = crate::large::read_lines(&path.to_string_lossy(), Some(&info.encoding), 1, LARGE_WINDOW as u64)?;
             let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             let monarch = self.plugins().monarch_json_for_ext(&ext);
-            let mut surface = EditorSurface::new_windowed(
-                &w.text, w.total_lines as usize, 1, monarch.as_deref(), self.editor_theme(), LARGE_WINDOW,
-            ).unwrap_or_else(|e| panic!("monarch 编译失败: {e}"));
+            let mut surface = if let Some(idx) = current {
+                EditorSurface::new_windowed_with_doc(
+                    self.tabs[idx].surface.doc_handle(), &w.text, w.total_lines as usize, 1,
+                    monarch.as_deref(), self.editor_theme(), LARGE_WINDOW,
+                )
+            } else {
+                EditorSurface::new_windowed(
+                    &w.text, w.total_lines as usize, 1, monarch.as_deref(), self.editor_theme(), LARGE_WINDOW,
+                )
+            }.unwrap_or_else(|e| panic!("monarch 编译失败: {e}"));
             surface.set_font_family(self.editor_font_family());
             self.store.push_recent_file(&path.to_string_lossy());
             self.store.persist();
+            self.active_model_handle = None;
             let total = w.total_lines as usize;
             let enc = info.encoding.clone();
-            if let Some(idx) = self.tabs.iter().position(|t| t.path.as_deref() == Some(path)) {
+            if let Some(idx) = current {
                 self.tabs[idx].surface = surface;
                 self.tabs[idx].encoding = enc;
                 self.tabs[idx].bom = info.bom;
@@ -97,7 +129,7 @@ impl AppShell {
             } else {
                 self.tabs.push(DocTab {
                     id: self.next_tab_id, surface, path: Some(path.to_path_buf()), encoding: enc,
-                    bom: info.bom, dirty: false, scroll_y: 0.0, pending_save_as: false, large_total_lines: Some(total),
+                    bom: info.bom, dirty: false, scroll_y: 0.0, large_total_lines: Some(total),
                 });
                 self.next_tab_id += 1;
                 self.active = self.tabs.len() - 1;
@@ -109,21 +141,26 @@ impl AppShell {
         let (text, encoding) = appio::detect_and_decode(&bytes);
         let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]) || bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let surface = self.make_surface(&text, &ext);
         self.store.push_recent_file(&path.to_string_lossy());
         self.store.persist();
-        if let Some(idx) = self.tabs.iter().position(|t| t.path.as_deref() == Some(path)) {
-            self.tabs[idx].surface = surface;
+        if let Some(idx) = current {
+            // 已打开标签的 rope 已被 JS model 持有；重读磁盘时原地替换内容，
+            // 保持 model 与渲染 surface 的共享文档身份不变。
+            self.tabs[idx].surface.replace_all(&text);
             self.tabs[idx].encoding = encoding.to_string();
             self.tabs[idx].bom = bom;
             self.tabs[idx].dirty = false;
             self.tabs[idx].scroll_y = 0.0;
+            self.tabs[idx].large_total_lines = None;
+            if idx != self.active { self.active_model_handle = None; }
             self.active = idx;
             self.register_tab_rope(idx);
         } else {
+            let surface = self.make_surface(&text, &ext);
+            self.active_model_handle = None;
             self.tabs.push(DocTab {
                 id: self.next_tab_id, surface, path: Some(path.to_path_buf()), encoding: encoding.to_string(),
-                bom, dirty: false, scroll_y: 0.0, pending_save_as: false, large_total_lines: None,
+                bom, dirty: false, scroll_y: 0.0, large_total_lines: None,
             });
             self.next_tab_id += 1;
             self.active = self.tabs.len() - 1;
@@ -149,33 +186,80 @@ impl AppShell {
 
     pub(super) fn close_tab(&mut self, id: u64) {
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+            if idx == self.active { self.active_model_handle = None; }
             if let Some(p) = self.tabs[idx].path.clone() { self.unregister_tab_rope(&p); }
             self.tabs.remove(idx);
+            if idx < self.active { self.active -= 1; }
             if self.tabs.is_empty() { self.new_tab(); } else { self.active = self.active.min(self.tabs.len() - 1); }
         }
     }
 
-    pub(super) fn save_active(&mut self) -> Result<(), String> {
-        let path = self.tabs.get(self.active).and_then(|t| t.path.clone());
-        let Some(path) = path else { return self.action_save_as() };
-        let text = self.tabs[self.active].surface.text();
-        let enc = self.tabs[self.active].encoding.clone();
-        let bom = self.tabs[self.active].bom;
-        let bytes = appio::save_encode_with_bom(&text, &enc, bom);
-        std::fs::write(&path, bytes).map_err(|e| format!("写入失败：{e}"))?;
-        self.tabs[self.active].dirty = false;
+    pub(super) fn tab_at_path(&self, path: &Path) -> Option<usize> {
+        let key = crate::edit::bridge::norm_uri(&path.to_string_lossy());
+        self.tabs.iter().position(|t| t.path.as_ref().is_some_and(|p|
+            crate::edit::bridge::norm_uri(&p.to_string_lossy()) == key))
+    }
+
+    /// 快捷键与桥共用一条保存路径。只在完整写入后提交标签身份与内核 URI。
+    pub(super) fn save_document(&mut self, idx: Option<usize>, path: &Path, fallback: &str,
+        encoding: &str, bom: Option<bool>, create: bool) -> std::io::Result<()> {
+        if self.tab_at_path(path).is_some_and(|owner| Some(owner) != idx) {
+            return Err(std::io::Error::other("目标文件已在另一个标签中打开"));
+        }
+        let owned;
+        let text = if let Some(i) = idx {
+            self.tabs[i].require_whole_document()?;
+            owned = self.tabs[i].surface.text();
+            &owned
+        } else { fallback };
+        let saved_bom = crabpad_text::file::write_document(path, text, encoding, bom, create)?;
+        if let Some(i) = idx {
+            let t = &mut self.tabs[i];
+            t.dirty = false;
+            t.encoding = encoding.to_owned();
+            t.bom = saved_bom;
+            if t.path.as_deref() != Some(path) {
+                if let Some(old) = t.path.replace(path.to_owned()) {
+                    self.unregister_tab_rope(&old);
+                    crate::appstore::clear_for(self.store.root(), &old.to_string_lossy());
+                }
+                self.register_tab_rope(i);
+            }
+        }
+        crate::appstore::clear_for(self.store.root(), &path.to_string_lossy());
         Ok(())
     }
 
+    pub(super) fn save_active(&mut self) -> Result<(), String> {
+        let t = self.tabs.get(self.active).ok_or("没有活动文档")?;
+        let Some(path) = t.path.clone() else { return self.action_save_as() };
+        let (encoding, bom) = (t.encoding.clone(), t.bom);
+        self.save_document(Some(self.active), &path, "", &encoding, Some(bom), false)
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound {
+                "原文件已移动或删除，请使用另存为".into()
+            } else { format!("写入失败：{e}") })
+    }
+
+    pub(super) fn save_as_with(&mut self, fallback: &str, encoding: &str, bom: Option<bool>,
+        choose: impl FnOnce(Option<&Window>, &str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<Option<PathBuf>, (PathBuf, String)> {
+        let tab = self.tabs.get(self.active);
+        if let Some(t) = tab {
+            t.require_whole_document().map_err(|e| (t.path.clone().unwrap_or_default(), e.to_string()))?;
+        }
+        let title = tab.map(|t| t.title()).unwrap_or_else(|| "未命名.txt".into());
+        let idx = tab.map(|_| self.active);
+        let Some(path) = choose(self.window.as_deref(), &title).map_err(|e| (PathBuf::new(), e))?
+            else { return Ok(None) };
+        self.save_document(idx, &path, fallback, encoding, bom, true)
+            .map_err(|e| (path.clone(), format!("写入失败：{e}")))?;
+        Ok(Some(path))
+    }
+
     pub(super) fn action_save_as(&mut self) -> Result<(), String> {
-        let default_name = self.tabs.get(self.active).map(|t| t.title()).unwrap_or_default();
-        let Some(path) = appio::save_dialog(&default_name) else { return Ok(()) };
-        let old = self.tabs.get(self.active).and_then(|t| t.path.clone());
-        if let Some(tab) = self.tabs.get_mut(self.active) { tab.path = Some(path); }
-        if let Some(old) = old { self.unregister_tab_rope(&old); }
-        let idx = self.active;
-        self.register_tab_rope(idx);
-        self.save_active()
+        let t = self.tabs.get(self.active).ok_or("没有活动文档")?;
+        let (encoding, bom) = (t.encoding.clone(), t.bom);
+        self.save_as_with("", &encoding, Some(bom), appio::save_dialog).map(|_| ()).map_err(|(_, e)| e)
     }
 
     pub(super) fn file_opened_message(&self) -> Option<String> {
@@ -233,8 +317,8 @@ impl AppShell {
             "file.saveAs" => self.action_save_as(),
             "app.exit" => { if self.request_exit() { self.force_exit = true; } Ok(()) }
             "editor.action.selectAll" => { self.run_editor_action(action); Ok(()) }
-            "edit.undo" => { if let Some(t) = self.tabs.get_mut(self.active) { t.surface.undo(); } Ok(()) }
-            "edit.redo" => { if let Some(t) = self.tabs.get_mut(self.active) { t.surface.redo(); } Ok(()) }
+            "edit.undo" => { if let Some(t) = self.tabs.get_mut(self.active) { if t.surface.undo() { t.dirty = true; } } Ok(()) }
+            "edit.redo" => { if let Some(t) = self.tabs.get_mut(self.active) { if t.surface.redo() { t.dirty = true; } } Ok(()) }
             "edit.copy" => {
                 let sel = self.tabs.get(self.active).map(|t| t.surface.selection_text()).unwrap_or_default();
                 if !sel.is_empty() { appio::clipboard_set(&sel); }

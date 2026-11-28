@@ -16,6 +16,12 @@ fn keyboard_action(key: &Key, ctrl: bool, shift: bool) -> Option<&'static str> {
         else { None }
 }
 
+enum KeyEventRoute {
+    Form,
+    Shortcut { was_exit: bool },
+    Editor,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,6 +43,53 @@ mod tests {
     }
 
     #[test]
+    fn on_key_route_dispatches_ctrl_a_and_preserves_the_native_document() {
+        for character in ["a", "A"] {
+            let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+            app.new_tab();
+            let text = "中文😀 first\n第二行 abc\n末行";
+            app.tabs[app.active].surface.replace_all(text);
+
+            let route = app.route_key(&Key::Character(character.into()), true, false);
+
+            assert!(matches!(route, KeyEventRoute::Shortcut { was_exit: false }));
+            assert_eq!(app.tabs[app.active].surface.selection_text(), text);
+            assert_eq!(app.tabs[app.active].surface.text(), text);
+            assert!(!app.tabs[app.active].dirty);
+        }
+    }
+
+    #[test]
+    fn on_key_route_gives_a_focused_form_priority_over_ctrl_a() {
+        let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+        app.new_tab();
+        let text = "document stays unselected";
+        app.tabs[app.active].surface.replace_all(text);
+        app.form = Some(FormState {
+            id: 7,
+            input: crate::input::TextInput::new("form text".into()),
+        });
+        app.focus = Some(7);
+
+        let route = app.route_key(&Key::Character("a".into()), true, false);
+
+        assert!(matches!(route, KeyEventRoute::Form));
+        assert!(app.tabs[app.active].surface.selection_text().is_empty());
+        assert_eq!(app.tabs[app.active].surface.text(), text);
+        assert!(!app.tabs[app.active].dirty);
+    }
+
+    #[test]
+    fn on_key_route_leaves_plain_a_for_editor_text_input() {
+        let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+        app.new_tab();
+        let route = app.route_key(&Key::Character("a".into()), false, false);
+
+        assert!(matches!(route, KeyEventRoute::Editor));
+        assert_eq!(app.tabs[app.active].surface.text(), "");
+    }
+
+    #[test]
     fn keyboard_action_preserves_existing_commands_and_plain_a() {
         assert_eq!(keyboard_action(&Key::Character("a".into()), false, false), None);
         assert_eq!(keyboard_action(&Key::Character("A".into()), false, true), None);
@@ -54,6 +107,18 @@ mod tests {
 }
 
 impl AppShell {
+    fn route_key(&mut self, key: &Key, ctrl: bool, shift: bool) -> KeyEventRoute {
+        if self.form.is_some() {
+            return KeyEventRoute::Form;
+        }
+        let Some(action) = keyboard_action(key, ctrl, shift) else {
+            return KeyEventRoute::Editor;
+        };
+        let was_exit = action == "app.exit";
+        self.dispatch(action);
+        KeyEventRoute::Shortcut { was_exit }
+    }
+
     pub(in crate::appshell) fn dismiss_context_menu(&mut self) -> bool {
         let Some(chrome) = self.chrome.as_mut() else { return false };
         let Some(id) = chrome.tree().find_by_class("ctx-menu") else { return false };
@@ -103,12 +168,18 @@ impl AppShell {
             if self.dismiss_context_menu() { return; }
             if self.form.is_some() { self.blur_form(); return; }
         }
-        if self.form.is_some() { self.on_form_key(event); return; }
-        if let Some(action) = keyboard_action(&event.logical_key, ctrl, shift) {
-            let was_exit = action == "app.exit";
-            self.dispatch(action);
-            if was_exit && self.force_exit { el.exit(); }
-            return;
+        match self.route_key(&event.logical_key, ctrl, shift) {
+            KeyEventRoute::Form => {
+                self.on_form_key(event);
+                return;
+            }
+            KeyEventRoute::Shortcut { was_exit } => {
+                if was_exit && self.force_exit {
+                    el.exit();
+                }
+                return;
+            }
+            KeyEventRoute::Editor => {}
         }
         let mut edited = false;
         match &event.logical_key {

@@ -4,7 +4,7 @@
 pub const MAX_OPEN_BYTES: u64 = 32 * 1024 * 1024;
 
 /// 编码探测 + 解码。返回 (文本, 编码名)。
-/// UTF-16BE BOM 文件极少见，MVP 按容错解码（lossy）不单列编码名。
+/// UTF-16 的两种字节序按 BOM 区分，保存时保留对应编码。
 pub fn detect_and_decode(bytes: &[u8]) -> (String, &'static str) {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         let (s, _, _) = encoding_rs::UTF_8.decode(&bytes[3..]);
@@ -70,32 +70,19 @@ pub fn read_file_as(path: &str, encoding: &str, max_bytes: u64) -> Result<(Strin
 
 /// 按编码名编码（保存写回）。未知编码名按 UTF-8。
 pub fn save_encode(text: &str, encoding: &str) -> Vec<u8> {
-    match encoding {
-        "UTF-8 BOM" => {
-            let mut v = vec![0xEF, 0xBB, 0xBF];
-            v.extend_from_slice(text.as_bytes());
-            v
-        }
-        "UTF-16LE" => {
-            // BOM 前置（探测端依赖 BOM 权威；无 BOM 的 UTF-16 无法与 GBK 区分）
-            let mut v = vec![0xFF, 0xFE];
-            v.extend(text.encode_utf16().flat_map(|u| u.to_le_bytes()));
-            v
-        }
-        "GBK" => {
-            let (enc, _, _) = encoding_rs::GBK.encode(text);
-            enc.into_owned()
-        }
-        _ => text.as_bytes().to_vec(),
-    }
+    save_encode_with_bom(text, encoding, save_bom(encoding, None))
+}
+
+pub(crate) fn save_bom(encoding: &str, explicit: Option<bool>) -> bool {
+    encoding != "GBK" && explicit.unwrap_or(matches!(encoding, "UTF-8 BOM" | "UTF-16LE" | "UTF-16BE"))
 }
 
 /// 显式 BOM 位编码（「BOM 可见可控」语义，对齐主产品 write_file 的显式位口径）。
 ///
 /// 血训（老架构 f856759）：打开**无 BOM 的 UTF-8** 文件后原样保存，曾被无条件塞
 /// BOM。因此此处 BOM 由调用方显式给出，不做「按编码名猜」：
-/// - `bom == true`  → UTF-8 前置 EF BB BF；UTF-16LE 前置 FF FE
-/// - `bom == false` → 一律不写 BOM 头（UTF-8 原样、UTF-16LE 无 BOM 直出）
+/// - `bom == true`  → UTF-8 前置 EF BB BF；UTF-16 按字节序写 FF FE 或 FE FF
+/// - `bom == false` → 一律不写 BOM 头
 /// - GBK 无 BOM 概念，bom 参数被忽略
 pub fn save_encode_with_bom(text: &str, encoding: &str, bom: bool) -> Vec<u8> {
     // 编码名归一：探测端可能给 "UTF-8 BOM"，显式位优先
@@ -104,12 +91,13 @@ pub fn save_encode_with_bom(text: &str, encoding: &str, bom: bool) -> Vec<u8> {
         other => other,
     };
     match base {
-        "UTF-16LE" => {
-            let mut v = Vec::with_capacity(text.len() * 2 + 2);
+        "UTF-16LE" | "UTF-16BE" => {
+            let ordered = if base == "UTF-16BE" { u16::to_be_bytes } else { u16::to_le_bytes };
+            let mut v = Vec::with_capacity(text.len() + 2);
             if bom {
-                v.extend_from_slice(&[0xFF, 0xFE]);
+                v.extend(ordered(0xfeff));
             }
-            v.extend(text.encode_utf16().flat_map(|u| u.to_le_bytes()));
+            v.extend(text.encode_utf16().flat_map(ordered));
             v
         }
         "GBK" => {
@@ -145,6 +133,17 @@ mod tests {
         let mut with_bom = vec![0xFF, 0xFE];
         with_bom.extend_from_slice(&u16le);
         assert_eq!(detect_and_decode(&with_bom), ("A".into(), "UTF-16LE"));
+    }
+
+    #[test]
+    fn utf16be_save_roundtrips_multibyte_text_with_and_without_bom() {
+        let text = "A中😀";
+        let raw = [0x00, 0x41, 0x4e, 0x2d, 0xd8, 0x3d, 0xde, 0x00];
+        let marked = [&[0xfe, 0xff][..], &raw].concat();
+        assert_eq!(detect_and_decode(&marked), (text.into(), "UTF-16BE"));
+        assert_eq!(save_encode(text, "UTF-16BE"), marked);
+        assert_eq!(save_encode_with_bom(text, "UTF-16BE", true), marked);
+        assert_eq!(save_encode_with_bom(text, "UTF-16BE", false), raw);
     }
 
     #[test]

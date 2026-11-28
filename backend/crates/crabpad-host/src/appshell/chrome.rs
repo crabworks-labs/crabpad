@@ -80,6 +80,55 @@ pub(super) fn drain(app: &VlineApp) -> Vec<(String, String)> {
 }
 
 impl AppShell {
+    fn switch_model_handle(&mut self, handle: u32) -> bool {
+        let Some(chrome) = self.chrome.as_ref() else { return false };
+        let kernel = chrome.kernel();
+        let model = {
+            let kernel = kernel.borrow();
+            (kernel.shared_doc(handle), kernel.uri(handle).map(str::to_owned))
+        };
+        let (Some(doc), uri) = model else { return false };
+
+        let shared_index = self.tabs.iter().position(|tab| {
+            Rc::ptr_eq(&tab.surface.doc_handle(), &doc)
+        });
+        let file_index = uri.as_deref().filter(|uri| uri.starts_with("file://"))
+            .and_then(|uri| self.tab_at_path(Path::new(&crate::edit::bridge::norm_uri(uri))));
+        let index = if let Some(index) = shared_index {
+            index
+        } else if let Some(index) = file_index {
+            // Reopened files can leave an existing model handle on the old rope.
+            // The model URI identifies the native tab; reconnect that tab to the
+            // model's current rope before accepting native keyboard edits.
+            let ext = self.tabs[index].ext();
+            let surface = self.make_surface_with_doc(doc, &ext);
+            self.tabs[index].surface = surface;
+            self.register_tab_rope(index);
+            index
+        } else if uri.as_deref().is_none_or(|uri| !uri.starts_with("file://")) {
+            // Unsaved models have no filesystem registration; reuse the host's
+            // pathless editor surface and bind it to the selected model rope.
+            let index = self.tabs.iter().position(|tab| tab.path.is_none()).unwrap_or_else(|| {
+                self.new_tab();
+                self.active
+            });
+            let surface = self.make_surface_with_doc(doc, "");
+            let tab = &mut self.tabs[index];
+            tab.surface = surface;
+            tab.dirty = false;
+            tab.scroll_y = 0.0;
+            tab.large_total_lines = None;
+            index
+        } else {
+            return false;
+        };
+
+        let changed = self.active != index || self.active_model_handle != Some(handle);
+        self.active = index;
+        self.active_model_handle = Some(handle);
+        changed
+    }
+
     pub(super) fn push_state(&mut self) {
         let tabs: Vec<_> = self.tabs.iter().map(|t| json!({
             "id": t.id, "title": t.title(), "ext": t.ext(), "dirty": t.dirty,
@@ -92,10 +141,20 @@ impl AppShell {
             }
             None => (0usize, 1usize, 1usize, "UTF-8", String::new(), ""),
         };
+        let native_edit = self.active_model_handle.and_then(|handle| {
+            let tab = self.tabs.get(self.active)?;
+            let chrome = self.chrome.as_ref()?;
+            let doc = chrome.kernel().borrow().shared_doc(handle)?;
+            Rc::ptr_eq(&doc, &tab.surface.doc_handle()).then_some(json!({
+                "handle": handle,
+                "revision": tab.surface.native_revision(),
+            }))
+        });
         let state = json!({
             "tabs": tabs, "activeId": self.tabs.get(self.active).map(|t| t.id).unwrap_or(0),
             "status": { "path": path, "lines": lines, "ln": ln, "col": col, "enc": enc, "lang": lang },
             "scale": self.scale.dpi,
+            "nativeEdit": native_edit,
         });
         if let Some(chrome) = self.chrome.as_mut() { chrome.call_str("setProps", &state.to_string()); }
         let title = match self.tabs.get(self.active) {
@@ -280,8 +339,8 @@ impl AppShell {
                 "menu.close" => self.close_overlay(),
                 "tab.switch" => {
                     if let Ok(o) = serde_json::from_str::<serde_json::Value>(&arg) {
-                        if let Some(id) = o["id"].as_u64() {
-                            if let Some(idx) = self.tabs.iter().position(|t| t.id == id) { self.active = idx; state_dirty = true; }
+                        if let Some(handle) = o["handle"].as_u64().and_then(|id| u32::try_from(id).ok()) {
+                            state_dirty |= self.switch_model_handle(handle);
                         }
                     }
                 }

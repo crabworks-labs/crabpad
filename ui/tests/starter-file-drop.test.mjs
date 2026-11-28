@@ -164,6 +164,44 @@ test('release failures reject their returned confirmation instead of disappearin
   const value = JSON.parse(f.VLINE.take().split('\x1e').find(record => record.split('\x1f')[2] === '__fileRequest').split('\x1f')[3])
   f.VLINE.fileResult(JSON.stringify({ request: value.request, mode: 'release', ok: false, error: 'file worker queue limit exceeded' }))
   await rejected
+  assert.equal(JSON.parse(f.VLINE.diag()).error, '', 'an error handled by the author is not a fatal scene diagnostic')
+})
+
+test('a handled release refusal can retry once the worker queue has room and reclaim its snapshot', async () => {
+  const f = fixture()
+  let dropped
+  f.zone.addEventListener('drop', event => { dropped = event.dataTransfer.files[0] })
+  f.VLINE.input(JSON.stringify({ id: f.zone.__id, type: 'drop', files: [file] }))
+  const snapshots = new Map([[file.handle, Buffer.from('notes!\n')]])
+  const requests = () => f.VLINE.take().split('\x1e').map(op => op.split('\x1f'))
+    .filter(([, , key]) => key === '__fileRequest').flatMap(([, , , json]) => JSON.parse(json))
+  const serveRelease = (busy) => {
+    const batch = requests()
+    assert.equal(batch.length, 1, 'each attempt must submit exactly one release to the worker')
+    const [request] = batch
+    assert.equal(request.mode, 'release')
+    f.VLINE.fileAck(JSON.stringify([request.request]))
+    const ok = !busy && snapshots.delete(request.handle)
+    f.VLINE.fileResult(JSON.stringify({ request: request.request, mode: request.mode, ok,
+      ...(ok ? { text: '' } : { error: busy ? 'file worker queue limit exceeded' : 'unknown file' }) }))
+    return request.request
+  }
+  const first = dropped.release()
+  assert.equal(dropped.release(), first)
+  const refused = serveRelease(true)
+  await assert.rejects(first, /queue limit/)
+  assert.equal(snapshots.get(file.handle).length, file.size, 'a refused command did not reclaim the snapshot')
+
+  const retry = dropped.release()
+  assert.equal(dropped.release(), retry)
+  assert.ok(serveRelease(false) > refused, 'retry needs a fresh request id')
+  await retry
+  assert.equal(dropped.release(), retry)
+  assert.deepEqual(requests(), [])
+  await assert.rejects(dropped.text(), /released/)
+  assert.equal(snapshots.size, 0)
+  assert.equal([...snapshots.values()].reduce((n, bytes) => n + bytes.length, 0), 0)
+  assert.equal(JSON.parse(f.VLINE.diag()).error, '', 'a failure handled by the author must not poison the scene')
 })
 
 test('released files and runtime unmount reject pending reads and do not retain host capabilities', async () => {

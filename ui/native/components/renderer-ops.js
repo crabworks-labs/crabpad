@@ -241,6 +241,16 @@ function insertHtmlFragment(content, parent, anchor, ctx, options = {}) {
         i = gt + 1
         continue
       }
+      // GFM task markers are read-only content, not form controls. Keep the
+      // distinction without admitting input, its attributes or activation.
+      if (name === 'input' && !closed) {
+        const attrs = new Map(parseAttrs(attrSrc).map(([k, v]) => [k.toLowerCase(), v]))
+        if (attrs.get('type')?.toLowerCase() === 'checkbox' && attrs.has('disabled')) {
+          const mark = createTextNode(attrs.has('checked') ? '[x]' : '[ ]')
+          insertChild(mark, root, anchor)
+          note(mark)
+        }
+      }
       if (!SAFE_VHTML_TAGS.has(name)) {
         i = gt + 1
         continue
@@ -754,9 +764,9 @@ export function createDomOps(opts) {
   const getRoot = typeof opts.getRoot === 'function' ? opts.getRoot : null
   let nodeId = typeof opts.startId === 'number' ? opts.startId : 0
   let pointerRequestSequence = 0
-  /** M3.2：id → 元素（select 控件寻址用）。id 不复用，摘除也不删——
-   *  Vue 可能先 remove 再 insert 同一元素（move），删表会让它「隐身」。 */
+  /** Host lookup: retain removed elements until the batch commits (Vue keyed moves). */
   const byId = new Map()
+  const removed = new Set()
 
   /** style 面：属性赋值 → y op。
    *
@@ -1032,6 +1042,7 @@ export function createDomOps(opts) {
       // `[v-overlap]` 这类「存在性」属性选择器靠它判定，`-` 才是移除。
       if (el.attributes[k] === value) return
       el.attributes[k] = value
+      if (k === 'checked') el.__setDefaultChecked?.(true)
       if (k === 'src') el.__resetImageSource?.(value)
       if (k === 'class') {
         el.__className = value
@@ -1047,6 +1058,7 @@ export function createDomOps(opts) {
       }
       if (!(k in el.attributes)) return
       delete el.attributes[k]
+      if (k === 'checked') el.__setDefaultChecked?.(false)
       if (k === 'src') el.__resetImageSource?.('')
       if (k === 'class') {
         el.__className = ''
@@ -1197,7 +1209,22 @@ export function createDomOps(opts) {
       })
     }
     el.valueAsNumber = 0
-    el.checked = false
+    if (el.__tag === 'input') {
+      // The content attribute is the initial/default state. A property write
+      // (including radio peer clearing and canceled activation) owns the live state.
+      let checked = false, dirty = false, published
+      const publish = value => {
+        checked = !!value
+        if (published === checked) return
+        published = checked
+        pushOp(`p${SEP_F}${el.__id}${SEP_F}__checked${SEP_F}${checked}`)
+      }
+      el.__setDefaultChecked = value => { if (!dirty) publish(value) }
+      Object.defineProperty(el, 'checked', {
+        get: () => checked,
+        set: value => { dirty = true; publish(value) },
+      })
+    } else el.checked = false
     el.disabled = false
     el.textContent = ''
     el.innerHTML = ''
@@ -1272,6 +1299,7 @@ export function createDomOps(opts) {
       el.value = ''
     }
     pushOp(`c${SEP_F}${id}${SEP_F}${tag}`)
+    if ('checked' in el.attributes) el.__setDefaultChecked?.(true)
     if ('src' in el.attributes) el.__resetImageSource?.(el.attributes.src)
     if (el.__className) pushOp(`p${SEP_F}${id}${SEP_F}class${SEP_F}${el.__className}`)
     if (el.__styleSrc) {
@@ -1367,6 +1395,7 @@ export function createDomOps(opts) {
     // runtime-core keyed move 直接调用 insert；先摘除再定位 anchor，同批 r→i
     // 也让原生 Tree::apply（Insert 不自动摘除）保持同一份父子顺序。
     if (child.__parent) removeChild(child)
+    removed.delete(child) // keyed reparent/reorder in the same native replay batch
     const idx = anchor ? parent.__children.indexOf(anchor) : -1
     if (idx >= 0) parent.__children.splice(idx, 0, child)
     else parent.__children.push(child)
@@ -1395,7 +1424,24 @@ export function createDomOps(opts) {
       }
     }
     child.__parent = null
+    removed.add(child)
     pushOp(`r${SEP_F}${child.__id}`)
+  }
+
+  // Match native batch-end reclamation, without scanning the whole live tree.
+  function releaseRemoved() {
+    for (const root of removed) {
+      const pending = [root]
+      while (pending.length) {
+        const node = pending.pop()
+        if (byId.get(node.__id) === node) {
+          byId.delete(node.__id)
+          handlers.delete(node.__id)
+        }
+        if (node.__children) for (const child of node.__children) pending.push(child)
+      }
+    }
+    removed.clear()
   }
 
   function clearNativeGeometry(node) {
@@ -1475,8 +1521,10 @@ export function createDomOps(opts) {
 
     // ⑤ setElementText(node, text)  —— 覆盖式（清子后设文本）
     setElementText(el, text) {
-      for (const child of el.__children) clearNativeGeometry(child)
-      el.__children.length = 0
+      for (const child of [...el.__children]) {
+        clearNativeGeometry(child)
+        removeChild(child)
+      }
       el.textContent = text == null ? '' : String(text)
       pushOp(`s${SEP_F}${el.__id}${SEP_F}${text}`)
     },
@@ -1569,6 +1617,7 @@ export function createDomOps(opts) {
     nodeOps,
     makeRoot,
     byId,
+    releaseRemoved,
     setInnerHTML,
   }
 }

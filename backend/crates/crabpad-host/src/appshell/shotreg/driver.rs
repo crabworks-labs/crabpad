@@ -672,7 +672,7 @@ impl AppShell {
                 let fails = self.shot.as_ref().map(|s| s.failures.len()).unwrap_or(0);
                 let diag = self.chrome.as_ref().map(|c| c.diag()).unwrap_or_default();
                 let odiag = match &self.overlay { Some(Overlay::Dialog { app, .. }) => app.diag(), _ => String::new() };
-                println!("shot-app: done fails={fails} chrome_diag={diag} overlay_diag={odiag} {}",
+                println!("shot-app: done fails={fails} plan={} chrome_diag={diag} overlay_diag={odiag} {}", APP_FULL_FRAMES.join(","),
                     if fails == 0 { "PASS(app-full 帧表全绿)" } else { "FAIL" });
                 el.exit();
             }

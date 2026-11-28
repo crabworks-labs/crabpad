@@ -1,6 +1,43 @@
 //! 表单文字编辑与 IME 锚定，共用呈现文本、内容盒和字体度量。
 use super::*;
 
+impl FormState {
+    pub(in crate::appshell) fn presentation(&self, preedit: &str, cursor: Option<usize>) -> crate::input::TextPresentation {
+        let mut value = crate::input::TextPresentation::new(self.input.text(), self.input.selection(), preedit, cursor);
+        if value.composition.is_none() { value.affinity = self.input.affinity(); }
+        value
+    }
+
+    /// 输入命中、合成帧与 IME 光标共享同一份内容盒、折行和字形度量。
+    pub(in crate::appshell) fn geometry(&self, tree: &Tree, layout: &VLayout, font: &mut FontSystem,
+        value: &crate::input::TextPresentation) -> Option<crate::input::TextGeometry> {
+        let node = tree.get(self.id)?;
+        let r = layout.content_rect(self.id)?;
+        if r.w <= 0.0 || r.h <= 0.0 { return None; }
+        Some(crate::input::TextGeometry::with_tracking(font, &value.text, [r.x, r.y, r.w, r.h],
+            node.style.font_size.unwrap_or(crate::vline::paint::DEFAULT_FONT_SIZE), tree.text_line_height(self.id),
+            node.style.bold, node.style.font_family.as_deref().unwrap_or(&[]), node.tag == "textarea",
+            None, value.affinity, node.style.letter_spacing.unwrap_or(0.0)))
+    }
+
+    pub(super) fn place_caret(&mut self, tree: &Tree, layout: &VLayout, font: &mut FontSystem,
+        point: [f32; 2], preedit: &str) {
+        let Some([x, y]) = layout.local_point(self.id, point) else { return };
+        let value = self.presentation(preedit, None);
+        let Some(geometry) = self.geometry(tree, layout, font, &value) else { return };
+        let Some(node) = tree.get(self.id) else { return };
+        // 只能反算已上屏的滚动，不能先 reveal 新 caret 再命中旧画面。
+        let scroll = |key| node.prop(key).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        let (mut byte, affinity) = geometry.hit_position(x + scroll("__inputScrollX"), y + scroll("__inputScrollY"));
+        // 按下终止原来的组合段；命中的是呈现文本，写回的必须是原文本字节位置。
+        if let Some((start, end)) = value.composition {
+            let (anchor, caret) = self.input.selection();
+            byte = if byte <= start { byte } else if byte < end { start } else { anchor.max(caret) + (byte - end) };
+        }
+        self.input.select_position(byte, byte, affinity);
+    }
+}
+
 impl AppShell {
     pub(in crate::appshell) fn sync_ime_area(&mut self) {
         if let Some([cx, cy, cw, ch]) = self.form_caret_rect() {
@@ -50,19 +87,14 @@ impl AppShell {
     pub(in crate::appshell) fn form_caret_rect(&mut self) -> Option<[f32; 4]> {
         let form = self.form.as_mut()?;
         let tree = self.chrome_hit_tree.as_ref()?;
-        let node = tree.get(form.id)?;
-        let content = self.chrome_layout.as_ref()?.content_rect(form.id)?;
-        if content.w <= 0.0 || content.h <= 0.0 { return None; }
-        let mut value = crate::input::TextPresentation::new(form.input.text(), form.input.selection(), &self.preedit, self.preedit_cursor);
-        if value.composition.is_none() { value.affinity = form.input.affinity(); }
+        let layout = self.chrome_layout.as_ref()?;
+        let content = layout.content_rect(form.id)?;
+        let value = form.presentation(&self.preedit, self.preedit_cursor);
         let line_height = tree.text_line_height(form.id);
-        let mut geometry = crate::input::TextGeometry::with_tracking(self.font.as_mut()?, &value.text,
-            [content.x, content.y, content.w, content.h], node.style.font_size.unwrap_or(24.0), line_height,
-            node.style.bold, node.style.font_family.as_deref().unwrap_or(&[]), node.tag == "textarea", None, value.affinity,
-            node.style.letter_spacing.unwrap_or(0.0));
+        let mut geometry = form.geometry(tree, layout, self.font.as_mut()?, &value)?;
         form.input.reveal(&mut geometry, &value);
         let [x, y] = geometry.caret_with_affinity(value.caret, value.affinity);
-        Some(self.chrome_layout.as_ref()?.transform(form.id).bounds([x,y,2.0,line_height.min(content.h).max(1.0)]))
+        Some(layout.transform(form.id).bounds([x,y,2.0,line_height.min(content.h).max(1.0)]))
     }
 
     pub(in crate::appshell) fn activate_form_focus(&mut self, id: u32) {

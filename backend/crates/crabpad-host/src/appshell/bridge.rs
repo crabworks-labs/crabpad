@@ -106,73 +106,33 @@ impl AppShell {
                 }
             }
             "fileSave" => {
-                let path = v["path"].as_str().unwrap_or("").to_string();
-                // 有同路径宿主标签时以权威 rope 为准；大文件窗口不得整文件落盘。
-                let mut text = v["text"].as_str().unwrap_or("").to_string();
-                let mut is_large_tab = false;
-                if let Some(t) = self.tabs.iter().find(|t| t.path.as_ref().is_some_and(|p| p == Path::new(&path))) {
-                    text = t.surface.text();
-                    is_large_tab = t.large_total_lines.is_some();
-                }
-                if is_large_tab {
-                    return BridgeOutcome::Reply(serde_json::json!({
-                        "t": "fileIOError", "op": "save", "path": path,
-                        "error": "大文件为只读窗口模式，不支持整文件保存；请使用区间写回",
-                    }).to_string());
-                }
-                let encoding = v["encoding"].as_str().unwrap_or("UTF-8").to_string();
-                let bom = v["bom"].as_bool();
-                if path.is_empty() { return BridgeOutcome::Reply(r#"{"t":"fileSaveMissing","path":""}"#.to_string()); }
-                let bytes = match bom {
-                    Some(b) => appio::save_encode_with_bom(&text, &encoding, b), None => appio::save_encode(&text, &encoding),
-                };
-                match std::fs::write(&path, &bytes) {
+                let path = v["path"].as_str().unwrap_or("");
+                let encoding = v["encoding"].as_str().unwrap_or("UTF-8");
+                let force = v["force"].as_bool() == Some(true);
+                let missing = || BridgeOutcome::Reply(json!({"t":"fileSaveMissing", "path":path}).to_string());
+                if path.is_empty() { return missing(); }
+                let target = Path::new(path);
+                match self.save_document(self.tab_at_path(target), target, v["text"].as_str().unwrap_or(""),
+                    encoding, v["bom"].as_bool(), force) {
                     Ok(()) => {
-                        if let Some(t) = self.tabs.iter_mut().find(|t| t.path.as_ref().is_some_and(|p| p == Path::new(&path))) {
-                            t.dirty = false;
-                            t.encoding = encoding.clone();
-                            if let Some(b) = bom { t.bom = b; }
-                        }
-                        crate::appstore::clear_for(self.store.root(), &path);
                         self.push_state();
-                        BridgeOutcome::Reply(serde_json::json!({ "t": "fileSaved", "path": path, "encoding": encoding }).to_string())
+                        BridgeOutcome::Reply(json!({"t":"fileSaved", "path":path, "encoding":encoding}).to_string())
                     }
-                    Err(e) => BridgeOutcome::Reply(serde_json::json!({
-                        "t": "fileIOError", "op": "save", "path": path, "error": format!("写入失败：{e}"),
-                    }).to_string()),
+                    Err(e) if !force && e.kind() == std::io::ErrorKind::NotFound => missing(),
+                    Err(e) => BridgeOutcome::Reply(json!({"t":"fileIOError", "op":"save", "path":path,
+                        "error":format!("写入失败：{e}")}).to_string()),
                 }
             }
             "fileSaveAs" => {
-                let mut text = v["text"].as_str().unwrap_or("").to_string();
-                if let Some(t) = self.tabs.iter().find(|t| t.pending_save_as).or_else(|| self.tabs.get(self.active)) {
-                    text = t.surface.text();
-                }
-                let encoding = v["encoding"].as_str().unwrap_or("UTF-8").to_string();
-                let bom = v["bom"].as_bool();
-                match appio::save_dialog("未命名.txt") {
-                    Some(p) => {
-                        let bytes = match bom {
-                            Some(b) => appio::save_encode_with_bom(&text, &encoding, b), None => appio::save_encode(&text, &encoding),
-                        };
-                        match std::fs::write(&p, &bytes) {
-                            Ok(()) => {
-                                let path = p.to_string_lossy().to_string();
-                                if let Some(t) = self.tabs.iter_mut().find(|t| t.pending_save_as) {
-                                    t.path = Some(p.clone());
-                                    t.dirty = false;
-                                    t.encoding = encoding.clone();
-                                    t.pending_save_as = false;
-                                }
-                                crate::appstore::clear_for(self.store.root(), &path);
-                                self.push_state();
-                                BridgeOutcome::Reply(serde_json::json!({ "t": "fileSaved", "path": path, "encoding": encoding }).to_string())
-                            }
-                            Err(e) => BridgeOutcome::Reply(serde_json::json!({
-                                "t": "fileIOError", "op": "saveAs", "path": p.to_string_lossy(), "error": format!("写入失败：{e}"),
-                            }).to_string()),
-                        }
+                let encoding = v["encoding"].as_str().unwrap_or("UTF-8");
+                match self.save_as_with(v["text"].as_str().unwrap_or(""), encoding, v["bom"].as_bool(), appio::save_dialog) {
+                    Ok(Some(path)) => {
+                        self.push_state();
+                        BridgeOutcome::Reply(json!({"t":"fileSaved", "path":path.to_string_lossy(), "encoding":encoding}).to_string())
                     }
-                    None => BridgeOutcome::Reply(r#"{"t":"fileOpenCancelled"}"#.to_string()),
+                    Ok(None) => BridgeOutcome::Reply(r#"{"t":"fileOpenCancelled"}"#.to_string()),
+                    Err((path, error)) => BridgeOutcome::Reply(json!({"t":"fileIOError", "op":"saveAs",
+                        "path":path.to_string_lossy(), "error":error}).to_string()),
                 }
             }
             "fileReinterpret" => {
@@ -199,7 +159,10 @@ impl AppShell {
             }
             "settingsGet" => BridgeOutcome::Reply(self.settings_get_reply()),
             "settingsPut" => {
-                let migrate_to = self.settings_put(&v["editor"]);
+                let migrate_to = match self.settings_put(&v["editor"]) {
+                    Ok(target) => target,
+                    Err(e) => return BridgeOutcome::Replies(vec![self.settings_get_reply(), self.meeting_action("settingsSet", false, Some(e))]),
+                };
                 self.queue_auto_migrate(migrate_to);
                 BridgeOutcome::Reply(self.settings_get_reply())
             }
@@ -246,7 +209,7 @@ impl AppShell {
                 if let Some(arr) = v["tabs"].as_array() {
                     for t in arr {
                         let (Some(path), Some(text)) = (t["path"].as_str(), t["text"].as_str()) else { continue };
-                        if !path.is_empty() { crate::appstore::write_backup(self.store.root(), path, text); }
+                        if !path.is_empty() { let _ = crate::appstore::write_backup(self.store.root(), path, text); }
                     }
                 }
                 BridgeOutcome::Silent
@@ -288,24 +251,37 @@ impl AppShell {
             }
             "searchInFiles" => {
                 let payload = v.clone();
+                let generation = crate::workspace_find::reserve_search_generation();
+                let cancel = start_search_in_files(payload["previewId"].as_u64());
                 spawn_bg("search-in-files", move || {
-                    let _g = crate::workspace_find::SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::workspace_find::reply_from_payload_cancellable(&payload, &crate::workspace_find::Caps::default(),
-                        &std::sync::atomic::AtomicBool::new(false))
+                    let reply = crate::workspace_find::reply_from_payload_for_generation(
+                        &payload, &crate::workspace_find::Caps::default(), &cancel, generation,
+                    );
+                    finish_search_in_files(&cancel);
+                    reply
                 });
                 BridgeOutcome::Deferred
             }
             "searchCancel" => {
-                SEARCH_SEQ.store(0, std::sync::atomic::Ordering::Release);
-                if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() { println!("diag-bridge: searchCancel -> SEARCH_SEQ=0（在途 searchFile 失效）"); }
+                if v["scope"].as_str() == Some("inFiles") {
+                    cancel_search_in_files(v["previewId"].as_u64());
+                    if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                        println!("diag-bridge: searchCancel scope=inFiles previewId={}", v["previewId"]);
+                    }
+                } else {
+                    SEARCH_SEQ.store(0, std::sync::atomic::Ordering::Release);
+                    if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
+                        println!("diag-bridge: searchCancel -> SEARCH_SEQ=0（在途 searchFile 失效）");
+                    }
+                }
                 BridgeOutcome::Silent
             }
             "replaceInFiles" => {
                 let store_root = self.store.root().map(|p| p.to_path_buf());
                 let payload = v.clone();
                 spawn_bg("replace-in-files", move || {
-                    let _g = crate::workspace_find::SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                     crate::workspace_find::replace_from_payload(&payload, &crate::workspace_find::Caps::default(),
+                        &crate::appio::ensure_single_link,
                         &|p: &str, t: &str| { crate::appstore::write_backup(store_root.as_deref(), p, t) })
                 });
                 BridgeOutcome::Deferred
@@ -525,7 +501,7 @@ impl AppShell {
             }
             "portableSet" => {
                 let Some(enabled) = v.get("enabled").and_then(serde_json::Value::as_bool) else { return BridgeOutcome::Silent };
-                let res = if let Some(root) = self.store.root() { crate::appstore::set_portable_at(root, Some(root), enabled) } else { crate::appstore::set_portable(enabled) };
+                let res = self.store.set_portable_mode(enabled);
                 match res {
                     Ok(()) => BridgeOutcome::Reply(serde_json::json!({ "t": "portableSetDone", "restartNeeded": true }).to_string()),
                     Err(e) => BridgeOutcome::Reply(serde_json::json!({ "t": "portableSetDone", "restartNeeded": false, "error": e }).to_string()),
@@ -660,7 +636,10 @@ impl AppShell {
             "meetingSettingsSet" => {
                 let Some(patch) = v.get("patch").filter(|p| p.is_object()).cloned() else { return BridgeOutcome::Silent };
                 let next = crate::meeting::merge_meeting_settings(&self.meeting_settings_doc(), &patch);
-                let (persisted, migrate_to) = self.persist_meeting_settings(&next);
+                let (persisted, migrate_to) = match self.persist_meeting_settings(&next) {
+                    Ok(result) => result,
+                    Err(e) => return BridgeOutcome::Replies(vec![crate::meeting::out_settings_result(&self.meeting_settings_doc()), self.meeting_action("settingsSet", false, Some(e))]),
+                };
                 self.queue_auto_migrate(migrate_to);
                 let broadcast = crate::meeting::out_settings_result(&next);
                 let reply = if persisted { self.meeting_action("settingsSet", true, None) } else {

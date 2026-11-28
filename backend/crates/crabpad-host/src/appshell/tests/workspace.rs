@@ -19,7 +19,7 @@ fn bridge_ready_emits_init_session_workspace_and_recovery() {
         Some(&root),
         &json!({"tabs": [{"path": "C:/a.md", "text": "内容", "dirty": true}], "active": 0}),
     );
-    crate::appstore::write_backup(Some(&root), &file.to_string_lossy(), "recovered");
+    crate::appstore::write_backup(Some(&root), &file.to_string_lossy(), "recovered").unwrap();
     {
         let mut st = AppStore::at(Some(root.clone()));
         st.push_recent_workspace("Z:\\ghost\\nope");
@@ -184,13 +184,52 @@ fn bridge_backup_save_read_clear_and_save_clears() {
     assert_eq!(v["t"], "fileSaved");
     assert!(crate::appstore::list_recoverable(Some(&root)).is_empty(), "保存成功后不应再有该路径候选");
 
-    crate::appstore::write_backup(Some(&root), &fpath, "again");
+    crate::appstore::write_backup(Some(&root), &fpath, "again").unwrap();
     assert_eq!(crate::appstore::list_recoverable(Some(&root)).len(), 1);
     assert!(bridge_cmd(&mut app, r#"{"t":"clearBackups"}"#).is_none());
     assert!(crate::appstore::list_recoverable(Some(&root)).is_empty());
 
     std::fs::remove_dir_all(&root).ok();
     std::fs::remove_dir_all(&docdir).ok();
+}
+
+#[test]
+fn bridge_replace_preview_requires_indexed_backup_before_overwrite() {
+    let root = r4_root("replace_backup");
+    let data = root.join("data");
+    let ws = root.join("docs");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    let file = ws.join("one.txt");
+    let original = "red red\r\n保留\r\n";
+    std::fs::write(&file, original).unwrap();
+    let mut app = r4_app(&data);
+    let mut run = |id| {
+        let mut msg = json!({"t":"searchInFiles","root":ws,"pattern":"red","filters":["*.txt"],"previewId":id});
+        let found: serde_json::Value = serde_json::from_str(&bridge_cmd(&mut app, &msg.to_string()).unwrap()).unwrap();
+        assert_eq!(found["previewId"], id);
+        assert_eq!(found["results"][0]["occurrences"], 2);
+        msg["t"] = json!("replaceInFiles");
+        msg["replacement"] = json!("blue");
+        serde_json::from_str::<serde_json::Value>(&bridge_cmd(&mut app, &msg.to_string()).unwrap()).unwrap()
+    };
+    let backup = data.join("backup");
+    std::fs::write(&backup, "占位").unwrap();
+    let denied = run(1);
+    assert_eq!((&denied["files"], &denied["replacements"]), (&json!(0), &json!(0)));
+    let error = denied["errors"][0].as_str().unwrap();
+    assert!(error.contains("one.txt") && error.contains("备份"), "{denied}");
+    assert_eq!(std::fs::read(&file).unwrap(), original.as_bytes());
+    std::fs::remove_file(&backup).unwrap();
+
+    let ok = run(2);
+    assert_eq!((&ok["files"], &ok["replacements"], &ok["errors"]), (&json!(1), &json!(2), &json!([])));
+    assert_eq!(std::fs::read(&file).unwrap(), "blue blue\r\n保留\r\n".as_bytes());
+    let index: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&std::fs::read(backup.join("index.json")).unwrap()).unwrap();
+    let (name, _) = index.iter().find(|(_, p)| Path::new(p) == file).expect("索引必须指回原件");
+    assert_eq!(std::fs::read(backup.join(name)).unwrap(), original.as_bytes());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

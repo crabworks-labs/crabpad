@@ -29,6 +29,28 @@ function action(store, name, ok, error) {
   store.handleActionResult({ t: 'meetingActionResult', action: name, ok, state: store.phase, seconds: 4, error })
 }
 
+test('review_meeting_b6 refreshes the open directory only for its verified moved source', () => {
+  const store = meeting()
+  const old = 'D:\\source\\P\\20260101\\renamed'
+  const moved = 'D:\\destination\\P\\20260101\\renamed'
+  store.dir = old
+  const row = { id: 'm1', project: 'P', phase: 'draft', dir: moved }
+  const receipt = (source, ok) => ({
+    t: 'meetingStorageMigrateResult', ok, retryable: !ok,
+    sources: [{ source, copied: ok, verified: ok, deleted: ok, error: ok ? null : '目录冲突' }],
+  })
+  for (const r of [receipt('D:/source', false), receipt('D:/sour', true)]) {
+    store.handleStorageMigrateResult(r)
+    store.handleListResult({ t: 'meetingListResult', sessions: [row] })
+    assert.equal(store.dir, old, '失败源、仅同前缀的源不能改当前会话的显示目录')
+  }
+  store.handleStorageMigrateResult(receipt('d:/SOURCE', true))
+  store.handleListResult({ t: 'meetingListResult', sessions: [
+    { ...row, dir: 'D:\\destination\\Other\\20260101\\renamed' }, row,
+  ] })
+  assert.equal(store.dir, moved, '同时间戳 id 不能取错项目；重命名后的会话目录也须匹配')
+})
+
 test('pending placeholder survives status reconciliation until transcript event arrives', () => {
   const store = meeting()
   store.phase = 'recording'

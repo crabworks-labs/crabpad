@@ -81,7 +81,7 @@ export function mountNative(Component) {
   let fileSequence = 0
   let disposed = false
   const requestFile = (file, mode) => {
-    if (disposed || file.released) return Promise.reject(new Error('Native file is released or runtime disposed'))
+    if (disposed || file.release) return Promise.reject(new Error('Native file is released or runtime disposed'))
     if (filePending.size >= 64) return Promise.reject(new Error('Native file request limit exceeded'))
     const request = ++fileSequence
     const pending = new Promise((resolve, reject) => filePending.set(request, { resolve, reject, mode, handle: file.handle }))
@@ -92,7 +92,7 @@ export function mountNative(Component) {
   const makeFile = value => {
     const existing = files.get(value.handle)
     if (existing) return existing.public
-    const state = { handle: value.handle, released: false, release: null }
+    const state = { handle: value.handle, release: null }
     state.public = Object.freeze({ ...value,
       text: () => requestFile(state, 'text'),
       arrayBuffer: () => requestFile(state, 'bytes'),
@@ -105,9 +105,8 @@ export function mountNative(Component) {
         }
         fileQueued = fileQueued.filter(request => request.handle !== state.handle || request.mode === 'release')
         state.release = requestFile(state, 'release')
-        state.release.catch(shell.onError)
-        state.released = true
-        files.delete(state.handle)
+        // Keep the same confirmation while pending or fulfilled; a refusal leaves the handle usable.
+        state.release.then(() => files.delete(state.handle), () => { state.release = null })
         return state.release
       },
     })
@@ -293,6 +292,8 @@ export function mountNative(Component) {
         if (typeof render !== 'function') throw new Error(`invalid render patch: ${patch.id}`)
         changed.push([patch.id, render])
       }
+      // The host checks diag() after this patch and its queued Vue jobs, not the previous revision.
+      shell.errs.error = ''
       for (const [id, render] of changed) hmr.rerender(id, render)
       return shell.join()
     },

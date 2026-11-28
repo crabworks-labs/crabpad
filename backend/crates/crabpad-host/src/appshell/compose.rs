@@ -4,12 +4,21 @@ use super::*;
 mod frame;
 
 pub(super) fn editor_rect_from(tree: &Tree, layout: &VLayout, w: u32, h: u32) -> Option<[f32; 4]> {
-    let tag_of = |names: &[&str]| -> Option<u32> { names.iter().find_map(|n| tree.find_by_tag(n)) };
-    // 没有标签条就没有编辑列，不能退回标题栏或整窗矩形。
-    let tabbar = tree.find_by_class("tabbar-row").or_else(|| tree.find_by_tag("tabbar"));
-    let statusbar = tag_of(&["statusbar", "footer"]);
-    let tabbar = tabbar?;
-    let statusbar = statusbar?;
+    let tabbar = tree.find_by_class("tabbar-row").or_else(|| tree.find_by_tag("tabbar"))?;
+    if let Some(split) = tree.find_by_class("editor-split") {
+        // AppFull 保活隐藏的 EditorHost。没有可见的主编辑盒就是没有编辑层；
+        // 不能用仍然在场的标签栏宽度兜底，否则会画到分屏/全屏预览上。
+        let host = subtree_first_with_class(tree, split, "editor-host-split")?;
+        let id = subtree_first_with_class(tree, host, "editor-host")?;
+        if tree.get(id)?.style.visibility == Some(crate::vline::style::VisibilityKind::Hidden) { return None; }
+        let r = layout.visual_rect(id)?;
+        let (x, y) = (r.x.max(0.0), r.y.max(0.0));
+        let (right, bottom) = ((r.x + r.w).min(w as f32), (r.y + r.h).min(h as f32));
+        return (right > x && bottom > y).then_some([x, y, right - x, bottom - y]);
+    }
+    if tree.find_by_class("app-shell").is_some() { return None; }
+    // 旧 chrome 演示档无 EditorHost，保留原三带几何。
+    let statusbar = tree.find_by_tag("statusbar").or_else(|| tree.find_by_tag("footer"))?;
     let tr = layout.rects.get(&tabbar)?;
     let sr = layout.rects.get(&statusbar)?;
     let top = tree.find_by_class("editor-stack").and_then(|id| layout.rects.get(&id))
@@ -130,8 +139,10 @@ pub(super) fn compose_layers<'a>(
                 weight: Weight::NORMAL, family: &l.family, shaped: None,
             });
         }
+        order.push(SceneDraw::Clip(Some(ed)));
         for i in 0..p.bg.len() { order.push(SceneDraw::Quad(nq + i)); }
         for i in 0..(p.lines.len() + p.gutter.len()) { order.push(SceneDraw::Text(nt + i)); }
+        order.push(SceneDraw::Clip(None));
         stage = (bg.len(), specs.len(), imgs.len());
     }
     merge_painted(&mut bg, &mut shadows, &mut specs, &mut imgs, &mut order, chrome_floats, &mut stage);
