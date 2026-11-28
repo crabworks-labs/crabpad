@@ -168,7 +168,7 @@ fn edit(app: &mut VlineApp, form: &mut FormFocus, action: InputAction, disabled:
     }
     changed
 }
-fn form_paint(form: &FormFocus) -> FormPaint {
+fn form_paint(form: &FormFocus) -> FormPaint<'_> {
     FormPaint { id: form.id, text: form.input.text(), caret: form.input.text().len(), preedit: "", caret_on: true }
 }
 
@@ -343,7 +343,7 @@ pub(super) fn verify(fixture: Fixture, without_input_rules: bool) -> Result<(), 
             focus_input(&mut app, &frame.0, &mut form, main_el);
             let active = form.as_mut().unwrap();
             assert!(edit(&mut app, active, InputAction::DeleteBackward, false), "inputs backspace must change the value");
-            let frame = settle(&mut app, &mut font, dpi);
+            settle(&mut app, &mut font, dpi);
             let value: Value = snapshot(&app);
             assert_eq!(value["name"], json!("Hi "), "inputs backspace removes the whole grapheme: {value}");
             let active = form.as_mut().unwrap();

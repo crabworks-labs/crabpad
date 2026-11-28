@@ -1,8 +1,7 @@
 #[path = "../tests/support/paths.rs"]
 mod paths;
-#[path="media.rs"]
+#[path="support/media_fixture.rs"]
 mod fixture;
-use fixture::*;
 use crabpad_runtime::{input::{focusable,tab_order},vline::{VlineApp,VLayout,Tree,StyleSet,host::{VlineHost,FrameClock},sheet::ThemeKind}};
 use cosmic_text::FontSystem;
 use serde_json::{json,Value};

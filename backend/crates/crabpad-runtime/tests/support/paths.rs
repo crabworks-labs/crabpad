@@ -1,23 +1,38 @@
-//! Workspace-relative inputs for tests and examples, including detached source packages.
+#[path = "workspace.rs"]
+mod workspace;
 
 use std::path::{Path, PathBuf};
 
-pub fn workspace_from(start: &Path) -> Option<PathBuf> {
-    start.ancestors().find_map(|dir| {
-        let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-        manifest.lines().any(|line| line.trim() == "[workspace]").then(|| dir.to_path_buf())
-    })
-}
-
-pub fn workspace() -> PathBuf {
-    workspace_from(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("test workspace manifest")
+fn selected_target(project: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map(|path| if path.is_absolute() { path } else { project.join(path) })
+        .unwrap_or_else(|| project.join("target"))
 }
 
 pub fn scratch() -> PathBuf {
-    workspace().join("target/tmp")
+    if let Some(path) = std::env::var_os("CRABPAD_TEST_TMP") {
+        return PathBuf::from(path);
+    }
+    if let Some(path) = std::env::var_os("CARGO_TARGET_TMPDIR") {
+        return PathBuf::from(path);
+    }
+    selected_target(&workspace::root()).join("tmp")
 }
 
-pub fn fonts() -> PathBuf {
-    std::env::var_os("CRABPAD_TEST_FONT_DIR").map(PathBuf::from)
-        .unwrap_or_else(|| workspace().join("assets/fonts"))
+#[test]
+fn scratch_defaults_under_the_selected_target() {
+    let project = workspace::root();
+    let expected = std::env::var_os("CRABPAD_TEST_TMP")
+        .or_else(|| std::env::var_os("CARGO_TARGET_TMPDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| selected_target(&project).join("tmp"));
+    assert_eq!(scratch(), expected);
+}
+
+#[test]
+fn scratch_uses_the_explicit_project_temp_root_when_configured() {
+    if let Some(expected) = std::env::var_os("CRABPAD_TEST_TMP") {
+        assert_eq!(scratch(), PathBuf::from(expected));
+    }
 }

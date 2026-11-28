@@ -1,7 +1,7 @@
 //! Static-text contracts for explicitly block-displayed elements owning their text.
 //! No inline formatting or editable-control behavior is implied.
 
-#[path = "support/paths.rs"]
+#[path = "support/fonts.rs"]
 mod paths;
 
 use std::{collections::BTreeSet, path::Path};

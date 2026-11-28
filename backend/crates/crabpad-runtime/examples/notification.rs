@@ -283,7 +283,7 @@ fn run_overflow(root: &Path, source: &str, css: &str, components: &str, feedback
                 dispatch_pointer(&mut app,&frame,point,dpi,"mousedown",1);
                 let moved = [content_rect.x+20.0*dpi,point[1]+60.0*dpi];
                 dispatch_pointer(&mut app,&frame,moved,dpi,"mousemove",1);
-                let frame = settle_viewport(&mut app,&mut font,dpi,viewport,&mut scroll,feedback_enabled);
+                settle_viewport(&mut app,&mut font,dpi,viewport,&mut scroll,feedback_enabled);
                 let after_drag = scroll.y[&container];
                 assert!(after_drag>120.0*dpi+20.0*dpi,"notification scrollbar drag must reach host offsets: actual={after_drag} dpi={dpi}");
                 // all 过渡中的 top 呈现值在同钟首帧仍是旧值；推进真实时钟再验移动。

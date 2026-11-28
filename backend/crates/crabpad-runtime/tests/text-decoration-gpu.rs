@@ -66,7 +66,7 @@ fn decoration_gpu_is_clipped_composited_and_has_a_same_consumer_negative_control
             let directory = std::path::PathBuf::from(directory);
             let allowed = paths::scratch().canonicalize().unwrap();
             let directory = directory.canonicalize().unwrap();
-            assert!(directory.starts_with(allowed), "test evidence belongs under target/tmp");
+            assert!(directory.starts_with(allowed), "test evidence belongs under the external scratch root");
             let file = std::fs::OpenOptions::new().write(true).create_new(true)
                 .open(directory.join(format!("text-decoration-dpi-{dpi}.png"))).unwrap();
             let mut encoder = png::Encoder::new(file, width, height);

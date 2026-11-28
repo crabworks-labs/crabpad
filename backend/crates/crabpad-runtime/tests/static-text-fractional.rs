@@ -2,7 +2,7 @@
 //! edges are different authorities. All widths come from the installed shaper's
 //! measured advances; no browser pixel widths or +1px fit tolerance are assumed.
 
-#[path = "support/paths.rs"]
+#[path = "support/fonts.rs"]
 mod paths;
 use cosmic_text::{Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family,
     FontSystem, Metrics, Shaping, Wrap, fontdb};
