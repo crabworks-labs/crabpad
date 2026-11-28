@@ -1,4 +1,5 @@
 'use strict'
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -12,7 +13,7 @@ function run(f, settings = {}, name = 'generated-components-fixture') {
   return f.collector(settings).collectCheckpoint({ name })
 }
 function traceCase(t) {
-  const directory = path.join(fixture.REPO, 'target/tmp')
+  const directory = testTempRoot(fixture.REPO)
   fs.mkdirSync(directory, { recursive: true })
   const root = fs.mkdtempSync(path.join(directory, 'generated-trace-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -23,7 +24,7 @@ function traceCase(t) {
     vm.runInNewContext(source, {
       require: name => name === 'node:module' ? { registerHooks: support ? value => { hooks = value } : undefined } : require(name),
       __dirname: path.join(fixture.REPO, 'backend/tools'), Buffer,
-      process: { env: { CRABPAD_LOAD_V2_SINK: selected }, version: 'fixture-version', execPath: 'fixture-not-executable',
+      process: { env: { CARGO_TARGET_DIR: root, CRABPAD_LOAD_V2_SINK: selected }, version: 'fixture-version', execPath: 'fixture-not-executable',
         cwd: () => fixture.REPO, on: (event, callback) => { assert.equal(event, 'exit'); close = callback } },
     }, { filename: 'trace-generated-modules.cjs' })
   }
@@ -116,6 +117,27 @@ test('relative module paths cannot escape and linked sources are not ordinary so
   fs.linkSync(source, alias)
   assert.throws(() => f.proof.compareSource(f.root, f.modules[0], expected), /ordinary leaf/)
 })
+test('external selected target keeps proof input metadata traversal-free', t => {
+  const f = fixture.create(t, { externalTarget: true })
+  const result = f.collector().collectCheckpoint({ name: 'generated-components-external-target' })
+  const proof = JSON.parse(fs.readFileSync(path.join(result.checkpoint, 'resumed-module-disk-proof-01.json'), 'utf8'))
+  assert.equal(proof.input.path, 'resumed-observed-module-inputs-01.json')
+  assert.equal(path.isAbsolute(proof.input.path), false)
+  assert.equal(proof.input.path.split(/[\\/]/).includes('..'), false)
+  const receipt = JSON.parse(fs.readFileSync(path.join(result.checkpoint, 'run-a/receipt.json'), 'utf8'))
+  assert.equal(receipt.trace.path, 'run-a/module-loads-v2.json')
+  for (const row of [receipt.stdout, receipt.stderr, receipt.artifact, receipt.diagnostic]) {
+    if (!row) continue
+    assert.equal(path.isAbsolute(row.path), false)
+    assert.equal(row.path.split(/[\\/]/).includes('..'), false)
+  }
+  const aggregate = JSON.parse(fs.readFileSync(path.join(result.checkpoint, 'resumed-module-disk-verification.json'), 'utf8'))
+  for (const row of aggregate.independentProofs) {
+    assert.equal(path.isAbsolute(row.path), false)
+    assert.equal(row.path.split(/[\\/]/).includes('..'), false)
+  }
+})
+
 test('seven real proof bodies cover the returned-source set once and write immutable output', t => {
   const f = fixture.create(t), checkpoint = f.checkpoint('generated-components-proof')
   const files = []

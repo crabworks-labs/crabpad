@@ -1,4 +1,5 @@
 'use strict'
+const { testTempRoot } = require('../../../../tools/tests/helpers/project-temp.cjs')
 // Data-only fixture. Every source/evidence byte is an actual temporary file;
 // nothing executes the production generator or mutates installed node_modules.
 const fs = require('node:fs')
@@ -63,8 +64,8 @@ function derivationIdentity(record, trace, proofs) {
       normallyClosed: v.normallyClosed, droppedEvents: v.droppedEvents, returnedSourceDisk: v.returnedSourceDisk } })
 }
 function ordinaryFixturePath(file, directory = false) {
-  const resolved = path.resolve(file), target = path.join(REPO, 'target')
-  if (resolved !== target && !resolved.startsWith(target + path.sep)) throw new Error('Generated fixture scratch must remain under target/')
+  const resolved = path.resolve(file), scratch = testTempRoot(REPO)
+  if (resolved !== scratch && !resolved.startsWith(scratch + path.sep)) throw new Error('Generated fixture scratch must remain under the external project temp root')
   let current = path.parse(resolved).root
   const root = fs.lstatSync(current)
   if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('Fixture requires ordinary unlinked root: ' + current)
@@ -81,9 +82,9 @@ function ordinaryFixturePath(file, directory = false) {
   return resolved
 }
 function createGeneratedMaterialFixture(baseDirectory) {
-  const base = path.resolve(baseDirectory || path.join(REPO, 'target/tmp/generated-material-fixtures'))
-  const target = path.join(REPO, 'target') + path.sep
-  if (!base.startsWith(target)) throw new Error('Generated fixture scratch must remain under target/')
+  const base = path.resolve(baseDirectory || path.join(testTempRoot(REPO), 'generated-material-fixtures'))
+  const scratch = testTempRoot(REPO) + path.sep
+  if (!base.startsWith(scratch)) throw new Error('Generated fixture scratch must remain under the external project temp root')
   ordinaryFixturePath(base, true); fs.mkdirSync(base, { recursive: true }); ordinaryFixturePath(base, true)
   const root = fs.mkdtempSync(path.join(base, 'fixture-')); ordinaryFixturePath(root, true)
   const roots = { repo: path.join(root, 'source'), node: path.join(root, 'node'), compiler: path.join(root, 'compiler') }
@@ -170,7 +171,7 @@ function createGeneratedMaterialFixture(baseDirectory) {
     argv: ['--require', '${repo}/tools/trace-hook.cjs', '${repo}/backend/tools/vue-nativec/extract-naive.mjs', '${repo}',
       '--out-root', '${output}', '--tools', '${compiler}/crabpad-tools.exe'],
     settings: { CRABPAD_UI_ROOT: '${repo}/ui', CRABPAD_NAIVE_ROOT: '${repo}/ui/node_modules/naive-ui',
-      CRABPAD_OUT_ROOT: '${output}', TEMP: '${output}/target/tmp', TMP: '${output}/target/tmp',
+      CRABPAD_OUT_ROOT: '${output}', TEMP: '${output}/.tmp/te', TMP: '${output}/.tmp/te',
       NODE_DISABLE_COMPILE_CACHE: '1', NODE_OPTIONS: null, timeoutMs: 120000 } }
   // A sentinel avoids template interpolation in the agent's writer; the runtime
   // fixture always exposes the literal stable root notation, never controls.
@@ -224,7 +225,7 @@ function createGeneratedMaterialFixture(baseDirectory) {
       const rawReceipt = { status: 'GENERATION_AND_TRACE_SHAPE_PASS', attempt: 1, run: runName,
         exe: path.join(roots.node, 'node.exe'), args: ['--require', path.join(roots.repo, 'tools/trace-hook.cjs'),
           path.join(roots.repo, 'backend/tools/vue-nativec/extract-naive.mjs'), roots.repo, '--out-root', out, '--tools', path.join(roots.compiler, 'crabpad-tools.exe')],
-        cwd: roots.repo, TEMP: path.join(out, 'target/tmp'), TMP: path.join(out, 'target/tmp'),
+        cwd: roots.repo, TEMP: path.join(out, '.tmp/te'), TMP: path.join(out, '.tmp/te'),
         explicitRoots: { uiRoot: path.join(roots.repo, 'ui'), naiveRoot: path.join(roots.repo, 'ui/node_modules/naive-ui'), outRoot: out },
         trace: { path: 'frozen/run-' + runName + '/module-loads-v2.json', bytes: rawRow.size, sha256: rawRow.sha256,
           node: execution.nodeVersion, eventCount: rawEvents.length, closedNormally: true, dropped: 0,

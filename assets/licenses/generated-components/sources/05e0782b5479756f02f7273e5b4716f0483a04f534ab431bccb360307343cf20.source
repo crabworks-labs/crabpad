@@ -64,8 +64,10 @@ function verifyPins(rows) {
     return { ...row, observed, unchanged: same(row.expected, observed) }
   })
 }
-function metadata(file, maximum = 32 * 1024 * 1024) {
-  return { path: path.relative(ROOT, file).split(path.sep).join('/'), ...identity(file, maximum) }
+function metadata(file, root, maximum = 32 * 1024 * 1024) {
+  const relative = path.relative(root, file)
+  check(inside(root, file), 'checkpoint metadata confinement', root, file)
+  return { path: relative.split(path.sep).join('/'), ...identity(file, maximum) }
 }
 function collectRun(checkpoint, label, nodeFile, compilerFile, initial) {
   const directory = path.join(checkpoint, 'run-' + label)
@@ -100,7 +102,7 @@ function collectRun(checkpoint, label, nodeFile, compilerFile, initial) {
   const receipt = { status: success ? 'GENERATION_AND_TRACE_SHAPE_PASS' : 'GENERATION_OR_TRACE_FAILED',
     attempt: 1, run: label, exe: nodeFile, args, cwd: ROOT, TEMP: tmp, TMP: tmp,
     explicitRoots: { uiRoot, naiveRoot, outRoot: directory },
-    trace: { path: path.relative(ROOT, traceFile).split(path.sep).join('/'),
+    trace: { path: path.relative(checkpoint, traceFile).split(path.sep).join('/'),
       ...(traceBytes ? proof.digest(traceBytes) : { bytes: 0, sha256: '0'.repeat(64) }),
       node: inspected?.trace.node || null, eventCount: inspected?.trace.eventCount || 0,
       closedNormally: inspected?.trace.closedNormally === true, dropped: inspected?.trace.dropped ?? null,
@@ -108,9 +110,9 @@ function collectRun(checkpoint, label, nodeFile, compilerFile, initial) {
       uncoveredFileLoads: [], error: traceError, traceShapeHealthy: traceError === null,
       returnedSourceVsDiskVerification: 'pending independent module groups', allOSAndNonmoduleReadClosureVerified: false },
     started, noRetry: true, finished, generatorInvocations: 1, exitCode: result.status,
-    signal: result.signal, error: result.error?.message || null, stdout: metadata(stdoutFile), stderr: metadata(stderrFile),
-    artifact: fs.existsSync(artifact) ? metadata(artifact) : null,
-    diagnostic: fs.existsSync(diagnostic) ? metadata(diagnostic) : null,
+    signal: result.signal, error: result.error?.message || null, stdout: metadata(stdoutFile, checkpoint), stderr: metadata(stderrFile, checkpoint),
+    artifact: fs.existsSync(artifact) ? metadata(artifact, checkpoint) : null,
+    diagnostic: fs.existsSync(diagnostic) ? metadata(diagnostic, checkpoint) : null,
     compilerBefore, compilerAfter, inputChanges, artifactMatchesInherited: tableMatches,
     legalOrHistoricGenerationClearanceClaimed: false, noInheritedTableOverwrite: true }
   json(path.join(directory, 'receipt.json'), receipt)
@@ -141,7 +143,7 @@ function completeProofs(checkpoint, inspected, nodeFile) {
     const inputFile = path.join(checkpoint, 'resumed-observed-module-inputs-' + suffix + '.json')
     const inputBytes = proof.read(inputFile, 1024 * 1024), inputIdentity = proof.digest(inputBytes)
     const input = parseCaptureJSON(inputBytes, 'independent module inputs ' + group)
-    check(value.input?.path === path.relative(ROOT, inputFile).split(path.sep).join('/')
+    check(value.input?.path === path.relative(checkpoint, inputFile).split(path.sep).join('/')
       && value.input.sha256 === inputIdentity.sha256 && input.schemaVersion === 1 && input.group === group
       && Array.isArray(input.sources) && input.sources.length === expected.length,
     'complete proof input binding ' + group, `${group}/${inputIdentity.sha256}/${expected.length}`, JSON.stringify(value.input))
@@ -160,14 +162,14 @@ function completeProofs(checkpoint, inspected, nodeFile) {
       seen.add(wanted.path)
     }
     const observed = proof.digest(bytes)
-    independentProofs.push({ path: path.relative(ROOT, file).split(path.sep).join('/'),
+    independentProofs.push({ path: path.relative(checkpoint, file).split(path.sep).join('/'),
       expectedSha256: observed.sha256, observedSha256: observed.sha256, bytes: observed.bytes,
       checked: value.checked, matched: value.matched, unchanged: true })
     inputPins.push({ file: inputFile, identity: inputIdentity })
   }
   check(seen.size === inspected.sources.size, 'complete proof coverage union', inspected.sources.size, seen.size)
   for (const row of independentProofs) {
-    const observed = identity(path.join(ROOT, row.path), 1024 * 1024)
+    const observed = identity(path.join(checkpoint, row.path), 1024 * 1024)
     check(observed.sha256 === row.expectedSha256 && observed.bytes === row.bytes,
       'complete proof unchanged before aggregate', row.expectedSha256, observed.sha256)
     row.observedSha256 = observed.sha256

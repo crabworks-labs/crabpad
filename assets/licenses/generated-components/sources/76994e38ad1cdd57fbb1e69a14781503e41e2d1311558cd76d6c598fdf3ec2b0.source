@@ -128,7 +128,7 @@ function proveModuleGroup(checkpoint, group) {
   const proof = { schemaVersion: 1,
     status: matched === results.length ? 'PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK' : 'FAIL_OBSERVED_SOURCE_DISK_MISMATCH',
     started, finished: new Date().toISOString(),
-    input: { path: path.relative(ROOT, input).split(path.sep).join('/'), sha256: digest(read(input)).sha256 },
+    input: { path: path.relative(checkpoint, input).split(path.sep).join('/'), sha256: digest(read(input)).sha256 },
     traceIdentity: { ...digest(traceBytes), eventCount: inspected.trace.eventCount },
     checked: results.length, matched, results, fullOSAndNonmoduleReadClosureVerified: false }
   const output = path.join(checkpoint, 'resumed-module-disk-proof-' + suffix + '.json')

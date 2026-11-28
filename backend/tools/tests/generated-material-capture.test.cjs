@@ -1,4 +1,5 @@
 'use strict'
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 // Fixture-only behavior probes. No extraction/Cargo, production capture or cleanup.
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -8,11 +9,14 @@ const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const shared = require('./helpers/generated-material-fixture.cjs')
 const ROOT = path.resolve(__dirname, '../../..')
-const BASE = path.join(ROOT, 'target/tmp/generated-material-capture-fixtures')
+const BASE = path.join(testTempRoot(ROOT), 'generated-material-capture-fixtures')
 const MODULE = path.join(ROOT, 'backend/tools/lib/generated-materials.cjs')
 const DRIVER = path.join(ROOT, 'backend/tools/capture-generated-components.cjs')
+const ORIGINAL_TARGET = process.env.CARGO_TARGET_DIR
+process.env.CARGO_TARGET_DIR = testTempRoot(ROOT)
 let driver = null
 try { driver = require(DRIVER) } catch (e) { if (e.code !== 'MODULE_NOT_FOUND' || !e.message.includes(DRIVER)) throw e }
+finally { if (ORIGINAL_TARGET === undefined) delete process.env.CARGO_TARGET_DIR; else process.env.CARGO_TARGET_DIR = ORIGINAL_TARGET }
 function api() {
   assert.ok(driver, 'RED: capture normalizer implementation is not yet present')
   assert.equal(typeof driver.normalizeGeneratedComponentEvidence, 'function', 'pure normalizer API')

@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "status": "PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK",
-  "started": "2026-11-27T14:14:00.520Z",
-  "finished": "2026-11-27T14:14:01.072Z",
+  "started": "2026-11-28T14:42:14.073Z",
+  "finished": "2026-11-28T14:42:14.621Z",
   "input": {
-    "path": "target/generated-components-verify18-current-20261127/resumed-observed-module-inputs-01.json",
-    "sha256": "517d7c2a5af60c4dcb120d26094bf31c0b0701ab9a60aaea208cd3a31b904816"
+    "path": "resumed-observed-module-inputs-01.json",
+    "sha256": "74a8d328abe609da9c0d6fe61ca40f395e7bf529ddae3532257000db645537f0"
   },
   "traceIdentity": {
-    "bytes": 286254,
-    "sha256": "de895c699bbbda0c9f06c722ee8d83a668480804599417d90146d631ee5ead9a",
+    "bytes": 286275,
+    "sha256": "c210837a3254829d3e270aae34982d61d1dcd01c5236708f280801b1fdfd582e",
     "eventCount": 744
   },
   "checked": 106,
@@ -18,12 +18,12 @@
     {
       "path": "backend/tools/vue-nativec/extract-naive.mjs",
       "expected": {
-        "bytes": 16807,
-        "sha256": "f9ec3fc11778299092ac1ad4fb890c5411a445a222c1e78addf6a87c0e657b3f"
+        "bytes": 16789,
+        "sha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294"
       },
       "observed": {
-        "bytes": 16807,
-        "sha256": "f9ec3fc11778299092ac1ad4fb890c5411a445a222c1e78addf6a87c0e657b3f",
+        "bytes": 16789,
+        "sha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294",
         "exists": true
       },
       "match": true

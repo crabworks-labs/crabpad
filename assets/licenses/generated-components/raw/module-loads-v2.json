@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "mechanism": "node:module.registerHooks synchronous load around nextLoad",
   "node": "v22.23.1",
-  "execPath": "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\node\\node.exe",
+  "execPath": "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\node\\node.exe",
   "repo": "D:\\cache\\code_agent\\workspace\\te",
   "exitCode": 0,
   "closedNormally": true,
@@ -15,8 +15,8 @@
       "url": "file:///D:/cache/code_agent/workspace/te/backend/tools/vue-nativec/extract-naive.mjs",
       "path": "D:\\cache\\code_agent\\workspace\\te\\backend\\tools\\vue-nativec\\extract-naive.mjs",
       "format": "module",
-      "sourceBytes": 16807,
-      "sourceSha256": "f9ec3fc11778299092ac1ad4fb890c5411a445a222c1e78addf6a87c0e657b3f",
+      "sourceBytes": 16789,
+      "sourceSha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294",
       "fileSourceCovered": true
     },
     {

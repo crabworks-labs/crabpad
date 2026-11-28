@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -34,7 +35,7 @@ function git(cwd, args, options = {}) {
 }
 
 function roundtrip(t, attributes) {
-  const tmp = path.join(ROOT, 'target/tmp')
+  const tmp = testTempRoot(ROOT)
   fs.mkdirSync(tmp, { recursive: true })
   const directory = fs.mkdtempSync(path.join(tmp, 'material-git-roundtrip-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))

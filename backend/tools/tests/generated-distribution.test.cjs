@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -15,8 +16,8 @@ const frozen = reference.exports
 const hash = value => crypto.createHash('sha256').update(value).digest('hex')
 
 function distributionFixture(t) {
-  fs.mkdirSync(path.join(root, 'target/tmp'), { recursive: true })
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/generated-distribution-'))
+  fs.mkdirSync(testTempRoot(root), { recursive: true })
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'generated-distribution-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const manifest = path.join(directory, 'Cargo.toml')
   fs.writeFileSync(manifest, '[package]\nname="fixture-root"\nversion="0.1.0"\n')
@@ -68,7 +69,7 @@ test('frozen v1 material reader retains its exact reviewed source identity', () 
 })
 
 function tinyTool(t, name, files, overrides = {}, fixtureRoot) {
-  const directory = fixtureRoot || fs.mkdtempSync(path.join(root, 'target/tmp/generated-tool-'))
+  const directory = fixtureRoot || fs.mkdtempSync(path.join(testTempRoot(root), 'generated-tool-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   for (const [file, value] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true })
@@ -140,7 +141,7 @@ test('author build fixture fails missing inherited provenance before bundler wor
 // Wiring-only probes stop at the reader boundary. They are not distribution or
 // generated provenance fixtures and never pretend that synthetic tables are real.
 function packageContextFixture(t) {
-  const projectRoot = fs.mkdtempSync(path.join(root, 'target/tmp/generated-package-context-'))
+  const projectRoot = fs.mkdtempSync(path.join(testTempRoot(root), 'generated-package-context-'))
   t.after(() => fs.rmSync(projectRoot, { recursive: true, force: true }))
   const buildId = 'context-fixture'
   const source = path.join(projectRoot, 'target/build', buildId)

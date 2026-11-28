@@ -1,4 +1,5 @@
 'use strict'
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 // Actual temporary files + public APIs, never generator/Cargo/installed data writes.
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -9,7 +10,7 @@ const shared = require('./helpers/generated-material-fixture.cjs')
 const generated = require('../lib/generated-materials.cjs')
 const normalizer = require('../capture-generated-components.cjs')
 const ROOT = path.resolve(__dirname, '../../..')
-const BASE = path.join(ROOT, 'target/tmp/generated-material-review-fixtures')
+const BASE = path.join(testTempRoot(ROOT), 'generated-material-review-fixtures')
 const MODULE = path.join(ROOT, 'backend/tools/lib/generated-materials.cjs')
 const { COMPANION, digest, fileRow } = shared
 const token = name => '$' + '{' + name + '}'
@@ -17,7 +18,7 @@ const parse = b => JSON.parse(b.toString('utf8'))
 const clone = x => structuredClone(x)
 function create() {
   const f = shared.createGeneratedMaterialFixture(BASE)
-  Object.assign(f.args.runEvidence.execution.settings, { TEMP: token('output') + '/target/tmp', TMP: token('output') + '/target/tmp', CRABPAD_OUT_ROOT: token('output') })
+  Object.assign(f.args.runEvidence.execution.settings, { TEMP: token('output') + '/.tmp/te', TMP: token('output') + '/.tmp/te', CRABPAD_OUT_ROOT: token('output') })
   f.refreshIdentities()
   return f
 }

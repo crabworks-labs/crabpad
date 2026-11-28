@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -8,7 +9,7 @@ const root = path.resolve(__dirname, '../../..')
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/license-materials-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'license-materials-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const installed = path.join(directory, 'installed')
   fs.mkdirSync(installed)

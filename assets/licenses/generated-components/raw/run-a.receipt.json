@@ -2,29 +2,29 @@
   "status": "GENERATION_AND_TRACE_SHAPE_PASS",
   "attempt": 1,
   "run": "a",
-  "exe": "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\node\\node.exe",
+  "exe": "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\node\\node.exe",
   "args": [
     "--require",
     "D:\\cache\\code_agent\\workspace\\te\\backend\\tools\\trace-generated-modules.cjs",
     "D:\\cache\\code_agent\\workspace\\te\\backend\\tools\\vue-nativec\\extract-naive.mjs",
     "D:\\cache\\code_agent\\workspace\\te",
     "--out-root",
-    "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\run-a",
+    "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\run-a",
     "--tools",
-    "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\compiler\\crabpad-tools.exe"
+    "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\compiler\\crabpad-tools.exe"
   ],
   "cwd": "D:\\cache\\code_agent\\workspace\\te",
-  "TEMP": "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\run-a\\target\\tmp",
-  "TMP": "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\run-a\\target\\tmp",
+  "TEMP": "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\run-a\\target\\tmp",
+  "TMP": "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\run-a\\target\\tmp",
   "explicitRoots": {
     "uiRoot": "D:\\cache\\code_agent\\workspace\\te\\ui",
     "naiveRoot": "D:\\cache\\code_agent\\workspace\\te\\ui\\node_modules\\naive-ui",
-    "outRoot": "D:\\cache\\code_agent\\workspace\\te\\target\\generated-components-verify18-current-20261127\\run-a"
+    "outRoot": "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\run-a"
   },
   "trace": {
-    "path": "target/generated-components-verify18-current-20261127/run-a/module-loads-v2.json",
-    "bytes": 286254,
-    "sha256": "de895c699bbbda0c9f06c722ee8d83a668480804599417d90146d631ee5ead9a",
+    "path": "run-a/module-loads-v2.json",
+    "bytes": 286275,
+    "sha256": "c210837a3254829d3e270aae34982d61d1dcd01c5236708f280801b1fdfd582e",
     "node": "v22.23.1",
     "eventCount": 744,
     "closedNormally": true,
@@ -37,40 +37,40 @@
     "returnedSourceVsDiskVerification": "pending independent module groups",
     "allOSAndNonmoduleReadClosureVerified": false
   },
-  "started": "2026-11-27T14:13:51.711Z",
+  "started": "2026-11-28T14:42:05.821Z",
   "noRetry": true,
-  "finished": "2026-11-27T14:13:57.132Z",
+  "finished": "2026-11-28T14:42:11.202Z",
   "generatorInvocations": 1,
   "exitCode": 0,
   "signal": null,
   "error": null,
   "stdout": {
-    "path": "target/generated-components-verify18-current-20261127/run-a/generator.stdout.log",
-    "bytes": 3313,
-    "sha256": "649bc6d3ff69d5c66af22817ca9887faf852141448033870f7e2f4626f03ef7d"
+    "path": "run-a/generator.stdout.log",
+    "bytes": 3318,
+    "sha256": "e93559b92c70c1448f3b8ebbd24538c68c94af22b935a966d49e2fb1b6f1821f"
   },
   "stderr": {
-    "path": "target/generated-components-verify18-current-20261127/run-a/generator.stderr.log",
+    "path": "run-a/generator.stderr.log",
     "bytes": 0,
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "artifact": {
-    "path": "target/generated-components-verify18-current-20261127/run-a/crates/crabpad-runtime/src/vline/native-naive.tbl",
+    "path": "run-a/crates/crabpad-runtime/src/vline/native-naive.tbl",
     "bytes": 166657,
     "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
   },
   "diagnostic": {
-    "path": "target/generated-components-verify18-current-20261127/run-a/target/native-naive.json",
+    "path": "run-a/target/native-naive.json",
     "bytes": 13230,
-    "sha256": "b611a33ede2ca464951ff117e4763db4b40fd7ca40f399c89cd14232b90e38df"
+    "sha256": "d16367c51f6625d495cd16bbae962e9396eacb03e2fec2fc35b4cd7b5226f675"
   },
   "compilerBefore": {
-    "bytes": 7516672,
-    "sha256": "26c40c32b3730677fbc6264e22801e55e109df29c8be88bc514d106cc52fd6af"
+    "bytes": 7517184,
+    "sha256": "f71570bbc6e331a190f420ad38699f0eb47b2f1361abb6e3116b44f89db279d8"
   },
   "compilerAfter": {
-    "bytes": 7516672,
-    "sha256": "26c40c32b3730677fbc6264e22801e55e109df29c8be88bc514d106cc52fd6af"
+    "bytes": 7517184,
+    "sha256": "f71570bbc6e331a190f420ad38699f0eb47b2f1361abb6e3116b44f89db279d8"
   },
   "inputChanges": [],
   "artifactMatchesInherited": true,

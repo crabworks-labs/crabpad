@@ -1,4 +1,5 @@
 'use strict'
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 // Independent RED tests: actual owned fixture bytes and public boundaries only.
 // Never run the generator or alter production, installed data, or prior evidence.
 const test = require('node:test')
@@ -10,7 +11,7 @@ const shared = require('./helpers/generated-material-fixture.cjs')
 const generated = require('../lib/generated-materials.cjs')
 const normalizer = require('../capture-generated-components.cjs')
 const ROOT = path.resolve(__dirname, '../../..')
-const OWN = path.join(ROOT, 'target/tmp/generated-material-followup-fixtures')
+const OWN = path.join(testTempRoot(ROOT), 'generated-material-followup-fixtures')
 const BASE = path.join(OWN, 'fixtures')
 const MODULE = path.join(ROOT, 'backend/tools/lib/generated-materials.cjs')
 const PROBE = path.join(__dirname, 'helpers/generated-material-probe.cjs')
@@ -40,7 +41,7 @@ function ownedWrite(file, bytes) {
 function create() {
   const f = shared.createGeneratedMaterialFixture(BASE)
   Object.assign(f.args.runEvidence.execution.settings, {
-    TEMP: token('output') + '/target/tmp', TMP: token('output') + '/target/tmp', CRABPAD_OUT_ROOT: token('output')
+    TEMP: token('output') + '/.tmp/te', TMP: token('output') + '/.tmp/te', CRABPAD_OUT_ROOT: token('output')
   })
   f.refreshIdentities()
   return f

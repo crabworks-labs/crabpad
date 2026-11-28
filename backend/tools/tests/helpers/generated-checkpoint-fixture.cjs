@@ -25,13 +25,13 @@ function actualModule(name, root, bindings, processOverrides = {}) {
   }, { filename: name })
   return module.exports
 }
-function create(t) {
-  const tmp = path.join(REPO, 'target/tmp')
+function create(t, { externalTarget = false } = {}) {
+  const tmp = path.resolve(REPO, '..', '..', '.tmp', 'te')
   fs.mkdirSync(tmp, { recursive: true })
   const directory = fs.mkdtempSync(path.join(tmp, 'generated-checkpoint-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const root = path.join(directory, 'repo')
-  const target = path.join(root, 'target')
+  const target = externalTarget ? path.join(directory, 'selected-target') : path.join(root, 'target')
   fs.mkdirSync(target, { recursive: true })
   const modules = Array.from({ length: 14 }, (_, index) => 'inputs/module-' + String(index).padStart(2, '0') + '.cjs')
   for (const file of modules) put(path.join(root, file), Buffer.from('// fixture returned source ' + file + '\n'))
@@ -43,7 +43,8 @@ function create(t) {
   put(path.join(target, 'release/crabpad-tools.exe'), 'fixture compiler bytes, not a compiler\n')
   const references = ['Cargo.toml', 'inputs/pinned.txt', TABLE]
   const captureInputPaths = () => ({ references: [...references], modules: [...modules] })
-  const proof = actualModule('check-generated-modules.cjs', root, { './capture-generated-components.cjs': { captureInputPaths, parseCaptureJSON } })
+  const processOverrides = { env: { CARGO_TARGET_DIR: target } }
+  const proof = actualModule('check-generated-modules.cjs', root, { './capture-generated-components.cjs': { captureInputPaths, parseCaptureJSON } }, processOverrides)
   const trace = () => ({ schemaVersion: 1,
     mechanism: 'node:module.registerHooks synchronous load around nextLoad',
     node: 'fixture-version', execPath: path.join(root, 'fixture-node.exe'), repo: root,
@@ -103,7 +104,7 @@ function create(t) {
     return actualModule('collect-generated-components.cjs', root, {
       './check-generated-modules.cjs': proof, './capture-generated-components.cjs': { captureInputPaths, parseCaptureJSON },
       'node:child_process': { spawnSync: launch },
-    })
+    }, processOverrides)
   }
   return { directory, root, target, modules, tableBytes, trace, proof, checkpoint, collector, calls,
     captureInputPaths, table: path.join(root, TABLE) }

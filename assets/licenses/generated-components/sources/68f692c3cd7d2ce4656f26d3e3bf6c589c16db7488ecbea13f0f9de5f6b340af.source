@@ -10,6 +10,7 @@ const COMPONENT = 'components.tbl', PIPELINE = 'extract-naive-styles/1'
 const BINDING = 'NORMALIZED_DECLARED_CHECKPOINT', STATUS = 'INVENTORY_NOT_DISTRIBUTION_CLEARANCE'
 const FILE = 1048576, TOTAL = 32 * FILE, LIVE = 64 * FILE, EXE = 128 * FILE
 const MAX = 4096, EVENTS = 65536, CHECKOUT = path.resolve(__dirname, '../..')
+const TARGET = path.resolve(CHECKOUT, process.env.CARGO_TARGET_DIR || 'target')
 const VERIFIER = path.join(__dirname, 'lib/generated-materials.cjs')
 const O1 = '2c99595f1c2723ceb24fd513bb3ae2bbc90927f8e43039b940320eae2842c528'
 const O2 = '306f57de421d7ef77f7dc145e1234f9c0ec76b710d28769b4d98ef3c4f8a64bd'
@@ -271,7 +272,7 @@ function verifyAggregate(doc, traceDoc, proofDocs) {
 /** Read declared current roots and prepare fresh TARGET-only data for a later parent live capture. */
 function prepareGeneratedComponentCapture(options) {
   shape(options, ['repositoryRoot', 'checkpointDirectory', 'nodeFile', 'nodeIdentity', 'compilerFile', 'outputDirectory'], 'preparation arguments')
-  const repositoryRoot = path.resolve(text(options.repositoryRoot, 'repository root', 4096)), checkpoint = path.resolve(text(options.checkpointDirectory, 'checkpoint directory', 4096)), nodeFile = path.resolve(text(options.nodeFile, 'explicit physical Node', 4096)), compilerFile = path.resolve(text(options.compilerFile, 'explicit physical compiler', 4096)), output = path.resolve(text(options.outputDirectory, 'fresh target output', 4096)), target = path.join(CHECKOUT, 'target')
+  const repositoryRoot = path.resolve(text(options.repositoryRoot, 'repository root', 4096)), checkpoint = path.resolve(text(options.checkpointDirectory, 'checkpoint directory', 4096)), nodeFile = path.resolve(text(options.nodeFile, 'explicit physical Node', 4096)), compilerFile = path.resolve(text(options.compilerFile, 'explicit physical compiler', 4096)), output = path.resolve(text(options.outputDirectory, 'fresh target output', 4096)), target = TARGET
   const targetRelative = path.relative(target, output); check(targetRelative && !targetRelative.startsWith('..') && !path.isAbsolute(targetRelative), 'PATH_INVALID', 'output confinement', 'fresh directory below checkout target', output)
   noLinks(path.dirname(output), true); check(!fs.existsSync(output), 'COPY_FAILED', 'exclusive preparation output', 'absent directory', output); noLinks(repositoryRoot, true); noLinks(checkpoint, true)
   digestRow(options.nodeIdentity, 'current observed Node identity', EXE)

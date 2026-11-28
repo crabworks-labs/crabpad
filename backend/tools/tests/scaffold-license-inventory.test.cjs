@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
@@ -6,7 +7,7 @@ const {jsPackages}=require('../audit-scaffold-licenses.cjs')
 const root=path.resolve(__dirname,'../../..')
 
 test('license inventory preserves scoped package identity, exact versions and SPDX OR/AND expressions',t=>{
-  const out=fs.mkdtempSync(path.join(root,'target/tmp/license-inventory-'))
+  const out=fs.mkdtempSync(path.join(testTempRoot(root), 'license-inventory-'))
   const directory=path.join(out,'node_modules/@fixture/library')
   fs.mkdirSync(directory,{recursive:true})
   fs.writeFileSync(path.join(directory,'package.json'),JSON.stringify({name:'@fixture/library',version:'1.2.3',license:'(MIT OR Apache-2.0) AND BSD-3-Clause'}))
@@ -28,7 +29,7 @@ test('license inventory preserves scoped package identity, exact versions and SP
 })
 
 test('actual JavaScript input inventory consumes only exact pinned supplemental original licenses', t => {
-  const parent = fs.mkdtempSync(path.join(root, 'target/tmp/license-inventory-pinned-'))
+  const parent = fs.mkdtempSync(path.join(testTempRoot(root), 'license-inventory-pinned-'))
   const metafile = path.join(parent, 'metafile.json')
   fs.writeFileSync(metafile, JSON.stringify({ absWorkingDir: root, inputs: {
     'ui/node_modules/css-render/esm/index.js': {},
@@ -47,7 +48,7 @@ test('actual JavaScript input inventory consumes only exact pinned supplemental 
 })
 
 test('author npm inventory validates its own installed package lock instead of borrowing the repository lock', t => {
-  const parent = fs.mkdtempSync(path.join(root, 'target/tmp/license-inventory-author-'))
+  const parent = fs.mkdtempSync(path.join(testTempRoot(root), 'license-inventory-author-'))
   const directory = path.join(parent, 'node_modules/css-render')
   fs.mkdirSync(path.dirname(directory), { recursive: true })
   fs.cpSync(path.join(root, 'ui/node_modules/css-render'), directory, { recursive: true, errorOnExist: true, force: false })
@@ -63,7 +64,7 @@ test('author npm inventory validates its own installed package lock instead of b
 })
 
 test('actual npm selected identity is independent of unrelated lock entries and retains consumed-input paths', t => {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/license-inventory-selected-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'license-inventory-selected-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const installed = path.join(directory, 'node_modules/@fixture/selected')
   fs.mkdirSync(installed, { recursive: true })
@@ -96,7 +97,7 @@ test('actual npm selected identity is independent of unrelated lock entries and 
 })
 
 test('actual npm collector selects each installed lock path rather than the first same-name entry', t => {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/license-inventory-nested-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'license-inventory-nested-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const names = ['node_modules/@fixture/repeated', 'node_modules/wrapper/node_modules/@fixture/repeated']
   for (const name of names) {
