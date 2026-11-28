@@ -3,18 +3,19 @@ const assert = require('node:assert/strict')
 const { spawn, spawnSync } = require('node:child_process')
 const { once } = require('node:events')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const readline = require('node:readline')
 const test = require('node:test')
 const { pathToFileURL } = require('node:url')
 
 const reporter = pathToFileURL(path.resolve(__dirname, '../lib/node-file-receipts.cjs')).href
+const { testTempRoot } = require('./helpers/project-temp.cjs')
+const ROOT = path.resolve(__dirname, '../..')
 const timeout = 15_000
 const one = "require('node:test')('one', () => {})"
 
 function fixture(t, files) {
-  const parent = fs.realpathSync(os.tmpdir())
+  const parent = fs.realpathSync(testTempRoot(ROOT))
   const dir = fs.mkdtempSync(path.join(parent, 'crabpad-receipts-'))
   t.after(async () => {
     assert.equal(fs.realpathSync(dir), dir)

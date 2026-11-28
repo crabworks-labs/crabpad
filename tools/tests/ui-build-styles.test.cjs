@@ -1,9 +1,10 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { cargoTestTarget } = require('./helpers/cargo-target.cjs')
+const { cargoTestTarget, selectedTarget } = require('./helpers/cargo-target.cjs')
 const esbuild = require(path.join(__dirname, '../../ui/node_modules/esbuild'))
 const plugins = require('../lib/ui-build-plugins.cjs')
 const ROOT = path.resolve(__dirname, '../..')
@@ -13,7 +14,7 @@ function consumeNaiveFollowerTable(table) {
   const target = cargoTestTarget('runtime')
   const compile = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--example', 'naive-follower'], {
     cwd: ROOT, encoding: 'utf8', timeout: 600000,
-    env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: path.join(ROOT, 'target/tmp'), TMP: path.join(ROOT, 'target/tmp') },
+    env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: testTempRoot(ROOT), TMP: testTempRoot(ROOT) },
   })
   assert.ifError(compile.error)
   assert.equal(compile.status, 0, `Rust 消费探针必须先能编译：${compile.stdout || ''}${compile.stderr || ''}`)
@@ -36,16 +37,28 @@ test('naive table encoder: explicit universal selector contributes zero specific
   assert.deepEqual(ruleFields({ chain: [compound('', ['foo']), compound('*', [], '>')], decls: [{ prop: 'pointer-events', value: 'all' }] }), [1000, ',,,foo,,,|c,*,,,,,', 'pointer-events', 'all'])
 })
 
-test('naive extractor: present Rust CSS parser and explicit output root regenerate the follower contract', () => {
-  const dir = fs.mkdtempSync(path.join(ROOT, 'target/tmp/naive-extract-contract-'))
-  const target = path.resolve(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'))
+test('naive extractor: present Rust CSS parser and explicit output root regenerate the follower contract', t => {
+  const dir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'naive-extract-contract-'))
+  const scratchBase = testTempRoot(ROOT)
+  const existingScratch = new Set(fs.readdirSync(scratchBase).filter(name => name.startsWith('naive-css-')))
+  t.after(() => {
+    for (const name of fs.readdirSync(scratchBase).filter(name => name.startsWith('naive-css-') && !existingScratch.has(name))) {
+      fs.rmSync(path.join(scratchBase, name), { recursive: true, force: true })
+    }
+  })
+  const target = selectedTarget()
   const result = spawnSync(process.execPath, [path.join(ROOT, 'tools/vue-nativec/extract-naive.mjs'), ROOT,
     '--out-root', dir, '--tools', path.join(target, 'release/crabpad-tools.exe')], {
-    cwd: ROOT, encoding: 'utf8', env: { ...process.env, TEMP: path.join(ROOT, 'target/tmp'), TMP: path.join(ROOT, 'target/tmp') },
+    cwd: ROOT, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: scratchBase, TMP: scratchBase, CRABPAD_TEST_TMP: scratchBase },
     timeout: 120000,
   })
   assert.ifError(result.error)
   assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`)
+  const createdScratch = fs.readdirSync(scratchBase).filter(name => name.startsWith('naive-css-') && !existingScratch.has(name))
+  assert.equal(createdScratch.length, 1, 'extractor creates exactly one Rust CSS scratch directory')
+  const scratchDir = path.join(scratchBase, createdScratch[0])
+  assert.equal(path.dirname(scratchDir), scratchBase, 'Rust CSS intermediate files stay under selected target/tmp')
+  for (const file of ['parsed-styles.json', 'rust-styles.log']) assert.ok(fs.statSync(path.join(scratchDir, file)).isFile(), file + ' stays in the selected target scratch')
   const table = fs.readFileSync(path.join(dir, 'crates/crabpad-runtime/src/vline/native-naive.tbl'), 'utf8')
   const rows = table.split(/\r?\n/).filter((line) => line && !line.startsWith('#'))
   assert.ok(rows.length > 800, `真实组件表不可退化成只剩 GLUE：${rows.length}`)
@@ -81,11 +94,12 @@ test('naive extractor: present Rust CSS parser and explicit output root regenera
 })
 
 test('naive extractor: global preflight comes from the installed upstream style module', () => {
-  const dir = fs.mkdtempSync(path.join(ROOT, 'target/tmp/naive-global-contract-'))
-  const target = path.resolve(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'))
+  const dir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'naive-global-contract-'))
+  const target = selectedTarget()
+  const scratchBase = testTempRoot(ROOT)
   const result = spawnSync(process.execPath, [path.join(ROOT, 'tools/vue-nativec/extract-naive.mjs'), ROOT,
     '--out-root', dir, '--tools', path.join(target, 'release/crabpad-tools.exe')], {
-    cwd: ROOT, encoding: 'utf8', env: { ...process.env, TEMP: path.join(ROOT, 'target/tmp'), TMP: path.join(ROOT, 'target/tmp') }, timeout: 120000,
+    cwd: ROOT, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: scratchBase, TMP: scratchBase, CRABPAD_TEST_TMP: scratchBase }, timeout: 120000,
   })
   assert.ifError(result.error)
   assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`)
@@ -98,15 +112,15 @@ test('naive extractor: global preflight comes from the installed upstream style 
 
 test('naive extractor: required style modules cannot silently disappear from the generated table', () => {
   for (const invalidExport of [false, true]) {
-    const dir = fs.mkdtempSync(path.join(ROOT, 'target/tmp/naive-missing-contract-'))
+    const dir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'naive-missing-contract-'))
     const naive = path.join(dir, 'source'), output = path.join(dir, 'output')
     fs.mkdirSync(path.join(naive, 'es/_styles/global'), { recursive: true })
     fs.writeFileSync(path.join(naive, 'package.json'), '{"version":"test-fixture"}')
     if (invalidExport) fs.writeFileSync(path.join(naive, 'es/_styles/global/index.cssr.mjs'), 'export default {}')
-    const target = path.resolve(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'))
+    const target = selectedTarget()
     const result = spawnSync(process.execPath, [path.join(ROOT, 'tools/vue-nativec/extract-naive.mjs'), ROOT,
       '--out-root', output, '--tools', path.join(target, 'release/crabpad-tools.exe')], {
-      cwd: ROOT, encoding: 'utf8', env: { ...process.env, CRABPAD_NAIVE_ROOT: naive, TEMP: path.join(ROOT, 'target/tmp'), TMP: path.join(ROOT, 'target/tmp') }, timeout: 120000,
+      cwd: ROOT, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target, CRABPAD_NAIVE_ROOT: naive, TEMP: testTempRoot(ROOT), TMP: testTempRoot(ROOT), CRABPAD_TEST_TMP: testTempRoot(ROOT) }, timeout: 120000,
     })
     assert.ifError(result.error)
     assert.notEqual(result.status, 0, `${invalidExport ? 'invalid export' : 'missing module'}: cannot publish a GLUE-only success`)
@@ -176,7 +190,7 @@ test('real browser esbuild channel extracts scaffold SFC CSS in source order; na
 test('real style virtual modules preserve multiple block order in the emitted CSS', async () => {
   assert.equal(typeof plugins.loadSfcModule, 'function')
   assert.equal(typeof plugins.createVueSfcPlugin, 'function')
-  const dir = fs.mkdtempSync(path.join(ROOT, 'target/tmp/layout-style-order-'))
+  const dir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'layout-style-order-'))
   const source = path.join(dir, 'LayoutOrder.vue')
   fs.writeFileSync(source, '<script setup>const n=1</script><template><div /></template><style>.ordered{padding:3px}</style><style>.ordered{padding:9px}</style>')
   const result = await esbuild.build({

@@ -1,8 +1,10 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { ownedScratch } = require('./helpers/cargo-target.cjs')
 
 const ROOT = path.resolve(__dirname, '../..')
 const HELPER = path.join(ROOT, 'tools/build-paths.ps1')
@@ -26,8 +28,8 @@ for (const engine of engines) {
   for (const [name, selected, expected] of [
     ['unset', undefined, path.join(ROOT, 'target')],
     ['empty', '', path.join(ROOT, 'target')],
-    ['relative from backend cwd', 'target/tmp/build path with 空格', path.join(ROOT, 'target/tmp/build path with 空格')],
-    ['absolute', path.join(ROOT, 'target/tmp/absolute build path'), path.join(ROOT, 'target/tmp/absolute build path')],
+    ['relative from backend cwd', path.relative(ROOT, path.join(testTempRoot(ROOT), 'build path with 空格')), path.join(testTempRoot(ROOT), 'build path with 空格')],
+    ['absolute', path.join(testTempRoot(ROOT), 'absolute build path'), path.join(testTempRoot(ROOT), 'absolute build path')],
   ]) {
     test(`${engine}: selected build, bundle, package and installer paths share the checkout root (${name})`, () => {
       const result = success(run(engine, `Resolve-BuildPaths $env:CRABPAD_BUILD_TEST_ROOT | ConvertTo-Json -Compress`,
@@ -94,10 +96,7 @@ ConvertTo-Json -InputObject $parsed -Compress`))
 })
 
 test('clean pipeline actually forwards the selected target to every subprocess and reports its package path', t => {
-  const tmp = path.join(ROOT, 'target/tmp')
-  fs.mkdirSync(tmp, { recursive: true })
-  const fixture = fs.mkdtempSync(path.join(tmp, 'build-pipeline-paths-'))
-  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }))
+  const fixture = ownedScratch(t, 'build-pipeline-paths-')
   fs.mkdirSync(path.join(fixture, 'tools'))
   for (const name of ['build-all.ps1', 'build-paths.ps1']) fs.copyFileSync(path.join(ROOT, 'tools', name), path.join(fixture, 'tools', name))
   const target = path.join(fixture, 'target/selected path')
@@ -109,28 +108,31 @@ function global:cargo { $global:Observed.Add(@{ command = 'cargo'; args = @($arg
 function global:node { $global:Observed.Add(@{ command = 'node'; args = @($args); target = $env:CARGO_TARGET_DIR }); $global:LASTEXITCODE = 0 }
 function global:powershell { $global:Observed.Add(@{ command = 'powershell'; args = @($args); target = $env:CARGO_TARGET_DIR }); $global:LASTEXITCODE = 0 }
 $script = Join-Path $env:CRABPAD_BUILD_TEST_FIXTURE 'tools/build-all.ps1'
-$output = @(. $script -SkipStyles -Test -Checks)
-ConvertTo-Json -Depth 6 -Compress -InputObject @{ calls = @($global:Observed.ToArray()); output = $output; temp = $env:TEMP; tmp = $env:TMP }`,
+$output = @(. $script -SkipStyles -Test)
+ConvertTo-Json -Depth 6 -Compress -InputObject @{ calls = @($global:Observed.ToArray()); output = $output; temp = $env:TEMP; tmp = $env:TMP; testTmp = $env:CRABPAD_TEST_TMP }`,
   { CRABPAD_BUILD_TEST_FIXTURE: fixture, CARGO_TARGET_DIR: 'target/selected path' })
   const value = success(result)
   assert.deepEqual(value.calls.map(row => [row.command, row.args[0]]), [
-    ['cargo', 'clean'], ['node', 'tools/build-ui.cjs'], ['cargo', 'test'],
-    ['cargo', 'build'], ['node', 'tools/seal-bundles.cjs'], ['node', 'tools/verify.cjs'],
+    ['node', 'tools/clean-target.cjs'], ['cargo', 'clean'], ['node', 'tools/build-ui.cjs'], ['cargo', 'test'],
+    ['cargo', 'build'], ['node', 'tools/seal-bundles.cjs'],
     ['powershell', '-NoProfile'],
   ])
+  assert.deepEqual(value.calls[0].args, ['tools/clean-target.cjs', '--check-only'])
   assert.ok(value.calls.every(row => normalize(row.target) === normalize(target)))
+  const testArgs = value.calls.find(row => row.command === 'cargo' && row.args[0] === 'test').args
+  assert.ok(testArgs.includes('--workspace') && testArgs.includes('--all-targets') && !testArgs.includes('--lib'),
+    `-Test excluded product integration targets: ${testArgs.join(' ')}`)
   assert.equal(normalize(value.temp), normalize(path.join(target, 'tmp')))
   assert.equal(value.tmp, value.temp)
+  assert.equal(normalize(value.testTmp), normalize(value.temp))
+  assert.ok(fs.statSync(path.join(target, 'tmp')).isDirectory(), 'clean pipeline recreates selected target temp after deleting the prior target tree')
   assert.equal(fs.existsSync(path.join(target, 'stale.txt')), false)
   assert.ok(value.output.some(line => line.includes(path.join(target, 'dist-app/crabpad-vline'))), value.output.join('\n'))
 })
 
 for (const [name, failed, counterfactual] of [['success', false, false], ['failed extractor', true, false], ['omitted extractor', false, true]]) {
   test(`pipeline Naive stage preserves dependency and failure boundaries (${name})`, t => {
-    const tmp = path.join(ROOT, 'target/tmp')
-    fs.mkdirSync(tmp, { recursive: true })
-    const fixture = fs.mkdtempSync(path.join(tmp, 'build-pipeline-styles-'))
-    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }))
+    const fixture = ownedScratch(t, 'build-pipeline-styles-')
     fs.mkdirSync(path.join(fixture, 'tools'))
     for (const name of ['build-all.ps1', 'build-paths.ps1']) fs.copyFileSync(path.join(ROOT, 'tools', name), path.join(fixture, 'tools', name))
     const script = path.join(fixture, 'tools/build-all.ps1')

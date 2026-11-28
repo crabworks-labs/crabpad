@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
@@ -7,7 +8,7 @@ const {createScaffold}=require('../create-scaffold.cjs')
 const root=path.resolve(__dirname,'../..')
 
 test('fresh starter authors use the tested Input Radio Slider Modal and Select exports without Rust or product imports',t=>{
-  const parent=fs.mkdtempSync(path.join(root,'target/tmp/starter-controls-'))
+  const parent=fs.mkdtempSync(path.join(testTempRoot(root), 'starter-controls-'))
   const project=path.join(parent,'作者 controls')
   createScaffold(project)
   fs.writeFileSync(path.join(project,'src/App.vue'),`<script setup>

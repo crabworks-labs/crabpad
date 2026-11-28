@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -38,7 +39,7 @@ function assertInputsMatrix(stdout, files) {
 }
 
 test('real NInput Vue author renders focus input editing through QuickJS native CSS across themes and DPI', async t => {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'inputs-e2e-'))
   t.diagnostic(`Inputs native evidence=${out}`)

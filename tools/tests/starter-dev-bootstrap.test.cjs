@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -7,7 +8,7 @@ const { createScaffold } = require('../create-scaffold.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('cold dev diagnostics can start without compiling the broken author component', t => {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/dev-bootstrap-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'dev-bootstrap-'))
   const project = path.join(directory, 'broken author')
   createScaffold(project)
   fs.writeFileSync(path.join(project, 'src/App.vue'), '<script setup>const broken = </script>')

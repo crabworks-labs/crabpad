@@ -29,6 +29,7 @@ const repoRoot = path.resolve(positional[0] || scriptRoot)
 const separateOutput = Boolean(options['--out-root'] || process.env.CRABPAD_OUT_ROOT)
 const outRoot = path.resolve(options['--out-root'] || process.env.CRABPAD_OUT_ROOT || repoRoot)
 const target = path.resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target')
+const projectTemp = path.join(target, 'tmp')
 const tools = path.resolve(options['--tools'] || path.join(target, 'release', process.platform === 'win32' ? 'crabpad-tools.exe' : 'crabpad-tools'))
 const uiRoot = process.env.CRABPAD_UI_ROOT || path.join(repoRoot, 'ui')
 const naiveRoot = process.env.CRABPAD_NAIVE_ROOT || path.join(uiRoot, 'node_modules', 'naive-ui')
@@ -143,12 +144,12 @@ const adapter = (sink) => ({
   context: { ids: new Set(), styles: [] },
 })
 
-// 产品同款 Rust CSS parser；输入、中间表和原始日志留在新的 target scratch。
+// 产品同款 Rust CSS parser；输入、中间表和原始日志留在仓库外的项目 scratch。
 function parseComponentsWithRust(components) {
   if (!fs.existsSync(tools) || !fs.statSync(tools).isFile()) {
     throw new Error(`找不到 Rust CSS 编译器: ${tools}；先构建 release crabpad-tools，不能回退已删 JS parser`)
   }
-  const tmp = separateOutput ? path.join(outRoot, 'target', 'tmp') : path.join(target, 'tmp')
+  const tmp = projectTemp
   fs.mkdirSync(tmp, { recursive: true })
   const scratch = fs.mkdtempSync(path.join(tmp, 'naive-css-'))
   const inputs = path.join(scratch, 'ui', 'src')

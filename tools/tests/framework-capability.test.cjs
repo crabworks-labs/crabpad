@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -88,7 +89,7 @@ test('framework capability validator is fail-closed for malformed or overclaimed
 
 test('starter creation rejects an invalid matrix before creating output', () => {
   const { createScaffold } = require(path.join(root, 'tools/create-scaffold.cjs'))
-  const parent = fs.mkdtempSync(path.join(root, 'target/tmp/framework-capability-create-'))
+  const parent = fs.mkdtempSync(path.join(testTempRoot(root), 'framework-capability-create-'))
   const directory = path.join(parent, 'starter')
   const originalReadFileSync = fs.readFileSync
   fs.readFileSync = (file, ...args) => {

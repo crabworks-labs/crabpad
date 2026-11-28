@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -111,9 +112,9 @@ function verifyRun(trace, directory) {
 }
 
 const defaultDirectory = path.join(ROOT, 'target/bundles')
-const evidence = 'target/tmp/build-ui-target'
-const absoluteTarget = path.join(ROOT, evidence, 'absolute target 中文')
-const relativeTarget = path.join(evidence, 'relative target')
+const relativeEvidence = path.join(path.relative(ROOT, testTempRoot(ROOT)), 'build-ui-target')
+const absoluteTarget = path.join(testTempRoot(ROOT), 'build-ui-target', 'absolute target 中文')
+const relativeTarget = path.join(relativeEvidence, 'relative target')
 const cases = [
   { name: 'unset CARGO_TARGET_DIR preserves default repository bundles', target: undefined, directory: defaultDirectory },
   { name: 'empty CARGO_TARGET_DIR preserves default repository bundles', target: '', directory: defaultDirectory },

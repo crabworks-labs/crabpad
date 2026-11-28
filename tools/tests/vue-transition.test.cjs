@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -9,7 +10,7 @@ const plugins = require('../lib/ui-build-plugins.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('real Vue TransitionGroup and lifecycle share native FLIP midpoint, GPU, DOMRect, hit and cleanup', async t => {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive:true })
   const out = fs.mkdtempSync(path.join(tmp, 'vue-transition-e2e-'))
   t.diagnostic(`Vue lifecycle GPU evidence=${out}`)

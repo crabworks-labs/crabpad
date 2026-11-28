@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -6,7 +7,7 @@ const evidence = require('../lib/incremental-evidence.cjs')
 const root = path.resolve(__dirname, '../..')
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/incremental-evidence-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'incremental-evidence-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const source = path.join(directory, 'batch')
   fs.mkdirSync(source)

@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -15,7 +16,7 @@ function run(project, mode) {
 }
 
 test('starter E2E: independent project builds, renders scoped components, rejects bad edits and packages', t => {
-  const parent = fs.mkdtempSync(path.join(root, 'target/tmp/starter-e2e-'))
+  const parent = fs.mkdtempSync(path.join(testTempRoot(root), 'starter-e2e-'))
   const project = path.join(parent, '独立 作者页')
   createScaffold(project)
   const author = path.join(project, 'src/App.vue')

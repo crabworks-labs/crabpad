@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -10,7 +11,7 @@ const plugins = require('../lib/ui-build-plugins.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('real Vue scoped CSS transitions share GPU midpoint, geometry, events and idle deadlines', async t => {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'transition-e2e-'))
   t.diagnostic(`CSS transition evidence=${out}`)

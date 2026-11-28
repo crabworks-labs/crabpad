@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -10,7 +11,7 @@ const plugins = require('../lib/ui-build-plugins.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('actual Vue animated images advance GPU frames without duplicate loads and pause when hidden', async t => {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'animation-e2e-'))
   t.diagnostic(`Animation evidence=${out}`)

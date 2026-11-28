@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -8,7 +9,7 @@ const { createScaffold } = require('../create-scaffold.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('starter dev build seals template patches separately from script identity', t => {
-  const parent = fs.mkdtempSync(path.join(root, 'target/tmp/starter-dev-'))
+  const parent = fs.mkdtempSync(path.join(testTempRoot(root), 'starter-dev-'))
   const project = path.join(parent, 'page')
   createScaffold(project)
   const generations = []
@@ -41,7 +42,7 @@ test('starter dev build seals template patches separately from script identity',
     '--test', 'starter-hmr', '--', '--ignored', '--exact',
     'template_patch_preserves_component_state_and_updates_static_children', '--nocapture'], {
     cwd: root, encoding: 'utf8', timeout: 600000, maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, CARGO_TARGET_DIR: cargoTestTarget('starter-hmr'), CRABPAD_HMR_FIRST: generations[0], CRABPAD_HMR_SECOND: generations[1], TEMP: path.join(root, 'target/tmp'), TMP: path.join(root, 'target/tmp') },
+    env: { ...process.env, CARGO_TARGET_DIR: cargoTestTarget('starter-hmr'), CRABPAD_HMR_FIRST: generations[0], CRABPAD_HMR_SECOND: generations[1], TEMP: testTempRoot(root), TMP: testTempRoot(root) },
   })
   fs.writeFileSync(path.join(parent, 'hmr-probe.log'), `${probe.stdout || ''}${probe.stderr || ''}`)
   assert.ifError(probe.error)

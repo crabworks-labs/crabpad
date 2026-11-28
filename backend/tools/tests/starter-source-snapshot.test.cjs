@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -8,7 +9,7 @@ const compiler = require('../../../ui/node_modules/@vue/compiler-sfc')
 const root = path.resolve(__dirname, '../../..')
 
 test('source snapshot retains consumed bytes and refuses changed or unobserved inputs', () => {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/source-state-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'source-state-'))
   const file = path.join(directory, 'value.js')
   fs.writeFileSync(file, 'export default 1')
   const sources = createBuildSources()
@@ -23,7 +24,7 @@ const first = '<script setup>const value="source-A"</script><template><p>{{ valu
 const second = '<script setup>const value="source-B"</script><template><p>changed {{ value }}</p></template><style>p{color:blue}</style>'
 
 test('all SFC virtual modules consume the same build source snapshot', () => {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/build-source-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'build-source-'))
   const file = path.join(directory, 'Page.vue')
   fs.writeFileSync(file, first)
   const source = new Map([[file, fs.readFileSync(file, 'utf8')]])
@@ -41,7 +42,7 @@ test('all SFC virtual modules consume the same build source snapshot', () => {
 })
 
 test('dev identity uses the bundle source snapshot, not later live file contents', () => {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/identity-source-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'identity-source-'))
   const file = path.join(directory, 'Page.vue')
   fs.writeFileSync(file, first)
   const before = devIdentity([file], directory, compiler, hash)

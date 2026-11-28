@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -7,7 +8,7 @@ const { createScaffold } = require('../create-scaffold.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('standalone package excludes build-only files and seals its executable and launcher', t => {
-  const parent = fs.mkdtempSync(path.join(root, 'target/tmp/starter-package-'))
+  const parent = fs.mkdtempSync(path.join(testTempRoot(root), 'starter-package-'))
   const project = path.join(parent, '独立 目录包')
   createScaffold(project)
   const result = spawnSync(process.execPath, [path.join(project, 'native/cli.cjs'), 'package'], {
@@ -60,7 +61,7 @@ const crypto = require('node:crypto')
 const { packageStandalone, verifyStandaloneCandidate } = require('../lib/scaffold-package.cjs')
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 function fixture(t) {
-  const projectRoot = fs.mkdtempSync(path.join(root, 'target/tmp/package-contract-'))
+  const projectRoot = fs.mkdtempSync(path.join(testTempRoot(root), 'package-contract-'))
   const source = path.join(projectRoot, 'target/build/test-generation')
   const runtime = path.join(projectRoot, 'native/crabpad-native.exe')
   const generated = require('../../backend/tools/tests/helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(projectRoot, 'generated-fixture'))

@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -9,7 +10,7 @@ const root = path.resolve(__dirname, '../..')
 test('stylec compiles standalone CSS with the same parser and table encoder as product styles', t => {
   const manifest = path.join(root, 'backend/crates/crabpad-stylec/Cargo.toml')
   assert.ok(fs.existsSync(manifest), 'independent CSS compiler crate is required')
-  const out = fs.mkdtempSync(path.join(root, 'target/tmp/stylec-'))
+  const out = fs.mkdtempSync(path.join(testTempRoot(root), 'stylec-'))
   const input = path.join(out, 'author.css')
   const table = path.join(out, 'author.tbl')
   fs.writeFileSync(input, '.card { width: 80px; height: 20px; color: #123456 }')

@@ -33,7 +33,9 @@ CrabPad = **Rust 原生宿主（winit + wgpu + cosmic-text + Taffy）+ QuickJS �
 ## 快速命令
 
 ```sh
-pwsh -File tools/build-all.ps1 -Test -Checks  # 从零构建；红闸不组包
+pwsh -File tools/build-all.ps1 -PrepareChecks -Test  # 第一段：从零构建，准备新采集
+# 外部官方 Browser Use 采集本轮六帧及 102 配对后，保持相同 target：
+pwsh -File tools/build-all.ps1 -FinishChecks         # 第二段：验同一构建，红闸不组包
 cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1
 node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"
 node tools/verify.cjs                # 18 项；缺官方浏览器采集仍 FAIL

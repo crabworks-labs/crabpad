@@ -2,6 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 
 const root = path.resolve(__dirname, '../..')
 const matrixPath = path.join(root, 'tools/css-capabilities.json')
@@ -74,7 +75,7 @@ test('CSS matrix validation rejects overclaims, missing evidence, duplicates, an
 
 test('starter creation rejects invalid CSS capabilities before attempting output creation', () => {
   const { createScaffold } = require('../create-scaffold.cjs')
-  const directory = path.join(root, 'target/tmp/css-capability-' + require('node:crypto').randomUUID(), 'starter')
+  const directory = path.join(testTempRoot(root), 'css-capability-' + require('node:crypto').randomUUID(), 'starter')
   const originalReadFileSync = fs.readFileSync
   const originalMkdirSync = fs.mkdirSync
   fs.readFileSync = (file, ...args) => {

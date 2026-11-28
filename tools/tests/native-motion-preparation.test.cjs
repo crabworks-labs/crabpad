@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 // Preparation/CLI wiring unit tests, NOT real scaffold/license/build/native acceptance.
 // Real author bytes, real preparer/motionSource, real Vue compiler. Only external
 // createScaffold/build adapters and output I/O are substituted; no child is spawned.
@@ -15,7 +16,7 @@ const { parse, compileScript } = require('../../ui/node_modules/@vue/compiler-sf
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 
 function harness({ cli, buildError } = {}) {
-  const project = path.join(root, 'target/tmp/motion-wiring-unit/作者 project')
+  const project = path.join(testTempRoot(root), 'motion-wiring-unit/作者 project')
   const generation = path.join(project, 'target/dev/generation-unit')
   const disk = new Map(), builds = [], stdout = [], stderr = []
   const state = { created: false, createCalls: 0, exitCode: 0 }

@@ -8,16 +8,14 @@ const esbuild = require(path.join(__dirname, '../../ui/node_modules/esbuild'))
 const plugins = require('../lib/ui-build-plugins.cjs')
 
 const ROOT = path.resolve(__dirname, '../..')
-const TARGET = path.join(ROOT, 'target')
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const DEFINE = {
   'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true',
   __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
 }
 
 function fixture(prefix) {
-  const parent = path.join(TARGET, 'tmp')
-  fs.mkdirSync(parent, { recursive: true })
-  return fs.mkdtempSync(path.join(parent, prefix))
+  return fs.mkdtempSync(path.join(testTempRoot(ROOT), prefix))
 }
 
 function copySource(from, to) {

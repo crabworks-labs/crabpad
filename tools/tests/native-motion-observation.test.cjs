@@ -1,3 +1,5 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
+const { selectedTarget } = require('./helpers/cargo-target.cjs')
 // Real observer/CLI and real classifier with in-memory process/FS/clock adapters.
 // Synthetic logs here are unit controls, NOT native, GPU, desktop or CPU evidence.
 const test = require('node:test')
@@ -15,8 +17,8 @@ const buildId = 'motion-observation-unit'
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 
 function harness(options = {}) {
-  const project = path.join(root, 'target/tmp/motion-observation-unit/作者 project')
-  const output = path.join(root, 'target/tmp/motion-observation-unit/evidence')
+  const project = path.join(testTempRoot(root), 'motion-observation-unit/作者 project')
+  const output = path.join(selectedTarget(), 'tmp/motion-observation-unit/evidence')
   const generation = path.join(project, 'target/dev/generation-unit')
   const runtime = path.join(project, 'native/crabpad-native.exe'), author = path.join(project, 'src/App.vue')
   const disk = new Map(), directories = new Set(), requests = [], messages = []

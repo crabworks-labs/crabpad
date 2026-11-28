@@ -249,7 +249,14 @@ function run(directory = current(), dev = false) {
 }
 async function main(mode) {
   if (mode === 'build') return build(process.argv.includes('--dev'))
-  if (mode === 'run') return run()
+  if (mode === 'run') {
+    const child = run()
+    // 'error' reports a launch failure; 'close' also covers a started runtime
+    // rejecting its snapshot. Do not truncate inherited output with process.exit().
+    const [code, signal] = await new Promise(resolve => child.once('close', (c, s) => resolve([c, s])))
+    process.exitCode = !signal && Number.isInteger(code) && code >= 0 ? code : 1
+    return
+  }
   if (mode === 'package') {
     const source = await build()
     const javascript = require('./tools/audit-scaffold-licenses.cjs').jsPackages(path.join(source, 'metafile.json'), {

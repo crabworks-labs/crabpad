@@ -77,7 +77,14 @@ if hasattr(sys.stdout, "reconfigure"):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 TOOLS_DIRS = (os.path.join(ROOT, "tools"), os.path.join(ROOT, "backend", "tools"))
-SCRATCH = os.path.join(ROOT, "target", "tmp")
+def _selected_target():
+    configured = os.environ.get("CARGO_TARGET_DIR")
+    if not configured:
+        return os.path.join(ROOT, "target")
+    return os.path.abspath(configured if os.path.isabs(configured) else os.path.join(ROOT, configured))
+
+
+SCRATCH = os.path.abspath(os.environ.get("CRABPAD_TEST_TMP") or os.path.join(_selected_target(), "tmp"))
 LEDGER = os.path.join(ROOT, "docs", "native-runtime", "parity-ledger.md")
 # 守卫只看意图不苛求引号风格（本目录剩余的 python 工具单/双引号并用）
 GUARD_MARKERS = ("reconfigure(", "utf-8")
@@ -251,7 +258,7 @@ def _fixture_path(file):
         raise ValueError("Fixture path rejects parent traversal")
     file = os.path.abspath(file)
     if os.path.commonpath((SCRATCH, file)) != SCRATCH or file == SCRATCH:
-        raise ValueError("Fixture path must remain under target/tmp")
+        raise ValueError("Fixture path must remain under the external project temp root")
     if os.path.normcase(os.path.realpath(file)) != os.path.normcase(file):
         raise ValueError("Fixture path rejects links")
     return file
@@ -264,7 +271,7 @@ def _scratch():
 
 
 def _write(file, value):
-    """只在本轮 target/tmp 夹具中创建文件，不覆盖任何既存路径。"""
+    """Create files only in the selected target/tmp fixture for this run; never overwrite existing paths."""
     file = _fixture_path(file)
     data = value.encode("utf-8") if isinstance(value, str) else value
     fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

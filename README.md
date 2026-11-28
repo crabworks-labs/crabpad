@@ -64,18 +64,28 @@ target/                             默认构建输出；不入库
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
-# 从零构建；先保全 target 中需要留底的证据
-pwsh -File tools/build-all.ps1 -Test -Checks
+# 第一段：选定空的构建目录，从零构建、跑 workspace all-targets，准备本轮采集页；不组包
+pwsh -File tools/build-all.ps1 -PrepareChecks -Test
+# 按输出用官方 Browser Use 采集 Webref 六帧和 layout 102 配对，使用本轮 runId。
+# 第二段：保持相同 CARGO_TARGET_DIR，不清理、不重建；完整验收绿后才组包
+pwsh -File tools/build-all.ps1 -FinishChecks
 ```
 
-该入口依次清空输出、重打五档 bundle、编译工具与规则表、测试、构建 release、封印 bundle、运行全部闸门，再组包。闸门红了不组包。
+准备成功不等于验收通过。已有采集先归档或另选 `target/` 下新的子目录；不要靠移动旧图、改清单或 `-SkipClean` 接续另一代构建。两份结果的位置及续验规则见[构建与发布设计](docs/build-release/design.md#正式验收分两段)。
 
 工作区根 `Cargo.toml` 是 virtual workspace，`default-members = ["backend"]`。
 裸 Cargo 命令保留产品默认目标；**全仓构建或测试必须加 `--workspace`**。
 需要单独排查时，在仓库根执行：
 
 ```powershell
-$env:TEMP = "$PWD\target\tmp"; $env:TMP = $env:TEMP
+$repoRoot = (Resolve-Path $PWD).Path
+. .\tools\build-paths.ps1
+$targetDir = (Resolve-BuildPaths $repoRoot).Target
+$env:CARGO_TARGET_DIR = $targetDir
+$testTmp = Join-Path $targetDir 'tmp'
+$env:TEMP = $testTmp
+$env:TMP = $testTmp
+$env:CRABPAD_TEST_TMP = $testTmp
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 node tools/build-ui.cjs
 cargo build --offline --locked --release -p crabpad --bin crabpad-tools
@@ -134,7 +144,7 @@ node backend/tools/create-scaffold.cjs target/my-starter
 
 ## 安装与数据
 
-`tools/build-all.ps1 -Checks -Installer` 在闸门通过后生成目录包/zip及 Inno Setup 安装器；版本来自 `backend/Cargo.toml`。
+`tools/build-all.ps1 -FinishChecks -Installer` 在本轮闸门通过后生成目录包/zip及 Inno Setup 安装器；版本来自 `backend/Cargo.toml`。
 包内必需字体、插件和 ASR 资产先校验再拷贝，缺件即中止。实际体积随本轮资产与构建记录报告，不拿历史体积作为当前结论。
 
 设置数据根保持现有策略：`CRABPAD_DATA_ROOT` 显式覆盖；便携包 `Data/portable.marker` 存在时用包内 `Data/`，否则使用 `%APPDATA%/CrabPadVline`。
@@ -144,6 +154,6 @@ node backend/tools/create-scaffold.cjs target/my-starter
 
 - 中文 PowerShell 文件必须 UTF-8 BOM；GUI 子程序必须等待真实退出。
   `Invoke-WaitedBuildProcess` 使用 `ProcessStartInfo`、`UseShellExecute=false`，不要用 PS 5.1 的空 `ExitCode` 或陈旧 `$LASTEXITCODE`。
-- TEMP/TMP 指向当前输出的 `tmp/`；杀毒锁定或权限错误如实报告，不删闸门绕过。
+- 测试运行生成的临时数据统一写入所选 `<target>/tmp`；`TEMP/TMP/CRABPAD_TEST_TMP` 由 `build-all.ps1` 绑定，归档验收证据仍按规则放在 `.tmp/test-evidence/`；杀毒锁定或权限错误如实报告，不删闸门绕过
 - 桌面像素真值用 BitBlt，PrintWindow 只能帮助判断窗口是否在画；由当前模型直接看图，不默认外传。
 - 守则、符号索引与已知陷阱见 [AGENTS.md](AGENTS.md)。

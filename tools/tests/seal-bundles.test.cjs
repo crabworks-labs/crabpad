@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -12,7 +13,7 @@ const BUILD = 'seal-bundles-test'
 function fixture() {
   assert.ok(fs.existsSync(SCRIPT), 'clean build must provide the native bundle manifest step')
   const { sealBundles } = require(SCRIPT)
-  const bundleDir = fs.mkdtempSync(path.join(ROOT, 'target/tmp/seal-bundles-'))
+  const bundleDir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'seal-bundles-'))
   fs.writeFileSync(path.join(bundleDir, 'build-id.txt'), `${BUILD}\n`)
   for (const name of NAMES) fs.writeFileSync(path.join(bundleDir, name), `/*! crabpad-build-id: ${BUILD} */\nmodule.exports = {};\n`)
   const target = path.resolve(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'))
@@ -37,7 +38,7 @@ test('bundle seal: native writer seals the complete current generation before pa
 
 test('bundle seal: a missing selected runtime never falls back to the root release', () => {
   const previous = process.env.CARGO_TARGET_DIR
-  process.env.CARGO_TARGET_DIR = fs.mkdtempSync(path.join(ROOT, 'target/tmp/seal-selected-target-'))
+  process.env.CARGO_TARGET_DIR = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'seal-selected-target-'))
   try {
     const { bundleDir, seal } = fixture()
     assert.throws(seal, /ENOENT|not found|cannot find/i)

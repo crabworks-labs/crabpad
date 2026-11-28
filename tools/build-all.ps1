@@ -3,7 +3,8 @@
 #   powershell -File tools/build-all.ps1              # ⓪–④：先清空构建目录，再出可运行目录包 + zip
 #   powershell -File tools/build-all.ps1 -Installer    # ⓪–⑤：再打 Inno 安装器
 #   powershell -File tools/build-all.ps1 -Test         # 跑单测（默认不跑，release 前建议带上）
-#   powershell -File tools/build-all.ps1 -Checks       # 跑全套闸门（node tools/verify.cjs，默认不跑）
+#   powershell -File tools/build-all.ps1 -PrepareChecks -Test # 从零构建并准备本轮采集页；不验收/组包
+#   powershell -File tools/build-all.ps1 -FinishChecks        # 官方外部采集后续验同一构建，绿后组包
 #   powershell -File tools/build-all.ps1 -SkipClean    # 保留增量缓存（赶时间用，见 ⓪ 说明）
 #   node tools/clean-target.cjs                        # 散测/散跑后清理 target（2026-11-19 起
 #                                                       # 保留 release+bundles+样式报告；--all 全清）
@@ -17,7 +18,7 @@
 #   ②b crabpad-tools.exe styles                → backend/crates/crabpad-runtime/src/vline/native-styles.tbl（编译期内嵌）
 #   ②c node backend/tools/vue-nativec/extract-naive.mjs → 同目录 native-naive.tbl
 #   ③ cargo build --release --workspace        → 所有产品、运行时与工具入口
-#   ④ node tools/verify.cjs（仅 -Checks）      → 18 条闸门（含两处完整 Node 测试集），任一红即中止
+#   ④ -FinishChecks（别名 -Checks）            → 复核构建身份，运行原 verify，任一红即中止
 #   ⑤ tools/package-app.ps1                   → target/dist-app/crabpad-vline/（外置资产 +
 #                                                 assets.manifest.json 对账清单）+ zip
 #   ⑥ tools/build-installer-vline.ps1         → target/installer/CrabPad-VLine-Setup-<ver>.exe
@@ -35,7 +36,8 @@
 param(
     [switch]$Installer,
     [switch]$Test,
-    [switch]$Checks,
+    [switch]$PrepareChecks,
+    [Alias('Checks')][switch]$FinishChecks,
     [switch]$SkipUi,
     [switch]$SkipStyles,
     [switch]$SkipPackage,
@@ -46,8 +48,32 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'build-paths.ps1')
 $paths = Resolve-BuildPaths $repoRoot
 $targetDir = $paths.Target
+$testTemp = Join-Path $targetDir 'tmp'
 $env:CARGO_TARGET_DIR = $targetDir
+$env:TEMP = $testTemp
+$env:TMP = $testTemp
+$env:CRABPAD_TEST_TMP = $testTemp
 Set-Location $repoRoot
+if ($PrepareChecks -and -not $Test) {
+    throw '-PrepareChecks 必须同时指定 -Test；缺少测试不得创建验收交接收据'
+}
+if ($FinishChecks -and ($PrepareChecks -or $Test -or $SkipClean -or $SkipUi -or $SkipStyles)) {
+    throw '续验不清理、不重建：先 -PrepareChecks -Test，官方采集后单独 -FinishChecks'
+}
+if ($PrepareChecks -and ($SkipClean -or $SkipUi -or $SkipStyles -or $Installer)) {
+    throw '-PrepareChecks 要求完整从零构建；安装器只能在续验通过后生成'
+}
+if ($SkipPackage -and $Installer) { throw '-Installer 不能与 -SkipPackage 合用' }
+if ($PrepareChecks) {
+    # 原 Webref 准备器只接受仓库 target 或其子目录；在不可逆的清理之前报告。
+    $captureBase = Join-Path $repoRoot 'target'
+    if ($targetDir -ne $captureBase -and -not $targetDir.StartsWith($captureBase + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "官方 Webref 准备要求在 $captureBase 或其子目录选择构建目录；尚未清理 $targetDir"
+    }
+}
+if ($SkipClean -and (Test-Path -LiteralPath (Join-Path $targetDir 'check-handoff'))) {
+    throw '此构建正保留采集交接；使用 -FinishChecks，或为另一代构建选择全新 target'
+}
 
 function Invoke-Step([string]$name, [scriptblock]$body) {
     Write-Output ''
@@ -58,47 +84,49 @@ function Invoke-Step([string]$name, [scriptblock]$body) {
     Write-Output "--- [$name] 用时 $([math]::Round(((Get-Date) - $t0).TotalSeconds, 1))s"
 }
 
-if (-not $SkipClean) {
-    Invoke-Step '0 清空构建目录' {
-        if (Test-Path $targetDir) {
-            # cargo clean 走它自己的记账删除（长路径 .fingerprint/incremental 由它处理），
-            # 删完再兜一层：非 cargo 产物（dist-app、--shot* 落盘的 BMP/PNG）不在它账上。
+function Build-Release {
+    if (-not $SkipClean -and (Test-Path -LiteralPath $targetDir)) {
+        Invoke-Step '0 清空构建目录' {
             Assert-PlainBuildTree $targetDir
+            node tools/clean-target.cjs --check-only
+            if ($LASTEXITCODE -ne 0) { throw "采集输入预检失败，未清理 $targetDir（exit=$LASTEXITCODE）" }
             cargo clean --offline
             if ($LASTEXITCODE -ne 0) { throw "cargo clean 失败（exit=$LASTEXITCODE）" }
-            if (Test-Path $targetDir) { Remove-Item -LiteralPath $targetDir -Recurse -Force }
-            # 真清干净才算成——静默残留会让下一轮"全量构建"其实是增量
-            if (Test-Path $targetDir) { throw "构建目录未清空：$targetDir（请关闭占用 exe 的进程）" }
+            # 非 Cargo 产物也必须清零；尚不存在的目标没有子进程退出码可读。
+            if (Test-Path -LiteralPath $targetDir) { Remove-Item -LiteralPath $targetDir -Recurse -Force }
+            if (Test-Path -LiteralPath $targetDir) { throw "构建目录未清空：$targetDir（请关闭占用 exe 的进程）" }
         }
-        $LASTEXITCODE = 0
     }
+
+    New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
+
+    if (-not $SkipUi) {
+        Invoke-Step '1 前端 bundle（build-ui.cjs）' { node tools/build-ui.cjs }
+    }
+    if (-not $SkipStyles) {
+        # 必须先构建本轮工具壳；上一代判据不能证明本轮规则表。
+        Invoke-Step '2 工具壳（crabpad-tools）' { cargo build --offline --locked --release --bin crabpad-tools }
+        Invoke-Step '2b CSS 规则表（crabpad-tools styles）' {
+            $toolsExe = Join-Path $targetDir 'release\crabpad-tools.exe'
+            & $toolsExe styles
+        }
+        Invoke-Step '2c Naive 规则表（extract-naive）' { node backend/tools/vue-nativec/extract-naive.mjs }
+    }
+    if ($Test) {
+        Invoke-Step '单测（-Test）' { cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1 }
+    }
+    Invoke-Step '3 Rust release' { cargo build --offline --locked --release --workspace }
+    Invoke-Step '3b Bundle 清单（seal-bundles.cjs）' { node tools/seal-bundles.cjs }
 }
 
-$env:TEMP = Join-Path $targetDir 'tmp'
-$env:TMP = $env:TEMP
-New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
-
-if (-not $SkipUi) {
-    Invoke-Step '1 前端 bundle（build-ui.cjs）' { node tools/build-ui.cjs }
-}
-if (-not $SkipStyles) {
-    # ⓪ 把 target/ 整份清空，工具壳也在被清之列，故 styles 之前必须先把它编出来——
-    # 否则这一步要么找不到 exe，要么更糟：跑到**上一代**的 tools exe（判据已过期却全绿）。
-    Invoke-Step '2 工具壳（crabpad-tools）' { cargo build --offline --locked --release --bin crabpad-tools }
-    Invoke-Step '2b CSS 规则表（crabpad-tools styles）' {
-        $toolsExe = Join-Path $targetDir 'release\crabpad-tools.exe'
-        & $toolsExe styles
+if ($FinishChecks) {
+    Invoke-Step '4 全套闸门（同一构建）' { node tools/build-handoff.cjs verify }
+} else {
+    Build-Release
+    if ($PrepareChecks) {
+        Invoke-Step '准备本轮官方外部采集（NOT_RUN）' { node tools/build-handoff.cjs prepare }
+        return
     }
-    Invoke-Step '2c Naive 规则表（extract-naive）' { node backend/tools/vue-nativec/extract-naive.mjs }
-}
-if ($Test) {
-    Invoke-Step '单测（-Test）' { cargo test --offline --locked --release --workspace --lib -- --test-threads=1 }
-}
-Invoke-Step '3 Rust release' { cargo build --offline --locked --release --workspace }
-Invoke-Step '3b Bundle 清单（seal-bundles.cjs）' { node tools/seal-bundles.cjs }
-if ($Checks) {
-    # verify.cjs 自己逐条打印退出码/verdict 并以「失败项数」决定退出码；这里只认它的终态退出码。
-    Invoke-Step '4 全套闸门（verify.cjs）' { node tools/verify.cjs }
 }
 if (-not $SkipPackage) {
     Invoke-Step '5 组包（package-app）' {
@@ -113,7 +141,7 @@ if ($Installer) {
 
 $pkg = $paths.Package
 Write-Output ''
-Write-Output "可运行目录 = $pkg（双击 crabpad.exe 即真实整壳档，无需 run.bat）"
+if (-not $SkipPackage) { Write-Output "可运行目录 = $pkg（双击 crabpad.exe 即真实整壳档，无需 run.bat）" }
 if ($Installer) {
     $version = (Select-String -Path (Join-Path $repoRoot 'backend/Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
         Select-Object -First 1).Matches.Groups[1].Value

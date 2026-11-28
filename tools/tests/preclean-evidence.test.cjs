@@ -3,11 +3,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { preserve } = require('../lib/preclean-evidence.cjs')
-const root = path.resolve(__dirname, '../..')
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/preclean-evidence-'))
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const directory = require('./helpers/cargo-target.cjs').ownedScratch(t, 'preclean-evidence-')
   const source = path.join(directory, 'target')
   fs.mkdirSync(path.join(source, 'tmp'), { recursive: true })
   fs.mkdirSync(path.join(source, 'release'), { recursive: true })
@@ -17,6 +15,22 @@ function fixture(t) {
   fs.writeFileSync(path.join(source, 'release/disposable.rlib'), 'regenerable cache\n')
   return { directory, source, destination: path.join(directory, 'archive') }
 }
+
+test('preclean keeps complete and interrupted Node file receipts byte-for-byte, without certifying them', t => {
+  const f = fixture(t)
+  const name = 'verify/node-test-files.jsonl'
+  const bytes = Buffer.from('{"kind":"file-end","file":"已结束"}\r\n{"kind":"file-be')
+  fs.mkdirSync(path.join(f.source, 'verify'))
+  fs.writeFileSync(path.join(f.source, name), bytes)
+  fs.writeFileSync(path.join(f.source, 'tmp/unrelated.jsonl'), 'not a gate receipt')
+  preserve(f.source, f.destination)
+  const inventory = JSON.parse(fs.readFileSync(path.join(f.destination, 'preservation.json')))
+  assert.ok(inventory.files[name], 'interrupted gate 13 journal missing from preservation inventory')
+  assert.deepEqual(fs.readFileSync(path.join(f.destination, 'payload', name)), bytes)
+  assert.equal(inventory.files[name].sha256, require('node:crypto').createHash('sha256').update(bytes).digest('hex'))
+  assert.equal(inventory.status, 'PRESERVATION_NOT_RELEASE_VALIDATION')
+  assert.ok(!inventory.files['verify/verdict.txt'] && !inventory.files['tmp/unrelated.jsonl'])
+})
 
 test('preclean evidence preserves raw logs, fixture sources and selected binaries, not compiler caches', t => {
   const f = fixture(t)

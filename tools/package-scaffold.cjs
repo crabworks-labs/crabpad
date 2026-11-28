@@ -156,9 +156,11 @@ function verifyCandidate(directory, expectedBuildId) {
   return { buildId, files: [...manifest.assets].sort((a, b) => a.path.localeCompare(b.path)) }
 }
 function nativeRun(file, args, root) {
+  const temporary = path.resolve(root, '..', '..', '.tmp', 'te')
+  fs.mkdirSync(temporary, { recursive: true })
   return spawnSync(file, args, {
     cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 4 * 1024 * 1024,
-    env: { ...process.env, TEMP: path.join(root, 'target/tmp'), TMP: path.join(root, 'target/tmp') },
+    env: { ...process.env, TEMP: temporary, TMP: temporary },
   })
 }
 function checkedRun(run, file, args, root) {

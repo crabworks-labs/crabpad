@@ -21,7 +21,7 @@
 //   ⇒ 两套档的结论只在 stdout 的 verdict 行里，所以这里按「退出码 0 且 verdict 为真」
 //     双闸收口。只改 Rust 退出码并不解决「打印与判据分家」，口径写在闸门这一边。
 //
-// TEMP/TMP 指向选定构建目录的 tmp；验收原始输出在清空构建目录前归档到 .tmp/test-evidence。
+// TEMP/TMP 指向所选 target/tmp；验收原始输出在 target/verify 归档后仍按规则写入 .tmp/test-evidence。
 // 新构建的 exe 在沙箱里对 `%LOCALAPPDATA%` 无写权限，出图与测试链路会 PermissionDenied。
 
 const { spawnSync } = require('child_process')
@@ -41,7 +41,8 @@ const NODE_JOURNAL = path.join(SHOT_DIR, 'node-test-files.jsonl')
 const NODE_GLOBS = ['tools/tests/*.test.cjs', 'backend/tools/tests/*.test.cjs']
 const TMP = path.join(TARGET, 'tmp')
 
-const ENV = { ...process.env, TEMP: TMP, TMP }
+const ENV = { ...process.env, CARGO_TARGET_DIR: TARGET, CRABPAD_TEST_TMP: TMP, TEMP: TMP, TMP }
+fs.mkdirSync(TMP, { recursive: true })
 for (const key of Object.keys(ENV)) {
   if (key.toUpperCase() === 'CRABPAD_NODE_TEST_JOURNAL') delete ENV[key]
 }
@@ -167,11 +168,20 @@ function gateNodeTests(out, res) {
 }
 
 const gateShotAppFull = (out, res) => {
-  const done = out.match(/shot-app: done fails=(\d+)/)
-  const frames = (out.match(/assert=PASS/g) || []).length
+  const lines = out.split(/\r?\n/)
+  const terminals = lines.filter(l => l.startsWith('shot-app: done fails='))
+  const done = /^shot-app: done fails=(\d+)\b/.exec(terminals[0] || '')
+  const plan = /^shot-app: done fails=\d+ plan=([a-z0-9,-]+) /.exec(terminals[0] || '')?.[1].split(',') || []
+  const observed = lines.flatMap(l => /^shot-app: ([a-z0-9-]+) saved=.+ assert=PASS$/.exec(l)?.[1] || [])
+  const frames = observed.length
   // 两类红都要看见：帧级 `assert=FAIL`（连带归因行），以及 single_rope /
   // picker-no-select 这类**不进帧账目**的结构级 `shot-app: xxx FAIL`。
-  const bad = (out.match(/^[^\n]*(?:assert=FAIL|归因|shot-app: [a-z_]+ FAIL)[^\n]*$/gm) || []).slice(-14)
+  const bad = (out.match(/^[^\n]*(?:assert=FAIL|归因|shot-app: [\w-]+ FAIL)[^\n]*$/gm) || []).slice(-14)
+  if (terminals.length !== 1 || !terminals[0].endsWith(' PASS(app-full 帧表全绿)') ||
+      lines.filter(l => l.startsWith('shot-app:')).at(-1) !== terminals[0]) bad.push(`终态缺失、重复、非绿或非末行：${terminals.length} 条`)
+  if (!plan.length || new Set(plan).size !== plan.length || observed.join(',') !== plan.join(',')) {
+    bad.push(`帧表不匹配：实际=${observed.join(',')}；预期=${plan.join(',') || '未声明'}`)
+  }
   const ok =
     !res.error && res.status === 0 && !!done && Number(done[1]) === 0 && frames > 0 && bad.length === 0
   return {
@@ -186,10 +196,12 @@ const gateShotAppFull = (out, res) => {
 const gateShotVline = (out, res) => {
   const wants = ['点击回流生效', 'img 解码像素上屏']
   const lines = (out.match(/^shot-vline: .*$/gm) || []).filter((l) => /PASS\(|FAIL\(/.test(l))
-  const missing = wants.filter((w) => !lines.some((l) => l.includes(`PASS(${w})`)))
-  const bad = lines
-    .filter((l) => l.includes('FAIL('))
-    .concat(missing.map((m) => `期望 verdict 缺失：PASS(${m})`))
+  const bad = lines.filter(l => l.includes('FAIL('))
+  for (const want of wants) {
+    const n = lines.filter(l => l.trimEnd().endsWith(` PASS(${want})`)).length
+    if (n !== 1) bad.push(`期望恰好一次 PASS(${want})，实际 ${n} 次`)
+  }
+  if (lines.length !== wants.length) bad.push(`verdict 行数：实际 ${lines.length}，预期 ${wants.length}`)
   return {
     ok: !res.error && res.status === 0 && bad.length === 0,
     detail: `exit=${res.status} verdict=${lines.length}/${wants.length}`,

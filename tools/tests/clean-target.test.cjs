@@ -8,10 +8,7 @@ const ROOT = path.resolve(__dirname, '../..')
 const CLI = path.join(ROOT, 'tools/clean-target.cjs')
 
 function fixture(t) {
-  const tmp = path.join(ROOT, 'target/tmp')
-  fs.mkdirSync(tmp, { recursive: true })
-  const directory = fs.mkdtempSync(path.join(tmp, 'clean-target-'))
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const directory = require('./helpers/cargo-target.cjs').ownedScratch(t, 'clean-target-')
   const target = path.join(directory, 'target')
   fs.mkdirSync(target)
   return { directory, target }
@@ -20,6 +17,18 @@ function put(file, bytes = 'owned fixture output') {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, bytes, { flag: 'wx' })
 }
+
+test('both cleanup modes protect configured capture inputs and discover official capture manifests before deletion', t => {
+  for (const all of [false, true]) for (const which of ['CRABPAD_WEBREF_BROWSER_RESULTS', 'CRABPAD_LAYOUT_BROWSER_RESULTS', 'manifest']) {
+    const { directory, target } = fixture(t)
+    const file = path.join(target, 'evidence', which === 'manifest' ? 'capture-manifest.json' : 'custom-result.json')
+    put(file, 'external input'); put(path.join(target, 'a-sentinel.txt'))
+    const env = which === 'manifest' ? {} : { [which]: path.relative(directory, file) }
+    assert.throws(() => cleanTarget(directory, env, all), /capture|采集/i)
+    assert.equal(fs.readFileSync(file, 'utf8'), 'external input')
+    assert.ok(fs.existsSync(path.join(target, 'a-sentinel.txt')))
+  }
+})
 
 test('cleanup target is checkout-relative and rejects source, evidence, ancestor and drive roots', () => {
   for (const value of [undefined, '']) assert.equal(targetDirectory(ROOT, { CARGO_TARGET_DIR: value }), path.join(ROOT, 'target'))
@@ -38,6 +47,16 @@ test('default cleanup preserves current binaries and every required gate input b
   assert.equal(result.errors, 0)
   for (const name of ['release/current.exe', 'bundles/current.cjs', 'webref/current.html', 'layoutref/current.html',
     'native-styles.json', '.rustc_info.json', 'CACHEDIR.TAG']) assert.ok(fs.existsSync(path.join(target, name)), name)
+})
+
+test('check-only never deletes even a fully disposable target', t => {
+  const { target } = fixture(t)
+  put(path.join(target, 'scratch.txt'), 'still here')
+  const r = spawnSync(process.execPath, [CLI, '--check-only'], {
+    env: { ...process.env, CARGO_TARGET_DIR: target }, encoding: 'utf8', windowsHide: true, timeout: 10000,
+  })
+  assert.ifError(r.error); assert.equal(r.status, 0, r.stderr)
+  assert.equal(fs.readFileSync(path.join(target, 'scratch.txt'), 'utf8'), 'still here')
 })
 
 test('all cleanup actually removes release and bundles rather than leaving stale compiled output', t => {

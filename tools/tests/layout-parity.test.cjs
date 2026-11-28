@@ -5,6 +5,14 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 const ROOT = path.resolve(__dirname, '../..')
+const { selectedTarget } = require('./helpers/cargo-target.cjs')
+const TARGET = selectedTarget()
+process.env.CARGO_TARGET_DIR = TARGET
+function scratch(prefix) {
+  const tmp = path.join(TARGET, 'tmp')
+  fs.mkdirSync(tmp, { recursive: true })
+  return fs.mkdtempSync(path.join(tmp, prefix))
+}
 function optional(file) {
   const full = path.join(ROOT, file)
   return fs.existsSync(full) ? require(full) : {}
@@ -281,7 +289,7 @@ test('check-layout import is inert and main never treats a missing native binary
   const check = optional('tools/check-layout.cjs')
   assert.equal(typeof check.main, 'function', 'check-layout exports main() without running on require')
   const logs = []
-  const code = await check.main(['--exe', path.join(ROOT, 'target', 'definitely-missing-layout.exe')], { log: (s) => logs.push(s) })
+  const code = await check.main(['--exe', path.join(TARGET, 'definitely-missing-layout.exe')], { log: (s) => logs.push(s) })
   assert.equal(code, 1)
   assert.ok(logs.some((s) => /FAIL/.test(s)))
   assert.ok(!logs.some((s) => /verdict: PASS/.test(s)))
@@ -297,7 +305,7 @@ test('provenance: native must match the current author stylesheet and native bun
 test('layout builder is import-safe and emits one browser bundle with real fixture CSS and a source seal under target', async () => {
   const builder = optional('tools/build-layoutref.cjs')
   assert.equal(typeof builder.main, 'function')
-  const dir = fs.mkdtempSync(path.join(ROOT, 'target/tmp/layoutref-build-'))
+  const dir = scratch('layoutref-build-')
   const result = await builder.main({ outDir: dir })
   assert.ok(fs.existsSync(result.html))
   assert.ok(fs.existsSync(result.css))
@@ -312,7 +320,7 @@ test('layout builder is import-safe and emits one browser bundle with real fixtu
   assert.ok(seal.sources.some((s) => s.path === 'ui/src/styles.css'))
   assert.ok(seal.sources.some((s) => s.path === 'tools/webref/layout-cases.cjs'))
   assert.ok(!seal.sources.some((s) => /platform\/vue-native|host-shims/.test(s.path)), 'browser must use real DOM runtime')
-  await assert.rejects(builder.main({ outDir: path.join(ROOT, 'outside-target-refused') }), /target/i)
+  await assert.rejects(builder.main({ outDir: path.dirname(TARGET) }), /target/i)
 })
 
 test('browser collector reads measured CSS rectangles, actual viewport/DPR and parents without substituting expected geometry', async () => {
@@ -322,7 +330,7 @@ test('browser collector reads measured CSS rectangles, actual viewport/DPR and p
   const { createVueSfcPlugin } = require('../lib/ui-build-plugins.cjs')
   const result = await esbuild.build({
     entryPoints: [entry], bundle: true, write: false,
-    outfile: path.join(ROOT, 'target/not-written/collector.cjs'),
+    outfile: path.join(TARGET, 'not-written/collector.cjs'),
     format: 'cjs', platform: 'browser', minify: true,
     conditions: ['require', 'default'], mainFields: ['module', 'main'],
     define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false' },
@@ -384,8 +392,7 @@ test('imported browser results: fail-closed parser and full-matrix CLI contract 
   const { createHash } = require('node:crypto')
   const { createRequire } = require('node:module')
   const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
-  fs.mkdirSync(path.join(ROOT, 'target/tmp'), { recursive: true })
-  const dir = fs.mkdtempSync(path.join(ROOT, 'target/tmp/layout-import-contract-'))
+  const dir = scratch('layout-import-contract-')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const reference = await optional('tools/build-layoutref.cjs').main({ outDir: path.join(dir, 'reference') })
   const sourceHash = reference.seal.sourceHash
@@ -496,8 +503,9 @@ test('imported browser results: fail-closed parser and full-matrix CLI contract 
   delete runnerProcess.env.CRABPAD_LAYOUT_BROWSER_RESULTS
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
     module, exports: module.exports, __dirname: path.dirname(file), process: runnerProcess, console, URL,
-    require: (name) => name === 'node:child_process' ? { spawnSync: (program, args) => {
+    require: (name) => name === 'node:child_process' ? { spawnSync: (program, args, { env }) => {
       assert.equal(program, exe, 'import mode must never spawn a browser')
+      assert.equal(env.CRABPAD_BUNDLE_DIR, path.join(TARGET, 'bundles'))
       const option = (key) => args[args.indexOf(key) + 1]
       const c = manifest.cases.find((item) => item.id === option('--layout-case'))
       assert.ok(c, 'native matrix case must be from the manifest')
@@ -506,7 +514,7 @@ test('imported browser results: fail-closed parser and full-matrix CLI contract 
       const result = {
         ...makeResult(c, dpi), runId: option('--layout-run'), sourceHash: option('--layout-source'),
         authorStylesHash: sha(fs.readFileSync(path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl'))),
-        nativeBundleHash: sha(fs.readFileSync(path.join(ROOT, 'target/bundles/ui-bundle.cjs'))),
+        nativeBundleHash: sha(fs.readFileSync(path.join(env.CRABPAD_BUNDLE_DIR, 'ui-bundle.cjs'))),
       }
       nativeChange(result)
       fs.writeFileSync(option('--layout-json'), JSON.stringify(result))

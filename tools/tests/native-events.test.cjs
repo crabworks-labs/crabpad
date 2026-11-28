@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -9,7 +10,7 @@ const plugins = require('../lib/ui-build-plugins.cjs')
 const root = path.resolve(__dirname, '../..')
 
 test('real QuickJS and Vue preserve native event propagation, model and unmount contracts', async t => {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'native-events-'))
   const bundle = path.join(out, 'events.cjs')

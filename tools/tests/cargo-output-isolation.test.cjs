@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -8,16 +9,70 @@ const { spawnSync } = require('node:child_process')
 const { selectedTarget, cargoTestTarget } = require('./helpers/cargo-target.cjs')
 const root = path.resolve(__dirname, '../..')
 
+test('test fixture root is the selected Cargo target tmp directory', t => {
+  const selected = selectedTarget()
+  const base = path.join(selected, 'tmp')
+  fs.mkdirSync(base, { recursive: true })
+  const project = fs.mkdtempSync(path.join(base, 'project-temp-contract-'))
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  const fakeProjectRoot = path.join(project, 'nested', 'project')
+  const env = { CARGO_TARGET_DIR: project }
+  assert.equal(testTempRoot(fakeProjectRoot, env), path.join(project, 'tmp'))
+})
+test('layout test fixtures forward the selected scratch and reject the old default before any compile', async () => {
+  const source = path.join(__dirname, 'layout-parity.test.cjs')
+  const selected = path.join(root, 'target', 'a different generation')
+  const callbacks = new Map(), outputs = []
+  const stop = Error('stop at builder boundary; no compiler or browser')
+  vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
+    __dirname, __filename: source, process: { env: { CARGO_TARGET_DIR: selected } },
+    require(k) {
+      if (k === 'node:test') return (name, fn) => callbacks.set(name, fn)
+      if (k === 'node:fs') return { existsSync: () => true, mkdirSync() {}, mkdtempSync: p => p + 'owned' }
+      if (k === './helpers/cargo-target.cjs') return { selectedTarget: () => selected }
+      if (k === path.join(root, 'tools/build-layoutref.cjs')) return { main({ outDir }) { outputs.push(outDir); throw stop } }
+      return createRequire(source)(k)
+    },
+  })
+  for (const prefix of ['layout builder is import-safe', 'imported browser results: fail-closed parser']) {
+    const body = [...callbacks].find(([name]) => name.startsWith(prefix))[1]
+    await assert.rejects(body({ after() {} }), e => e === stop)
+  }
+  assert.equal(outputs.length, 2)
+  for (const output of outputs) assert.ok(output.startsWith(path.join(selected, 'tmp') + path.sep), `wrong layout scratch: ${output}`)
+})
+
+test('layout seal and fragment probes allocate their evidence under the same selected target', async () => {
+  const target = path.join(testTempRoot(root), 'layout-parity-target'), allocations = []
+  const stop = Error('stop before compilation')
+  for (const [name, prefix] of [['layout-source-seal', 'actual native bundle A'], ['fragment-layout', 'real Vue Fragment']]) {
+    const file = path.join(__dirname, name + '.test.cjs')
+    let callback
+    vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
+      __dirname, process: { env: { CARGO_TARGET_DIR: target } },
+      require(k) {
+        if (k === 'node:test') return (label, fn) => { if (label.startsWith(prefix)) callback = fn }
+        if (k === 'node:fs') return { mkdirSync() {}, mkdtempSync(p) { allocations.push(p); throw stop } }
+        if (k === './helpers/cargo-target.cjs') return { selectedTarget: () => target, cargoTestTarget: () => path.join(target, 'tools-tests/runtime') }
+        if (k.includes('esbuild') || k.endsWith('ui-build-plugins.cjs')) return {}
+        return createRequire(file)(k)
+      },
+    })
+    await assert.rejects(callback({}), e => e === stop)
+  }
+  assert.deepEqual(allocations, [path.join(target, 'tmp/batch30-context/layout-source-seal-'), path.join(target, 'tmp/fragment-layout-')])
+})
+
 function sourceVerification({ failed = false, drift = false, unreadable = false, missing = false, short = false, launchError = false } = {}) {
   const file = path.join(__dirname, 'runtime-source-package.test.cjs')
   const registered = new Map(), records = []
   const requireFile = createRequire(file)
-  const selected = path.join(root, 'target/tmp/selected-cargo-contract')
+  const selected = path.join(testTempRoot(root), 'selected-cargo-contract')
   let compiled = false
   const fakeFs = {
     ...fs,
     mkdirSync() {}, cpSync() {}, copyFileSync() {},
-    mkdtempSync: () => path.join(root, 'target/tmp/controlled-source-package'),
+    mkdtempSync: () => path.join(testTempRoot(root), 'controlled-source-package'),
     writeFileSync: (file, text) => records.push({ file, text }),
     existsSync: file => file.startsWith(path.join(selected, 'release')) && !(missing && file.endsWith('crabpad-native.exe')),
     readFileSync(file) {
@@ -93,7 +148,7 @@ test('component-tree test builds away from the selected product binaries', () =>
   const file = path.join(__dirname, 'runtime-boundary.test.cjs')
   const registered = new Map(), commands = []
   const requireFile = createRequire(file)
-  const selected = path.join(root, 'target/tmp/selected-cargo-contract')
+  const selected = path.join(testTempRoot(root), 'selected-cargo-contract')
   const environment = { ...process.env, CARGO_TARGET_DIR: selected }
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
     __dirname, __filename: file, process: { ...process, env: environment }, console,

@@ -9,6 +9,7 @@ const { assertManifest, compareLayout } = require('./lib/layout-parity.cjs')
 const manifest = require('./webref/layout-cases.cjs')
 const ROOT = path.resolve(__dirname, '..')
 const TARGET = path.resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target')
+const TMP = path.resolve(ROOT, '..', '..', '.tmp', 'te')
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const BROWSER_HASHES = ['browserSourceHash', 'browserJsHash', 'browserCssHash']
 
@@ -96,7 +97,7 @@ async function main(argv = [], { log = console.log } = {}) {
       expectedPairs: manifest.cases.length * manifest.dpis.length,
       unsupported: manifest.unsupported, pairs: [], failures: [],
     }
-    const env = { ...process.env, TEMP: path.join(TARGET, 'tmp'), TMP: path.join(TARGET, 'tmp'), CRABPAD_BUNDLE_DIR: path.join(TARGET, 'bundles') }
+    const env = { ...process.env, TEMP: TMP, TMP, CRABPAD_BUNDLE_DIR: path.join(TARGET, 'bundles') }
     fs.mkdirSync(env.TEMP, { recursive: true })
     const execute = (file, args, name) => {
       const result = spawnSync(file, args, { cwd: ROOT, env, encoding: 'utf8', timeout: 90000, maxBuffer: 32 * 1024 * 1024 })

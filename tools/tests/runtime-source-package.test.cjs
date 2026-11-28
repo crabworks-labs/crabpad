@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -39,7 +40,7 @@ test('shared crates own every explicit Rust module, embedded asset and Cargo tar
 })
 
 test('runtime, assets and style compiler compile and test after copying only their source packages', { timeout: 1900000 }, t => {
-  const tmp = path.join(ROOT, 'target/tmp')
+  const tmp = testTempRoot(ROOT)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'runtime-source-package-'))
   const work = path.join(out, 'workspace')
@@ -78,7 +79,7 @@ test('runtime, assets and style compiler compile and test after copying only the
   const before = identities()
   const options = {
     cwd: work, encoding: 'utf8', timeout: 900000, maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: tmp, TMP: tmp, CRABPAD_TEST_FONT_DIR: fontDirectory },
+    env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: tmp, TMP: tmp, CRABPAD_TEST_TMP: tmp, CRABPAD_TEST_FONT_DIR: fontDirectory },
   }
   const compiled = spawnSync('cargo', ['test', '--offline', '--release', '--workspace', '--all-targets', '--no-run'], options)
   fs.writeFileSync(path.join(out, 'compile.stdout.log'), compiled.stdout || '')

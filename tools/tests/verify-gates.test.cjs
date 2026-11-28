@@ -7,8 +7,9 @@
 // shot-ui 六场景样本按输出契约构造，并故意注入缺场景/矛盾终态/漏记 FAIL。
 const assert = require('node:assert/strict')
 const test = require('node:test')
-const path = require('path')
+const path = require('node:path')
 const fs = require('node:fs')
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const vm = require('node:vm')
 const { spawnSync } = require('node:child_process')
 
@@ -22,7 +23,7 @@ const APP_FULL_GREEN = [
   'shot-app: settings_scrolled PASS（滚到内容底且末组尾部可见）',
   'shot-app: settings-scrolled saved=target/verify/app-full/app-settings-scrolled.png assert=PASS',
   'shot-app: done saved=target/verify/app-full/app-done.png assert=PASS',
-  'shot-app: done fails=0 chrome_diag={"mode":"app-full","acts":0,"outbound":0,"listeners":1,"msgOpen":false,"error":"","warn":""} overlay_diag= PASS(app-full 帧表全绿)',
+  'shot-app: done fails=0 plan=sif-typed,settings-scrolled,done chrome_diag={"mode":"app-full","acts":0,"outbound":0,"listeners":1,"msgOpen":false,"error":"","warn":""} overlay_diag= PASS(app-full 帧表全绿)',
 ].join('\n')
 
 // 真机红样（2026-10-23 抓到的一轮 menu_sub 塌）：终态行 fails=2、但退出码 0。
@@ -78,6 +79,22 @@ test('shot-app-full：终态行与帧表互相矛盾时也判红', () => {
   assert.equal(gateShotAppFull(APP_FULL_GREEN.replace('done fails=0', 'done fails=1'), res(0)).ok, false)
 })
 
+test('shot-app-full：缺帧、同名覆盖、乱序、重复终态或终态后补写不能过闸', () => {
+  const lines = APP_FULL_GREEN.split('\n')
+  for (const output of [
+    lines.filter((_, i) => i !== 1),
+    lines.map((line, i) => i === 3 ? lines[1] : line),
+    [lines[3], lines[1], ...lines.slice(4)],
+    [...lines, lines.at(-1)],
+    [...lines.filter((_, i) => i !== 4), lines[4]],
+    lines.map(l => l.replace('plan=sif-typed,settings-scrolled,done', 'plan=sif-typed,sif-typed,done')),
+  ]) {
+    const gate = gateShotAppFull(output.join('\r\n'), res(0))
+    assert.equal(gate.ok, false, output.join('\n'))
+    assert.ok(gate.badLines.length)
+  }
+})
+
 test('shot-vline：两条 verdict 逐条点名，缺一条即红', () => {
   const green = [
     'shot-vline: frame0=a.png frame1=b.png btn_id=4 geometry=960x560->960x560',
@@ -86,6 +103,7 @@ test('shot-vline：两条 verdict 逐条点名，缺一条即红', () => {
     'shot-vline: tree_alive=6',
   ].join('\n')
   assert.equal(gateShotVline(green, res(0)).ok, true)
+  assert.equal(gateShotVline(green + '\n' + green.split('\n')[1], res(0)).ok, false, '重复判据不能充数')
   assert.equal(
     gateShotVline(green.replace('PASS(img 解码像素上屏)', 'FAIL(img 未上屏)'), res(0)).ok,
     false,
@@ -414,6 +432,11 @@ test('工具全量调用实际传入串行参数且保留完整 glob', () => {
   const calls = result.executions.filter(call => call.file === 'node' && call.args[0] === '--test')
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0].args, NODE_ARGS)
+  const selectedTmp = path.resolve(__dirname, '../../selected target/tmp')
+  assert.equal(calls[0].env.TEMP, selectedTmp)
+  assert.equal(calls[0].env.TMP, selectedTmp)
+  assert.equal(calls[0].env.CRABPAD_TEST_TMP, selectedTmp)
+  assert.equal(calls[0].env.CARGO_TARGET_DIR, path.resolve(__dirname, '../../selected target'))
   assert.equal(calls[0].env.CRABPAD_NODE_TEST_JOURNAL, path.resolve(__dirname, '../../selected target/verify/node-test-files.jsonl'))
   assert.ok(result.executions.filter(c => c !== calls[0]).every(c => !('CRABPAD_NODE_TEST_JOURNAL' in c.env)))
 })
@@ -498,7 +521,7 @@ test('Node 全量闸门拒绝继承 runner 选项，不启动受影响的测试�
 })
 
 test('真实 verify 在从外部 cwd 选择的 target 落下两目录回执，原始 TAP 仍单独归档', t => {
-  const base = fs.realpathSync(require('node:os').tmpdir())
+  const base = fs.realpathSync(testTempRoot(path.resolve(__dirname, '../..')))
   const root = fs.mkdtempSync(path.join(base, 'crabpad-gate13-'))
   t.after(() => {
     const safe = fs.realpathSync(root)

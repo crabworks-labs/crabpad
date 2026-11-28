@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -19,7 +20,7 @@ test('native live acceptance can be regenerated as a new sealed author dev proje
   const generator = path.join(root, 'tools/prepare-native-live.cjs')
   assert.ok(fs.existsSync(generator), 'the live author fixture must have a reproducible source generator')
   const { prepare } = require(generator)
-  const parent = fs.mkdtempSync(path.join(root, 'target/tmp/native-live-'))
+  const parent = fs.mkdtempSync(path.join(testTempRoot(root), 'native-live-'))
   const project = path.join(parent, '作者 live')
   const previousModules = process.env.CRABPAD_NODE_MODULES
   process.env.CRABPAD_NODE_MODULES = path.join(root, 'ui/node_modules')

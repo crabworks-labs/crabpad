@@ -17,6 +17,14 @@
 `tools/build-paths.ps1::Resolve-BuildPaths` 统一产物绑定：未设/空 `CARGO_TARGET_DIR` 为 checkout/target，相对值按工作区根解释；工具、bundle、包与 installer 使用同一个选定根。
 清理/打包先拒绝磁盘/仓库根、源目录、输出重叠和链接树，再执行删除/拷贝。GUI 子程序通过 `Invoke-WaitedBuildProcess` 等真实退出，不能读 PS 5.1 的空 ExitCode。
 
+### 正式验收分两段
+
+1. `tools/build-all.ps1 -PrepareChecks -Test`：使用缺省 `target` 或其下新的专用目录（原 Webref 准备器的边界）。从零生成 bundle、规则表、workspace release 和封印；`-Test` 执行 `--workspace --all-targets`。原 Webref 准备器创建本轮六帧页面，原 layout 构建器准备参照页。阶段收据为 `<target>/check-handoff/crabpad-check-handoff.json`，状态 **AWAITING_EXTERNAL_CAPTURE / NOT_RUN**。本段不采集、验收或组包。
+2. 外部用官方 Browser Use 完成采集。Webref 以 `<target>/check-handoff/webref` 为本轮静态服务根，默认 URL `http://127.0.0.1:8765/`；按其中 `capture-manifest.json` 的精确页面 URL 和帧身份取得原图/元数据，将实测索引保存为同目录 `browser-results.json`。Layout 提供 `<target>/layoutref/index.html`，用本轮 `runId` 和准备器打印的 `sourceHash`，按 `?case=all&width=…&run=…&source=…` 分别采集两种宽度、DPI 1/1.5/2，合计 102 配对。带源/JS/CSS 封印的原始测量索引放 `<target>/check-handoff/layout-results.json`。两份索引均使用本轮 runId；准备清单/模板不是结果，禁止重标历史图片、DPR 或身份。
+3. 保持同一 `CARGO_TARGET_DIR`，执行 `tools/build-all.ps1 -FinishChecks`（`-Checks` 是续验别名，可加 `-Installer`）。入口不再 clean/build/seal，先对账二进制、整套 bundle 和准备时的采集清单，再把本轮输入交给**原** `tools/verify.cjs`。缺件、错轮、与本轮冲突的环境覆盖、原闸门失败、验收前后输入变化均中止；全部通过才调用 `package-app.ps1`。仅验不组包用 `-FinishChecks -SkipPackage`，不将普通调试构建当正式验收。
+
+清理会在首次删除前拒绝已配置的 `CRABPAD_WEBREF_BROWSER_RESULTS` / `CRABPAD_LAYOUT_BROWSER_RESULTS` 在场输入及识别到的采集清单/索引/交接收据。已有采集时可保留整个旧目标并换用 `target` 内新的同级子目录；不要让新构建覆盖旧采集。未完成的 Node 门用 `preclean-evidence.cjs::preserve` 按原始字节保全 `verify/node-test-files.jsonl`，包括不完整末行；它不是验收结论。
+
 ## bundle、表与打包
 
 根 crabpad.js 与 ui/native/entries 的五档产物统一在 `<target>/bundles/`，不入库。`tools/seal-bundles.cjs` 核对 build-id/banner 并生成清单；手工重打后也必须重新 seal。

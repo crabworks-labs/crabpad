@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import zlib
+from pathlib import Path
 
 # cp936 控制台打印 ✓/✗ 会 UnicodeEncodeError（口径锁断言 B 的现场），统一按 UTF-8 输出
 if hasattr(sys.stdout, "reconfigure"):
@@ -186,7 +187,8 @@ def main() -> int:
     ap.add_argument("--png-dir", default="")
     ap.add_argument("--png-prefix", default="")
     ap.add_argument("--sizes", default="16,32,48,64,128,256")
-    ap.add_argument("--work-dir", default="target/tmp/icon-gen")
+    default_work_dir = Path(__file__).resolve().parents[3] / ".tmp" / "te" / "icon-gen"
+    ap.add_argument("--work-dir", default=str(default_work_dir))
     args = ap.parse_args()
 
     sizes = [int(s) for s in args.sizes.split(",") if s.strip()]

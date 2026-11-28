@@ -7,6 +7,7 @@ const { spawnSync } = require('node:child_process')
 const root = path.resolve(__dirname, '../..')
 const target = path.resolve(root, process.env.CARGO_TARGET_DIR || 'target')
 const tools = path.join(target, 'release', 'crabpad-tools.exe')
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 
 function run(name, args = []) {
   const result = spawnSync(tools, [name, ...args, '--root', root], {
@@ -53,7 +54,7 @@ const ARCHIVED_BRIDGE_COMMIT = 'e19fb49'
 const ARCHIVED_BRIDGE_PATH = 'src/bridge.rs'
 
 test('two-sided denominator check uses the archived old bridge source', t => {
-  const archive = path.join(target, 'tmp', 'old-bridge-archive')
+  const archive = path.join(testTempRoot(root), 'old-bridge-archive')
   fs.mkdirSync(archive, { recursive: true })
   const file = path.join(archive, 'old-bridge-source.txt')
   const show = spawnSync('git', ['show', `${ARCHIVED_BRIDGE_COMMIT}:${ARCHIVED_BRIDGE_PATH}`], {

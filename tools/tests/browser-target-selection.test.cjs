@@ -292,8 +292,8 @@ function paths(name, h) {
     assert.equal(spawns.length, manifest.cases.length * manifest.dpis.length, 'current manifest is traversed without replacing its cases or comparator')
     for (const call of spawns) {
       assert.equal(call.options.cwd, ROOT)
-      assert.equal(call.options.env.TEMP, path.join(h.target, 'tmp'))
-      assert.equal(call.options.env.TMP, path.join(h.target, 'tmp'))
+      assert.equal(call.options.env.TEMP, path.resolve(ROOT, '..', '..', '.tmp', 'te'))
+      assert.equal(call.options.env.TMP, path.resolve(ROOT, '..', '..', '.tmp', 'te'))
       assert.equal(call.options.env.CRABPAD_BUNDLE_DIR, path.join(h.target, 'bundles'))
       assert.ok(call.args[1].startsWith(out + path.sep), 'all native JSON output arguments use selected evidence root')
     }

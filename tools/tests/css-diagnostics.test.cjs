@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -7,7 +8,7 @@ const { selectedTarget } = require('./helpers/cargo-target.cjs')
 const root = path.resolve(__dirname, '../..')
 
 function audit(source) {
-  const out = fs.mkdtempSync(path.join(root, 'target/tmp/css-diagnostics-'))
+  const out = fs.mkdtempSync(path.join(testTempRoot(root), 'css-diagnostics-'))
   const table = path.join(out, 'author.tbl')
   fs.writeFileSync(table, source)
   const result = spawnSync(path.join(selectedTarget(), 'release/crabpad-native.exe'), ['--audit-css', table], {

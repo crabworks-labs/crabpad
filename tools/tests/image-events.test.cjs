@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -10,8 +11,8 @@ const root = path.resolve(__dirname, '../..')
 const { createScaffold } = require('../create-scaffold.cjs')
 
 function offscreenProject(t) {
-  fs.mkdirSync(path.join(root, 'target/tmp'), { recursive: true })
-  const out = fs.mkdtempSync(path.join(root, 'target/tmp/image-offscreen-'))
+  fs.mkdirSync(testTempRoot(root), { recursive: true })
+  const out = fs.mkdtempSync(path.join(testTempRoot(root), 'image-offscreen-'))
   const project = path.join(out, 'author')
   createScaffold(project)
   t.diagnostic(`Offscreen image evidence=${out}`)
@@ -104,7 +105,7 @@ const load = event => { done.value = event.target.complete && event.target.natur
 })
 
 test('actual Vue image events traverse decoding, QuickJS, source changes and unmount', async t => {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'image-events-'))
   const bundle = path.join(out, 'images.cjs')

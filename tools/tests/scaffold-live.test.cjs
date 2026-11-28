@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 // Exercise the real PowerShell guard functions without desktop input or capture.
 const assert = require('node:assert/strict')
 const test = require('node:test')
@@ -30,7 +31,7 @@ ${body}
 }
 
 test('live scaffold: concurrent attempts cannot claim the same evidence directory', () => {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'scaffold-claim-'))
   const evidence = path.join(out, 'evidence')
@@ -234,8 +235,8 @@ if($failure -in @('reference', 'wrong-closed')) {
 }
 
 test('live scaffold icon pixels: theme colors reject shared black or empty references', () => {
-  fs.mkdirSync(path.join(root, 'target/tmp'), { recursive: true })
-  const dir = fs.mkdtempSync(path.join(root, 'target/tmp/message-color-gate-'))
+  fs.mkdirSync(testTempRoot(root), { recursive: true })
+  const dir = fs.mkdtempSync(path.join(testTempRoot(root), 'message-color-gate-'))
   try {
     const output = runFunctions(['Assert-IconColor'], `
 Add-Type -AssemblyName System.Drawing

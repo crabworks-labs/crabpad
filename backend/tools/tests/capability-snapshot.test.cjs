@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -12,7 +13,7 @@ const generator = fs.readFileSync(path.join(root, 'backend/tools/create-scaffold
 // Isolate only I/O to inject a deterministic edit between validation and copying.
 // This is a generator byte-binding contract, not real starter/license acceptance.
 function copyWithConcurrentEdit(name) {
-  const destination = path.join(root, 'target/tmp/capability-snapshot-unit/starter')
+  const destination = path.join(testTempRoot(root), 'capability-snapshot-unit/starter')
   const source = path.join(root, 'tools', name)
   const target = path.join(destination, 'native', name)
   const materials = new Map([

@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -17,7 +18,7 @@ function build(project, directory, name) {
 }
 
 test('starter author CSS diagnostics reject unsupported or invalid values before publishing a generation', { timeout: 360000 }, t => {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/starter-css-diagnostics-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'starter-css-diagnostics-'))
   const project = path.join(directory, '作者 页面')
   createScaffold(project)
   const file = path.join(project, 'src/App.vue')

@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -11,7 +12,7 @@ const root = path.resolve(__dirname, '../..')
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
 test('ordinary scoped Vue author consumes native static selection and asynchronous file capabilities in real QuickJS', async t => {
-  const temporary = path.join(root, 'target/tmp')
+  const temporary = testTempRoot(root)
   fs.mkdirSync(temporary, { recursive: true })
   const reservation = path.join(temporary, 'native-file-author-fixture.lock')
   const lock = fs.openSync(reservation, 'wx')
@@ -109,7 +110,7 @@ VLINE.pickerProbe=()=>JSON.stringify(globalThis.__nativePickerProbe())
   assert.equal(style.errors, undefined)
   fs.writeFileSync(path.join(directory, 'author.css'), style.contents, { flag: 'wx' })
   const target = cargoTestTarget('runtime')
-  const env = { ...process.env, CARGO_TARGET_DIR: target, TEMP: path.join(root, 'target/tmp'), TMP: path.join(root, 'target/tmp') }
+  const env = { ...process.env, CARGO_TARGET_DIR: target, TEMP: testTempRoot(root), TMP: testTempRoot(root) }
   const compile = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--example', 'native-file-author', '-p', 'crabpad-stylec', '--bin', 'crabpad-stylec'], {
     cwd: root, env, encoding: 'utf8', timeout: 600000,
   })

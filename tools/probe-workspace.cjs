@@ -7,7 +7,8 @@
 
 const path = require('path')
 const fs = require('fs')
-const os = require('os')
+const { testTempRoot } = require('./tests/helpers/project-temp.cjs')
+const ROOT = path.resolve(__dirname, '..')
 
 const failures = []
 const ok = (name, cond, detail) => {
@@ -37,7 +38,7 @@ const V = globalThis.VLINE
 
 /** 造一个真实的工作区目录：一个子目录 + 三个文件（覆盖排序与 dir 判定） */
 function makeWorkspace() {
-  const root = path.join(os.tmpdir(), `crabpad-ws-probe-${process.pid}`)
+  const root = path.join(testTempRoot(ROOT), `crabpad-ws-probe-${process.pid}`)
   fs.rmSync(root, { recursive: true, force: true })
   fs.mkdirSync(path.join(root, 'sub'), { recursive: true })
   fs.writeFileSync(path.join(root, 'b.txt'), 'b')
@@ -134,7 +135,7 @@ async function run() {
   ok('出站队列可读', Array.isArray(out), JSON.stringify(out).slice(0, 160))
 
   fs.rmSync(root, { recursive: true, force: true })
-  fs.rmSync(path.join(os.tmpdir(), `crabpad-ws-probe-${process.pid}`), {
+  fs.rmSync(path.join(testTempRoot(ROOT), `crabpad-ws-probe-${process.pid}`), {
     recursive: true,
     force: true,
   })

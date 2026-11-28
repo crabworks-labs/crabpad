@@ -5,6 +5,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const { createHash } = require('node:crypto')
 const { main: build } = require('../build-layoutref.cjs')
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 
 const ROOT = path.resolve(__dirname, '../..')
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -45,8 +46,9 @@ test('browser collector rejects absent, partial and malformed loaded-page seals'
 })
 
 test('browser build publishes deterministic input identity and SRI-bound runtime artifact hashes', async () => {
-  const dir = fs.mkdtempSync(path.join(ROOT, 'target/browser-seal-test-'))
+  const dir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'browser-seal-test-'))
   try {
+    assert.equal(path.dirname(dir), testTempRoot(ROOT))
     const first = await build({ outDir: path.join(dir, 'a') })
     const second = await build({ outDir: path.join(dir, 'b') })
     assert.match(first.seal.browserSourceHash || '', /^[a-f0-9]{64}$/)

@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -8,7 +9,7 @@ const { hash } = require('../../../tools/lib/ui-build-plugins.cjs')
 const root = path.resolve(__dirname, '../../..')
 
 function identity(source, name = 'Page.vue') {
-  const directory = fs.mkdtempSync(path.join(root, 'target/tmp/dev-identity-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'dev-identity-'))
   const file = path.join(directory, name)
   fs.writeFileSync(file, source)
   return { directory, file, read: () => devIdentity([file], directory, compiler, hash) }

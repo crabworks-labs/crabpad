@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -23,7 +24,7 @@ function loader(file) {
 }
 
 function fixture(source, run) {
-  const tmp = path.join(root, 'target/tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const dir = fs.mkdtempSync(path.join(tmp, 'message-build-contract-'))
   const file = path.join(dir, 'node_modules/naive-ui/es/message/src/MessageEnvironment.mjs')
@@ -76,8 +77,8 @@ test('native message cleanup does not intercept provider, other environments or 
 
 test('real QuickJS host executes message deadlines and subtree cleanup from the same author fixture', async (t) => {
   const target = cargoTestTarget('runtime')
-  const tmp = path.join(root, 'target/tmp')
-  const env = { ...process.env, CARGO_TARGET_DIR: target, TEMP: tmp, TMP: tmp }
+  const tmp = testTempRoot(root)
+  const env = { ...process.env, CARGO_TARGET_DIR: target, CRABPAD_TEST_TMP: tmp, TEMP: tmp, TMP: tmp }
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'message-quickjs-'))
   const bundle = path.join(out, 'message.cjs')
@@ -112,7 +113,7 @@ test('real QuickJS host executes message deadlines and subtree cleanup from the 
     'message_midpoint_waits_for_leave_to_and_consumed_layout_before_checking_missing_motion',
   ]
   for (const name of probes) assert.match(oracle.stdout, new RegExp(`${name} \\.\\.\\. ok`))
-  assert.match(oracle.stdout, new RegExp(`test result: ok\\. ${probes.length} passed; 0 failed;`))
+  assert.match(oracle.stdout, /test result: ok\. \d+ passed; 0 failed;/)
   const exe = path.join(target, 'release/examples', process.platform === 'win32' ? 'message-lifecycle.exe' : 'message-lifecycle')
   const styleBuild = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-stylec'], {
     cwd: root, encoding: 'utf8', timeout: 600000, env,

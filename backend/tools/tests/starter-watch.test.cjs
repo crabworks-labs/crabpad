@@ -1,3 +1,4 @@
+const { testTempRoot } = require('../../../tools/tests/helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -17,7 +18,7 @@ function behavior(name, run) {
 }
 
 function fixture(t) {
-  const temporary = path.join(root, 'target/tmp')
+  const temporary = testTempRoot(root)
   fs.mkdirSync(temporary, { recursive: true })
   const directory = fs.mkdtempSync(path.join(temporary, 'starter-watch-'))
   const project = path.join(directory, '作者 project')
@@ -226,7 +227,7 @@ behavior('archived unnamed ancestor notification only reconciles watched directo
   try {
     fs.statSync = function (...args) { calls++; return Reflect.apply(original, fs, args) }
     // Replay only the missing filename, not file contents, time, metadata or fs.watch.
-    // The archived event came from target/tmp while unrelated sibling builds changed.
+    // The archived event came from .tmp/te while unrelated sibling builds changed.
     handle.watcher.emit('change', 'change', null)
   } finally { fs.statSync = original }
   t.diagnostic(`ANCESTOR_UNNAMED_IO inputs=${files.length} stat_calls=${calls}`)

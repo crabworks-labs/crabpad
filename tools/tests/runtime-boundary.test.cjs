@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { cargoTestTarget } = require('./helpers/cargo-target.cjs')
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const { nativeVuePlugin, naiveEsmPlugin, NATIVE_VUE, CSSR_NATIVE } = require('../lib/ui-build-plugins.cjs')
 const esbuild = require(path.join(__dirname, '../../ui/node_modules/esbuild'))
 
@@ -51,7 +52,7 @@ test('standalone component tree isolates styles and image resources', t => {
   const run = spawnSync('cargo', [
     'test', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--test', 'component-tree', '--', '--nocapture',
   ], { cwd: root, encoding: 'utf8', timeout: 600000,
-    env: { ...process.env, CARGO_TARGET_DIR: compileTarget, TEMP: path.join(target, 'tmp'), TMP: path.join(target, 'tmp') } })
+    env: { ...process.env, CARGO_TARGET_DIR: compileTarget, TEMP: testTempRoot(root), TMP: testTempRoot(root) } })
   t.diagnostic(`${run.stdout || ''}${run.stderr || ''}`)
   assert.ifError(run.error)
   assert.equal(run.status, 0, `${run.stdout || ''}${run.stderr || ''}`)
@@ -61,11 +62,11 @@ test('standalone component tree isolates styles and image resources', t => {
 test('standalone renderer draws through the shared GPU pipeline without product roots', t => {
   requireRuntime()
   assert.ok(fs.existsSync(path.join(root, 'backend/crates/crabpad-runtime/src/render/mod.rs')), 'shared renderer implementation must belong to runtime')
-  const out = fs.mkdtempSync(path.join(target, 'tmp/runtime-render-'))
+  const out = fs.mkdtempSync(path.join(testTempRoot(root), 'runtime-render-'))
   const run = spawnSync('cargo', [
     'test', '--offline', '--locked', '--release', '-p', 'crabpad-runtime', '--test', 'render-pipeline', '--', '--nocapture',
   ], { cwd: root, encoding: 'utf8', timeout: 600000,
-    env: { ...process.env, CARGO_TARGET_DIR: compileTarget, TEMP: path.join(target, 'tmp'), TMP: path.join(target, 'tmp') } })
+    env: { ...process.env, CARGO_TARGET_DIR: compileTarget, TEMP: testTempRoot(root), TMP: testTempRoot(root) } })
   fs.writeFileSync(path.join(out, 'run.log'), `${run.stdout || ''}${run.stderr || ''}`)
   t.diagnostic(`Independent renderer evidence=${out}`)
   assert.ifError(run.error)
@@ -75,7 +76,7 @@ test('standalone renderer draws through the shared GPU pipeline without product 
 
 test('standalone QuickJS host mounts real Vue without product globals and isolates runtimes', async (t) => {
   requireRuntime()
-  const tmp = path.join(target, 'tmp')
+  const tmp = testTempRoot(root)
   fs.mkdirSync(tmp, { recursive: true })
   const out = fs.mkdtempSync(path.join(tmp, 'runtime-isolation-'))
   const bundle = path.join(out, 'runtime.cjs')

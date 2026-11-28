@@ -32,7 +32,7 @@ function preserve(source, destination) {
         } else scan(file)
       } else if (!stat.isFile()) {
         throw new Error(`Unsupported preservation input: ${file}`)
-      } else if (extensions.has(path.extname(file)) || relative.startsWith('release/') && binaries.has(name)) {
+      } else if (relative === 'verify/node-test-files.jsonl' || extensions.has(path.extname(file)) || relative.startsWith('release/') && binaries.has(name)) {
         selected.push({ file, relative })
       }
     }

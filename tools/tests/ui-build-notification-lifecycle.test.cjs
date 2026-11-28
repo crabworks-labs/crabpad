@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -64,7 +65,7 @@ for (const [name, source] of [
   ]),
 ]) {
   test(`native notification cleanup refuses ${name} anchors`, () => {
-    const tmp = path.join(root, 'target/tmp')
+    const tmp = testTempRoot(root)
     fs.mkdirSync(tmp, { recursive: true })
     const directory = fs.mkdtempSync(path.join(tmp, 'notification-build-contract-'))
     const file = path.join(directory, 'node_modules/naive-ui/es/notification/src/NotificationEnvironment.mjs')

@@ -1,3 +1,4 @@
+const { testTempRoot } = require('./helpers/project-temp.cjs')
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const fs = require('node:fs')
@@ -7,6 +8,7 @@ const { spawn, spawnSync } = require('node:child_process')
 
 const ROOT = path.resolve(__dirname, '../..')
 const SCRIPT = path.join(ROOT, 'tools/package-scaffold.cjs')
+const { selectedTarget } = require('./helpers/cargo-target.cjs')
 const BUILD = 'test-build+2026-11-08T00-00-00-000Z'
 const INPUTS = [
   'target/release/crabpad.exe', 'target/release/crabpad-tools.exe',
@@ -38,8 +40,8 @@ function listFiles(root, prefix = '') {
   }).sort()
 }
 function fixture() {
-  fs.mkdirSync(path.join(ROOT, 'target/tmp'), { recursive: true })
-  const root = fs.mkdtempSync(path.join(ROOT, 'target/tmp/scaffold-package-'))
+  fs.mkdirSync(testTempRoot(ROOT), { recursive: true })
+  const root = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'scaffold-package-'))
   for (const file of INPUTS) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
     fs.writeFileSync(path.join(root, file), `fixture ${file}\n`)
@@ -215,10 +217,23 @@ for (const fault of ['helper-exit', 'missing-manifest', 'wrong-hash', 'extra-fil
 
 test('scaffold package: real release helpers produce one candidate under concurrent claims', async t => {
   const { verifyCandidate } = api()
-  const parent = fs.mkdtempSync(path.join(ROOT, 'target/tmp/scaffold-package-real-'))
-  const out = path.join(parent, '候选 directory')
+  const parent = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'scaffold-package-real-'))
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }))
+  for (const file of INPUTS) {
+    const source = file.startsWith('target/')
+      ? path.join(selectedTarget(), file.slice('target/'.length))
+      : path.join(ROOT, file)
+    const destination = path.join(parent, file)
+    fs.mkdirSync(path.dirname(destination), { recursive: true })
+    fs.copyFileSync(source, destination)
+  }
+  const out = path.join('target', '候选 directory')
+  const childSource = "const { packageScaffold } = require(process.argv[3]); const result = packageScaffold({ root: process.argv[1], outDir: process.argv[2] }); console.log(result.status + ' ' + result.buildId);"
+  const temporary = testTempRoot(ROOT)
   const run = () => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [SCRIPT, '--out', out], { cwd: path.dirname(ROOT), windowsHide: true })
+    const child = spawn(process.execPath, ['-e', childSource, parent, out, SCRIPT], {
+      cwd: parent, windowsHide: true, env: { ...process.env, TEMP: temporary, TMP: temporary },
+    })
     let stdout = '', stderr = ''
     child.stdout.on('data', chunk => { stdout += chunk })
     child.stderr.on('data', chunk => { stderr += chunk })
@@ -230,10 +245,10 @@ test('scaffold package: real release helpers produce one candidate under concurr
   assert.equal(results.filter(r => r.status === 0).length, 1, JSON.stringify(results))
   assert.equal(results.filter(r => r.status !== 0).length, 1, JSON.stringify(results))
   assert.match(results.find(r => r.status !== 0).stderr, /exist|overwrite|claim/i)
-  const report = JSON.parse(fs.readFileSync(path.join(out, 'candidate-report.json')))
+  const report = JSON.parse(fs.readFileSync(path.join(parent, out, 'candidate-report.json')))
   assert.equal(report.status, 'CANDIDATE_ONLY')
   assert.equal(report.runtimeVerified, false)
-  const verified = verifyCandidate(path.join(out, 'crabpad-scaffold'), report.buildId)
+  const verified = verifyCandidate(path.join(parent, out, 'crabpad-scaffold'), report.buildId)
   assert.deepEqual(verified.files.map(entry => entry.path).sort(), PAYLOAD)
-  t.diagnostic(`Real native font approval + manifest + concurrent claim: ${parent}; no GUI launched`)
+  t.diagnostic('Real native font approval + manifest + concurrent claim: ' + parent + '; no GUI launched')
 })

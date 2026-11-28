@@ -7,6 +7,8 @@ const { spawnSync } = require('node:child_process')
 
 const ROOT = path.resolve(__dirname, '../..')
 const TARGET = path.resolve(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'))
+const { testTempRoot } = require('./helpers/project-temp.cjs')
+const TEMP = testTempRoot(ROOT)
 const BUNDLES = path.resolve(process.env.CRABPAD_BUNDLE_DIR || path.join(TARGET, 'bundles'))
 const EXE = path.join(TARGET, 'release/crabpad.exe')
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
@@ -16,8 +18,7 @@ const BUILD = fs.readFileSync(path.join(BUNDLES, 'build-id.txt'), 'utf8').trim()
 
 function fixture({ linkedFonts = false } = {}) {
   assert.ok(fs.statSync(EXE).isFile(), 'Current release executable required; do not skip missing inputs')
-  fs.mkdirSync(path.join(TARGET, 'tmp'), { recursive: true })
-  const parent = fs.mkdtempSync(path.join(TARGET, 'tmp/preview-assets-'))
+  const parent = fs.mkdtempSync(path.join(TEMP, 'preview-assets-'))
   const directory = path.join(parent, '资源 with spaces')
   const fonts = linkedFonts ? path.join(parent, 'fonts-original') : path.join(directory, 'fonts')
   fs.mkdirSync(directory)
@@ -44,7 +45,7 @@ function execute(f, label, options = {}) {
     '--layout-width', '960', '--layout-height', '640', '--dpi', '1',
     '--layout-run', label, '--layout-source', SOURCE,
   ]
-  const env = { ...process.env, TEMP: path.join(TARGET, 'tmp'), TMP: path.join(TARGET, 'tmp'),
+  const env = { ...process.env, TEMP, TMP: TEMP,
     CRABPAD_BUNDLE_DIR: options.fallback || BUNDLES,
     CRABPAD_PREVIEW_DIR: options.previewDir ?? f.directory }
   const result = spawnSync(EXE, args, { cwd: f.parent, env, windowsHide: true, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024 })
@@ -166,7 +167,7 @@ test('preview assets: manifest writer ignores strict preview environment outside
   fs.writeFileSync(path.join(directory, 'asset.txt'), 'local manifest input')
   const result = spawnSync(EXE, ['--write-manifest', directory, '--build-id', 'manifest-mode-test', '--generated-at', '2026-11-08T00:00:00.000Z'], {
     cwd: f.parent, windowsHide: true, encoding: 'utf8', timeout: 30000,
-    env: { ...process.env, TEMP: path.join(TARGET, 'tmp'), TMP: path.join(TARGET, 'tmp'), CRABPAD_PREVIEW_DIR: path.join(f.parent, 'missing-preview-root') },
+    env: { ...process.env, TEMP, TMP: TEMP, CRABPAD_PREVIEW_DIR: path.join(f.parent, 'missing-preview-root') },
   })
   const log = `${result.stdout || ''}${result.stderr || ''}`
   fs.writeFileSync(path.join(f.parent, 'manifest-mode.log'), `${log}\nexit=${result.status}\n`)

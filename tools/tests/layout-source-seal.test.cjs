@@ -9,7 +9,7 @@ const { NATIVE_VUE, CSSR_NATIVE, naiveEsmPlugin, nativeVuePlugin, createVueSfcPl
   require('../lib/ui-build-plugins.cjs')
 
 const ROOT = path.resolve(__dirname, '../..')
-const CONTEXT = path.join(ROOT, 'target/verify/batch30-context')
+const CONTEXT = path.join(require('./helpers/cargo-target.cjs').selectedTarget(), 'tmp/batch30-context')
 const ORIGINAL = path.join(ROOT, 'ui/src/scaffold/LayoutFixture.vue')
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
@@ -133,7 +133,7 @@ test('ordinary native and opt-in browser SFC glue do not acquire layout-private 
   const { loadSfcModule } = require('../lib/ui-build-plugins.cjs')
   const source = '<script setup>const n=1</script><template><div /></template><style>.a{padding:3px}</style>'
   for (const options of [{}, { browserStyles: true }]) {
-    const module = loadSfcModule(path.join(ROOT, 'target/verify/batch30-context/Ordinary.vue'), source, options)
+    const module = loadSfcModule(path.join(CONTEXT, 'Ordinary.vue'), source, options)
     assert.equal(module.errors, undefined)
     assert.doesNotMatch(module.contents, /__crabpadLayoutSourceHash/)
   }

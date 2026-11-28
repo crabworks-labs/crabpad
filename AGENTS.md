@@ -52,7 +52,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 5. **编译产物只落所选 target，收口构建必须先清空**（`tools/build-all.ps1` 的 ⓪ 步）。
    缺省为根 `target/`，`CARGO_TARGET_DIR` 非空时按仓库根解析相对值；根/backend/外部 cwd
    必须同口径。不另建隐式输出目录。生成器放 `tools/` 或 `backend/tools/`，不放 target；
-   gitignore 掉的产物必须能由脚本再造。证据先搬 `.tmp/test-evidence/` 再清理。
+   gitignore 掉的产物必须能由脚本再造。测试运行生成的临时夹具、文件和子进程临时目录一律落在所选 `<target>/tmp/`；`build-all.ps1` 统一绑定 `TEMP`、`TMP` 与 `CRABPAD_TEST_TMP`。归档验收证据仍搬至 `.tmp/test-evidence/` 后再清理构建目录。
 6. **随包依赖与数据放安装目录**（exe 同级）：装载走磁盘解析候选，缺件必须**可读地 fatal**
    并点名缺哪件，禁止静默回退上一代副本；打包脚本里「缺了就跳过」= 随机项，
    「缺了就 throw」才是闸。
@@ -97,8 +97,8 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `tools/webref/entries/`）+ **layout CSS 布局数学/双引擎**（`tools/check-layout.cjs`，
   34 案例 × DPI 1/1.5/2 = 102 配对），共 **18 项**。
   webref/layout 需要官方 Browser Use 采集结果；缺少结果照记 FAIL，不从 shell 启动浏览器，
-  逐条打印退出码/verdict，任一红即 exit 1；`tools/build-all.ps1 -Checks` 在 Rust release
-  之后、组包之前跑它（红了别组包——30+ MB 的红产物会以上一代目录包的形态活到下一轮骗目检）。
+  逐条打印退出码/verdict，任一红即 exit 1；正式入口先 `-PrepareChecks -Test` 从零准备，
+  外部完成本轮采集后 `-FinishChecks` 在同一 Rust release 上验收，绿后才组包。
   三套截图档**退出码不对称**：`--shot-ui` 失败 `exit(1)`，`--shot-app-full`（打完终态行走
   `el.exit()`）与 `--shot-vline`（在 join 回来的线程里 `return`）失败也退 0 ⇒ 结论只在 stdout
   的 verdict 行里，闸门一律按「exit=0 **且** verdict 为真」双闸收口；只看退出码会把红轮读成绿轮。
@@ -531,10 +531,18 @@ runtime → assets；workspace → editor/text；meeting → assets。业务无 
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
-$env:TEMP = "$PWD\target\tmp"; $env:TMP = $env:TEMP    # 否则约 94 个单测 PermissionDenied
+$repoRoot = (Resolve-Path $PWD).Path
+. .\tools\build-paths.ps1
+$targetDir = (Resolve-BuildPaths $repoRoot).Target
+$env:CARGO_TARGET_DIR = $targetDir
+$testTmp = Join-Path $targetDir 'tmp'
+$env:TEMP = $testTmp; $env:TMP = $testTmp; $env:CRABPAD_TEST_TMP = $testTmp
+New-Item -ItemType Directory -Force -Path $testTmp | Out-Null
 
 # 收口优先走统一入口（先搬出旧证据）：
-.\tools\build-all.ps1 -Test -Checks   # 从零 → bundles/styles → workspace → 18 门 → 组包
+.\tools\build-all.ps1 -PrepareChecks -Test   # 从零 → bundles/styles → workspace all-targets → 准备新采集，不组包
+# 用官方 Browser Use 完成本轮六帧和 102 配对，不重建或改封印，再执行：
+.\tools\build-all.ps1 -FinishChecks         # 复核同一构建 → 18 门 → 绿后组包
 
 # 局部调试顺序；不把增量素材当成从零验收：
 node tools\build-ui.cjs
@@ -551,7 +559,7 @@ node tools\verify.cjs                    # 缺官方 browser 结果照 FAIL
 ```
 
 > **使用 release**：debug 曾在 rquickjs-sys 的 cc-rs 步骤失败；不把未验构建模式当可用。
-> 本节默认 target；设置 CARGO_TARGET_DIR 时所有命令使用同一 selected target，TEMP/TMP 放其 tmp。
+> Default output is target. Set CARGO_TARGET_DIR consistently across commands; test-generated temporary files belong in its `tmp/` child through TEMP/TMP/CRABPAD_TEST_TMP. Archived verification evidence remains in `.tmp/test-evidence/`.
 > 先重打 bundle/规则表，再 Rust、seal、闸门；编译期资源只改源码不等于产物已更新。
 > 中文 PowerShell 为 UTF-8 **带 BOM**；日志按实际字节确认编码（Rust CLI 输出 UTF-8，
 > 旧 Windows 重定向可能 GBK）。GUI 用真实 waited process 取退出码，冷启动可能 20s，

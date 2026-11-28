@@ -7,6 +7,7 @@ const path = require('node:path')
 const ROOT = path.resolve(__dirname, '..')
 const KEEP = ['release', 'bundles', 'webref', 'layoutref', 'native-styles.json', '.rustc_info.json', 'CACHEDIR.TAG']
 const SOURCES = ['backend', 'ui', 'assets', 'docs', 'tools', 'platform', 'templates', '.git', '.cargo', '.tmp']
+const CAPTURE_NAMES = new Set(['capture-manifest.json', 'browser-results.json', 'layout-results.json', 'crabpad-check-handoff.json'])
 
 function inside(root, file) {
   const relative = path.relative(root, file)
@@ -31,9 +32,11 @@ function ordinary(file) {
 function inspectTree(file) {
   if (ordinary(file).isDirectory()) {
     for (const name of fs.readdirSync(file)) inspectTree(path.join(file, name))
+  } else if (CAPTURE_NAMES.has(path.basename(file).toLowerCase())) {
+    throw new Error(`采集输入不可清理：${file}；请保全原件或选择全新的 target，不会迁移或重用旧图`)
   }
 }
-function cleanTarget(root = ROOT, env = process.env, all = false) {
+function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = false) {
   const target = targetDirectory(root, env)
   if (!fs.existsSync(target)) {
     console.log(`clean-target: 构建目录不存在，无需清理：${target}`)
@@ -43,9 +46,15 @@ function cleanTarget(root = ROOT, env = process.env, all = false) {
     if (!ordinary(current).isDirectory()) throw new Error(`构建目录不是目录：${current}`)
     if (path.dirname(current) === current) break
   }
-  const keep = new Set(all ? ['.rustc_info.json', 'CACHEDIR.TAG'] : KEEP)
+  for (const key of ['CRABPAD_WEBREF_BROWSER_RESULTS', 'CRABPAD_LAYOUT_BROWSER_RESULTS']) {
+    if (!env[key]) continue
+    const file = path.resolve(root, env[key])
+    if (inside(target, file) && fs.existsSync(file)) throw new Error(`采集输入不可清理：${key}=${file}`)
+  }
+  const keep = new Set(checkOnly ? [] : all ? ['.rustc_info.json', 'CACHEDIR.TAG'] : KEEP)
   const selected = fs.readdirSync(target).filter(name => !keep.has(name))
   for (const name of selected) inspectTree(path.join(target, name))
+  if (checkOnly) return { target, removed: [], errors: 0 }
   const removed = []
   let errors = 0
   for (const name of selected) {
@@ -64,7 +73,8 @@ function cleanTarget(root = ROOT, env = process.env, all = false) {
 module.exports = { cleanTarget, targetDirectory }
 if (require.main === module) {
   try {
-    if (process.argv.slice(2).some(arg => arg !== '--all')) throw new Error('用法：node tools/clean-target.cjs [--all]')
-    process.exitCode = cleanTarget(ROOT, process.env, process.argv.includes('--all')).errors ? 1 : 0
+    const args = process.argv.slice(2)
+    if (args.length > 1 || args.some(arg => !['--all', '--check-only'].includes(arg))) throw new Error('用法：node tools/clean-target.cjs [--all | --check-only]')
+    process.exitCode = cleanTarget(ROOT, process.env, args[0] === '--all', args[0] === '--check-only').errors ? 1 : 0
   } catch (error) { console.error(`clean-target: ${error.message}`); process.exitCode = 1 }
 }
