@@ -1,12 +1,13 @@
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
 use std::path::{Path, PathBuf};
 use crabpad_runtime::input::file_drop::{DropStore, FileRequest, MAX_FILE_BYTES, MAX_DROP_FILES};
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("file-drop-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = temp_dir::create("file-drop").unwrap();
         Self(root)
     }
     fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {

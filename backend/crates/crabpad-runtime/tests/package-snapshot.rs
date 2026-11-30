@@ -1,10 +1,13 @@
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
 use crabpad_runtime::package::PackageSnapshot;
 use crabpad_runtime::sha256::sha256_hex;
 use std::path::PathBuf;
 
 fn fixture() -> PathBuf {
-    let root = std::env::temp_dir().join(format!("native-package-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir_all(root.join("fonts")).unwrap();
+    let root = temp_dir::create("native-package").unwrap();
+    std::fs::create_dir(root.join("fonts")).unwrap();
     let assets = [
         ("app.cjs", b"/*! crabpad-build-id: test */\nvar VLINE={};".as_slice()),
         ("author.tbl", b"".as_slice()), ("components.tbl", b"".as_slice()),

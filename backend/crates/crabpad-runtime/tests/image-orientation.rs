@@ -1,3 +1,6 @@
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
 use crabpad_runtime::render::image::{self, Asset, Caps, Format, ImageContext, ImageLoader, CAPS};
 use crabpad_runtime::vline::{Tree, VLayout, parse_ops, paint::{paint, PaintOp}, sheet::ThemeKind};
 use crabpad_runtime::render::{Renderer, Scene, ImageSpec, SceneDraw};
@@ -119,8 +122,7 @@ fn jpeg_malformed_orientation_is_a_readable_failure_not_an_out_of_bounds_read() 
 #[test]
 fn oriented_jpeg_worker_preserves_swapped_natural_dimensions_after_atlas_downsampling() {
     let bytes = jpeg(Some(&tiff(6, true)));
-    let directory = std::env::temp_dir().join(format!("jpeg-orientation-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir(&directory).unwrap();
+    let directory = temp_dir::create("jpeg-orientation").unwrap();
     let file = directory.join("portrait.jpg");
     std::fs::write(&file, &bytes).unwrap();
     let source = file.to_string_lossy().into_owned();
