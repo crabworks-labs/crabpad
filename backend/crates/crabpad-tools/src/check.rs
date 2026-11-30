@@ -128,7 +128,7 @@ pub(crate) fn bundle_path(repo: &Repo, name: &str) -> Result<PathBuf, String> {
     if p.is_file() {
         Ok(p)
     } else {
-        Err(format!("{name} 缺失（先跑 node tools/build-ui.cjs）：{}", p.display()))
+        Err(format!("{name} 缺失（先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs）：{}", p.display()))
     }
 }
 

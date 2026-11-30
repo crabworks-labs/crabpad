@@ -27,7 +27,7 @@ import {
 
 ## 框架能力矩阵（机器可读）
 
-[框架能力清单](../../../tools/framework-capabilities.json) 是当前脚手架的唯一框架声明，由 [框架校验器](../../../backend/tools/lib/framework-capabilities.cjs) 在生成 starter 前严格校验；生成的项目会在 `native/framework-capabilities.json` 保留同一份清单。校验失败会在创建输出目录前终止，不会把旧产物或不完整项目报成成功。
+[框架能力清单](../../../packages/crabpad-sdk/export/framework-capabilities.json) 是当前脚手架的唯一框架声明，由 [框架校验器](../../../packages/crabpad-sdk/export/framework-capabilities.cjs) 在生成 starter 前严格校验；生成的项目会在 `native/framework-capabilities.json` 保留同一份清单。校验失败会在创建输出目录前终止，不会把旧产物或不完整项目报成成功。
 
 - **Vue 3 普通 SFC：supported / renderer-subset。** 这是当前唯一被认证的作者编译器与运行时边界；认证的是本渲染器已覆盖的有界 DOM、输入和 CSS 子集，不是完整浏览器 DOM。
 - **仓库本地 Naive 派生 API：targeted / adapter-scoped。** `App*` 与 `useApp*` 是经过审计的本地适配面，不是通用 Naive UI 兼容承诺；未列出的组件/API 不得从固定示例通过推断支持。
@@ -35,7 +35,7 @@ import {
 
 ## CSS 与反馈能力矩阵（机器可读）
 
-[CSS 能力清单](../../../tools/css-capabilities.json) 记录当前 CSS/反馈能力的证据边界，由 [CSS 校验器](../../../backend/tools/lib/css-capabilities.cjs) 校验；生成器在创建输出目录前拒绝非法声明，并把原始清单复制到 starter 的 `native/css-capabilities.json`。两份能力清单均先读取并验证字节快照，再复制和核对同一份字节，避免校验后重新读盘把并发修改带入输出；[并发修改行为探针](../../../backend/tools/tests/capability-snapshot.test.cjs) 覆盖这两条路径，但不是实际许可证/运行时生成验收。
+[CSS 能力清单](../../../packages/crabpad-sdk/export/css-capabilities.json) 记录当前 CSS/反馈能力的证据边界，由 [CSS 校验器](../../../packages/crabpad-sdk/export/css-capabilities.cjs) 校验；生成器在创建输出目录前拒绝非法声明，并把原始清单复制到 starter 的 `native/css-capabilities.json`。两份能力清单均先读取并验证字节快照，再复制和核对同一份字节，避免校验后重新读盘把并发修改带入输出；[并发修改行为探针](../../../packages/crabpad-sdk/tests/scaffold/capability-snapshot.test.cjs) 覆盖这两条路径，但不是实际许可证/运行时生成验收。
 
 - 盒模型、Flex/Grid 与 scoped 样式：`bounded / renderer-subset`，仅覆盖声明的渲染器子集。
 - 阴影、过渡、消息与通知：`targeted / evidence-scoped`，仅限已有直接合同，不能外推任意浏览器效果或组件库。
@@ -77,60 +77,7 @@ import {
 
 CSS transition/keyframes 已使用共享 Rust 单调时间轴；直接 import 与 SFC 的 `Transition`、`TransitionGroup` 共用原生适配。默认生命周期完成消费宿主帧反馈，不解析 CSS 猜时长。已验范围及专用 Group GPU、reduced-motion 和活窗时长/CPU 等未验面见 [兼容矩阵](COMPATIBILITY.md)，不能把 timer 能用等同于全部动画效果已认证。
 
-运动源码的单独行为探针见 [生成 helper](../../../tools/prepare-native-live.cjs) 和 [Vue 行为回归](../../../tools/tests/native-motion-source.test.cjs)。`motionSource` 用 SFC AST 提取唯一的原生 `.motion-box`，将 `shown` 绑定到过渡子节点，按 1000ms 间隔切换六次后停止，并在卸载时清理 interval；保留作者的 scoped 300ms 样式，慢速 RED 控制只追加 3000ms `!important` 覆盖。完整作者页含嵌套插槽 template 时也不能靠截断模板的正则生成。缺失/重复的运动根节点、非原生元素、异名条件以及会屏蔽状态绑定的根节点 `v-pre`/`v-once` 均按不支持拒绝。
-
-该回归使用真实 Vue 编译器和核心渲染器的 `BaseTransition`，以内存 host/受控计时器检查节点生灭；不执行浏览器 DOM transition hooks，也不证明 Rust/QuickJS、原生 CSS 帧/时长、桌面像素或 CPU。
-
-[准备命令](../../../tools/prepare-native-live.cjs) 现在可显式选择以下三种作者页（项目路径必须是 `target/` 下的新目录；命令仍走真实 scaffold/许可证检查与开发构建，下面是用法而不是已执行成功的原生取证记录）：
-
-```sh
-node tools/prepare-native-live.cjs target/native-live-interactive
-node tools/prepare-native-live.cjs target/native-motion-normal --motion
-node tools/prepare-native-live.cjs target/native-motion-slow --motion-slow
-```
-
-不带参数时仍逐字复制完整交互页；`--motion` 把真实作者页的 `.motion-box` 与 scoped 300ms 样式交给 `motionSource`，六次状态变化后停止；`--motion-slow` 保留同一作者声明，额外追加 3000ms 覆盖，仅作负控。慢速模式仍以 1000ms 切换状态，可能重叠/反转，不是六段独立完成的慢动画证明。非法模式/额外选项在创建目录前拒绝。结果以 `fixture` 记录 `interactive`、`motion` 或 `motion-slow`，状态一律为 `PREPARED_NOT_LIVE_ACCEPTED`。
-
-[准备/CLI 接线回归](../../../tools/tests/native-motion-preparation.test.cjs) 执行真实准备函数、真实 `motionSource` 与 Vue 编译器，但用内存文件系统及明确的外部 create/build 适配器隔离输出；它只证明选源、构建调用顺序、元数据和参数拒绝，不证明实际 scaffold/许可证/构建完成。
-
-[观察命令](../../../tools/native-live-session.cjs) 已接通 `--motion` 自动观察入口，只接受已准备的 `motion`/`motion-slow` 页面；下面仍只是用法，不是本机执行成功的取证记录。项目必须先完成真实准备；证据目录必须是 `target/` 下的新目录：
-
-```sh
-node tools/native-live-session.cjs target/native-motion-normal target/native-motion-normal-evidence --motion
-node tools/native-live-session.cjs target/native-motion-slow target/native-motion-slow-evidence --motion
-```
-
-观察器收到首帧后按名义 20ms 间隔请求现有 `measure` 快照，窗口为 8000ms、最多 401 次；不驱动作者任务，不加入命令目录 watcher 或 PowerShell 进程采样。之后只发送现有 `close`，等待真实进程及输出管道关闭，再以完整 stdout/stderr 调用 `transitionTimingSummary`。正常关闭等待上限 10000ms；超时记录失败并请求终止自己启动的子进程，记录实际终止请求结果，不合成原生 complete 终态。
-
-结果写入新证据目录的 `motion.json`，保留 `native.log`/`protocol.log`。CSS 来源缺失、快照错误、输入干扰、管道错误、非零退出、缺失终态或关闭超时均不能发布时长 PASS。默认不带 `--motion` 的交互命令目录模式保留。该模式只能回答受采样扰动的原生计数时长，不能证明桌面可见性/遮挡、像素、空闲 CPU、进程树、浏览器对照或整体验收。
-
-[观察/CLI 行为回归](../../../tools/tests/native-motion-observation.test.cjs) 执行真实观察器和分类器，但使用假进程、内存输出与受控时钟；合成的六段 340ms 只是单元正控。反例包括退出后才到达的 stderr 输入、断管道及不响应正常关闭，不能把这些单元日志记成原生现场测量。
-
-时长分类器另有 [CSS 时钟来源反例](../../../tools/tests/native-motion-window.test.cjs)：宿主的 `nextDeadlineMs` 合并作者 timer、拖拽、图片和 CSS，不能单凭它接近到期就断言 CSS 正在动画。`transitionTimingSummary` 现在要求每条 snapshot 明确携带独立的 `cssDeadlineMs`（`null` 或有限非负毫秒数），只按该字段分段；没有该字段的旧日志明确拒绝，不回退混合时钟。原生 [measurement_snapshot](../../../backend/crates/crabpad-runtime/src/bin/crabpad-native.rs) 现已直接读取现有 `VlineApp::css_deadline()`，与混合截止时间使用同一个 `Instant::now()` 换算；CSS 空闲明确为 `null`，已到期但尚未消费的截止时间饱和为 `0`，读取不推进时间轴或执行作者任务。旧二进制/旧日志仍缺该字段，必须重建运行器并重新取证，不能回退混合时钟。
-
-原生快照回归位于同一 [Rust bin 测试](../../../backend/crates/crabpad-runtime/src/bin/crabpad-native.rs)，使用真实 QuickJS 和 transition/keyframes 时间轴、受控 `Instant` 检查空闲/仅 timer/拖拽、独立 CSS 来源、结束和只读快照。本轮真实离线 release 编译后快照回归 **7/7**；同一编译产物的完整 bin 测试 **102 passed / 0 failed / 2 ignored**（两个 sealed 作者夹具测试仍未执行），原始日志已随 2026-11-19 文档整理清理。快照回归本身不是活窗口时长、GPU 像素或空闲 CPU 证明。后续现场执行结果见下段；正常无输入正控仍未通过。构造日志里 340ms 正控与 440ms 倒计时污染反例也只证明分类器区分力，不能当成原生实测时长。
-
-2026-11-15 的当前 runtime/stylec 真实准备与现场执行的执行记录与原始 stderr 留痕已随 2026-11-19 文档整理清理（git 历史可查）。先前两次 `Cargo license graph failed: spawnSync cargo EPERM` 的未完成项目记录在案；随后原始 Node/Cargo 诊断实际成功，并在两个新项目走完不变的完整准备、作者构建及原生 --check，分别得到正常/慢速封存 buildId。没有用缓存 metadata 或跳过许可证检查把旧失败改绿；结果仍为 `PREPARED_NOT_LIVE_ACCEPTED`，Cargo inventory 的 `licensesComplete:false` 不是分发许可完成。
-
-真实正常窗口两次各得到六段完整 CSS 活动：首次 306.8–339.5ms、一次复核 298.1–354.2ms，均在不变 [260,420]ms 预算内；但原始入站 CursorMoved 分别为 314 / 77（MouseInput 和 KeyboardInput 均为 0），两次都保留 input FAIL，没有正常无输入 PASS。真实慢速负控所记录三类入站输入为 0、四段 1002.5–2490.6ms CSS 活动（最后一段未完成），另有段数和三条采样间隙失败，正确拒绝为正常时长；不能称为六段完整的 3000ms 动画。输入计数仅覆盖当前日志的 CursorMoved/MouseInput/KeyboardInput，不扩展为未记录输入族的无干扰证明。完整原始日志与逐字节分类器复算已随 2026-11-19 文档整理清理。两个正常观察和慢速负控均为观察退出 1 / 原生退出 0；正常关闭不是判据通过，也不是桌面像素、浏览器/DPR、空闲 CPU 或整体验收。
-
-### 当前运行器身份与一次空闲计数观察（开发证据）
-
-[性能入口](<../../../tools/measure-scaffold.cjs>)现在每次调用解析 CARGO_TARGET_DIR（未设仍用仓库 target），接受可选 API 参数 runtimeSha256；启动前读所选文件并校验期望 SHA，等待真实 close 与完整 stdio 后复读同一路径，结果记录 runtime.path/sha256/expectedSha256。缺失、不可读、错 SHA 或收口时字节改变均不能发布身份结果。旧仓库 release 未被覆盖，文件身份不等于 OS 已加载进程映像或干净分发证明。
-
-[行为探针](<../../../tools/tests/measurement-runtime-binding.test.cjs>)最终31/31、同族集成81/81；假文件/进程/时钟仅为单元边界，不能充当硬件数据。另有一个使用既有封存 generation 与当前字节的真实原生样本：完整记录与索引已随 2026-11-19 文档整理清理。7个真实进程样本覆盖35.899秒，累计CPU均为0.59375秒、差值0，得到采样精度内的单核心0%叶判据（预算0.5%），**不是物理零CPU或能耗**。原生快照括住36,750.1163ms，空闲差值为0帧/0截止唤醒/**8次唤醒**；驱动与原生正常退出均为0。不是所有唤醒都可归因两次读取。
-
-**所有样本 foregroundPid 都为0**；visible=true/minimized=false/responding=true 不证明受控前台、遮挡、桌面真值或全部输入族。峰值工作集209.765625MiB、私有148.17578125MiB，也不证明轻量内存/GPU/冷缓存达标。单点进程树仅见原生根，不等于全机无Chrome。独立审查只确认此记录叶；既有正常运动314/77输入失败、慢速负控失败、浏览器102/DPR、包体/许可及干净发布待验均保留。不能只看保存JSON中的CPU PASS，还须核对调用成功及 exit.code=0/signal=null。
-
-### 独立生产候选：真实包体与一帧（非发布认证）
-
-本轮候选记录（已随 2026-11-19 文档整理清理）从全新默认计数器项目走完一次现有生产 main/package。实际 **141个文件/34,822,867字节（33.20967388153076MiB）**，包含分发清单；低于不变40,475,547字节基线5,652,680字节。源码/资产/ABI/原文哈希和隐藏文件/启动器字节闸门均匹配，绘制后再核对仍不变。候选始终为 CANDIDATE_ONLY、runtimeVerified:false、licensesComplete:false；包体叶通过不等于内存轻量、许可或干净发布。
-
-首次离屏控制器传入相对 --root .，被现有绝对路径闸门拒绝1且无图像；原失败留痕保留，没有移除保护。手工指定 --root 必须是绝对路径，不能用 .；不指定则按 exe 同级目录。仅去掉该覆盖参数后，原生按 exe 安装目录默认解析资产，单次更正调用退出0、得到原始960x640/DPI1计数器帧。背景/按钮精确色值、尺寸、32px左距和可见圆角的源码令牌检查匹配；不是精确圆角半径、字体抗锯齿或浏览器像素保真；分析器的 templateSha256 是字面标记，作者源码哈希由独立文件读取/stat核对，不是该分析器计算。附加 NumPy 统计工具曾因 C-extension 导入失败而未评估像素；原错误保留，标准库原图读取没有安装依赖或重绘。
-
-归档索引列出190份不可覆盖字节副本（记录合计1,223,958字节，不含索引自身98,844字节及后续报告），含全部125份交付许可文本；索引与独立既有材料审查留痕已随 2026-11-19 文档整理清理。其语义覆盖仍为124份Cargo原文及13份补充材料，不因归档125份而扩大。唯一显式 missing 是本项目 runtime 未声明许可，并非只剩一个法律问题；本项目授权、五个旧式斜杠表达式、vendored/生成组件样式/非Cargo资产义务仍待核对，三包Vue JS图不能代表全部数据材料。没有替权利人选择许可证，也未认证完整Naive/其他框架、交互、浏览器102/DPR、前台/遮挡/全部输入、冷GPU内存或clean-machine；上节运动/空闲边界不被这一帧改绿。
-
-消息自动关闭/手动关闭/Provider 卸载清理的真实组件回归在 `ui/tests/message-lifecycle.test.mjs`，可独立运行 `node --test ui/tests/message-lifecycle.test.mjs`。`node --test tools/tests/ui-build-message-lifecycle.test.cjs` 还会用当前 release 库编译一个真实 QuickJS 宿主探针（需先完成下述构建，缺库明确失败），消费同一作者夹具。生命周期测试本身不能替代消息像素与命中验收。
+组件 transition 的源码行为回归归入 `packages/crabpad-sdk/tests/runtime/motion.test.mjs`；运行所有 Node 回归请使用 `npm --prefix ui test`。截图、活窗输入与视觉效果由人工检查，不再维护临时观察器/探针入口。
 
 ## 最小消息展示
 
@@ -143,7 +90,7 @@ message.success('操作完成', { duration: 2000, closable: true })
 
 调用函数必须位于 Provider 后代组件的 setup 中；在同一组件 setup 调用、再在该组件模板里包 Provider，不能取得子级 injection。示例使用页内局部 `MessageDemo`，无需引入产品 store 或桥。
 
-消息样式通过现有 `tools/vue-nativec/extract-naive.mjs` 从原始 Naive CSS 提取进 `native-naive.tbl`，不是页面手写近似皮肤。消息当前仍以固定右上角展示及已有生命周期为认证范围；通知的独立矩阵见下节，不反向代替完整消息类型、placement、悬停和多条像素验收。
+消息样式通过现有 `packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs` 从原始 Naive CSS 提取进 `native-naive.tbl`，不是页面手写近似皮肤。消息当前仍以固定右上角展示及已有生命周期为认证范围；通知的独立矩阵见下节，不反向代替完整消息类型、placement、悬停和多条像素验收。
 
 图标颜色有独立闸门：dark success 取真实主题 `#63e2b7`；close 为白色 `.52` 叠消息背景 `(72,72,78)`，完全覆盖像素约 `(167,167,170)`。离屏与活窗都检查各自 SVG 小区域的正确色像素数、零黑色残留与不超过75%的色覆盖率，避免文字/大背景或纯色矩形冒充图标。此合同针对示例两枚固定图标，不是任意 SVG 形状与浏览器抗锯齿认证。
 
@@ -185,11 +132,11 @@ const show = () => notification.success({
 
 原组件的同步 reflow 假设由构建适配转换为真实宿主帧测量：先取布局尺寸，播种折叠帧，再启动展开；离场也先确认起点，避免同一 ops 批把起点覆盖为 0。依赖源码锚点漂移拒编，未改写 node_modules；运行时不读取作者 CSS 猜时长。
 
-定向验证：`node --test ui/tests/notification-lifecycle.test.mjs`、`node --test tools/tests/ui-build-notification-lifecycle.test.cjs`、`node --test tools/tests/notification.test.cjs`。后者原生 36 组＝6 placements×明暗主题×DPI1/1.5/2，含真实 CSS/GPU 入场/离场中点、own-box 位移/缩放、组透明度、堆叠/文字/操作/关闭、原生 hover/更新与局部卸载；另有三 DPI 默认滚动容器及多行内容用例。缺位移/缺透明度规则两条负控必须失败。默认滚动容器的溢出滚轮、拖动滚动条、任意内容宽度和真实活窗输入仍不据此认证，完整状态见 [兼容矩阵](COMPATIBILITY.md)。
+定向验证：`node --test packages/crabpad-sdk/tests/runtime/notifications.test.mjs`、`node --test packages/crabpad-sdk/tests/compiler/ui-build-notification-lifecycle.test.cjs`、`node --test packages/crabpad-sdk/tests/runtime/notification.test.cjs`。后者原生 36 组＝6 placements×明暗主题×DPI1/1.5/2，含真实 CSS/GPU 入场/离场中点、own-box 位移/缩放、组透明度、堆叠/文字/操作/关闭、原生 hover/更新与局部卸载；另有三 DPI 默认滚动容器及多行内容用例。缺位移/缺透明度规则两条负控必须失败。默认滚动容器的溢出滚轮、拖动滚动条、任意内容宽度和真实活窗输入仍不据此认证，完整状态见 [兼容矩阵](COMPATIBILITY.md)。
 
 ## 可迁移源码与纯模板组件
 
-构建入口按脚本所在仓库解析 `ui/node_modules` 和组件源码，不再绑定开发机的工作区路径。可在包含空格、中文的新目录中使用同样的仓库结构；先通过现有锁文件准备 `ui/node_modules`，再从任意工作目录用绝对路径调用 `tools/build-ui.cjs`。输出仍在该仓库自己的 `target/bundles/`，不是调用者的当前目录。
+构建入口按脚本所在仓库解析 `ui/node_modules` 和组件源码，不再绑定开发机的工作区路径。可在包含空格、中文的新目录中使用同样的仓库结构；先通过现有锁文件准备 `ui/node_modules`，再从任意工作目录用绝对路径调用 `packages/crabpad-sdk/crabpad/build/build-ui.cjs`。输出仍在该仓库自己的 `target/bundles/`，不是调用者的当前目录。
 
 不需要为了编译而给展示型组件补空 `<script>`：
 
@@ -203,47 +150,25 @@ const show = () => notification.success({
 </style>
 ```
 
-`tools/tests/ui-build-portability.test.cjs` 会真实编译纯模板组件和导入它的父组件，在原生渲染器中挂载并检查文本。它还复制作者/构建源码到新目录，从无关 cwd 执行五档原生、五档 webref 和一档 layoutref 构建；逐次检查真实 esbuild 输入，只允许共享已安装的第三方包，禁止读回原目录作者源码。将原目录 import 加回测试副本必须变红。测试用依赖 junction 在 finally 中仅删除链接本身，不递归删除实际依赖。
+`packages/crabpad-sdk/tests/compiler/ui-build-portability.test.cjs` 会真实编译纯模板组件和导入它的父组件，在原生渲染器中挂载并检查文本。它还复制作者/构建源码到新目录，从无关 cwd 执行五档原生、五档 webref 和一档 layoutref 构建；逐次检查真实 esbuild 输入，只允许共享已安装的第三方包，禁止读回原目录作者源码。将原目录 import 加回测试副本必须变红。测试用依赖 junction 在 finally 中仅删除链接本身，不递归删除实际依赖。
 
 这证明**源码构建可迁移**，不是独立 SDK、离线依赖包或已切断原生运行时资产回退的分发证明。完整构建步骤和缺失资产边界仍见下文。
 
 ## 构建顺序（仓库根目录）
 
-先按 `AGENTS.md` 保存 `target/` 中需要留底的独有证据，再开始一次从零构建。不要在有其他构建任务或尚未归档的截图时清理目录。推荐使用已有管线，其 ⓪ 步清空构建目录，后续按顺序重造 bundle、规则表和 release：
-
-```powershell
-pwsh -File tools/build-all.ps1 -SkipPackage -Checks
-```
-
-手动分步时，先完成同样的构建前清理，再依次执行以下命令；不要在这些相互依赖的步骤之间再次清空 `target/`：
-
-```powershell
-node tools/build-ui.cjs
-cargo build --offline --locked --release --bin crabpad-tools
-target/release/crabpad-tools.exe styles
-node backend/tools/vue-nativec/extract-naive.mjs .
-cargo build --offline --locked --release --workspace
-node tools/seal-bundles.cjs
-```
-
-`build-ui.cjs` 重打五档 bundle 到所选 `target/bundles/`。`styles` 从包含 SFC `<style>` 的 UI 源重新生成 `backend/crates/crabpad-runtime/src/vline/native-styles.tbl`；Naive 提取器重算同目录的 `native-naive.tbl`，当前固定 33 个样式模块与三条 Follower 适配规则。两张表均由 `include_str!` 编进 Rust，**改完规则表必须再编 release**。`seal-bundles.cjs` 在重打后对账 build-id/banner/清单三者。只改源、只打 bundle 或看旧 PNG 不算完成。仅使用 release；相对 `CARGO_TARGET_DIR` 按 checkout 根解释，不能随调用 cwd 改变。表是规定的生成源码输入；当前物料身份钉住相关源码，改变后必须重跑真实 collect → prepare → capture，不手改证明。
-
-### Windows agent 沙箱
-
-新构建的 exe 可能受进程级写过滤，直接运行 `styles` 写后端源码会报拒绝访问；不能靠 `-SkipStyles` 或吞错变绿。在 `target/styles-scratch/` 准备当前 `ui/src/` 的完整副本和空的 `backend/crates/crabpad-runtime/src/vline/` 目录，再从仓库根运行：
-
-```powershell
-target/release/crabpad-tools.exe styles target/styles-scratch target/native-styles.json
-```
-
-成功后用 Git Bash 的 `cp` 把生成表搬回源码，并用 `cmp` 确认逐字节一致，再编译主程序：
+正式构建、全 workspace 测试、自动验证和目录包/ZIP 使用统一入口：
 
 ```sh
-cp target/styles-scratch/backend/crates/crabpad-runtime/src/vline/native-styles.tbl backend/crates/crabpad-runtime/src/vline/native-styles.tbl
-cmp target/styles-scratch/backend/crates/crabpad-runtime/src/vline/native-styles.tbl backend/crates/crabpad-runtime/src/vline/native-styles.tbl
+npm run release
 ```
 
-不要绕过失败闸门，也不要在 GUI 程序的 PowerShell 调用之后直接读 `$LASTEXITCODE`；它可能尚未退出。需要退出码时用 PowerShell 7 的 `Start-Process -NoNewWindow -Wait -PassThru` 读取进程对象的 `ExitCode`，或使用 `System.Diagnostics.Process` 等待进程。PS 5.1 的 `-NoNewWindow` 返回对象有退出码为空的已知坑。
+该入口先检查并清理所选 target，再依次构建五档 bundle、生成 CSS 规则表、运行 Rust `--workspace --all-targets` 测试、构建 release、封印 bundle、执行自动验证并组目录包。总时限 40 分钟；Cargo jobs=2、Rust 测试线程=2、Node worker=2；系统可用内存低于 4096 MiB 保护余量时停止。此余量保护不是进程树的 4 GiB 硬上限。失败不会继续打包。
+
+`ui/tests/` 按产品业务组织。SDK 的通用组件和运行时行为回归位于 `packages/crabpad-sdk/tests/runtime/`，产品验收、构建与脚手架回归也统一位于 `packages/crabpad-sdk/tests/`。仓库根不保留 `tests/` 或 `tools/`；`npm --prefix ui test` 通过统一入口运行 UI 与 SDK Node 测试集。
+
+`packages/crabpad-sdk/crabpad/build/build-ui.cjs` 可单独重建五档 bundle 到所选 `target/bundles/`。`styles` 从 UI 源生成 `backend/crates/crabpad-runtime/src/vline/native-styles.tbl`；Naive 提取器生成同目录的 `native-naive.tbl`，两表均由 `include_str!` 编进 Rust，**改完规则表必须再编 release**。手工重打后运行 `node packages/crabpad-sdk/crabpad/build/seal-bundles.cjs` 对账 build-id/banner/清单三者。正式验证前需重建所有产物，不得把旧 bundle、旧规则表或旧截图当本轮结果。
+
+target 由 `CARGO_TARGET_DIR` 指定；相对值始终按 checkout 根解析。测试临时文件放在所选 `<target>/tmp/`。正式构建会清空该目录；先归档需长期保存的证据。
 
 ## 预览与验证
 
@@ -255,47 +180,24 @@ target/release/crabpad.exe --vline-ui scaffold
 
 窗口标题为 `CrabPad component scaffold`。本切片支持鼠标点击驱动的计数递增、Switch 状态切换、Select 展开/选择、同树遮罩的阻挡与关闭，以及上述延时/取消示例。Select 选项需要宿主布局和 ResizeObserver 反馈收敛后才会出现；菜单关闭可能是 `display:none`，不一定卸载节点。
 
-截图命令跑的是全六场景表，不只是 scaffold，输出前缀及截图均在 `target/`：
+## 预览与验证
+
+构建成功后可打开组件预览，由人工检查实际显示、鼠标交互与弹层状态：
 
 ```sh
-target/release/crabpad.exe --shot-ui target/verify/shot-ui
+target/release/crabpad.exe --vline-ui scaffold
 ```
 
-判定通过必须同时满足进程退出码 0、恰好一条有效终态、六个所需名字各一次、`failed=[] ALL PASS`，且所有场景行都没有 `FAIL` token（裸 `FAIL` 也不行）。预期终态为：
+统一自动验证入口是 `node packages/crabpad-sdk/crabpad/check/verify.cjs`，需先有 release 产物；正式全量验证由 `npm run release` 自动调用。自动闸门覆盖真实 QuickJS 装载、桥/覆盖率/台账、ASR、Vue/TypeScript 和 `ui/tests/`、`packages/crabpad-sdk/tests/` 中的 Node 测试。产品截图、活窗图像比对和桌面操作不再作为独立自动闸门，留给人工验收；Node 功能用例中的离屏像素断言不替代人工验收。
 
-```text
-shot-ui: scenes=[mbox,banner,fileicon,about,naiveselect,scaffold] failed=[] ALL PASS
-```
-
-已有总闸门 `node tools/verify.cjs` 负责核对退出码与输出，当前为 **18 项**；scaffold 仍包含在 `--shot-ui` 中，不是独立顶层闸门，新增第 18 项是同源 CSS 空盒布局 `layout` 对照。仅验证解析器可跑 `node --test tools/tests/verify-gates.test.cjs`；这些日志夹具不等于真实渲染或活窗交互证据。
-
-本批 CSS 能力矩阵、102 组合的检查合同及 SDK 浏览器真实采集结果的导入用法，见 [ui/src/scaffold/CSS-SUPPORT.md](CSS-SUPPORT.md)。其中 34 个 DPR=1 组合通过不代表全矩阵通过：本次缺少的 68 个 DPR=1.5/2 浏览器记录仍计 FAIL，总闸门尚未全量验收。
-
-原生场景还会输出 `target/verify/shot-ui-scaffold-targets.json`：记录本轮布局的控件坐标和读数区域，用于活窗口探针。该文件是测试产物，不是页面作者 API。
-
-组件窗启动/关闭冒烟使用：
-
-```powershell
-pwsh -File tools/smoke-window.ps1 -Suite vline
-pwsh -File tools/smoke-window.ps1 -Suite all -WaitSec 12
-```
-
-`vline` 包含五个组件窗，`all` 保留原六例并加入 scaffold，共七例。该脚本只核对可见窗口、标题和 WM_CLOSE 正常退出，不证明点击行为或画面保真。
-
-全场景截图通过后，再运行真实窗口坐标点击和客户区 BitBlt 对照：
-
-```powershell
-pwsh -File tools/probe-scaffold-live.ps1 -Prefix target/verify/shot-ui
-```
-
-探针用本轮 targets 和截图作参照，验计数、开关、选项、遮罩及关闭后的状态；第二次打开遮罩后也先核对其可见性，再点击背景坐标。定时段要求 `timer.png`、`delay/cancelDelay` 坐标和 `delayedCount` 区域：先确认点击后读数未变，再保持无后续输入到超时并比较更新画面；另一次安排回调后及时取消，过期仍不得更新。消息段要求 `message-base/open/closed` 三帧与实际消息、成功 SVG、关闭 SVG 三个 ROI；关闭参照必须恢复基线，点击前另采本次活窗基线，先验消息确实显示及两枚图标颜色符合独立主题常量，再无输入等待关闭并与本次基线比较。比较分别覆盖小读数区域与覆盖层区域，不能用全屏大面积背景相同来掩盖读数错误。输出目录在启动前以独占 `run.claim` 预留，非空或已占用的目录直接拒绝；复跑请指定新的 `-OutDir target/verify/live-scaffold-r2`，不要删除上一轮红样后覆盖。探针会短暂移动指针并激活自己的窗口；运行时不要操作该窗口。它只验证固定 960×640、1:1 组件预览，不代表全部 DPI 或浏览器 parity。
+本批 CSS 能力矩阵与 Browser Use 专项参照说明见 [CSS 支持范围](CSS-SUPPORT.md)。webref/layout 属可选专项工具，不是正式一键构建的前置采集步骤，也不会阻塞统一打包。
 
 ## 本地目录候选（不是发行包）
 
 完成上面的干净构建，并用现有 `--write-manifest` 入口生成 `target/bundles/assets.manifest.json` 后，可运行：
 
 ```sh
-node tools/package-scaffold.cjs --out target/dist-scaffold-candidate
+node packages/crabpad-sdk/crabpad/package/package-scaffold.cjs --out target/dist-scaffold-candidate
 ```
 
 脚本只使用既有产物，不重编译、不安装运行库、不启动GUI。输出必须在仓库 `target/` 内，已有目录直接拒绝（复跑换新目录，不覆盖旧证据）。源 bundle 与 build-id 要通过源清单哈希和首部标识检查；字体/OFL由现有 `prepare-fonts` 校验。中途失败保留 `INCOMPLETE.txt`，不会报成成功候选。
@@ -319,10 +221,10 @@ $p.ExitCode
 Remove-Item Env:CRABPAD_PREVIEW_DIR
 ```
 
-该保证只覆盖显式预览根的必需资源完整性，不是清单签名、exe/JS协议版本认证、所有系统资源隔离或独立SDK交付。负测与正常根对照在 `tools/tests/preview-assets.test.cjs`；使用真实QuickJS/layout子进程，开发副本保持可见作为回退诱饵，不用“仅换cwd成功”冒充隔离。
+该保证只覆盖显式预览根的必需资源完整性，不是清单签名、exe/JS协议版本认证、所有系统资源隔离或独立SDK交付。负测与正常根对照在 `packages/crabpad-sdk/tests/crabpad/acceptance/preview-assets.test.cjs`；使用真实QuickJS/layout子进程，开发副本保持可见作为回退诱饵，不用“仅换cwd成功”冒充隔离。
 
 
-生成器回归：`node --test tools/tests/package-scaffold.test.cjs`。小夹具只替代原生子进程，文件、拷贝、哈希、链接和拒覆盖均真实；最后一项调用真实release字体校验/清单生成，两个进程争用同一个目录，只能一个成功。任何打包测试都不启动GUI。
+生成器回归由 `npm test` 统一运行，SDK 脚手架用例位于 `packages/crabpad-sdk/tests/scaffold/`。小夹具只替代原生子进程，文件、拷贝、哈希、链接和拒覆盖均真实；打包测试不启动 GUI。
 
 ## 当前边界
 

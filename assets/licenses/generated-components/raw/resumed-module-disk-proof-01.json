@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
   "status": "PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK",
-  "started": "2026-11-28T14:42:14.073Z",
-  "finished": "2026-11-28T14:42:14.621Z",
+  "started": "2026-11-30T00:39:24.034Z",
+  "finished": "2026-11-30T00:39:24.551Z",
   "input": {
     "path": "resumed-observed-module-inputs-01.json",
-    "sha256": "74a8d328abe609da9c0d6fe61ca40f395e7bf529ddae3532257000db645537f0"
+    "sha256": "c7e1278c4296106d4151c2ec479d456f4cdb3c096f1dd8953d30106c46196895"
   },
   "traceIdentity": {
-    "bytes": 286275,
-    "sha256": "c210837a3254829d3e270aae34982d61d1dcd01c5236708f280801b1fdfd582e",
+    "bytes": 286377,
+    "sha256": "304edc4055047e768ec410001d7bc818a343dee72def0f416d6fe10073fe174f",
     "eventCount": 744
   },
   "checked": 106,
   "matched": 106,
   "results": [
     {
-      "path": "backend/tools/vue-nativec/extract-naive.mjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs",
       "expected": {
-        "bytes": 16789,
-        "sha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294"
+        "bytes": 16860,
+        "sha256": "2c194a464151feac839e29f3513444d5198d79bfa92feaeb49cc6f08450660bd"
       },
       "observed": {
-        "bytes": 16789,
-        "sha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294",
+        "bytes": 16860,
+        "sha256": "2c194a464151feac839e29f3513444d5198d79bfa92feaeb49cc6f08450660bd",
         "exists": true
       },
       "match": true

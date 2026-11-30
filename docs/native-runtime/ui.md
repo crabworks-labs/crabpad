@@ -1,27 +1,7 @@
-# 原生运行时（V 线）— 布局与交互（验收界面）
+# 原生运行时（V 线）— 人工视觉与交互验收
 
-## 截图回归三档（宿主内存采样，UI 保真口径）
+正式自动验收不运行截图、窗口图像对照或桌面自动化。`npm run release` 覆盖 QuickJS 装载、协议/覆盖率、ASR、Vue/TypeScript 与 Node/Rust 测试，但不把像素与真实桌面输入算作自动 PASS。
 
-| 档 | 内容 |
-|---|---|
-| `--shot-app-full` | 46 帧全帧表：三主题/字号/settings+find 几何/下拉选中/六菜单/二三级子菜单/SIF/容器滚动/会议域五帧/大小写/真鼠标拖选/描边像素对账 |
-| `--shot-ui` | 五场景：mbox/banner/fileicon/about/naiveselect（+ scaffold 场景）；`failed=[] ALL PASS` 终态 |
-| `--shot-vline` | V 线 PoC 演示窗 verdict |
+需要人工验收时，启动 `target/release/crabpad.exe`，按产品实际使用流程检查主界面、编辑区、主题/字号、菜单和弹层、文件与会议入口；组件专项可运行 `target/release/crabpad.exe --vline-ui scaffold` 检查控件状态、遮罩和交互回流。人工检查不需要保存截图，也不阻塞正式构建流程。
 
-三档退出码不对称：闸门按「exit=0 **且** stdout verdict 为真」双闸收口。
-
-## 活窗冒烟（BitBlt 桌面真值）
-
-`tools/smoke-window.ps1 -Suite all` 七例；PrintWindow 只能答「窗口在不在画」（连拍差异 90.4%），
-不做 UI 保真口径。
-
-## 诊断面
-
-- 层叠 HUD：F12 / `CRABPAD_DIAG_STACKING=1`；`crabpad-tools stacking-report`。
-- 插件资源读取：`CRABPAD_DIAG_PLUGINS=1`（url + 字节数）。
-- 测量：`CRABPAD_MEASURE=1`；空闲截止归因 `CRABPAD_DIAG_IDLE=1`。
-
-## webref 对照场景
-
-mbox/banner/about/fileicon/select 五场景、12 条不变量双侧断言（danger 色块像素、
-卡片盒 parity、banner 逐轴 Δ0、glyph 像素、select bbox）。
+Browser Use、webref 与 layout 对照仍是可选专项工具，不属于统一构建/测试入口的必跑步骤；其外部采集缺失不影响自动验收结论，也不代表专项对照通过。

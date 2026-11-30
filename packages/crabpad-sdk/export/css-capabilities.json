@@ -1,0 +1,128 @@
+{
+  "kind": "crabpad-css-capabilities",
+  "schemaVersion": 1,
+  "renderer": {
+    "id": "crabpad-vline",
+    "externalChrome": false
+  },
+  "capabilities": [
+    {
+      "id": "box-model",
+      "label": "Typed lengths, box model, and bounded layout geometry",
+      "status": "bounded",
+      "supportScope": "renderer-subset",
+      "authorFormats": [".vue <style>", ".vue <style scoped>"],
+      "evidence": [
+        "ui/src/scaffold/CSS-SUPPORT.md",
+        "packages/crabpad-sdk/tests/crabpad/acceptance/layout-parity.test.cjs",
+        "packages/crabpad-sdk/tests/compiler/css-diagnostics.test.cjs"
+      ],
+      "limitations": [
+        "This is not a complete CSS formatting-context or intrinsic-sizing guarantee."
+      ]
+    },
+    {
+      "id": "flex-grid",
+      "label": "Bounded flex and grid alignment",
+      "status": "bounded",
+      "supportScope": "renderer-subset",
+      "authorFormats": [".vue <style>", ".vue <style scoped>"],
+      "evidence": [
+        "ui/src/scaffold/CSS-SUPPORT.md",
+        "packages/crabpad-sdk/tests/crabpad/acceptance/layout-parity.test.cjs",
+        "packages/crabpad-sdk/tests/compiler/css-diagnostics.test.cjs"
+      ],
+      "limitations": [
+        "The matrix does not certify the complete flexbox or grid specifications."
+      ]
+    },
+    {
+      "id": "shadows",
+      "label": "Native shadow and elevation rendering",
+      "status": "targeted",
+      "supportScope": "evidence-scoped",
+      "authorFormats": [".vue <style>", ".vue <style scoped>"],
+      "evidence": [
+        "ui/src/scaffold/CSS-SUPPORT.md",
+        "packages/crabpad-sdk/tests/runtime/controls.test.cjs",
+        "packages/crabpad-sdk/tests/compiler/ui-build-message-lifecycle.test.cjs"
+      ],
+      "limitations": [
+        "The independent shadow review and complete browser/DPI visual parity are still pending.",
+        "Do not infer arbitrary filter or browser shadow semantics from the targeted controls and message cases."
+      ]
+    },
+    {
+      "id": "transitions",
+      "label": "CSS transition and Vue lifecycle motion",
+      "status": "targeted",
+      "supportScope": "evidence-scoped",
+      "authorFormats": [".vue <Transition>", ".vue <style>", ".vue <style scoped>"],
+      "evidence": [
+        "packages/crabpad-sdk/tests/runtime/css-transition.test.cjs",
+        "packages/crabpad-sdk/tests/runtime/motion.test.mjs",
+        "ui/src/scaffold/COMPATIBILITY.md"
+      ],
+      "limitations": [
+        "Live-window, reduced-motion, reverse/cancel breadth, and complete browser timing parity remain pending."
+      ]
+    },
+    {
+      "id": "messages",
+      "label": "Message provider lifecycle and bounded visual feedback",
+      "status": "targeted",
+      "supportScope": "evidence-scoped",
+      "authorFormats": ["Vue setup and template", ".vue <style>"],
+      "evidence": [
+        "packages/crabpad-sdk/tests/compiler/ui-build-message-provider.test.cjs",
+        "packages/crabpad-sdk/tests/compiler/ui-build-message-lifecycle.test.cjs",
+        "ui/src/scaffold/README.md"
+      ],
+      "limitations": [
+        "The current direct evidence does not certify every message type, placement, hover, pixel, or live-window path."
+      ]
+    },
+    {
+      "id": "notifications",
+      "label": "Notification stacking, motion, closing, and bounded overflow",
+      "status": "targeted",
+      "supportScope": "evidence-scoped",
+      "authorFormats": ["Vue setup and template", ".vue <style>"],
+      "evidence": [
+        "packages/crabpad-sdk/tests/runtime/notification.test.cjs",
+        "packages/crabpad-sdk/tests/compiler/ui-build-notification-lifecycle.test.cjs",
+        "ui/src/scaffold/README.md"
+      ],
+      "limitations": [
+        "The direct matrix does not certify arbitrary content widths, all notification types, scrollbar dragging, or live-window input."
+      ]
+    },
+    {
+      "id": "scoped-styles",
+      "label": "Vue scoped-style source mapping and CSS diagnostics",
+      "status": "bounded",
+      "supportScope": "renderer-subset",
+      "authorFormats": [".vue <style scoped>"],
+      "evidence": [
+        "packages/crabpad-sdk/tests/compiler/sfc-scoped.test.cjs",
+        "packages/crabpad-sdk/tests/compiler/css-diagnostics.test.cjs",
+        "packages/crabpad-sdk/tests/compiler/ui-build-portability.test.cjs"
+      ],
+      "limitations": [
+        "This does not certify the complete browser scoped-style, selector, or cascade model."
+      ]
+    },
+    {
+      "id": "browser-parity",
+      "label": "Complete cross-engine browser parity",
+      "status": "unsupported",
+      "supportScope": "not-certified",
+      "authorFormats": [],
+      "evidence": [],
+      "reason": "The complete browser parity matrix is not certified: current captures do not cover every required DPR and source changes require recollection.",
+      "limitations": [
+        "Missing browser records remain failures; native-only evidence cannot fill them."
+      ]
+    }
+  ]
+}

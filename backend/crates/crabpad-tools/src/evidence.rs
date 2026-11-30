@@ -40,7 +40,7 @@ pub fn archive(repo: &Repo, args: &[String]) -> i32 {
         Ok(v) => v,
         Err(e) => {
             return fail(format!(
-                "✗ 读不到结论表 {}（{e}）——先跑 node tools/verify.cjs：证据只能来自真跑过的一轮",
+                "✗ 读不到结论表 {}（{e}）——先跑 node packages/crabpad-sdk/crabpad/check/verify.cjs：证据只能来自真跑过的一轮",
                 verdict_path.display()
             ))
         }
@@ -75,7 +75,7 @@ pub fn archive(repo: &Repo, args: &[String]) -> i32 {
     }
     if !missing_pkg.is_empty() {
         return fail(format!(
-            "✗ 打包件不齐（{}）：{} 与 {}——收口三件套少一件就不是「已收口」，先跑 tools/package-app.ps1",
+            "✗ 打包件不齐（{}）：{} 与 {}——收口三件套少一件就不是「已收口」，先跑 packages/crabpad-sdk/crabpad/package/package-app.cjs",
             missing_pkg.join(", "), src.pkg_dir.display(), src.pkg_zip.display()
         ));
     }

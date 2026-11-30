@@ -35,7 +35,7 @@ ui/*.log
 # `/dir/*` 内容级忽略 + 逐层放行；改这里必须 git check-ignore -v 逐条验（第十二批血训）。
 # 旧缓存（whisper/fire-red/qwen3/TTS 试音）不可再生但**不入库**（60MB+，非随包资产）。
 # plain 模型 228MiB 超 GitHub 上限不入库，入库正本 = model.int8.onnx.parts/（4×64MiB，
-# tools/asr/model_parts.py assemble 再生）。声纹 campplus 28MB 可直入库（可选组件）。
+# packages/crabpad-sdk/crabpad/tools/asr/model_parts.py assemble 再生）。声纹 campplus 28MB 可直入库（可选组件）。
 /assets/asr/*
 !/assets/asr/approved/
 /assets/asr/approved/*
@@ -88,14 +88,8 @@ ui/*.log
 !/assets/asr/fixtures/
 !/assets/asr/fixtures/*
 
-# 随包兜底字体：2026-10-22 用户拍板「字体可以随包入库」⇒ 这里**刻意不再有** 
-# /assets/fonts/*.ttf 之类的忽略规则（原规则随下载器 prepare-fonts.ps1 一起被 e647f32
-# 删掉后通道静默断供，包从 32.6MB 掉到 16.5MB 且全链路无一道闸报警，见打包规格 §23）。
-# 现在 assets/fonts/ 两份 Noto Sans SC 静态字面 + OFL.txt 是随包资产，不再被忽略；
-# **注意「不再被忽略」≠「已在版本库里」**：OFL.txt 已跟踪，两份 .ttf 截至本批仍是未跟踪
-# （本会话按约定不做 git 提交）——全新克隆前必须先把它俩提交进去，否则就是 §23 那次断供
-# 的同一个洞。tools/prepare-fonts.ps1 只做哈希合规校验（不做下载），
-# package-app.ps1 缺资产即中止。
+# 随包兜底字体：字体及 OFL 授权文本均为已跟踪源资产，不属于构建缓存。
+# 正式组包由 crabpad-tools prepare-fonts 校验；缺失或哈希不符时必须失败。
 
 # E5 V 线离屏截图产物（--shot-ui 落盘 BMP；PNG 汇总在 dist-run/screenshots，均不入库）
 # 融合后 gui/*.bmp → /*.bmp（同一路径失效修正）
@@ -104,9 +98,11 @@ ui/*.log
 # E5 运行包（gui-poc.exe + ui-bundle.cjs + 截图，本地自看产物）
 /dist-run/
 
+/packages/.artifacts/
+
 # ── 融合后（gui 原生工程上提为仓库根）──
 node_modules/
-# Python 工具（tools/*.py）被 import 后落地的字节码缓存，属本地产物
+# Python 工具被 import 后落地的字节码缓存，属本地产物
 __pycache__/
 *.pyc
 # 五档 JS bundle 一律落 target/bundles（build-ui.cjs 产物，已被上方 target/ 规则忽略）；

@@ -1,0 +1,83 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { preserve } = require('../../../../packages/crabpad-sdk/crabpad/lib/preclean-evidence.cjs')
+
+function fixture(t) {
+  const directory = require('../../../../packages/crabpad-sdk/tests/helpers/cargo-target.cjs').ownedScratch(t, 'preclean-evidence-')
+  const source = path.join(directory, 'target')
+  fs.mkdirSync(path.join(source, 'tmp'), { recursive: true })
+  fs.mkdirSync(path.join(source, 'release'), { recursive: true })
+  fs.writeFileSync(path.join(source, 'tmp/run.log'), 'FAIL actual=0 expected>40\n')
+  fs.writeFileSync(path.join(source, 'tmp/author.vue'), '<template>Author</template>\n')
+  fs.writeFileSync(path.join(source, 'release/crabpad-native.exe'), 'TEST-ONLY executable bytes\n')
+  fs.writeFileSync(path.join(source, 'release/disposable.rlib'), 'regenerable cache\n')
+  return { directory, source, destination: path.join(directory, 'archive') }
+}
+
+test('preclean keeps complete and interrupted Node file receipts byte-for-byte, without certifying them', t => {
+  const f = fixture(t)
+  const name = 'verify/node-test-files.jsonl'
+  const bytes = Buffer.from('{"kind":"file-end","file":"已结束"}\r\n{"kind":"file-be')
+  fs.mkdirSync(path.join(f.source, 'verify'))
+  fs.writeFileSync(path.join(f.source, name), bytes)
+  fs.writeFileSync(path.join(f.source, 'tmp/unrelated.jsonl'), 'not a gate receipt')
+  preserve(f.source, f.destination)
+  const inventory = JSON.parse(fs.readFileSync(path.join(f.destination, 'preservation.json')))
+  assert.ok(inventory.files[name], 'interrupted gate 13 journal missing from preservation inventory')
+  assert.deepEqual(fs.readFileSync(path.join(f.destination, 'payload', name)), bytes)
+  assert.equal(inventory.files[name].sha256, require('node:crypto').createHash('sha256').update(bytes).digest('hex'))
+  assert.equal(inventory.status, 'PRESERVATION_NOT_RELEASE_VALIDATION')
+  assert.ok(!inventory.files['verify/verdict.txt'] && !inventory.files['tmp/unrelated.jsonl'])
+})
+
+test('preclean evidence preserves raw logs, fixture sources and selected binaries, not compiler caches', t => {
+  const f = fixture(t)
+  const result = preserve(f.source, f.destination)
+  assert.equal(result.mismatches, 0)
+  assert.equal(fs.readFileSync(path.join(f.destination, 'payload/tmp/run.log'), 'utf8'), 'FAIL actual=0 expected>40\n')
+  assert.equal(fs.readFileSync(path.join(f.destination, 'payload/tmp/author.vue'), 'utf8'), '<template>Author</template>\n')
+  assert.equal(fs.readFileSync(path.join(f.destination, 'payload/release/crabpad-native.exe'), 'utf8'), 'TEST-ONLY executable bytes\n')
+  assert.equal(fs.existsSync(path.join(f.destination, 'payload/release/disposable.rlib')), false)
+  const inventory = JSON.parse(fs.readFileSync(path.join(f.destination, 'preservation.json'), 'utf8'))
+  assert.equal(inventory.status, 'PRESERVATION_NOT_RELEASE_VALIDATION')
+  assert.deepEqual(Object.keys(inventory.files).sort(), ['release/crabpad-native.exe', 'tmp/author.vue', 'tmp/run.log'])
+  assert.throws(() => preserve(f.source, f.destination), /already exists/)
+})
+
+test('preclean evidence records and never follows linked fixture directories', t => {
+  const f = fixture(t)
+  const outside = path.join(f.directory, 'outside')
+  fs.mkdirSync(outside)
+  fs.writeFileSync(path.join(outside, 'must-not-copy.log'), 'outside link target\n')
+  const link = path.join(f.source, 'tmp/linked')
+  fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+  t.after(() => { if (fs.existsSync(link)) fs.rmdirSync(link) })
+  preserve(f.source, f.destination)
+  const inventory = JSON.parse(fs.readFileSync(path.join(f.destination, 'preservation.json'), 'utf8'))
+  assert.equal(inventory.links.length, 1)
+  assert.equal(inventory.links[0].path, 'tmp/linked')
+  assert.equal(fs.existsSync(path.join(f.destination, 'payload/tmp/linked')), false)
+  assert.equal(fs.readFileSync(path.join(outside, 'must-not-copy.log'), 'utf8'), 'outside link target\n')
+})
+
+test('preclean evidence retains author generation directories named build while excluding Cargo build caches', t => {
+  const f = fixture(t)
+  const generation = path.join(f.source, 'tmp/project/target/build/current')
+  fs.mkdirSync(generation, { recursive: true })
+  fs.writeFileSync(path.join(generation, 'assets.manifest.json'), '{"buildId":"author"}\n')
+  fs.writeFileSync(path.join(generation, 'app.cjs'), 'globalThis.author = true\n')
+  fs.mkdirSync(path.join(f.source, 'release/build/generated'), { recursive: true })
+  fs.writeFileSync(path.join(f.source, 'release/build/generated/cache.rs'), 'compiler output\n')
+  preserve(f.source, f.destination)
+  assert.equal(fs.readFileSync(path.join(f.destination, 'payload/tmp/project/target/build/current/app.cjs'), 'utf8'), 'globalThis.author = true\n')
+  assert.equal(fs.existsSync(path.join(f.destination, 'payload/release/build')), false)
+})
+
+test('preclean evidence refuses source/output overlap before copying any bytes', t => {
+  const f = fixture(t)
+  assert.throws(() => preserve(f.source, path.join(f.source, 'archive')), /overlap/)
+  assert.equal(fs.existsSync(path.join(f.source, 'archive')), false)
+  assert.throws(() => preserve(f.source, f.directory), /already exists|overlap/)
+})

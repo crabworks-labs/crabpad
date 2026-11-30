@@ -34,7 +34,7 @@ fn bridge_recent_files_replies_empty_list() {
 #[test]
 fn bridge_end_to_end_real_bundle_roundtrip() {
     let bundle = crate::paths::target_dir().join("bundles").join("app-bundle.cjs");
-    assert!(bundle.exists(), "app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
+    assert!(bundle.exists(), "app-bundle.cjs 缺失（先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs）");
     let mut chrome = VlineApp::new(&bundle);
     {
         let host = chrome.host_mut_for_test();

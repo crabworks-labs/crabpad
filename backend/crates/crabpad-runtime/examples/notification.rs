@@ -175,27 +175,18 @@ fn motion(frame: &(crabpad_runtime::vline::Tree, VLayout), pixels: &[u8], placem
     }
 }
 
-fn save(root: &Path, case: usize, phase: usize, width: u32, height: u32, pixels: &[u8]) {
-    assert!(case < 36 && phase < 6, "unexpected notification output index");
-    plain(root).unwrap();
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(root.join(format!("notice-{case}-{phase}.png"))).unwrap();
-    let mut encoder = png::Encoder::new(file, width, height);
-    encoder.set_color(png::ColorType::Rgba); encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().unwrap().write_image_data(pixels).unwrap();
-}
-
 fn run(token: &str, control: Option<&str>) -> Result<(), String> {
     let root = fixture_root(token)?;
     let source = input(&root, "notification.cjs")?;
     let css = input(&root, "author.tbl")?;
     let components = include_str!("../src/vline/native-naive.tbl");
-    if control == Some("--scrollable") { return run_scrollable(&root, &source, &css, components); }
-    if control == Some("--stack") { return run_stack(&root, &source, &css, components); }
-    if control == Some("--multiline") { return run_multiline(&root, &source, &css, components); }
+    if control == Some("--scrollable") { return run_scrollable(&source, &css, components); }
+    if control == Some("--stack") { return run_stack(&source, &css, components); }
+    if control == Some("--multiline") { return run_multiline(&source, &css, components); }
     if matches!(control, Some("--overflow" | "--without-scroll-feedback" | "--without-scrollbar-rules")) {
         let stripped = (control == Some("--without-scrollbar-rules")).then(|| components.lines().filter(|line|
             !line.contains("n-scrollbar")).collect::<Vec<_>>().join("\n"));
-        return run_overflow(&root, &source, &css, stripped.as_deref().unwrap_or(components), control != Some("--without-scroll-feedback"));
+        return run_overflow(&source, &css, stripped.as_deref().unwrap_or(components), control != Some("--without-scroll-feedback"));
     }
     let negative = match control {
         None => None,
@@ -205,7 +196,7 @@ fn run(token: &str, control: Option<&str>) -> Result<(), String> {
             !(line.contains("notification-transition") && line.contains("\topacity\t"))).collect::<Vec<_>>().join("\n")),
         Some(_) => return Err("unknown notification negative control".into()),
     };
-    run_matrix(&root, &source, &css, negative.as_deref().unwrap_or(components))
+    run_matrix(&source, &css, negative.as_deref().unwrap_or(components))
 }
 
 fn probe_id(frame: &(crabpad_runtime::vline::Tree, VLayout), name:&str) -> u32 {
@@ -223,7 +214,7 @@ fn dispatch_pointer(app:&mut VlineApp, frame:&(crabpad_runtime::vline::Tree,VLay
         "clientX":point[0]/dpi, "clientY":point[1]/dpi }).to_string());
 }
 
-fn run_overflow(root: &Path, source: &str, css: &str, components: &str, feedback_enabled:bool) -> Result<(), String> {
+fn run_overflow(source: &str, css: &str, components: &str, feedback_enabled:bool) -> Result<(), String> {
     let mut case = 0;
     for dark in [false,true] {
         for viewport in [(960.0,640.0),(360.0,540.0)] {
@@ -250,7 +241,6 @@ fn run_overflow(root: &Path, source: &str, css: &str, components: &str, feedback
                 let body = probe_id(&frame,"long-0");
                 let body_y = frame.1.rects[&body].y;
                 let first_pixels = draw(&mut renderer,&mut font,&frame);
-                save(root,case,0,width,height,&first_pixels);
                 let hit = frame.1.hit_test_deep(&frame.0,viewport.0*dpi-80.0*dpi,80.0*dpi).expect("overflow wheel target");
                 assert!(descendants(&frame.0,container).contains(&hit), "notification wheel starts inside the real scroll container");
                 assert!(scroll.wheel(&frame.0,Some(hit),(0.0,120.0*dpi)),"notification wheel consumes overflowing content");
@@ -260,7 +250,6 @@ fn run_overflow(root: &Path, source: &str, css: &str, components: &str, feedback
                 assert!((rect["top"].as_f64().unwrap() as f32-frame.1.rects[&body].y/dpi).abs() <= 0.02,"notification DOMRect shares the scrolled drawing coordinates");
                 let wheel_pixels = draw(&mut renderer,&mut font,&frame);
                 assert!(wheel_pixels.iter().zip(&first_pixels).filter(|(a,b)|a!=b).count()>100,"notification wheel changes actual pixels");
-                save(root,case,1,width,height,&wheel_pixels);
                 let mut pointer = crabpad_runtime::input::PointerTracker::default();
                 let content_rect = frame.1.rects[&container];
                 hover(&mut app,&frame,&mut pointer,[content_rect.x+content_rect.w/2.0,content_rect.y+80.0*dpi],dpi);
@@ -294,27 +283,23 @@ fn run_overflow(root: &Path, source: &str, css: &str, components: &str, feedback
                 dispatch_pointer(&mut app,&frame,[moved[0],moved[1]+30.0*dpi],dpi,"mousemove",0);
                 let frame = settle_viewport(&mut app,&mut font,dpi,viewport,&mut scroll,feedback_enabled);
                 assert_eq!(scroll.y[&container],after_drag,"notification released scrollbar no longer handles window movement");
-                save(root,case,2,width,height,&draw(&mut renderer,&mut font,&frame));
                 assert!(scroll.wheel(&frame.0,Some(container),(0.0,100000.0*dpi)),"notification wheel reaches the lower boundary");
                 let frame = settle_viewport(&mut app,&mut font,dpi,viewport,&mut scroll,feedback_enabled);
                 assert!((scroll.y[&container]-(range.content_h-range.client_h)).abs()<=1.0,"notification scrolling clamps at the exact content boundary");
                 tap(&mut app,&frame,"long-action-7");
                 assert!(snapshot(&app)["events"].as_array().unwrap().contains(&serde_json::json!("long-action:7")),"notification scrolled action receives the real click");
-                save(root,case,3,width,height,&draw(&mut renderer,&mut font,&frame));
                 assert!(!scroll.wheel(&frame.0,Some(container),(0.0,100.0*dpi)),"notification wheel at bottom is not falsely consumed");
                 assert!(scroll.wheel(&frame.0,Some(container),(0.0,-100000.0*dpi)),"notification wheel restores the top");
                 let frame = settle_viewport(&mut app,&mut font,dpi,viewport,&mut scroll,feedback_enabled);
                 assert_eq!(scroll.y[&container],0.0);
                 tap(&mut app,&frame,"long-action-0");
                 assert!(snapshot(&app)["events"].as_array().unwrap().contains(&serde_json::json!("long-action:0")),"notification restored top action remains clickable");
-                save(root,case,4,width,height,&draw(&mut renderer,&mut font,&frame));
                 app.unmount();
                 app.sync();
-                let frame = settle_viewport(&mut app,&mut font,dpi,viewport,&mut scroll,feedback_enabled);
+                settle_viewport(&mut app,&mut font,dpi,viewport,&mut scroll,feedback_enabled);
                 assert!(scroll.x.is_empty() && scroll.y.is_empty(),"notification unmount releases scrolling state");
                 assert_eq!(app.timer_wait_ms(),"-1","notification scrollbar timers are released");
                 assert_eq!(app.diag(),r#"{"error":"","warn":""}"#,"notification overflow callbacks remain clean");
-                save(root,case,5,width,height,&draw(&mut renderer,&mut font,&frame));
                 println!("notification-overflow: PASS case={case} dark={dark} dpi={dpi} width={} wheel/drag/DOMRect/GPU/clamp/actions/cleanup",viewport.0);
                 case += 1;
             }
@@ -324,8 +309,8 @@ fn run_overflow(root: &Path, source: &str, css: &str, components: &str, feedback
     Ok(())
 }
 
-fn run_multiline(root: &Path, source: &str, css: &str, components: &str) -> Result<(), String> {
-    for (case, dpi) in [1.0,1.5,2.0].into_iter().enumerate() {
+fn run_multiline(source: &str, css: &str, components: &str) -> Result<(), String> {
+    for dpi in [1.0,1.5,2.0] {
         let host = VlineHost::from_source_with_clock(source, |_| {}, FrameClock::frozen());
         host.mount("mount", "", r#"{"placement":"top-right"}"#);
         let mut app = VlineApp::mounted(host, crabpad_runtime::vline::Tree::new());
@@ -348,8 +333,6 @@ fn run_multiline(root: &Path, source: &str, css: &str, components: &str) -> Resu
         assert!(last.shaped.is_some(), "notification text must preserve full-source shaped glyphs rather than reshape substrings");
         tap(&mut app, &frame, "action-long");
         assert!(snapshot(&app)["events"].as_array().unwrap().contains(&serde_json::json!("action:long")));
-        let mut renderer = Renderer::new_offscreen((960.0*dpi) as u32, (640.0*dpi) as u32);
-        save(root, case, 0, (960.0*dpi) as u32, (640.0*dpi) as u32, &draw(&mut renderer, &mut font, &frame));
         tap(&mut app, &frame, "destroy-all");
         let frame = advance(&mut app, &mut font, dpi, 352);
         assert!(frame.0.node_ids_with_class("n-notification-container").is_empty());
@@ -360,8 +343,8 @@ fn run_multiline(root: &Path, source: &str, css: &str, components: &str) -> Resu
     Ok(())
 }
 
-fn run_scrollable(root: &Path, source: &str, css: &str, components: &str) -> Result<(), String> {
-    for (case, dpi) in [1.0,1.5,2.0].into_iter().enumerate() {
+fn run_scrollable(source: &str, css: &str, components: &str) -> Result<(), String> {
+    for dpi in [1.0,1.5,2.0] {
         let host = VlineHost::from_source_with_clock(source, |_| {}, FrameClock::frozen());
         host.mount("mount", "", r#"{"placement":"top-right","scrollable":true}"#);
         let mut app = VlineApp::mounted(host, crabpad_runtime::vline::Tree::new());
@@ -381,8 +364,6 @@ fn run_scrollable(root: &Path, source: &str, css: &str, components: &str) -> Res
             assert!(q.x >= 0.0 && q.y >= 0.0 && q.x + q.w <= 960.0*dpi+1.0 && q.y+q.h <= 640.0*dpi+1.0,
                 "every scrollable notice must fit the viewport: dpi={dpi} id={id} rect={q:?}");
         }
-        let mut renderer = Renderer::new_offscreen((960.0*dpi) as u32, (640.0*dpi) as u32);
-        save(root, case, 0, (960.0*dpi) as u32, (640.0*dpi) as u32, &draw(&mut renderer, &mut font, &frame));
         let close = frame.0.node_ids_with_class("n-notification__close").into_iter().find(|id| descendants(&frame.0, ids[0]).contains(id)).unwrap();
         tap_id(&mut app, &frame, close);
         let frame = advance(&mut app, &mut font, dpi, 352);
@@ -400,7 +381,7 @@ fn run_scrollable(root: &Path, source: &str, css: &str, components: &str) -> Res
     Ok(())
 }
 
-fn run_stack(root: &Path, source: &str, css: &str, components: &str) -> Result<(), String> {
+fn run_stack(source: &str, css: &str, components: &str) -> Result<(), String> {
     let mut case = 0;
     for dark in [false, true] {
         for placement in ["bottom-right", "bottom-left", "top-right", "top-left", "bottom", "top"] {
@@ -418,7 +399,6 @@ fn run_stack(root: &Path, source: &str, css: &str, components: &str) -> Result<(
                 let (width, height) = ((960.0 * dpi) as u32, (640.0 * dpi) as u32);
                 let mut renderer = Renderer::new_offscreen(width, height);
                 let pixels = draw(&mut renderer, &mut font, &frame);
-                save(root, case, 0, width, height, &pixels);
                 let ids = frame.0.node_ids_with_class("n-notification");
                 assert_eq!(ids.len(), 2, "default scrollable stack keeps both original notices");
                 let containers = frame.0.node_ids_with_class("n-notification-container");
@@ -487,13 +467,11 @@ fn run_stack(root: &Path, source: &str, css: &str, components: &str) -> Result<(
                 tap_id(&mut app, &frame, close);
                 let frame = advance(&mut app, &mut font, dpi, 352);
                 assert_eq!(frame.0.node_ids_with_class("n-notification"), [ids[0]], "closing the second notice must preserve the first owner");
-                save(root, case, 1, width, height, &draw(&mut renderer, &mut font, &frame));
                 tap(&mut app, &frame, "destroy-all");
                 let frame = advance(&mut app, &mut font, dpi, 352);
                 assert!(frame.0.node_ids_with_class("n-notification-container").is_empty());
                 assert_eq!(app.css_deadline(), None); assert_eq!(app.timer_wait_ms(), "-1");
                 assert_eq!(app.diag(), r#"{"error":"","warn":""}"#);
-                save(root, case, 2, width, height, &draw(&mut renderer, &mut font, &frame));
                 app.unmount();
                 println!("notification-stack: PASS placement={placement} dark={dark} dpi={dpi} default-scrollable/two-cards/body/footer/GPU/actions/close/cleanup");
                 case += 1;
@@ -504,7 +482,7 @@ fn run_stack(root: &Path, source: &str, css: &str, components: &str) -> Result<(
     Ok(())
 }
 
-fn run_matrix(root: &Path, source: &str, css: &str, components: &str) -> Result<(), String> {
+fn run_matrix(source: &str, css: &str, components: &str) -> Result<(), String> {
     let mut case = 0;
     for dark in [false, true] {
         for placement in ["top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"] {
@@ -528,7 +506,6 @@ fn run_matrix(root: &Path, source: &str, css: &str, components: &str) -> Result<
                 assert!(!snapshot(&app)["events"].as_array().unwrap().contains(&serde_json::json!("entered:first")), "enter callback cannot fire at the midpoint");
                 let pixels = draw(&mut renderer, &mut font, &frame);
                 motion(&frame, &pixels, placement, dpi, dark, true);
-                save(&root, case, 3, (960.0 * dpi) as u32, (640.0 * dpi) as u32, &pixels);
                 let frame = advance(&mut app, &mut font, dpi, 170);
                 assert!(snapshot(&app)["events"].as_array().unwrap().contains(&serde_json::json!("entered:first")), "native enter must finish");
                 tap(&mut app, &frame, "second");
@@ -577,7 +554,6 @@ fn run_matrix(root: &Path, source: &str, css: &str, components: &str) -> Result<
                     }
                     assert!(ink > 100, "notification title/body/action cannot be an empty background: ink={ink}");
                 }
-                save(&root, case, 0, width, (640.0 * dpi) as u32, &pixels);
                 tap(&mut app, &frame, "action-first");
                 assert!(snapshot(&app)["events"].as_array().unwrap().contains(&serde_json::json!("action:first")));
                 let close = frame.0.node_ids_with_class("n-notification__close").into_iter()
@@ -592,17 +568,14 @@ fn run_matrix(root: &Path, source: &str, css: &str, components: &str) -> Result<
                 assert!(node.style.opacity.is_some_and(|alpha| alpha > 0.0 && alpha < 1.0), "native leave opacity midpoint");
                 let pixels = draw(&mut renderer, &mut font, &frame);
                 motion(&frame, &pixels, placement, dpi, dark, false);
-                save(&root, case, 4, width, (640.0 * dpi) as u32, &pixels);
                 let frame = advance(&mut app, &mut font, dpi, 170);
                 assert_eq!(frame.0.node_ids_with_class("n-notification").len(), 1, "close removes only one notification");
-                save(&root, case, 1, width, (640.0 * dpi) as u32, &draw(&mut renderer, &mut font, &frame));
                 tap(&mut app, &frame, "destroy-all");
                 let frame = advance(&mut app, &mut font, dpi, 352);
                 assert!(frame.0.node_ids_with_class("n-notification-container").is_empty());
                 assert_eq!(app.css_deadline(), None); assert_eq!(app.timer_wait_ms(), "-1");
                 let diag: Value = serde_json::from_str(&app.diag()).unwrap();
                 assert_eq!(diag["error"], "", "{diag}"); assert_eq!(diag["warn"], "", "{diag}");
-                save(&root, case, 2, width, (640.0 * dpi) as u32, &draw(&mut renderer, &mut font, &frame));
                 tap(&mut app, &frame, "timed");
                 let frame = advance(&mut app, &mut font, dpi, 352);
                 let owner = frame.0.node_ids_with_class("n-notification")[0];
@@ -618,7 +591,6 @@ fn run_matrix(root: &Path, source: &str, css: &str, components: &str) -> Result<
                 let frame = settle(&mut app, &mut font, dpi);
                 assert_eq!(frame.0.node_ids_with_class("n-notification"), [owner], "reactive update cannot replace the owner");
                 assert!(snapshot(&app)["rects"].get("updated").is_some(), "updated content reaches real DOMRect feedback");
-                save(&root, case, 5, width, (640.0 * dpi) as u32, &draw(&mut renderer, &mut font, &frame));
                 hover(&mut app, &frame, &mut pointer, [32.0*dpi,300.0*dpi], dpi);
                 let frame = advance(&mut app, &mut font, dpi, 999);
                 assert_eq!(frame.0.node_ids_with_class("n-notification"), [owner], "mouseleave restarts full duration");

@@ -3,7 +3,7 @@
 ## 渲染管线
 
 ```text
-Vue 3（QuickJS） → ui/native/components/renderer-ops.js 操作流
+Vue 3（QuickJS） → packages/crabpad-sdk/vue-native/runtime/renderer-ops.js 操作流
   → Tree → CSS resolve → Taffy layout → paint → wgpu
 ```
 
@@ -13,7 +13,7 @@ Vue 3（QuickJS） → ui/native/components/renderer-ops.js 操作流
 
 ## 样式
 
-`ui/src/styles.css` 经 `crabpad-tools styles` 生成 runtime 的 `vline/native-styles.tbl`；Naive 定向提取器为 `backend/tools/vue-nativec/extract-naive.mjs`，生成 `native-naive.tbl`。两张产品表仍是编译期常量，修改后重编 Rust。
+`ui/src/styles.css` 经 `crabpad-tools styles` 生成 runtime 的 `vline/native-styles.tbl`；Naive 定向提取器为 `packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs`，生成 `native-naive.tbl`。两张产品表仍是编译期常量，修改后重编 Rust。
 
 独立作者项目按 generation 从校验过的外置规则表装载，不要求每次作者 CSS 修改都重编 Rust。`cssrules.rs::apply_path` 是权威级联，`CRABPAD_CSS_LAYER=0` 仅为已有诊断逃生门。
 
@@ -35,8 +35,8 @@ Rust examples、integration 和字体支持文件由本 crate 持有。脱仓测
 
 ## 跨引擎保真
 
-- webref：`tools/build-webref.cjs`、`tools/check-webref.cjs`，同源场景双侧不变量与几何逐轴对账；当前阈值 x/y/w≤12px、内容驱动 h≤24px。
-- layout：`tools/check-layout.cjs`，34 案例 × DPI 1/1.5/2 = 102 配对，独立数学期望与父链、双引擎逐侧和 parity。
+- webref：`packages/crabpad-sdk/crabpad/reference/build-webref.cjs`、`packages/crabpad-sdk/crabpad/reference/check-webref.cjs`，同源场景双侧不变量与几何逐轴对账；当前阈值 x/y/w≤12px、内容驱动 h≤24px。
+- layout：`packages/crabpad-sdk/crabpad/reference/check-layout.cjs`，34 案例 × DPI 1/1.5/2 = 102 配对，独立数学期望与父链、双引擎逐侧和 parity。
 - 两门只接受官方 Browser Use 的真实采集；缺结果、错 seal、漏 DPR 照记 FAIL，不从 shell 启动浏览器、不缩分母。
 
 源码包编译、离屏 GPU 和来源哈希各有证明边界，不能代替真实桌面输入、遮挡、干净机器、其他平台、性能或再分发许可验收。

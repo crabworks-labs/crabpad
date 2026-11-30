@@ -1,52 +1,44 @@
 # 构建与发布 — 设计
 
-## 工作区与入口
+## 工作区与源码归属
 
-根 `Cargo.toml` 是 virtual workspace：成员 `backend` 与 `backend/crates/*`，默认成员为产品 `backend`。版本来自 `backend/Cargo.toml`；根 Cargo.lock 与 .cargo 配置保持唯一。所有 Rust 编译入口与实现都在 backend，根 tools 负责全仓/UI/跨引擎编排，后端专项在 backend/tools。
+根 `Cargo.toml` 是 virtual workspace：成员为 `backend` 与 `backend/crates/*`，产品版本来自 `backend/Cargo.toml`，根 `Cargo.lock`、`.cargo/` 与默认 `target/` 唯一。所有 Rust 编译入口与实现位于 `backend/`；根 `crabpad.config.cjs` 声明应用入口和发布保护参数，正式构建入口与实现由 `packages/crabpad-sdk/` 提供。仓库 Node 用例按归属放在 `ui/tests/` 和 `packages/crabpad-sdk/tests/`，根目录不保留测试或工具目录。
 
-裸 Cargo 只保留产品默认目标；全仓验证必须显式 `--workspace`，并分别覆盖 lib、bins、integration 与 examples。当前只使用 release；本机 debug 的 QuickJS C 编译不可用。
+JS 真源为根 `crabpad.js`、`ui/native/` 与 `ui/src/`；五档 bundle 写入所选 `<target>/bundles/`。CSS 规则表由 `crabpad-tools styles` 与 Naive 提取脚本生成，是 Rust 编译期输入；修改后必须重编 workspace。产品运行时不切换到 Vite，也不引入第二套编译器。
 
-## 从零构建
+## SDK 构建与应用发布
 
-`tools/build-all.ps1`：
+```sh
+npm run sdk:build
+npm run release
+```
 
-⓪ 保全独有证据后清输出（真实 cargo clean + 目录归零）→ 五档 bundle → 工具/规则表 → 可选 workspace 测试 → release workspace → bundle seal → 全部闸门 → 目录包/安装器。
+SDK 构建编译 Rust 工作区，核对规则表，运行工作区全部 targets 的测试和 SDK Node 回归，导出并验证 `packages/.artifacts/crabpad-sdk/`。成品包含独立脚手架与 CrabPad 预编译 profile。校验清单绑定平台、SDK 输入和成品文件 SHA-256，成品缺失、过期或字节不匹配时应用发布立即报错。
 
-删不干净即失败；闸门红了不组包。UI 源 → bundle → 规则表 → 消费表的 Rust → 闸门的顺序不变。
+应用发布清理自己的输出目录并复制已验证的二进制，随后构建前端 bundle、逐字节核对 CSS 规则表、封印 bundle、运行 14 项自动验收，输出目录包和 ZIP。使用 `-- --installer` 可以追加 Inno Setup 安装器。应用发布总限时 10 分钟，SDK 构建不设总限时。两者均保留至少 4096 MiB 系统可用内存。
 
-`tools/build-paths.ps1::Resolve-BuildPaths` 统一产物绑定：未设/空 `CARGO_TARGET_DIR` 为 checkout/target，相对值按工作区根解释；工具、bundle、包与 installer 使用同一个选定根。
-清理/打包先拒绝磁盘/仓库根、源目录、输出重叠和链接树，再执行删除/拷贝。GUI 子程序通过 `Invoke-WaitedBuildProcess` 等真实退出，不能读 PS 5.1 的空 ExitCode。
+默认 SDK 使用 `target/sdk/`，应用使用 `target/app/`。`CARGO_TARGET_DIR` 非空时覆盖本轮输出位置，相对路径按仓库根解析。夹具和子进程临时文件使用所选 `<target>/tmp/`。清理先校验整棵目录，发现链接、源码重叠或受保护的采集文件时拒绝运行。
 
-### 正式验收分两段
+## 工具目录职责
 
-1. `tools/build-all.ps1 -PrepareChecks -Test`：使用缺省 `target` 或其下新的专用目录（原 Webref 准备器的边界）。从零生成 bundle、规则表、workspace release 和封印；`-Test` 执行 `--workspace --all-targets`。原 Webref 准备器创建本轮六帧页面，原 layout 构建器准备参照页。阶段收据为 `<target>/check-handoff/crabpad-check-handoff.json`，状态 **AWAITING_EXTERNAL_CAPTURE / NOT_RUN**。本段不采集、验收或组包。
-2. 外部用官方 Browser Use 完成采集。Webref 以 `<target>/check-handoff/webref` 为本轮静态服务根，默认 URL `http://127.0.0.1:8765/`；按其中 `capture-manifest.json` 的精确页面 URL 和帧身份取得原图/元数据，将实测索引保存为同目录 `browser-results.json`。Layout 提供 `<target>/layoutref/index.html`，用本轮 `runId` 和准备器打印的 `sourceHash`，按 `?case=all&width=…&run=…&source=…` 分别采集两种宽度、DPI 1/1.5/2，合计 102 配对。带源/JS/CSS 封印的原始测量索引放 `<target>/check-handoff/layout-results.json`。两份索引均使用本轮 runId；准备清单/模板不是结果，禁止重标历史图片、DPR 或身份。
-3. 保持同一 `CARGO_TARGET_DIR`，执行 `tools/build-all.ps1 -FinishChecks`（`-Checks` 是续验别名，可加 `-Installer`）。入口不再 clean/build/seal，先对账二进制、整套 bundle 和准备时的采集清单，再把本轮输入交给**原** `tools/verify.cjs`。缺件、错轮、与本轮冲突的环境覆盖、原闸门失败、验收前后输入变化均中止；全部通过才调用 `package-app.ps1`。仅验不组包用 `-FinishChecks -SkipPackage`，不将普通调试构建当正式验收。
+根目录不保留 `tools/`。CrabPad profile 的 `build/`、`check/`、`package/`、`reference/` 和 `tools/` 分别负责构建、验证、打包、跨引擎参照与产品专项工具，共用实现放在 profile 的 `lib/`；通用构建、测试、项目命令归 SDK 顶层。能力清单位于 `packages/crabpad-sdk/export/`；ASR 分片、图标/Rust 源码生成、物料验证及 Vue 原生编译位于 `packages/crabpad-sdk/crabpad/tools/`；脚手架生成入口是 `packages/crabpad-sdk/export/create-scaffold.cjs`。`packages/crabpad-sdk/cli/package-sdk.cjs` 复用生成器做独立 SDK 导出。
 
-清理会在首次删除前拒绝已配置的 `CRABPAD_WEBREF_BROWSER_RESULTS` / `CRABPAD_LAYOUT_BROWSER_RESULTS` 在场输入及识别到的采集清单/索引/交接收据。已有采集时可保留整个旧目标并换用 `target` 内新的同级子目录；不要让新构建覆盖旧采集。未完成的 Node 门用 `preclean-evidence.cjs::preserve` 按原始字节保全 `verify/node-test-files.jsonl`，包括不完整末行；它不是验收结论。
+## 自动验证与人工验收
 
-## bundle、表与打包
+`packages/crabpad-sdk/crabpad/check/verify.cjs` 是已完成 release 构建后的自动验证入口，共 14 项：五个真实 QuickJS 装载预检、四个覆盖率/台账工具、两条 ASR 检查、Python 覆盖口径锁、Vue/TypeScript 类型检查，以及通过 `packages/crabpad-sdk/crabpad/check/test.cjs` 执行的 Node 测试。业务发布通过根目录 `npm run release` 执行这些自动验收。Rust 工作区测试在 SDK 构建时执行。
 
-根 crabpad.js 与 ui/native/entries 的五档产物统一在 `<target>/bundles/`，不入库。`tools/seal-bundles.cjs` 核对 build-id/banner 并生成清单；手工重打后也必须重新 seal。
+`ui/package.json` 的 `npm test` 与 `packages/crabpad-sdk/crabpad/check/verify.cjs` 共用 `packages/crabpad-sdk/crabpad/check/test.cjs`，按任务选择测试范围。业务范围是 `ui/tests/` 与 `packages/crabpad-sdk/tests/crabpad/`，剩余 SDK 测试在 SDK 构建运行。生成的 SDK 项目复用同一执行框架，但只扫描自身 `tests/`。Node 测试并发为 2，使用逐文件收据及 TAP 终态核对。失败或不完整输出不会记为通过。
 
-产品规则表在 `backend/crates/crabpad-runtime/src/vline/native-*.tbl`，仍为内嵌输入；独立作者包用 generation 外置表。样式/体积资产两种装载口径不能混淆。
+产品截图、活窗像素对照和桌面交互留给人工验证，不单列为正式自动闸门，也不计为自动 PASS。少数 Node 功能回归仍在原生运行时离屏渲染或读取临时 PNG 来检验组件行为，这不替代产品人工验收。Browser Use、webref、layout 的专项工具与测试可单独使用，但缺少其外部采集不再阻塞统一正式构建。
 
-`tools/package-app.ps1` 校验必需字体、16 语言插件树与 ASR 白名单后拷贝；“缺了就跳过”不是闸。安装器版本从 backend 产品 manifest 读取，Inno 源/输出由选定 PackageDir/InstallerDir 传入。目录包与随包依赖是安装目录文件，不是单 exe 内嵌。
+验证原始输出位于 `<target>/verify/logs/`，总结为 `<target>/verify/verdict.txt`，Node 逐文件收据为 `<target>/verify/node-test-files.jsonl`。这些属于可再生 target 产物；若需跨轮保存，使用 `crabpad-tools.exe archive-evidence <批次标签>` 写入 `.tmp/test-evidence/<批次>/` 并核对 checksums。严禁下一轮清 target 前覆盖或误删不可再生采集材料。
 
-数据根保持既有 store 策略：CRABPAD_DATA_ROOT 覆盖，Data/portable.marker 选择便携根，否则 APPDATA/CrabPadVline。重组不借文档更改运行期数据策略。
+## 随包数据与许可边界
 
-## 18 项闸门与证据
+`packages/crabpad-sdk/crabpad/package/package-app.cjs` 硬闸校验必需字体、插件目录与 ASR 白名单后再拷贝，缺项立即失败；不允许“缺了就跳过”。目录包与随包依赖是 `crabpad.exe` 同级磁盘文件，不是单 exe 内嵌。安装器版本来自 `backend/Cargo.toml`；Inno Setup 由 `packages/crabpad-sdk/crabpad/package/build-installer-vline.cjs` 调用。
 
-`node tools/verify.cjs`：五个真实 QuickJS 装载预检 + 四个覆盖率/台账工具 + backend Python 口径锁 + root/backend 两目录全部 Node 测试 + 三套 --shot* + 两条 ASR + webref + layout。
-
-退出码与 stdout verdict 双闸，任何红即 exit 1；截图退出码不对称，不能只看进程状态。webref/layout 缺官方采集仍 FAIL；layout 不缩 102 配对。
-
-每门 raw stdout/stderr 在 `<target>/verify/logs/`，结论在 verdict.txt。`crabpad-tools archive-evidence` 归档整棵验证与打包对账到 `.tmp/test-evidence/<批次>/`，自列 checksums；缺结论、日志数不符、打包三件套缺件、已有非空批次在写入前拒绝。
-
-FAIL 自带子判据、真值、期望；静态锁配能塌的行为反例。降级/破损/显式错路径与读取失败的归因不折叠；只打印段落不参与成功终态。
+分发包仍须遵守物料来源与许可证审核结论。构建成功和测试通过不等于干净机器启动、运行内存表现、再分发许可或生产部署验收；未经对应验收，不得把候选包标记为已发布。
 
 ## 清理与材料
 
-默认 `node tools/clean-target.cjs` 保留 release、bundles、webref、layoutref、native-styles.json 与 Cargo 标记；`--all` 同时清构建资产。证据与不可再生记录在清理前归档；先检查整棵待删树，链接拒绝而不跟随。清理成功不等于测试通过。
-
-物料采集/证明/prepare/唯一 promote 在 backend/tools；旧原件先归档，不改写旧 receipts/proofs 为新身份。当前源码或校验器变化必须重新真实捕获。模块来源对账不认证 OS/非模块闭包、历史生成或法律；候选仍 CANDIDATE_ONLY，干净机器、运行依赖与再分发许可未验时不得标成正式分发。
+`node packages/crabpad-sdk/crabpad/build/clean-target.cjs` 默认仅清理可再生的临时构建内容并保留目标产物；`--all` 会清理 release/bundles 等构建资产。正式 `npm run release` 由 `packages/crabpad-sdk/cli/build-crabpad.cjs` 使用更严格的全量清理流程。清理前要先归档验收证据；采集输入、链接和非普通目录会被拒绝，清理成功本身不代表测试通过。

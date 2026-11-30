@@ -25,7 +25,7 @@
 // 样式纪律：边框/圆角等走 sheet.rs 受控类（app-menubar 等），行内 style 只用
 // style.rs 支持的布局/颜色/字号键——未支持键会被静默忽略（血训：不要依赖）。
 
-import { installPreviewTimers } from '../components/host-shims.js'
+import { installPreviewTimers } from '../../../packages/crabpad-sdk/vue-native/runtime/host-shims.js'
 import { createRenderer, h, reactive, Transition, TransitionGroup } from 'vue'
 import { createPinia } from 'pinia'
 import MessageBox from '../../src/components/MessageBox.vue'
@@ -34,7 +34,7 @@ import FileIcon from '../../src/components/FileIcon.vue'
 import { msgState, confirmBox, settleMsgBox } from '../../src/msgbox'
 import { memState } from '../../src/aboutMem'
 import { useUi } from '../../src/stores/ui'
-import { createShell, createTransport, createTap } from '../components/ops-core.js'
+import { createShell, createTransport, createTap } from '../../../packages/crabpad-sdk/vue-native/runtime/ops-core.js'
 
 const shell = createShell()
 const timers = installPreviewTimers(shell.onError)

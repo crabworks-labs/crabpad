@@ -174,5 +174,5 @@ fn find_bundle(file: &str) -> std::path::PathBuf {
     let candidates = crate::appshell::bundle_candidates(file);
     for p in &candidates { if p.exists() { return p.clone(); } }
     let tried: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
-    panic!("{file} 缺失（先跑 node tools/build-ui.cjs）：已尝试 {}", tried.join(" | "));
+    panic!("{file} 缺失（先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs）：已尝试 {}", tried.join(" | "));
 }

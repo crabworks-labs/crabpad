@@ -1,8 +1,8 @@
 # CrabPad 原生运行时对 WebView2 老架构的功能对齐台账
 
-> **2026-11-22 当前源码入口**：产品与所有 Rust 实现在 `backend/`；桥派发权威为
+> **2026-11-29 当前源码入口**：产品与所有 Rust 实现在 `backend/`；桥派发权威为
 > `backend/crates/crabpad-host/src/appshell/bridge.rs::bridge_command`，工具为
-> `backend/crates/crabpad-tools/src/coverage.rs` 和 `backend/tools/check-coverage-tools.py`。
+> `backend/crates/crabpad-tools/src/coverage.rs` 和 `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py`。
 > 根 `Cargo.toml` 是 virtual workspace，版本来自 `backend/Cargo.toml`。
 >
 > **当前派发面 80 条，旧架构逐项分母 75 条**。目录重组未新增/改名协议；旧侧缺失时工具
@@ -25,8 +25,8 @@
 | 已实现命令的 UI 可达性 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-reach [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点的事件/API 面未接 / 被大文件标签门控；原记「调用点在桩文件」的依据已于 2026-10-23 作废）（A.35 起原 `coverage-reach.py` 并入宿主工具壳，三态口径不变） |
 | 台账逐条覆盖 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe ledger-complete [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 老架构 75 条命令在台账中逐一出现（原 `check-ledger-complete.py`，A.35 并入工具壳；A.35 起与 `coverage-reach` 同一三级入口，此前只认 argv——设了环境变量而它仍打「已归档到仓库外」= 同族两个工具对同一指向各说一套） |
 | 样式 class 覆盖 | `backend/crates/crabpad-tools/src/styles.rs` + `backend/crates/crabpad-runtime/src/vline/cssrules.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-sheet`（先跑 `styles` 生成 `target/native-styles.json`） | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**；A.35 起原 `vue-nativec/coverage-sheet.py` 并入宿主工具壳） |
-| §0 口径自检（A.23 新增，A.26/A.26b/A.27/A.28 扩断言，A.35 改驱工具壳） | `backend/tools/check-coverage-tools.py`（根同名脚本仅兼容委托） | `python backend/tools/check-coverage-tools.py` | **A：§0 引用的每个工具路径真实存在（含工具壳 exe）；B：`tools` 下每个残留 python 工具都带 UTF-8 输出守卫；B′：工具壳中文输出以 UTF-8 字节写出且可严格解码；C：`coverage-reach` 的老分母降级必须显式记账（`degraded` 未指定路径且文件缺失 / `broken` 存在但提取不到 / `typo` 显式指定却不可用，**三态分开**）、漂移比对须门控、降级态须向读者挑明；C5/C5b 外部指向入口且已接线；C6 行为探针——真起子进程、以 argv/env 双入口 import 模块后比对 `OLD_BRIDGE` 实际解析结果；C7–C12 数据来源行为探针——真跑工具核对**打印的老分母数字与退出码**（假归档 2 条臂⇒必须打印 2 / 解析失败⇒非零退出 / 候选按 `fn parse_inbound` 挑 / **未指定路径时**真缺失⇒降级 exit=0 / 非 UTF-8 二进制⇒不得抛 traceback 而须走同一 broken 归因 / **显式指定却不可用**⇒非零退出且不得套用「已归档到仓库外」）；C13 同族工具 `ledger-complete` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零（argv 与 env 双入口都要）/ 存在但提取不到 `enum Inbound`⇒非零）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 同族工具 `check-ledger-complete.py` 三态亦须真跑核对（无参数且无文件⇒exit=0 且明示未校验 / 显式给不可用路径⇒非零 / 存在但提取不到 `enum Inbound`⇒非零）；**C14/C15 存在≠读得出来**——归档内 `src/bridge.rs` 若是**目录**（`exists()` 仍为 True、`open()` 抛 `PermissionError`），两工具都必须非零退出且归因「读取失败：<原因>」，**不得**折叠成「提取口径失效」，同时「读得到但没有命令臂」时**不得**出现「读取失败」（两种原因折叠会把「你给的是个目录」误导成「解析器坏了」）**（防「可复现口径自身不可复现」复发——A.23 首跑 exit=1 两处问题，修后 exit=0；A.26 补 C 防工具拿自己的数自证；A.26b 补 C6 防「一行短路让字面断言全绿而入口已死」；A.27 补 C7–C12 防「入口正常但输出被换成同源的数」；C13 补同族工具未跟着收；A.28 补 C14/C15 防「存在但读不出来」被当成口径漂移；A.35 把 C 族从「源码字面匹配」整体改成真起 `crabpad-tools.exe` 子进程比对退出码与文案，另补 **D：无法行为化的门控保留字面锁并写明为什么抓不住**） |
-| 当前完整回归入口 | `tools/verify.cjs`（18 门） | `node tools/verify.cjs` / `cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1` / `tools\smoke-window.ps1 -Suite all` | **本轮完整结果以新证据为准，不预填全绿**。18 门＝5 装载预检 + 4 覆盖率/台账 + 1 外部口径锁 + 1 全仓 Node（root/backend 两目录串行）+ 3 截图 + 2 ASR + webref + layout。截图按 exit=0 **且** verdict 真，帧/场景数从输出读取；缺二进制/bundle/官方浏览器结果照 FAIL。webref 六帧与 layout 34×DPI[1,1.5,2]=102 配对不缩分母；原始日志/结论配平和 archive-evidence 四条 fail-closed 不变 |
+| §0 口径自检（A.23 新增，A.26–A.35 扩充并转为工具壳行为验证） | `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` | `python packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` | **A：§0 引用路径存在；B：SDK CrabPad profile 的 Python 工具带 UTF-8 守卫；B′：工具壳输出严格 UTF-8；C：degraded / broken / typo 三态区分，使用真实子进程验证外部路径优先级、数字、退出码和归因；D：无法行为化的门控保留字面锁并说明原因。判据演进与历史红样见 A.23–A.35。** |
+| 当前完整回归入口 | `npm run release`；子入口 `packages/crabpad-sdk/crabpad/check/verify.cjs`（14 项） | Rust workspace `--all-targets` 测试 → 14 项自动验证 → package；Node 测试来自 `ui/tests/` 和 `packages/crabpad-sdk/tests/`，执行器 `packages/crabpad-sdk/crabpad/check/test.cjs` | 40 分钟总时限；Cargo/Rust/Node 并发各 2；可用内存低于 4096 MiB 即停（不是 4 GiB 进程硬限制）。正式流程不跑截图/桌面探针，留人工验收。一次失败运行于 2026-11-29 03:40:57—04:07:46 因目标盘只余约 153 MiB 而中止；verify 12/14、Node 103/126、未组包，不记全量通过。当前脚本/报告以仓库根 `AGENTS.md` 与 `docs/build-release/design.md` 为准；本表历史 A.x 路径仅代表当时 |
 
 判定用词：**已对齐** = 老架构行为在新架构有等效实现且有实测证据；**未对齐** = 老架构有、新架构没有（缺口）；**按设计不支持** = 目标架构的四项决策（Monaco / WebView2 / Vue 运行期 / JS 引擎）**有意不做**，不算缺陷——**注意这是目标态，当前运行期仍是 QuickJS + Vue runtime（编译器仅阶段 A 已落地）**，见 §3 开头的口径校正。
 
@@ -1203,7 +1203,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   「不可用（bridge.rs 已归档，未校验）」而非伪装成数字；老侧漂移比对加 `not degraded`
   门控；输出末尾追加降级态说明（明示「宿主臂全有」属定义使然、不含信息，并给出恢复
   老侧校验的方法：从 Git HEAD 取回 `src/bridge.rs`）。
-- **静态锁**：`tools/check-coverage-tools.py` 新增**断言 C**（降级记账 / 漂移比对门控 /
+- **静态锁**：`backend/tools/check-coverage-tools.py` 新增**断言 C**（降级记账 / 漂移比对门控 /
   读者提示 / 同族 `check-ledger-complete.py` 明示未校验，共 4 处源码标记），与既有
   断言 A（台账路径可解析）、B（UTF-8 输出守卫）并列为 §0 口径锁。RED→GREEN 实证：
   对修复前源码跑 `check_reach_degradation()` 返回 **3 条问题**（本轮扩 C4 后再注入旧文案
@@ -1252,7 +1252,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   （argv 与 env 各一条），GREEN → 0 条；耗时 0.32s（`subprocess.run(timeout=60)`，
   环境异常如实上报而非静默放行）。**教训**：静态锁锁的是文本形态，判据不覆盖
   「真的能跑」时，绕过只需一行；凡静态锁都要配一个最小行为探针。
-- **影响面**：只改 `tools/coverage-reach.py` 与 `tools/check-coverage-tools.py`；
+- **影响面**：只改 `tools/coverage-reach.py` 与 `backend/tools/check-coverage-tools.py`；
   单测基线不变（**349 passed / 0 failed / 1 ignored**），命令面仍 75/75。
 
 ### A.27 —— C6 只锁「解析到哪个文件」，不锁「打印的分母取自哪个文件」（验证工具诚实性，已修）
@@ -1298,7 +1298,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   `broken` 分支明确写出「期望在 `fn parse_inbound` 区间内找到顶层命令臂，实得 0 条」
   「这不是降级态而是缺陷 …… 不要引用本次结果」。
 
-**静态锁（`tools/check-coverage-tools.py` 断言 C 扩容）**：
+**静态锁（`backend/tools/check-coverage-tools.py` 断言 C 扩容）**：
 
 - **C1 拆三态**：要求 `degraded = not cmds and not exists and not explicit`、
   `broken = not cmds and exists`、`typo = not cmds and not exists and explicit` 三行都在，
@@ -1388,7 +1388,7 @@ D:\no\such\dir` ⇒ **exit=0** + 「跳过：找不到旧宿主 src/bridge.rs
 被 2/3/1/2/1/3/1 条断言抓住，还原后 0 条。
 教训：**修了一处同族缺陷，必须把同族其余成员一起收**，否则锁只锁住自己写的那份。
 
-- **影响面**：只改 `tools/coverage-reach.py`、`tools/check-coverage-tools.py`、
+- **影响面**：只改 `tools/coverage-reach.py`、`backend/tools/check-coverage-tools.py`、
   `tools/check-ledger-complete.py` 与四份文档；单测基线不变
   （**349 passed / 0 failed / 1 ignored**），命令面仍 75/75。
 
@@ -1431,7 +1431,7 @@ A.27 的 C13 全绿之后，lead 做边界穷举时发现**同一失效模式的
 - **教训**：`exists()` 只回答「这个名字有没有东西」，**不回答「它是不是一个可读的文件句柄」**；
   而「两种不同的读失败原因被折叠成同一条文案」本身就是缺陷——它把用户支到错误的方向上去查。
 
-- **影响面**：只改 `tools/coverage-reach.py`、`tools/check-coverage-tools.py`、
+- **影响面**：只改 `tools/coverage-reach.py`、`backend/tools/check-coverage-tools.py`、
   `tools/check-ledger-complete.py` 与四份文档；单测基线不变
   （**349 passed / 0 failed / 1 ignored**），命令面仍 75/75；断言 C 全量耗时 3.38s。
 
@@ -1597,7 +1597,7 @@ gui-poc --shot-app-full <dir>
 
 ### A.34 —— 闸门收口一条命令 + 截图档独占指针（验证基建诚实性，已完成 2026-10-23）
 
-- **用户拍板**：「写 `tools/verify.cjs` 一条命令（推荐）……并在 `tools/build-all.ps1` 加一个
+- **用户拍板**：「写 `packages/crabpad-sdk/crabpad/check/verify.cjs` 一条命令（推荐）……并在 `tools/build-all.ps1` 加一个
   `-Checks` 步，让 AGENTS.md 里那串记忆化基线变成一条命令」。落地为 **15 项**
   （6 个 `check-*.cjs` + 5 个 Python 工具 + `node --test tools/tests/*.test.cjs` + 三套 `--shot*`），
   `-Checks` 钉在 **Rust release 之后、组包之前**。
@@ -1628,7 +1628,7 @@ gui-poc --shot-app-full <dir>
   如实打「未统计——不含结论，勿当『无依赖』引用」。**约束补一条**：闸门里「只打印、
   不进 `failures`」的段落，不得有任何路径能改终态与退出码。
 - **验收**：`cargo test --offline --release --lib` **468 passed / 0 failed / 1 ignored**；
-  `node tools/verify.cjs` **15 项 / 失败 0**（app-full `帧=32 fails=0`、vline `verdict=2/2`、
+  `node packages/crabpad-sdk/crabpad/check/verify.cjs` **15 项 / 失败 0**（app-full `帧=32 fails=0`、vline `verdict=2/2`、
   ui `ALL PASS`）。详细执行记录：`2026-10-21-native-fidelity-hotfix-and-packaging-design.md` §25。
 
 ### A.35 —— 目录归位与工具同源（第十五批 A–E，已完成 2026-10-23）
@@ -1685,7 +1685,7 @@ gui-poc --shot-app-full <dir>
   行为探针，`cargo test --lib` 不能依赖自己尚未构建的兄弟 bin）；`.cjs` 剩 `build-ui`/`verify` +
   三个 `probe-*`（R2/R3/R4 证据链）；`.ps1` 剩构建/打包/活窗/窗样式探针（桶 B/C，待用户裁决）。
 - **验收**：`cargo test --offline --release --lib` **532 passed / 0 failed / 1 ignored**
-  （468→532 = 本批 `src/tools/` 六模块新增 64 条单测）；`node tools/verify.cjs` **14 项 / 失败 0**
+  （468→532 = 本批 `src/tools/` 六模块新增 64 条单测）；`node packages/crabpad-sdk/crabpad/check/verify.cjs` **14 项 / 失败 0**
   （app-full `帧=32 fails=0`、vline `verdict=2/2`、ui `ALL PASS`）；`node --test tools/tests/*.test.cjs`
   **7/7**；`tools/smoke-window.ps1 -Suite all -WaitSec 12` 六例 PASS；包 38,402,933 B（36.6 MiB）
   + zip 19,589,039 B（18.7 MiB，清单 buildId `10f6a72+2026-10-23T02-37-47-945Z` / 25 项资产），包内 `crabpad.exe`
@@ -1734,7 +1734,7 @@ gui-poc --shot-app-full <dir>
 - `cargo test --offline --release --lib` **544 passed / 0 failed / 1 ignored**（532 → 544 = 12 条
   `src/plugins.rs` 单测：清单校验/不安全路径/类型错误/用户插件不顶替系统/共享语言 monarch/
   资产 URL 越界/系统清单全量校验）。
-- `node tools/verify.cjs` **14 项 / 失败 0**（`--shot-app-full` 32 帧 fails=0、`--shot-vline` 2/2、
+- `node packages/crabpad-sdk/crabpad/check/verify.cjs` **14 项 / 失败 0**（`--shot-app-full` 32 帧 fails=0、`--shot-vline` 2/2、
   `--shot-ui` ALL PASS）；`smoke-window.ps1 -Suite all -WaitSec 12` **6/6 PASS**。
 - 执行面实测：`CRABPAD_DIAG_PLUGINS=1` 下 `--shot-app-full` 打印 5 条
   `asset …/main.js → N bytes`（json/markdown/sql/svg/xml 五个动态插件入口被读取并执行）；
@@ -1758,16 +1758,16 @@ Edge headless 截图（渲染同一份 ui/src 组件源）两侧**，两侧都�
 
 **工具链**（全部入库）：
 
-- `tools/lib/ui-build-plugins.cjs` —— build-ui.cjs 的 SFC 编译链 / naive ESM 解析 /
+- `packages/crabpad-sdk/build/ui-build-plugins.cjs` —— build-ui.cjs 的 SFC 编译链 / naive ESM 解析 /
   运行时闸门插件**原样迁出**为共享库（webref 构建复用；五档产物逐字节同量级）。
-- `tools/webref/entries/` —— web 孪生四场景（mbox/banner/about/fileicon）+ harness：
+- `packages/crabpad-sdk/crabpad/reference/webref/entries/` —— web 孪生四场景（mbox/banner/about/fileicon）+ harness：
   与 `ui/native/entries/ui.js` 的场景协议逐点镜像（同组件、同 props、同动作序列、
   同 NoopTransition），跑在真浏览器（runtime-dom + naive cssr 运行时样式）上；
   场景契约差异三处且都有注释：dataset.theme='dark'（对应 frame_vline 硬编码
   ThemeKind::Dark）、无动画、桥命令可选链短路。
-- `tools/build-webref.cjs` —— 四场景打包到 `target/webref/`（iife + 真 vue +
+- `packages/crabpad-sdk/crabpad/reference/build-webref.cjs` —— 四场景打包到 `target/webref/`（iife + 真 vue +
   真 cssr；**不**走 platform 别名；反向闸门：引 naive 却缺 runtime-dom = 配置错误）。
-- `tools/check-webref.cjs` —— 对照器：零依赖 PNG 解码（Node zlib + 反滤波，色型
+- `packages/crabpad-sdk/crabpad/reference/check-webref.cjs` —— 对照器：零依赖 PNG 解码（Node zlib + 反滤波，色型
   2/6 双支持）+ Edge headless 截图（gen-icon.py 同一套防坑旗标）+ 双侧同一不变量集
   + 几何逐轴 parity；缺 exe/缺 Edge/缺帧照记 FAIL。已接入 verify.cjs 第 17 档。
 
@@ -1804,7 +1804,7 @@ FileIcon 蓝/灰 glyph 判据（与 scene_fileicon 同谓词）；about 数字�
    当场假红（0.36 黑罩叠 #101617=(10,14,14) ≠ native 的叠 --chrome=(19,19,20)）。
    归因靠混合算术反推（见 A.26「判据必须有归因」精神）。
 
-**顺手收口**：`tools/port-fns.py` 补 UTF-8 输出守卫（②-d 把它挪进 tools/ 时
+**顺手收口**：`tools/generate/port-fns.py` 补 UTF-8 输出守卫（②-d 把它挪进 tools/ 时
 口径锁断言 B 抓到的真遗漏，口径锁因此回绿）。
 
 **边界如实**：对照面 = 四个自包含组件场景的 5 帧；菜单下拉/整壳 chrome 不在
@@ -1812,7 +1812,7 @@ webref 内（需完整宿主桥环境，浏览器孪生成本另计）；文字�
 不同（cosmic-text vs DirectWrite），判据取色块/容器几何/文字亮像素带，不做逐像素 diff；
 Edge headless 依赖本机 Edge（gen-icon.py 同依赖）。
 
-**判据与证据**：`node tools/check-webref.cjs` 10/10 PASS；`node tools/verify.cjs`
+**判据与证据**：`node packages/crabpad-sdk/crabpad/reference/check-webref.cjs` 10/10 PASS；`node packages/crabpad-sdk/crabpad/check/verify.cjs`
 **17 项 / 失败 0**；`cargo test --offline --release --lib` 617 passed / 0 failed /
 1 ignored；`ui` 侧 vue-tsc 干净 + `npm test` 92 passed。
 
@@ -1829,7 +1829,7 @@ Edge headless 依赖本机 Edge（gen-icon.py 同依赖）。
   （naive options 原生形状）；i18n 标签改 computed 重算。
 - 删除 `components/AppSelect.vue` 薄壳 + `.app-select*` 样式族；
   `.n-select.ai-grow` 保留布局壳语义（调用方类经 Vue fallthrough 落 naive 根）。
-- `ui/tests/app-select.test.mjs` 守卫翻转：全仓**禁止**原生 `<select>` +
+- `ui/tests/form-controls.test.mjs` 守卫翻转：全仓**禁止**原生 `<select>` +
   三消费面必须走 native 出口（v-model:value / :options / @update:value 通道）。
 - M3.2 遗产处置：`selectInfo` 探针 / `open_picker` / `Overlay::Picker` /
   `selectPick` 桥命令**保留未达**（桥面 75/75 不动，AGENTS 规则 3）。

@@ -13,15 +13,15 @@
 //
 // ops 协议与其余入口同构（\x1e op / \x1f 字段），vline/tree.rs 零改动消费。
 
-import './ui/native/components/host-shims.js'
+import './packages/crabpad-sdk/vue-native/runtime/host-shims.js'
 import './ui/native/components/editor-shim.js'
 import { createRenderer, h, Transition, TransitionGroup, watch } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 // 机制壳（假 DOM + prop 通道 + 事件派发）：第十五批 B 起五个入口共用一份
-import { SEP_F, createShell, createTransport, createTap } from './ui/native/components/ops-core.js'
+import { SEP_F, createShell, createTransport, createTap } from './packages/crabpad-sdk/vue-native/runtime/ops-core.js'
 // 两条事件注册通道（v-model 的 addEventListener 与模板 `@event` 的 handlers 表，
 // 后者还可能是 Vue fallthrough 合并出的**数组**）一起叫醒——见 dispatchDomEvent 注释
-import { dispatchDomEvent } from './ui/native/components/renderer-ops.js'
+import { dispatchDomEvent } from './packages/crabpad-sdk/vue-native/runtime/renderer-ops.js'
 
 // —— 真实整壳（源码零改动）——
 import App from './ui/src/App.vue'

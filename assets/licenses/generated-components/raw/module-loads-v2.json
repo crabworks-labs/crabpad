@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "mechanism": "node:module.registerHooks synchronous load around nextLoad",
   "node": "v22.23.1",
-  "execPath": "D:\\cache\\code_agent\\workspace\\te\\target\\review-closeout-20261128\\generated-components-closeout-20261128-r2\\node\\node.exe",
+  "execPath": "D:\\cache\\code_agent\\.tmp\\te\\release-final-20261130-r7\\generated-components-r8\\node\\node.exe",
   "repo": "D:\\cache\\code_agent\\workspace\\te",
   "exitCode": 0,
   "closedNormally": true,
@@ -12,11 +12,11 @@
   "maxEvents": 65536,
   "events": [
     {
-      "url": "file:///D:/cache/code_agent/workspace/te/backend/tools/vue-nativec/extract-naive.mjs",
-      "path": "D:\\cache\\code_agent\\workspace\\te\\backend\\tools\\vue-nativec\\extract-naive.mjs",
+      "url": "file:///D:/cache/code_agent/workspace/te/packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs",
+      "path": "D:\\cache\\code_agent\\workspace\\te\\packages\\crabpad-sdk\\crabpad\\tools\\vue-nativec\\extract-naive.mjs",
       "format": "module",
-      "sourceBytes": 16789,
-      "sourceSha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294",
+      "sourceBytes": 16860,
+      "sourceSha256": "2c194a464151feac839e29f3513444d5198d79bfa92feaeb49cc6f08450660bd",
       "fileSourceCovered": true
     },
     {
@@ -52,16 +52,16 @@
       "fileSourceCovered": true
     },
     {
-      "url": "file:///D:/cache/code_agent/workspace/te/backend/tools/vue-nativec/tbl.mjs",
-      "path": "D:\\cache\\code_agent\\workspace\\te\\backend\\tools\\vue-nativec\\tbl.mjs",
+      "url": "file:///D:/cache/code_agent/workspace/te/packages/crabpad-sdk/crabpad/tools/vue-nativec/tbl.mjs",
+      "path": "D:\\cache\\code_agent\\workspace\\te\\packages\\crabpad-sdk\\crabpad\\tools\\vue-nativec\\tbl.mjs",
       "format": "module",
       "sourceBytes": 4669,
       "sourceSha256": "fc0416010d8b159a00dc3dabb14670ab173c07cbc4270d15fab241b2456e4ec3",
       "fileSourceCovered": true
     },
     {
-      "url": "file:///D:/cache/code_agent/workspace/te/backend/tools/vue-nativec/radio-decoration.mjs",
-      "path": "D:\\cache\\code_agent\\workspace\\te\\backend\\tools\\vue-nativec\\radio-decoration.mjs",
+      "url": "file:///D:/cache/code_agent/workspace/te/packages/crabpad-sdk/crabpad/tools/vue-nativec/radio-decoration.mjs",
+      "path": "D:\\cache\\code_agent\\workspace\\te\\packages\\crabpad-sdk\\crabpad\\tools\\vue-nativec\\radio-decoration.mjs",
       "format": "module",
       "sourceBytes": 803,
       "sourceSha256": "c67b425ad896bde8c5f969190348dad9da93c425ea6496b3b23f2d957fca89c8",

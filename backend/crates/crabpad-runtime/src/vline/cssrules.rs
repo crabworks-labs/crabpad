@@ -296,7 +296,7 @@ impl StyleSheet {
         S.get_or_init(|| StyleSheet::parse(include_str!("native-naive.tbl")))
     }
 
-    /// 解析 TSV 规则表（见文件头注释与 `src/tools/styles.rs` 的行格式）
+    /// 解析 TSV 规则表（见文件头注释与 `backend/crates/crabpad-tools/src/styles.rs` 的行格式）
     pub fn parse(src: &str) -> Self {
         let mut rules = Vec::new();
         let mut keyframes: Vec<KeyframesDef> = Vec::new();

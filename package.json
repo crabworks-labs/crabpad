@@ -1,9 +1,13 @@
 {
-  "name": "gui-poc",
+  "name": "crabpad",
   "private": true,
   "version": "0.1.0",
   "description": "JS bundle 构建编排（五档产物落 target/bundles，仅供 QuickJS 宿主加载）",
   "scripts": {
-    "bundle": "node tools/build-ui.cjs"
+    "build": "node packages/crabpad-sdk/cli/build-crabpad.cjs",
+    "test": "node packages/crabpad-sdk/crabpad/check/test.cjs",
+    "release": "node packages/crabpad-sdk/cli/build-crabpad.cjs",
+    "sdk:build": "node packages/crabpad-sdk/cli/build-crabpad.cjs --sdk",
+    "bundle": "node packages/crabpad-sdk/crabpad/build/build-ui.cjs"
   }
 }

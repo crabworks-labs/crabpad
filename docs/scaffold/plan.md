@@ -14,7 +14,8 @@
 ## 本次 backend 调整（2026-11-22，未收口）
 
 - runtime/stylec/轻量 assets 可脱仓；host/editor/meeting 等业务不混入独立运行时。脱仓全部 targets 实际 844 passed、89 条 Cargo 终态，外部字体显式提供。
-- 脚手架与物料单实现迁入 backend/tools，根兼容入口导出同一对象；生成 native 拓扑不变。
+- （当时状态）脚手架与物料单实现迁入 backend/tools，根兼容入口导出同一对象；生成 native 拓扑不变。
+- 2026-11-29 当前修正：后端专项实现统一归入 `packages/crabpad-sdk/crabpad/tools/`；SDK 与产品验收回归统一归入 `packages/crabpad-sdk/tests/`，不放进工具目录或仓库根目录。
 - root/backend 两目录测试都由全量闸门消费，源敏感测试针对真实实现，不针对代理文件。完整 `final-verify-r3` 与 `final-verify-r5` 串行 Node 各为 1189/1189。布局默认重复运行补修新增两条行为测试后，四个相关文件回归 186/186；完整 `final-verify-r6` 实际为 1191/1191、0 失败/取消/跳过，不由局部结果与旧轮相加得出。原 1500 双侧阈值负控及总闸中断留底探针保留。
 - 新采集反例暴露并收口重复 JSON、缺诊断、子进程 signal、伪哈希/漏覆盖与越界证明；38/38 正负例通过，捕获/兼容回归合计 91/91。
 - 当前源码真实 A/B 为 744 加载事件、740 唯一模块和完整七组独立证明，规则表 166657 字节未变。已经 PREPARE → 唯一提升口更新当前物料，90 文件、issues=0、无 INCOMPLETE；旧 80 文件按字节归档。当前状态 `REPRODUCED_DECLARED_INPUTS_VERIFIED` 只覆盖声明组件流水线，不将 OS/非模块闭包、历史生成或法律合规写成已认证。

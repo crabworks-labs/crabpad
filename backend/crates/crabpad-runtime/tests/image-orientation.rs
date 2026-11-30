@@ -3,7 +3,7 @@ use crabpad_runtime::vline::{Tree, VLayout, parse_ops, paint::{paint, PaintOp}, 
 use crabpad_runtime::render::{Renderer, Scene, ImageSpec, SceneDraw};
 use cosmic_text::{FontSystem, SwashCache};
 
-// tools/gen-jpeg-fixture.ps1: 24x16 JPEG, six 8x8 color cells, quality 100.
+// Static 24x16 JPEG fixture: six 8x8 color cells, quality 100.
 const JPEG: &str = include_str!("fixtures/jpeg-orientation.base64");
 
 fn u16_at(bytes: &mut [u8], offset: usize, value: u16, little: bool) {

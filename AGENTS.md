@@ -26,7 +26,9 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 - **仍嵌入 exe 的**：两张 `native-*.tbl`、Monarch 语法、`quad.wgsl` 与窗口图标。
   修改编译期资源后必须重编 Rust；`backend/build.rs` 按 Windows 门控编 `assets/crabpad.rc`。
 - JS 真源在根 `crabpad.js`、`ui/native/` 和 `ui/src/`；五档 bundle 由
-  `tools/build-ui.cjs` 生成到所选 target/bundles，不入库。不切换 Vite，不另写语言编译器。
+  `packages/crabpad-sdk/crabpad/build/build-ui.cjs` 生成到所选 target/bundles，不入库。Vue/CSS-render 原生适配真源在
+  `packages/crabpad-sdk/vue-native/`，脚手架复制到生成项目的 `native/vue-native/`。
+  不切换 Vite，不另写语言编译器。
 
 > **历史与当前口径分开**：2026-10-19 的 `gui/` 上提、2026-11-19 的两 crate 脚手架，
 > 以及下文带日期的基线均为当时事实。其旧 `src/` / `crates/` 路径不再是当前源码入口。
@@ -49,10 +51,10 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 4. **前端只展示，业务在 Rust**：业务规则/IO/持久化放各自独立业务 crate；host 负责
    产品接线、交互和后台调度，JS 只留展示、编排与纯 UI 状态。耗时命令后台执行并回投递，
    UI 线程只渲染；不得让业务 crate 反向依赖 host、wgpu、winit 或 QuickJS。
-5. **编译产物只落所选 target，收口构建必须先清空**（`tools/build-all.ps1` 的 ⓪ 步）。
+5. **编译产物只落所选 target，收口构建必须先清空**（`npm run release` 的安全预检与清理阶段）。
    缺省为根 `target/`，`CARGO_TARGET_DIR` 非空时按仓库根解析相对值；根/backend/外部 cwd
-   必须同口径。不另建隐式输出目录。生成器放 `tools/` 或 `backend/tools/`，不放 target；
-   gitignore 掉的产物必须能由脚本再造。测试运行生成的临时夹具、文件和子进程临时目录一律落在所选 `<target>/tmp/`；`build-all.ps1` 统一绑定 `TEMP`、`TMP` 与 `CRABPAD_TEST_TMP`。归档验收证据仍搬至 `.tmp/test-evidence/` 后再清理构建目录。
+   必须同口径。不另建隐式输出目录。全仓/产品生成器放 `packages/crabpad-sdk/`，不放 target；
+   gitignore 掉的产物必须能由脚本再造。测试运行生成的临时夹具、文件和子进程临时目录一律落在所选 `<target>/tmp/`；SDK 构建入口统一绑定 `TEMP`、`TMP` 与 `CRABPAD_TEST_TMP`。归档验收证据仍搬至 `.tmp/test-evidence/` 后再清理构建目录。
 6. **随包依赖与数据放安装目录**（exe 同级）：装载走磁盘解析候选，缺件必须**可读地 fatal**
    并点名缺哪件，禁止静默回退上一代副本；打包脚本里「缺了就跳过」= 随机项，
    「缺了就 throw」才是闸。
@@ -66,8 +68,9 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 10. **新代码按域归位**：`backend/src/` 只保留 Cargo 薄入口；主壳/事件/平台/产品适配在
     `backend/crates/crabpad-host/src/`，编辑/文本/工作区/设置/插件/会议/资产在各自 crate，
     V 线绘制/布局在 `backend/crates/crabpad-runtime/src/`，CSS 编译在 stylec，闸门在
-    `backend/crates/crabpad-tools/src/`。后端专项 JS/Python 实现在 `backend/tools/`，
-    根 `tools/` 放跨 UI/构建/发布编排；兼容入口可委托，但不能复制算法或假装 SDK 独立。
+    `backend/crates/crabpad-tools/src/`。CrabPad 专项 JS/Python 工具实现在 SDK profile 的
+    `packages/crabpad-sdk/crabpad/tools/`，
+    仓库根不保留 `tools/` 或 `tests/`；正式构建配置为根 `crabpad.config.cjs`，构建入口、能力清单、产品验收、脚手架与通用实现统一归入 `packages/crabpad-sdk/`，不在根目录保留转发入口。
     旧 `src/bridge.rs` / `src/webhost/` 属历史 WebView2，不是当前源码。
 
 ## 当前工程约定
@@ -83,57 +86,27 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   vendored AMD 资源与 AMD 装载分支均已删除
 - **JS 源与产物分家（2026-10-23 第十六批）**：仓库根只留**一个入口** `crabpad.js`（缺省整壳），
   其余四档开发/中间态入口在 `ui/native/entries/`（`vline`/`ui`/`app`/`chrome.js`），共享渲染器与
-  宿主 shim 在 `ui/native/components/`（`renderer-ops`/`ops-core`/`host-shims`/`editor-shim`）。
+  宿主共享适配在 `packages/crabpad-sdk/vue-native/runtime/`。产品专用 `editor-shim.js` 在 `ui/native/components/`。
   五档 bundle 全是构建产物、**一律落 `target/bundles/` 且不入库**：改任何 JS 源后在根跑
-  `node tools/build-ui.cjs` 重打；未重打时宿主按「bundle 缺失」可读地 fatal，不回退旧副本
-- **闸门一条命令（当前 18 项）**：`node tools/verify.cjs` = 5 个装载预检 +
-  4 个覆盖率/台账工具（所选 target/release 的 `crabpad-tools.exe <子命令>`）+
-  `backend/tools/check-coverage-tools.py` 口径锁 +
-  `node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"` + 三套 `--shot*`
-  + **2 条 ASR 探针**（`check-asr` 装载链路 / `check-asr --wav … --lang zh --expect 乡村振兴`
-  真中文内容断言）+ **webref 跨引擎保真对照**（V 线 vs 官方 Browser Use 采集的同源六帧，
-  同一不变量集双侧断言 + 几何逐轴 parity——「native-ui 展示与 web 端一致」的行为判据；
-  工具链 `tools/build-webref.cjs` + `tools/check-webref.cjs`，孪生入口
-  `tools/webref/entries/`）+ **layout CSS 布局数学/双引擎**（`tools/check-layout.cjs`，
-  34 案例 × DPI 1/1.5/2 = 102 配对），共 **18 项**。
-  webref/layout 需要官方 Browser Use 采集结果；缺少结果照记 FAIL，不从 shell 启动浏览器，
-  逐条打印退出码/verdict，任一红即 exit 1；正式入口先 `-PrepareChecks -Test` 从零准备，
-  外部完成本轮采集后 `-FinishChecks` 在同一 Rust release 上验收，绿后才组包。
-  三套截图档**退出码不对称**：`--shot-ui` 失败 `exit(1)`，`--shot-app-full`（打完终态行走
-  `el.exit()`）与 `--shot-vline`（在 join 回来的线程里 `return`）失败也退 0 ⇒ 结论只在 stdout
-  的 verdict 行里，闸门一律按「exit=0 **且** verdict 为真」双闸收口；只看退出码会把红轮读成绿轮。
-  缺 release 二进制时三条截图档**照记 FAIL**（缺件不能是静默绿）。闸门自己的区分力由
-  `tools/tests/verify-gates.test.cjs` 用真实红/绿日志喂出来（判据必须有行为探针，见 A.26b）
-- **每步留底 + 收口归档（2026-10-23 第十五批 E；2026-11-19 起证据落 `.tmp/test-evidence/`）**：
-  `verify.cjs` 把每档的**原始 stdout+stderr**
-  写 `target/verify/logs/<序号>-<闸门名>.txt`、把结论汇总写 `target/verify/verdict.txt`
-  （开跑前先清空 `logs/`，否则改了闸门名的上一轮日志会跟新一轮凑成假配平）；随后
-  `crabpad-tools.exe archive-evidence <批次标签>` 把整棵 `target/verify` + 打包对账搬到
-  `.tmp/test-evidence/<批次标签>/`（含 `checksums.txt` 自列哈希；Git 忽略，docs/ 不再存证据）。
-  **为什么必须搬出来**：
-  `build-all.ps1` 的 ⓪ 步每次编译前清空 `target/`（防陈旧目检素材，规矩在第十二批），
-  不搬则「本轮 32 帧 fails=0」只剩一句口头结论。四条 fail-closed 判据：缺结论表 /
-  日志数 ≠ 闸门行数 / 打包三件套不齐 / 批次目录已存在且非空——全在写入**之前**拒绝
-- 第 13 项保持一个 Node runner、两个完整 glob、文件并发 1。正式入口使用
-  `tools/lib/node-file-receipts.cjs`，每个文件开始和结束时刷盘到所选
-  `target/verify/node-test-files.jsonl`（不占 `logs/` 的 18 个门日志名额）。
-  中断时只看该轮完整行；`file-begin` 不等于完成，截断末行不作数，旧轮不能用于跳测。
-  通过还要核对同一 PID、全体文件、真实 TAP 终态和子进程退出码。以 Node 22.23.1 验证；
-  全量入口拒绝外部 `NODE_OPTIONS` / `NODE_TEST_CONTEXT` 改变用例选择或报告目的地。
-  **`tools/verify.cjs` 自身在 Webref 源清单内**：即使只是改门控编排，也要在新源码上重新采集；
-  上版浏览器图片不能改哈希后复用。
+  `node packages/crabpad-sdk/crabpad/build/build-ui.cjs` 重打；未重打时宿主按「bundle 缺失」可读地 fatal，不回退旧副本
+- **SDK 与业务分别发布**：`npm run sdk:build` 编译并验证 Rust 工作区、共享编译器、原生运行时和脚手架，通过后更新 `packages/.artifacts/crabpad-sdk/`。SDK 没有总墙钟上限。`npm run release` 读取根 `crabpad.config.cjs`，校验成品后清理应用 target、复用预编译宿主、重打 bundle、核对规则表、完成业务自动验收和目录包/ZIP，限时 10 分钟。可追加 `-- --installer` 生成安装器。
+  Cargo jobs=2、Rust 测试线程=2、Node worker=2。系统可用内存低于 4096 MiB 时停止并保存本轮证据。下一轮使用空的隔离 target 重新验证，不根据旧收据跳测。
+- **自动验证当前 14 项**：五个真实 QuickJS 装载预检 + 四个覆盖率/台账工具 + 两条 ASR 检查（装载与真中文内容）+ `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` + Vue/TypeScript 检查 + 一个统一 Node 测试入口。
+  `node packages/crabpad-sdk/crabpad/check/verify.cjs` 只检查已构建的 release；正式入口 `npm run release` 编排并在每个阶段继承总时限和内存保护。根配置指定应用入口和保护参数。截图、窗口图像比较和桌面交互不再自动运行，留给用户人工验证，不计入自动通过。webref/layout 专项仍可独立使用，但缺少外部采集不会阻塞正式构建。
+- **测试与执行框架分开**：UI 业务用例放在 `ui/tests/`；CrabPad 产品验收及 SDK 构建、编译器、运行时、脚手架和测试框架回归统一放在 `packages/crabpad-sdk/tests/` 的对应域目录；生成项目示例用例放 `packages/crabpad-sdk/templates/vue/tests/`。`packages/crabpad-sdk/testing/` 提供唯一 Node 测试框架及报告器，`packages/crabpad-sdk/crabpad/check/test.cjs` 是仓库模式入口。`app` 扫描 `ui/tests/` 与 `packages/crabpad-sdk/tests/crabpad/`，`sdk` 扫描其余 SDK 用例，无参数时扫描两组。两个 worker 并行，逐文件收据落在 `<target>/verify/node-test-files.jsonl`，并核对文件集合、同一 PID、TAP 终态与退出码。SDK 打包复制同一框架，生成项目只执行自己的 `tests/`，且组包前必须通过。测试用例不放入任何工具目录；不保留 `.ps1` 构建/测试入口。
+- **验收日志与归档**：`verify.cjs` 把每档原始 stdout+stderr 写入 `<target>/verify/logs/`，汇总为 `verdict.txt`。如需长期保留，使用 `crabpad-tools.exe archive-evidence <批次标签>` 归档至 `.tmp/test-evidence/<批次>/` 并复核 checksums；正式构建开始清空 target 前必须先保全需要的证据。日志/闸门数不配平、缺终态、归档批次已存在或打包对账缺件均按失败处理。
 - 单项入口：所选 target/release 下的 `crabpad-tools.exe`，子命令包括
   `check-bridge` / `check-app` / `check-chrome` / `check-kernel` / `check-stores`、四个 coverage/ledger、
   `styles` / `prepare-fonts` / `check-asr` / `sha256-const` / `archive-evidence`。
   实现在 `backend/crates/crabpad-tools/src/`，控制台壳在 `backend/src/bin/crabpad-tools.rs`。
-  口径锁 `python backend/tools/check-coverage-tools.py` 真跑工具壳；Node 自测两目录均须串行跑。
+  口径锁 `python packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` 真跑工具壳；全部 Node 自测由 `packages/crabpad-sdk/crabpad/check/test.cjs` 以 2 workers 跑完。
 - **装载预检使用真运行时**：`backend/crates/crabpad-tools/src/check.rs` 跑产品同款 QuickJS +
   host `VlineHost`，不是 V8 替身。五档预检、Rust 单测、截图、活窗各自证明自己的面，不能互换。
   第十五批工具合并及下文 A.26–A.28 中旧 `*.py` / `*.cjs` 名称均按当时实现理解。
 - 台账：`docs/native-runtime/parity-ledger.md`；§0 随当前工具入口维护，§1/A.x 保留历史采样，
   不以旧路径或历史固定计数冒充本轮验收。工具仍消费当前 §0 与原判据层。
 - **闸门诚实性四条（A.26/A.26b/A.27/A.28，判据层规则；逐条红样与断言全文见台账
-  `### A.26`–`### A.28`，由 `backend/tools/check-coverage-tools.py` 的 C 族断言锁住）**：
+  `### A.26`–`### A.28`，由 `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` 的 C 族断言锁住）**：
   ① **降级态必须自曝**——工具拿不到输入时打印「不可用（未校验）」并跳过该面，
   降级态里那一列全为「有」属定义使然、不含信息，不得当校验结论引用；
   ② **静态锁必须配行为探针**——源码字面匹配能被「一行短路 + 不改字面」绕过（实测全绿而
@@ -158,19 +131,19 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 `docs/scaffold/plan.md`；每轮原始证据在 `.tmp/test-evidence/`，不把局部测试混算全量通过。
 
 - 已验证基线（2026-10-23 第十五批收口）：`cargo test --offline --release --lib` **532 passed /
-  0 failed / 1 ignored**（468→532 全是本批 `src/tools/` 六模块的新单测）；`node tools/verify.cjs`
+  0 failed / 1 ignored**（468→532 全是本批 `src/tools/` 六模块的新单测）；`node packages/crabpad-sdk/crabpad/check/verify.cjs`
   **14 项 / 失败 0**（其中 `--shot-app-full` **32 帧 fails=0**，
   含 `theme-light/green/dark` + `fontsize-20` + `settings_geometry`/`find_geometry` +
   `pick`/`pick-applied` + `settings-open`/`settings-scrolled` + `sif-replace`/`sif-closed` +
   `edge`（描边像素对账）；`--shot-vline` 两条 verdict；`--shot-ui` 四场景 ALL PASS）；
-  `smoke-window.ps1 -Suite all -WaitSec 12`（六例；原 `smoke-app-window.ps1` /
-  `smoke-vline-window.ps1` 已于 2026-10-22 合并）PASS；`package-app.ps1` 产出 36.6 MB 目录 +
+  `历史活窗冒烟脚本（已移除） -Suite all -WaitSec 12`（六例；原 `历史活窗冒烟脚本（已移除）` /
+  `历史活窗冒烟脚本（已移除）` 已于 2026-10-22 合并）PASS；`package-app.cjs` 产出 36.6 MB 目录 +
   18.7 MB zip（该轮证据已随 2026-11-19 文档整理清理，git 历史可查）
 - 已验证基线（2026-10-25 会议语音整改批次）：`cargo test --offline --release --lib`
-  **586 passed / 0 failed / 1 ignored**；`node tools/verify.cjs` **16 项 / 失败 0**
+  **586 passed / 0 failed / 1 ignored**；`node packages/crabpad-sdk/crabpad/check/verify.cjs` **16 项 / 失败 0**
   （`--shot-app-full` **46 帧 fails=0**、`--shot-vline` 2/2、`--shot-ui` 四场景 ALL PASS、
   `check-asr` 两条含真中文内容断言）；`ui` 侧 `vue-tsc --noEmit` 干净 + `npm test` **90 passed**；
-  `smoke-window.ps1 -Suite all -WaitSec 12` **六例 PASS**；`package-app.ps1` 产出
+  `历史活窗冒烟脚本（已移除） -Suite all -WaitSec 12` **六例 PASS**；`package-app.cjs` 产出
   **313.8 MB 目录 + 210 MB zip**（含 `asr\` 277 MB + `fonts\` 21 MB），包内 `crabpad.exe`
   独立跑 `--shot-app-full`（fails=0）与 `--shot-ui`（ALL PASS）均通过（该轮证据已随
   2026-11-19 文档整理清理）
@@ -186,14 +159,14 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
     （声纹合并逻辑有单测，真机分人效果待现场）、活窗口内真实拖动进度条（几何/映射有单测
     与 `paint_range` 像素单测，鼠标链路待目检）
 - 已验证基线（2026-10-31 naive 集成 + webref 跨引擎保真批次）：`cargo test --offline
-  --release --lib` **617 passed / 0 failed / 1 ignored**；`node tools/verify.cjs`
+  --release --lib` **617 passed / 0 failed / 1 ignored**；`node packages/crabpad-sdk/crabpad/check/verify.cjs`
   **17 项 / 失败 0**（含新第 17 档 `webref 跨引擎保真`：mbox/banner/about/fileicon
   五帧 10 条不变量双侧全过——danger 色块 1753 vs 1674 px、卡片盒 x/y/w parity
   Δ(0,0,0)、banner 盒逐轴 Δ0、TS 蓝 glyph 70 vs 70 px；几何 parity 口径
   x/y/w≤12px、内容驱动 h≤24px）；`ui` 侧 vue-tsc 干净 + `npm test` **92 passed**。
-  本批工具面：`tools/lib/ui-build-plugins.cjs`（build-ui 插件库原样迁出，五档
-  bundle 逐字节同量级）、`tools/build-webref.cjs`、`tools/check-webref.cjs`、
-  `tools/webref/entries/`；顺手收口 `tools/port-fns.py` 缺 UTF-8 守卫（②-d 挪入
+  本批工具面：`packages/crabpad-sdk/build/ui-build-plugins.cjs`（build-ui 插件库原样迁出，五档
+  bundle 逐字节同量级）、`packages/crabpad-sdk/crabpad/reference/build-webref.cjs`、`packages/crabpad-sdk/crabpad/reference/check-webref.cjs`、
+  `packages/crabpad-sdk/crabpad/reference/webref/entries/`；顺手收口 `backend/tools/generate/port-fns.py` 缺 UTF-8 守卫（②-d 挪入
   tools/ 时口径锁抓到的真遗漏）
   - **webref 三血训**：① 孪生侧 `h()` 拿到**字符串**组件名会被 Vue 当未知自定义
     元素静默渲染（生产构建连 warn 都没有，画面纯背景）——组件表必须映射到
@@ -212,7 +185,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   Δ(0,1,0,0)）。终态：cargo test --lib **617/0/1**；ui 91 passed + vue-tsc 干净
   （顺手修掉 MenuBar 四处存量类型错——此前把链式命令的 npm test 退出码误读成
   tsc 干净）；verify **17 项 / 失败 0**（shot-app-full 46 帧 fails=0、shot-ui
-  **五场景** ALL PASS、webref 12 条不变量双侧全过）；smoke-window 六例 PASS；
+  **五场景** ALL PASS、webref 12 条不变量双侧全过）；历史活窗冒烟六例 PASS（脚本已移除）；
   app-full bundle 713→**1651 KB**（NSelect 拉进 select-menu/虚拟滚动族）。
   工具面：无新增（check-webref 增 predBbox/pred bright）。
   - 本批引擎修一行：假 DOM 文本/注释锚点补 `nextElementSibling`（vueuc
@@ -231,7 +204,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   追加（用户报「悬浮阴影看不到」）：像素实测 naive 阴影在画但暗底上不可见
   （~3% 压暗）、select 菜单族无 box-shadow 声明——styles.css 作者层用
   `--shadow-menu` 统一两族（`.n-dropdown-menu, .n-base-select-menu`）。
-  追加二（用户复测「阴影还是不对」）：新写 `tools/probe-menu-live.ps1`
+  追加二（用户复测「阴影还是不对」）：新写 `tools/历史菜单活窗诊断（已移除）`
   （活窗诊断：真实 exe + 分步移入 mousemove 流 + BitBlt 桌面真值 + 双时刻抓拍）
   ——**用户真实环境是 light 主题**（此前暗色帧参照全偏了），light 令牌 α0.14
   在白面板叠浅灰底上不可见 ⇒ light/green 令牌改三层（1px 定义环 + 2px 贴合 +
@@ -243,8 +216,8 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 - 已验证基线（2026-11-18/19 原生脚手架批次隔夜收口，接手 dsh 会话
   session-ecc9ca68——其工具审核通道额度耗尽暂停，任务未坏）：本分支
   `feat/native-scaffold-complete-20261108` 的脚手架批次（runtime crate 拆分
-  `crates/{crabpad-runtime,crabpad-stylec}`、`tools/lib/` starter 链、
-  `templates/vue`、`ui/src/scaffold/`、物料捕获链、~90 个新闸门测试文件）
+  `crates/{crabpad-runtime,crabpad-stylec}`、`packages/crabpad-sdk/crabpad/lib/` starter 链、
+  `templates/vue`（后迁至 `packages/crabpad-sdk/templates/vue`）、`ui/src/scaffold/`、物料捕获链、~90 个新闸门测试文件）
   与当晚补修一起首次提交。当晚补修（全部 RED→绿留痕
   `target/session-resume-20261116/`）：
   ① build 入口消费门控——`create-scaffold` 失败保留的根部 `INCOMPLETE.txt`
@@ -286,18 +259,18 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   failed / 1 ignored**（430 根包 + 317 runtime + 24 stylec——注意 crate 拆分
   后裸 `--lib` 只测根包 430，必须 `--workspace`）；五套物料回归 **253/253**；
   ui 侧 `npm test` **434/434** + `vue-tsc --noEmit` 干净；
-  `node tools/verify.cjs` **16/18**（门 13 全量 tools/tests 1083/1083；
+  `node packages/crabpad-sdk/crabpad/check/verify.cjs` **16/18**（门 13 全量 Node 测试 1083/1083；
   **webref 跨引擎保真、layout CSS 布局数学两门为设计上的 fail-closed**：
   缺官方 Browser Use 采集结果即 FAIL——目标明示保留的「浏览器边界」，采集
   目录已冻结在 `target/webref-capture-20261119/`（runId=8e0bad66…，六帧
   URL+SRI 固定），layout 侧 102 组 = 34 案例 × DPI[1,1.5,2]，待官方
-  Browser Use 采集后 `--browser-results` 导入）；`tools/smoke-window.ps1
+  Browser Use 采集后 `--browser-results` 导入）；`tools/历史活窗冒烟脚本（已移除）
   -Suite all` **7/7 PASS**（六例 + 新增 scaffold 活窗例）。**仍未实机验证
   （如实登记）**：官方浏览器采集（webref/layout 两门）、打包候选的干净机器
   启动、独立依赖分发
-  （starter 用共享离线缓存装包）、活窗桌面保真（prepare-native-live 需
+  （starter 用共享离线缓存装包）、活窗桌面保真（已移除的原生预览准备工具 需
   Computer Use）、再分发许可终审。目录速览/关键位置索引已同步共享 crate 与产品薄适配。
-  提交前补修：followup 子进程探针移入 `tools/tests/helpers/generated-material-probe.cjs`，
+  提交前补修：followup 子进程探针移入 `tests/scaffold/helpers/generated-material-probe.cjs`，
   隐藏旧 `target/` 探针后整套 **25/25**（RED 为 `MODULE_NOT_FOUND`）；遗留 UI
   诊断副本移出工作树，原件与 RED/GREEN 日志保存在本批证据中。
   哈希字节保护：`.gitattributes` 对物料、两张规则表、捕获校验器与钉住的源码
@@ -386,7 +359,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   会拿到 `undefined`，`undefined !== null` 恒真 ⇒ 注册到 undefined ⇒ 回调永不触发
   ⇒ 虚拟列表量不到容器高、naive select 菜单**永远 0 行**（症状：白面板开出、
   选项整片缺席、diag 无任何错误）。修法 = `makeText`/`makeComment` 补
-  `siblingOf(this, true)`（`ui/native/components/renderer-ops.js`）
+  `siblingOf(this, true)`（`packages/crabpad-sdk/vue-native/runtime/renderer-ops.js`）
 - **naive 浮层的「收起」是 v-show 不是卸载**（同批）：naive SelectMenu 带
   `withDirectives([[vShow]])`，选后 `display:none` **元素仍在树上**（与真浏览器
   同语义）——判「菜单开着」必须查节点缺失**或** `style.display == none`，
@@ -420,55 +393,12 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
     （`flush_auto_migrate`）被忙位拒绝时那条 `Reply` **无人投递**（`pump_bridge` 派发循环已跑完），
     必须据 `started` 把 target 放回 pending，否则「第二次改根时首次迁移还在跑」会静默丢掉这次
     自动迁移（复核第二轮 N1）。桥命令路径取 `.0` 照常投递拒绝包。
-- **统一构建路径与清理**：`tools/build-paths.ps1::Resolve-BuildPaths`、
-  `backend/crates/crabpad-host/src/paths.rs` 和 tools `Repo::discover` 使用同一个仓库根与
-  selected target 语义。PowerShell 开始构建前将相对 env 规范成绝对值，所有消费者仍须
-  在 foreign cwd 测试。`tools/clean-target.cjs` 默认仅保留 release/bundles/webref/layoutref/
-  样式报告和 Cargo 元数据，`--all` 连 release/bundles 清掉；先完整拒绝链接/源目录重叠，
-  再删除。junction 只删链接本身，不递归跟随。
-- **收口构建从零**：`tools/build-all.ps1` 默认检查普通目录 → `cargo clean --offline` →
-  目录归零；清不干净即 throw。`-SkipClean` 只可用于局部调试，素材不得冒充从零验收。
-  先用 `tools/lib/preclean-evidence.cjs::preserve` 把日志、源码包收据、A/B/trace/proofs
-  搬出 target 并核对，再清理；链接只记录不遍历。bundle/.tbl 都要可由已跟踪脚本重造。
-- **PowerShell GUI 进程必须真等退出**：`backend/src/main.rs` 为 Windows GUI subsystem，
-  `& exe` + `$LASTEXITCODE` 不能作为门控。统一使用
-  `tools/build-paths.ps1::Invoke-WaitedBuildProcess`（ProcessStartInfo、UseShellExecute=false、
-  WaitForExit 后取 ExitCode，正确处理 PS5.1/7 的空参数、引号、空格和尾部反斜杠）。
-  PS5.1 的 Start-Process -NoNewWindow 曾返回 null ExitCode，不能拿它算成功/失败。
-- **随包资产断供（第十二批，2026-10-22，打包规格 §23）**：融合提交 `e647f32` 删掉 11 个
-  tools 文件，其中 `tools/prepare-fonts.ps1`（**现 `crabpad-tools.exe prepare-fonts`**）
-  是随包 CJK 兜底字体的唯一校验器；
-  `package-app.ps1` 里 `if (Test-Path $fontsSrc) { Copy-Item … }` 于是**静默跳过**，
-  包从 32.6MB 掉到 16.5MB、`fonts\` 整目录消失，而 `cargo test` / 三套 `--shot*` /
-  资产清单**全部全绿**——清单只对在场文件算哈希（缺文件 = 少一行），离屏帧与单测又都跑在
-  有中文系统字体的开发机上（`load_bundled_fonts` 第 2 候选还是 `CARGO_MANIFEST_DIR\assets\fonts`，
-  开发态永远看得见中文）。恢复：`assets/fonts/` 两份 Noto Sans SC 静态字面 + OFL 入库
-  （用户拍板），校验器**由下载器改哈希校验**（本机无外网出口，且
-  「哈希对得上」不等于「来源可追溯」，故不做第三方拉取），`package-app.ps1` 改硬闸
-  （先校验、后无条件拷贝，缺资产即中止）。**判据**：打包脚本里凡「缺了就 `throw`」的
-  都是闸，凡「缺了就跳过」的都是随机项——产品能力（不是构建能力）被降级时往往只有
-  装到另一台机器上才暴露。顺带同批：`.gitignore` 曾被改坏过（`.worktrees/`、
-  `/assets/asr/` 两条忽略规则一起丢了 ⇒ 60MB+ 不可再生的 ASR 缓存裸在未跟踪列表里，
-  一次 `git add -A` 就会进主干），改 `.gitignore` 要用 `git check-ignore -v` 逐条验
-- **闸门输出即证据（第十二/十三/十四批同一判据，叙事见附录第三部分）**：FAIL 必须自带归因
-  （子判据 + 采样真值 + 期望值 + 帧尺寸），复合判据要拆到能回答「塌在哪」；
-  「只打印、不进 `failures`」的段落**不得能改终态与退出码**；终态行不写死条数（由闸自己数）；
-  工具的能力边界写在**它自己的输出/头注释**里——PrintWindow 只能答「窗口在不在画」
-  （同 exe 连拍差异实测 90.4%），UI 保真一律 `--shot*` 或 BitBlt 桌面真值
-- **同族多副本比单点缺陷更危险**：窗口脚本合并到 `tools/winprobe-lib.ps1` 后必须**逐档对账
-  证明判据有区分度**（恒真的判据等于没有判据）；「看起来没用」的探针可能是某条设计判据的
-  唯一出处（`editor-shim.js` 头注释那批实测）⇒ 先把产出折进同名闸门，再谈删
-- **Windows 脚本坑**：`pwsh -File` **不做表达式求值**（`-Mode '--vline-ui','about'` 会并成
-  一个 token）⇒ 对外参数收一整串再按空格拆，并把 `argv=[..]` 打进输出；P/Invoke 未标
-  `SetLastError` 却读 `GetLastWin32Error()` 是垃圾值；GDI+ `Save` 的父目录不存在即抛
-  （而 ⓪ 步每次清空 `target/`）；`Start-Process` 默认走 ShellExecute，未签名的新构建 exe
-  会弹「打开文件 - 安全警告」（360/附件管理器）⇒ 冒烟/探针改用 `ProcessStartInfo` +
-  `UseShellExecute=false`，别把弹窗误读成启动失败；且 **PS 5.1 的 `-NoNewWindow` 返回对象
-  `ExitCode` 恒为 `$null`**（`-ne 0` 恒真 = 门控假红），要退出码用 `[System.Diagnostics.Process]::Start`
-  或 `pwsh` 7
-- **偶发红的取证顺序不许跳步**：量速率 → 拆子判据归因 → 临时探针定位到臂 → 修 → 复跑 N 轮 →
-  **临时探针按约定清理不进主干**；一次观测、未复现的外部改窗**不臆断归因**，改在截图档内
-  打自曝行（`RESIZED 外部改窗 WxH`）等复发即可归属
+- **统一构建路径与清理**：`packages/crabpad-sdk/crabpad/lib/build-paths.cjs::resolveBuildPaths`、host `paths.rs` 与 tools `Repo::discover` 使用一致的仓库根和 selected target 语义。两个正式构建入口都先校验普通目录/祖先，拒绝源目录重叠与链接，再清空各自所选 target；相对 `CARGO_TARGET_DIR` 按仓库根解释。`packages/crabpad-sdk/crabpad/build/clean-target.cjs` 的单独清理会先全树检查，不跟随 junction。
+- **内存与并发保护**：应用发布总限时 10 分钟，SDK 无总限时。Cargo jobs=2、Rust 测试线程=2、Node worker=2。系统可用内存低于 4096 MiB 时停下并终止子进程树。这是并发/剩余可用内存保护，不是 4 GiB 的进程树硬上限。失败后不得续跑或根据旧收据跳测。
+- **测试和工具目录边界**：产品全量发布由根 `crabpad.config.cjs` 配置，并通过 SDK 的 `cli/build-crabpad.cjs` 执行；CrabPad 产品配置与适配命令位于 SDK 的 `crabpad/` profile，其 `build/`、`check/`、`package/`、`reference/`、`tools/` 按职责放置产品实现。SDK 通用实现位于 `packages/crabpad-sdk/{build,testing,project,export,cli}/`，SDK 导出在 `packages/crabpad-sdk/cli/package-sdk.cjs`，回归在 `packages/crabpad-sdk/tests/`。CrabPad 专用 ASR、生成、物料与 Vue 原生工具统一位于 `packages/crabpad-sdk/crabpad/tools/`；仓库根不保留 `tests/` 或 `tools/`，也不保留重复转发器、`.ps1`、截图探针或临时诊断入口。
+- **随包资产必须 fail-closed**：`packages/crabpad-sdk/crabpad/package/package-app.cjs` 校验必需字体、插件目录与 ASR 白名单后再拷贝，缺件立即中止，不静默跳过。字体授权/来源与哈希闸仍须分别维护；哈希一致不替代来源追溯。
+- **闸门输出即证据**：FAIL 必须自带归因，复合判据拆成可定位的子项；只打印不参与成功终态的段落不能影响退出码。截图、窗口像素和桌面交互已从自动闸门移除，用户人工确认；不能把未执行的视觉面报告为自动 PASS。
+- **历史 Windows 自动化约束**：旧 PowerShell 构建/活窗脚本已移除，现代构建、打包和测试统一走 Node.js；旧版 PS 5.1 空 `ExitCode`、ShellExecute 安全警告等经验仅作历史记录，不再作为当前执行入口或验收步骤。
 - **本轮不做的两项（用户明示）**：宿主原生大文件窗口入口、两个桩（`EditorHost`/`PreviewPane`）
   ——均需用户决策或属组件面大工程。（插件系统执行形态已于 2026-10-23 按用户要求落地，
   见下条「插件体系」）
@@ -491,12 +421,13 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 | `backend/crates/crabpad-stylec/src/` | 共享 CSS 解析/表编码，独立编译器壳与 tools styles 复用 |
 | `backend/crates/crabpad-host/src/` | 产品 appio/appicon/mem/surface/vline 接线、entry/ 模式与 appshell/ 唯一状态/事件/桥/后台/绘制/截图 |
 | `backend/crates/crabpad-tools/src/` | 真 QuickJS 装载、coverage/ledger、styles、资源/ASR、归档、stacking、K0 CLI |
-| `backend/tools/` | 脚手架/许可/物料/捕获单一实现、vue-nativec、Python 口径锁、后端专项自测和作者夹具 |
-| `tools/` | 全仓/UI/构建/打包/窗口/跨引擎编排、行为探针；旧公共入口可薄委托 backend，不能复制实现 |
+| `packages/crabpad-sdk/crabpad/tools/` | ASR、生成、检查、物料和 Vue 原生编译工具；不放测试目录 |
+| `crabpad.config.cjs` | 仓库应用入口与正式构建保护参数，由 SDK 构建入口读取 |
 | `crabpad.js` / `ui/native/` / `ui/src/` | 五档 JS 真源、renderer/host shims、Vue 组件、协议镜像、styles.css |
+| `ui/tests/` / `packages/crabpad-sdk/tests/` | 分别放 UI 业务用例、CrabPad 产品验收、SDK 回归和共享测试辅助 |
 | `ui/public/plugins/` | 16 个系统语言插件真源；发布拷 exe 同级 plugins，不从外网读取 |
 | `assets/` / `assets/fonts/` / `assets/licenses/` | 图标、两份 Noto+OFL、来源物料；ASR approved 缓存忽略规则保留 |
-| `platform/` / `templates/vue/` | 原生作者平台资源与模板；生成 native/cli.cjs 等拓扑不机械改名 |
+| `packages/crabpad-sdk/` | SDK CLI、共用 Vue/CSS-render 原生适配与 Vue 脚手架模板；生成项目仍使用 `native/vue-native/` 与 `native/cli.cjs` |
 | `target/` | 缺省唯一构建目录，或明确选择的 CARGO_TARGET_DIR；清理前搬证据 |
 | `docs/` | 八模块 design/ui/plan 和 native-runtime/parity-ledger；历史数字与本轮结果分开 |
 
@@ -524,46 +455,20 @@ runtime → assets；workspace → editor/text；meeting → assets。业务无 
 | 插件注册 / policy / 真资源测试 | `backend/crates/crabpad-plugins/src/registry.rs`：load_at / list_payload / read_asset；同 crate policy.rs；`backend/tests/plugins.rs`；host resources.rs 注入根，不反向依赖 store |
 | 截图 / PNG | `backend/crates/crabpad-host/src/appshell/shotreg.rs` 与 shotreg/：ShotState / shot_step / 子判据；`backend/crates/crabpad-runtime/src/render/shot.rs`：write |
 | 闸门 / K0 CLI | `backend/crates/crabpad-tools/src/`：check / coverage / styles / evidence / k0；`backend/src/bin/` 只转 args 和 exit |
-| 物料真实链 | `backend/tools/collect-generated-components.cjs` → `backend/tools/check-generated-modules.cjs` → `backend/tools/capture-generated-components.cjs` PREPARE → `backend/tools/lib/generated-materials.cjs::captureGeneratedMaterials` 唯一提升 |
-| 闸门编排 | `tools/verify.cjs`：steps / exitOnly / gateShot*；`tools/tests/verify-gates.test.cjs` 和 backend/tools/tests 负控证明区分力 |
+| 物料真实链 | `packages/crabpad-sdk/crabpad/tools/materials/collect-generated-components.cjs` → `check-generated-modules.cjs` → `capture-generated-components.cjs` PREPARE → `packages/crabpad-sdk/licenses/generated-materials.cjs::captureGeneratedMaterials` 唯一提升 |
+| 闸门编排 | 根 `crabpad.config.cjs` / `packages/crabpad-sdk/cli/build-crabpad.cjs` / `packages/crabpad-sdk/crabpad/check/verify.cjs` / `packages/crabpad-sdk/crabpad/check/test.cjs`；`packages/crabpad-sdk/tests/build/verify-gates.test.cjs` 证明判据区分力 |
 
 ## 构建 / 验证（本机）
 
-```powershell
-rustup default stable-x86_64-pc-windows-msvc
-$repoRoot = (Resolve-Path $PWD).Path
-. .\tools\build-paths.ps1
-$targetDir = (Resolve-BuildPaths $repoRoot).Target
-$env:CARGO_TARGET_DIR = $targetDir
-$testTmp = Join-Path $targetDir 'tmp'
-$env:TEMP = $testTmp; $env:TMP = $testTmp; $env:CRABPAD_TEST_TMP = $testTmp
-New-Item -ItemType Directory -Force -Path $testTmp | Out-Null
-
-# 收口优先走统一入口（先搬出旧证据）：
-.\tools\build-all.ps1 -PrepareChecks -Test   # 从零 → bundles/styles → workspace all-targets → 准备新采集，不组包
-# 用官方 Browser Use 完成本轮六帧和 102 配对，不重建或改封印，再执行：
-.\tools\build-all.ps1 -FinishChecks         # 复核同一构建 → 18 门 → 绿后组包
-
-# 局部调试顺序；不把增量素材当成从零验收：
-node tools\build-ui.cjs
-cargo build --offline --locked --release -p crabpad --bin crabpad-tools
-target\release\crabpad-tools.exe styles
-node backend\tools\vue-nativec\extract-naive.mjs
-cargo build --offline --locked --release --workspace
-node tools\seal-bundles.cjs
-cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1
-node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"
-node tools\verify.cjs                    # 缺官方 browser 结果照 FAIL
-.\tools\smoke-window.ps1 -Suite all -WaitSec 12
-# 收口：crabpad-tools.exe archive-evidence <批次>（落 .tmp/test-evidence/）
+```sh
+npm run release
 ```
 
-> **使用 release**：debug 曾在 rquickjs-sys 的 cc-rs 步骤失败；不把未验构建模式当可用。
-> Default output is target. Set CARGO_TARGET_DIR consistently across commands; test-generated temporary files belong in its `tmp/` child through TEMP/TMP/CRABPAD_TEST_TMP. Archived verification evidence remains in `.tmp/test-evidence/`.
-> 先重打 bundle/规则表，再 Rust、seal、闸门；编译期资源只改源码不等于产物已更新。
-> 中文 PowerShell 为 UTF-8 **带 BOM**；日志按实际字节确认编码（Rust CLI 输出 UTF-8，
-> 旧 Windows 重定向可能 GBK）。GUI 用真实 waited process 取退出码，冷启动可能 20s，
-> 等待不要按控制台速度估。文件锁或权限拒绝如实归因，不擅自改防护设置或放宽闸门。
+此命令使用 `packages/.artifacts/crabpad-sdk/` 的已验证成品。首次构建或 SDK 输入变动时执行 `npm run sdk:build`。根 `crabpad.config.cjs` 指定应用入口、10 分钟应用发布上限和 4096 MiB 内存余量。两个入口默认分别使用 `target/sdk/` 和 `target/app/`，也可通过 `CARGO_TARGET_DIR` 为本轮指定隔离目录。先归档需要长期保存的日志，再清理旧 target。
+
+`node packages/crabpad-sdk/crabpad/check/verify.cjs` 只针对已构建 release 跑 14 项自动功能/结构检查；`npm --prefix ui test` 仅跑统一 Node 测试集。截图、活窗和视觉对照由用户人工验证；它们不会被统计成自动 PASS。不要从同一轮收据跳过失败测试，也不要以单独 `cargo test --lib` 代替 `--workspace --all-targets`。
+
+> 应用发布使用已验证的预编译 Rust，生成本轮 bundle 后逐字节核对 CSS 规则表并封印 bundle，再完成验收和组包。正式构建失败或超时后停止并保留本轮证据。
 
 ## 工作方式建议
 

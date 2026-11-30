@@ -21,10 +21,10 @@
 // 第十五批 B：nodeOps / patchProp / tap / take 全部交给 ops-core.js（本档曾内联
 // 一份缺 setScopeId/cloneNode/insertStaticContent 的旧渲染器，见 renderer-ops.js 头）。
 
-import { installPreviewTimers } from '../components/host-shims.js'
+import { installPreviewTimers } from '../../../packages/crabpad-sdk/vue-native/runtime/host-shims.js'
 import { createRenderer, nextTick, h, reactive, Transition, TransitionGroup } from 'vue'
 import { createPinia } from 'pinia'
-import { createShell, createTap } from '../components/ops-core.js'
+import { createShell, createTap } from '../../../packages/crabpad-sdk/vue-native/runtime/ops-core.js'
 import AboutDialog from '../../src/components/AboutDialog.vue'
 import FileIcon from '../../src/components/FileIcon.vue'
 import MessageBox from '../../src/components/MessageBox.vue'
@@ -48,7 +48,7 @@ const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps }
 
 // —— 组件注册表（每批适配新增；name 与 Rust 侧 --shot-ui 场景表镜像）——
 // NaiveSelect = naive 下拉（2026-10-31 AppSelect 迁 NSelect 后的 parity 基准场景；
-// 与 tools/webref/entries/harness.js 的同名包装逐字节同构——dark 主题 Provider +
+// 与 packages/crabpad-sdk/crabpad/reference/webref/entries/harness.js 的同名包装逐字节同构——dark 主题 Provider +
 // 固定 options，webref 对照按「选中标签亮字带 + 几何 parity」双侧断言）。
 const NaiveSelect = {
   render() {

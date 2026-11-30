@@ -38,7 +38,7 @@ pub(super) fn resolve_bundle(file: &str) -> Result<PathBuf, String> {
         missing.push(c.display().to_string());
     }
     Err(format!(
-        "{file} 缺失（先跑 node tools/build-ui.cjs）。已尝试：{}",
+        "{file} 缺失（先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs）。已尝试：{}",
         missing.join(" | ")
     ))
 }

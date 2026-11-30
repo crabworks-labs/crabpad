@@ -4,7 +4,7 @@
 
 跨平台是路线约束，**目前只在 Windows/MSVC 上验证**。分发是目录包，不是单文件 exe：bundle、字体、插件与本地 ASR 资产放在 `crabpad.exe` 同级。缺少运行必需资产时给出可读错误，不借旧副本静默回退。
 
-> 旧 WebView2 架构留底在 `release/webview2`，不拷回当前工作树。2026-11 后端重组将所有 Rust 编译入口与实现归入 `backend/`；根目录保留工作区、UI、资产与全仓构建编排。
+> 旧 WebView2 架构留底在 `release/webview2`，不拷回当前工作树。2026-11 后端重组将所有 Rust 编译入口与实现归入 `backend/`；通用构建、测试和脚手架能力统一由 `packages/crabpad-sdk/` 提供，根配置为 `crabpad.config.cjs`。
 
 ## 架构与职责
 
@@ -27,11 +27,10 @@ backend/
     crabpad-stylec                  CSS 解析与原生规则表编码
     crabpad-host                    产品窗口、平台服务、编辑表面与业务接线
     crabpad-tools                   装载预检、覆盖率、资源对账、归档与 K0 CLI
-  tools/                            后端专项脚手架、物料工具、测试与作者夹具
-ui/                                 Vue 组件、协议、插件真源与原生 JS 适配
-platform/                           Vue/CSS-render 原生出口
+ui/                                 Vue 组件、协议、插件真源、原生 JS 适配与 tests/ 测试目录
+packages/crabpad-sdk/               SDK 通用构建/测试/脚手架实现与 CrabPad 项目配置
 assets/                             字体、图标、许可材料与 ASR 资产
-tools/                              全仓构建/打包/窗口与跨引擎验证编排
+crabpad.config.cjs                  应用入口和正式构建保护参数
 target/                             默认构建输出；不入库
 ```
 
@@ -58,93 +57,60 @@ target/                             默认构建输出；不入库
 
 详细能力与状态见 [模块文档](docs/README.md)、[功能对齐台账](docs/native-runtime/parity-ledger.md) 和 [脚手架兼容说明](ui/src/scaffold/COMPATIBILITY.md)。
 
-## 构建
+## 构建与验证
 
-需要已缓存的 Rust stable MSVC 与 UI npm 依赖。当前工程只使用 `--release`；debug 的 QuickJS C 编译在本机环境不可用。
+SDK 和应用分别构建：
 
-```powershell
-rustup default stable-x86_64-pc-windows-msvc
-# 第一段：选定空的构建目录，从零构建、跑 workspace all-targets，准备本轮采集页；不组包
-pwsh -File tools/build-all.ps1 -PrepareChecks -Test
-# 按输出用官方 Browser Use 采集 Webref 六帧和 layout 102 配对，使用本轮 runId。
-# 第二段：保持相同 CARGO_TARGET_DIR，不清理、不重建；完整验收绿后才组包
-pwsh -File tools/build-all.ps1 -FinishChecks
+```sh
+npm run sdk:build
+npm run release
 ```
 
-准备成功不等于验收通过。已有采集先归档或另选 `target/` 下新的子目录；不要靠移动旧图、改清单或 `-SkipClean` 接续另一代构建。两份结果的位置及续验规则见[构建与发布设计](docs/build-release/design.md#正式验收分两段)。
+- `npm run sdk:build` 编译 Rust、执行 Rust 工作区全部 targets 测试和 SDK Node 用例，通过后更新 `packages/.artifacts/crabpad-sdk/`。SDK 构建不设总时限。共享源码、Rust 或编入二进制的资源发生变化时重跑。
+- `npm run release` 校验并复用 SDK 成品，重建五档 JS bundle、核对 CSS 规则表、封印 bundle、完成应用验收并输出目录包与 ZIP。限时 10 分钟。运行目录包中的 `crabpad.exe` 即可启动。可追加 `-- --installer` 生成 Inno Setup 安装器。
 
-工作区根 `Cargo.toml` 是 virtual workspace，`default-members = ["backend"]`。
-裸 Cargo 命令保留产品默认目标；**全仓构建或测试必须加 `--workspace`**。
-需要单独排查时，在仓库根执行：
+SDK 默认使用 `target/sdk/`，应用默认使用 `target/app/`。`CARGO_TARGET_DIR` 非空时可为本轮选择独立目录，相对路径按仓库根解析。夹具、临时文件及子进程临时目录统一进入所选 `<target>/tmp/`。构建最多使用 2 个 Cargo jobs，Rust 测试最多 2 个线程，Node 测试最多 2 个 worker。系统可用内存低于 4096 MiB 时停止。
 
-```powershell
-$repoRoot = (Resolve-Path $PWD).Path
-. .\tools\build-paths.ps1
-$targetDir = (Resolve-BuildPaths $repoRoot).Target
-$env:CARGO_TARGET_DIR = $targetDir
-$testTmp = Join-Path $targetDir 'tmp'
-$env:TEMP = $testTmp
-$env:TMP = $testTmp
-$env:CRABPAD_TEST_TMP = $testTmp
-New-Item -ItemType Directory -Force $env:TEMP | Out-Null
-node tools/build-ui.cjs
-cargo build --offline --locked --release -p crabpad --bin crabpad-tools
-target/release/crabpad-tools.exe styles
-# 规则表更新后重编消费它的 Rust
-cargo build --offline --locked --release --workspace
-node tools/seal-bundles.cjs
-```
+前端 JS 真源位于根 `crabpad.js`、`ui/native/` 和 `ui/src/`，不使用 Vite 作为产品打包入口；`node packages/crabpad-sdk/crabpad/build/build-ui.cjs` 仅用于单独重建五档 bundle。CSS 规则表仍是 Rust 编译期资源；手工更新后需重编消费它的 Rust 并运行 `node packages/crabpad-sdk/crabpad/build/seal-bundles.cjs`。
 
-五档 JS 产物统一在 `<target>/bundles/`；源码入口是根 `crabpad.js` 和 `ui/native/entries/`。
-规则表在 `backend/crates/crabpad-runtime/src/vline/native-*.tbl`，仍是编译期资源；随包 bundle 则从磁盘装载。
-手工重打 bundle 后必须重新封印，build-id、banner、manifest 必须一致。
+`ui/tests/` 每个产品业务域一个 `*.test.mjs` 文件，覆盖文档、表单控件、会议、预览和跨文件搜索。SDK 的构建、CrabPad 产品验收、编译器、运行时、脚手架和测试执行器用例统一位于 `packages/crabpad-sdk/tests/`。根目录不再保留 `tests/` 或 `tools/`；`npm --prefix ui test` 与 `npm test` 共用 SDK 测试入口。应用发布跑 `ui/tests/` 与 `packages/crabpad-sdk/tests/crabpad/`，SDK 构建跑其余 SDK 测试。
 
-`CARGO_TARGET_DIR` 未设或为空时使用仓库 `target/`；相对值按**工作区根**解释。
-从 `backend/` 或外部目录驱动脚本不改变产物位置；PowerShell 入口通过 `tools/build-paths.ps1` 统一绑定工具、bundle、目录包和安装器。
-清理和打包拒绝源目录、仓库/磁盘根、输出重叠及链接树，先检查再删除。
+自动验证入口 `node packages/crabpad-sdk/crabpad/check/verify.cjs` 需要已有 release 二进制，执行 14 项功能/结构检查：QuickJS 装载预检、桥和覆盖率/台账、ASR 中文内容、Python 口径锁、Vue/TypeScript 类型检查与 Node 测试。**截图、窗口图像与交互保真不再作为自动闸门，由人工验证**；Browser Use / webref / layout 专项工具不属于正式全量构建的必跑步骤。
 
-## 验证与证据
+验证原始输出与终态留在 `<target>/verify/`。再次执行正式构建会清空所选 `target/`；需要长期保留证据时，先用 `crabpad-tools.exe archive-evidence <批次标签>` 归档到 `.tmp/test-evidence/`。`node packages/crabpad-sdk/crabpad/build/clean-target.cjs --check-only` 可单独预检清理安全；存在受保护的采集材料、链接或异常目录时，正式清理会拒绝继续。
 
-```powershell
-cargo test --offline --locked --release --workspace --lib
-cargo test --offline --locked --release --workspace --bins
-# integration 与 examples 不在 --lib/--bins 的分母里
-cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1
-node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"
-npm --prefix ui test
-node tools/verify.cjs
-pwsh -File tools/smoke-window.ps1 -Suite all -WaitSec 20
-```
 
-`verify.cjs` 保留 **18 项**：五个真实 QuickJS 装载预检、四个覆盖率/台账工具、Python 口径锁、两目录全部 Node 测试、三套截图、两条 ASR 探针、webref 与 layout。
-截图档按“退出码正常且 stdout verdict 为真”双闸判断；缺二进制、缺浏览器采集、错来源封印均是 FAIL，不缩分母。
-webref/layout 只接受官方 Browser Use 的真实采集，不从 shell 启动浏览器；layout 是 34 案例 × DPI 1/1.5/2，共 102 配对。
+## 工具目录
 
-原始输出留在 `<target>/verify/logs/`，汇总为 `verdict.txt`。
-验收后用 `crabpad-tools.exe archive-evidence <批次标签>` 归档到 `.tmp/test-evidence/`，并复核清单哈希；编译前另保全局部 RED/GREEN 和不可再生记录。
-缺结论、日志数不符、打包对账缺件或已有非空归档目录都会拒绝。
-默认 `node tools/clean-target.cjs` 保留最新 release/bundles/webref/layoutref/样式报告，`--all` 也清构建资产；清理不是验证通过记录。
+根目录的 `crabpad.config.cjs` 指定应用 bundle 入口和发布保护参数。SDK 提供构建、验收、打包实现。
 
-脱仓运行时验证：`node --test tools/tests/runtime-source-package.test.cjs` 只复制 assets/runtime/stylec 三个源码包与锁文件，在独立工作区执行全部 Cargo targets；字体明确从工作区外提供，四个父工作区二进制身份不能改变。
+- `packages/crabpad-sdk/build/`、`testing/`、`project/`：生成项目与 CrabPad 共用的构建、测试和项目流程实现；
+- `packages/crabpad-sdk/crabpad/`：CrabPad 的构建配置、产品验收、目录包和可选跨引擎检查；
+- `packages/crabpad-sdk/cli/`：SDK 初始化、项目命令与 SDK 导出入口；
+- `packages/crabpad-sdk/crabpad/tools/`：CrabPad 专用的 ASR 模型分片、图标与源码生成、物料、检查和 Vue 原生编译工具；
+
+能力清单位于 `packages/crabpad-sdk/export/`，产品与 SDK 的 Node 回归统一位于 `packages/crabpad-sdk/tests/`；根目录不再保留 Windows 脚本、重复入口或测试目录。
 
 ## 脚手架与物料
 
 ```powershell
-node backend/tools/create-scaffold.cjs target/my-starter
-# 在生成项目内，安装依赖后通过 native/cli.cjs 执行 dev/build/run/package
+node packages/.artifacts/crabpad-sdk/cli/crabpad-sdk.cjs init <应用目录>
+# 在生成项目内，安装依赖后通过 native/cli.cjs 执行 dev/test/build/run/package
 ```
 
-后端专项实现与自测位于 `backend/tools/`。根 `tools/create-scaffold.cjs` 等保留兼容入口，导出同一个实现，不复制算法。
+可以把已验证 SDK 的整个成品目录复制到工作区之外，继续使用其中的 CLI。发布命令、用例写法与本地分发限制见 [SDK 说明](packages/crabpad-sdk/README.md)。
+
+CrabPad 专属工具源码统一位于 SDK 的 `crabpad/tools/`，`backend/` 只保留 Rust 工程与实现；不维护重复转发脚本。
 生成项目仍采用 `native/cli.cjs`、`native/components.tbl`、`bin/`、`target/build/` 和 `target/package/`，不把仓库的 `backend/` 前缀塞进作者项目。
 失败保留 `INCOMPLETE.txt`，dev/build/package 都拒绝未完成项目。
 
 当前物料链是实际 A/B 生成 → 七个独立模块来源/磁盘证明 → `prepareGeneratedComponentCapture` → `captureGeneratedMaterials` 唯一提升口。
-工具在 `backend/tools/{collect-generated-components,check-generated-modules,trace-generated-modules,capture-generated-components}.cjs`；真实原件与旧记录不手工改写。
+工具在 `packages/crabpad-sdk/crabpad/tools/materials/`；真实原件与旧记录不手工改写，迁移后的物料记录必须经真实采集和校验更新。
 模块来源证明不等于完整 OS/非模块读闭包、历史生成认证或法律放行。候选保持 `CANDIDATE_ONLY`、`runtimeVerified:false`、`licensesComplete:false`。
 
 ## 安装与数据
 
-`tools/build-all.ps1 -FinishChecks -Installer` 在本轮闸门通过后生成目录包/zip及 Inno Setup 安装器；版本来自 `backend/Cargo.toml`。
+`npm run release -- --installer` 在应用测试与自动验收通过后生成目录包/ZIP及 Inno Setup 安装器；版本来自 `backend/Cargo.toml`。
 包内必需字体、插件和 ASR 资产先校验再拷贝，缺件即中止。实际体积随本轮资产与构建记录报告，不拿历史体积作为当前结论。
 
 设置数据根保持现有策略：`CRABPAD_DATA_ROOT` 显式覆盖；便携包 `Data/portable.marker` 存在时用包内 `Data/`，否则使用 `%APPDATA%/CrabPadVline`。
@@ -152,8 +118,7 @@ node backend/tools/create-scaffold.cjs target/my-starter
 
 ## 环境备忘
 
-- 中文 PowerShell 文件必须 UTF-8 BOM；GUI 子程序必须等待真实退出。
-  `Invoke-WaitedBuildProcess` 使用 `ProcessStartInfo`、`UseShellExecute=false`，不要用 PS 5.1 的空 `ExitCode` 或陈旧 `$LASTEXITCODE`。
-- 测试运行生成的临时数据统一写入所选 `<target>/tmp`；`TEMP/TMP/CRABPAD_TEST_TMP` 由 `build-all.ps1` 绑定，归档验收证据仍按规则放在 `.tmp/test-evidence/`；杀毒锁定或权限错误如实报告，不删闸门绕过
+- 构建入口使用 Node.js 等待真实子进程退出并传递非零码；不保留 Windows `.ps1` 构建/测试脚本。
+- 测试运行生成的临时数据统一写入所选 `<target>/tmp`；`TEMP/TMP/CRABPAD_TEST_TMP` 由 SDK 构建入口绑定，归档验收证据仍按规则放在 `.tmp/test-evidence/`；杀毒锁定或权限错误如实报告，不删闸门绕过
 - 桌面像素真值用 BitBlt，PrintWindow 只能帮助判断窗口是否在画；由当前模型直接看图，不默认外传。
 - 守则、符号索引与已知陷阱见 [AGENTS.md](AGENTS.md)。

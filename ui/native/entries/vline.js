@@ -19,7 +19,7 @@
 // 但机制层只留一份才不会再腐烂。
 
 import { createRenderer, h, ref, computed } from 'vue'
-import { createShell, createTap } from '../components/ops-core.js'
+import { createShell, createTap } from '../../../packages/crabpad-sdk/vue-native/runtime/ops-core.js'
 
 const shell = createShell()
 const renderer = createRenderer({ patchProp: shell.patchProp, ...shell.nodeOps })

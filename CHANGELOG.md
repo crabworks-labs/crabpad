@@ -2,6 +2,15 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布] - 2026-11-29
+
+### 构建与测试工具收敛
+
+- **统一入口**：根 `crabpad.config.cjs` 声明应用 bundle 入口和发布保护参数，`npm run release` 由 SDK 串接 UI bundle、CSS 表校验、Rust workspace tests、release、manifest seal、14 项自动验证与目录包/ZIP；Node 测试唯一入口 `packages/crabpad-sdk/crabpad/check/test.cjs`，UI 业务测试位于 `ui/tests/`，产品验收和 SDK 回归位于 `packages/crabpad-sdk/tests/`。根目录不再保留 `tests/` 或 `tools/`。
+- **资源与人工检查**：Cargo jobs / Rust 测试线程 / Node worker 均限为 2，系统可用内存预留 4096 MiB；这是系统余量闸，不是 4 GiB 进程硬上限。截图与桌面交互不列入自动验收，留用户人工检查。
+- **全量轮次如实记录**：2026-11-29 03:40:57—04:07:46（26 分 49 秒）构建/验证轮未完成；停止时 D 盘可用空间仅约 153 MiB，未触及 40 分钟上限。Rust workspace tests **退出 0 / 422.7 秒**，release build、bundle seal 与规则表字节对比完成；自动验证 **12/14**（`coverage-sheet` 报告路径错误；Node 测试未完成）。Node 已运行 **103/126 文件**，无完整终态；正式打包**未运行**。该轮不能称为全量通过。
+- **随后两轮未组包**：r2 停在 CSS 表校验；r3 在 **37 分 27 秒**内完成前端 bundle、CSS 表校验、Rust workspace tests、release 与 bundle seal，14 项自动验证通过 13 项。Node 用例 1,348 条通过、29 条失败，另有 95 份逐文件回执缺统计，未生成正式目录包或 ZIP。后续修复和定向回归不替代全量验收；见[构建实施记录](docs/build-release/plan.md)。
+
 ## [未发布] - 2026-10-19
 
 ### 原生脚手架批次（2026-11-18/19 隔夜收口）

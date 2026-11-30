@@ -1,7 +1,17 @@
 use crabpad_runtime::render::{QuadInstance, Renderer, Scene, SceneDraw};
+use std::sync::{Mutex, MutexGuard};
+
+static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn gpu_test_guard() -> MutexGuard<'static, ()> {
+    GPU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[test]
 fn independent_gpu_draws_every_pixel_without_product_roots() {
+    let _gpu = gpu_test_guard();
     let mut renderer = Renderer::new_offscreen(12, 8);
     let mut font = cosmic_text::FontSystem::new();
     let mut scene = Scene::new(&mut font);
@@ -90,6 +100,7 @@ fn shadow_expect(failures: &mut Vec<String>, name: &str, frame: &(u32, u32, Vec<
 
 #[test]
 fn shadow_shape_outer_transparent_owner_has_unshifted_rounded_knockout_gpu() {
+    let _gpu = gpu_test_guard();
     let mut font = cosmic_text::FontSystem::new();
     let mut failures = Vec::new();
     for dpi in [1.0, 1.5, 2.0] {
@@ -110,6 +121,7 @@ fn shadow_shape_outer_transparent_owner_has_unshifted_rounded_knockout_gpu() {
 
 #[test]
 fn shadow_shape_inset_paints_padding_after_background_before_border_gpu() {
+    let _gpu = gpu_test_guard();
     let mut font = cosmic_text::FontSystem::new();
     let mut failures = Vec::new();
     for dpi in [1.0, 1.5, 2.0] {
@@ -130,6 +142,7 @@ fn shadow_shape_inset_paints_padding_after_background_before_border_gpu() {
 
 #[test]
 fn shadow_shape_inset_signed_spread_and_collapse_gpu() {
+    let _gpu = gpu_test_guard();
     let mut font = cosmic_text::FontSystem::new();
     let mut failures = Vec::new();
     for dpi in [1.0, 1.5, 2.0] {
@@ -151,6 +164,7 @@ fn shadow_shape_inset_signed_spread_and_collapse_gpu() {
 
 #[test]
 fn shadow_shape_interleaved_layers_keep_first_on_top_gpu() {
+    let _gpu = gpu_test_guard();
     let mut font = cosmic_text::FontSystem::new();
     let mut failures = Vec::new();
     for dpi in [1.0, 1.5, 2.0] {
@@ -171,6 +185,7 @@ fn shadow_shape_interleaved_layers_keep_first_on_top_gpu() {
 
 #[test]
 fn shadow_shape_blur_has_continuous_falloff_and_keeps_owner_masks_gpu() {
+    let _gpu = gpu_test_guard();
     let mut font = cosmic_text::FontSystem::new();
     let mut failures = Vec::new();
     for dpi in [1.0, 1.5, 2.0] {
@@ -197,6 +212,7 @@ fn shadow_shape_blur_has_continuous_falloff_and_keeps_owner_masks_gpu() {
 
 #[test]
 fn shadow_shape_zero_radius_stays_square_after_spread_gpu() {
+    let _gpu = gpu_test_guard();
     let mut font = cosmic_text::FontSystem::new();
     let mut failures = Vec::new();
     for dpi in [1.0, 1.5, 2.0] {
@@ -228,6 +244,7 @@ fn shadow_shape_zero_radius_stays_square_after_spread_gpu() {
 
 #[test]
 fn shadow_shape_ancestor_clip_own_overflow_hidden_and_alpha_gpu() {
+    let _gpu = gpu_test_guard();
     let mut font = cosmic_text::FontSystem::new();
     let mut failures = Vec::new();
     for dpi in [1.0, 1.5, 2.0] {

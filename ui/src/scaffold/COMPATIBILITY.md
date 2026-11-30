@@ -1,6 +1,6 @@
 # 组件库与渲染兼容边界
 
-更新：2026-11-22（后端职责与指针迁移）。当前实现位于 `backend/crates/`，专项工具/作者夹具在 `backend/tools/`；Rust 探针由运行时自己的 examples/tests 持有。下文带日期的批次数值是历史结果，不是本次重新验收；完整 SDK 验收仍未完成。
+更新：2026-11-29（SDK 工具归并）。当前 Rust 实现位于 `backend/crates/`，CrabPad 专项工具在 `packages/crabpad-sdk/crabpad/tools/`；Rust 探针由运行时自己的 examples/tests 持有。下文带日期的批次数值是历史结果，不是本次重新验收；完整 SDK 验收仍未完成。
 
 > **证据留痕说明（2026-11-19）**：本文引用的历史证据已随文档与构建目录整理清理，不再在盘上；各批次结论文字保留为历史记录，git 历史可查。当前验收口径见 `docs/build-release/design.md`。
 
@@ -8,7 +8,7 @@
 
 - **运行时不依赖 Chrome、Chromium 或 WebView2。** 链路是 Vue runtime-core → 原生节点操作 → QuickJS → Rust/Taffy/cosmic-text → wgpu/winit。浏览器只用于开发期对照验证，不是安装或运行产品的前提。
 - **渲染内核不限定 Naive UI，但现成组件适配与样式提取明显面向 Naive UI。** 能渲染普通 Vue 组件，不等于任意 Web 组件库可直接替换。
-- 产品内预览入口仍为 `ui/src/scaffold/App.vue`；`ui/src/index.ts` 精确公开十项源码导出（原八项加 AppNotificationProvider/useAppNotification），依赖 Vue 与原始 Naive UI 组件的运行时代码。独立 starter 使用生成项目中的 `src/App.vue`，构建别名目前指向复制的 native barrel，但未验的内部别名不等于已支持；不启动编辑器/会议服务。无 Chrome 依赖与无 JavaScript/组件库依赖是两回事。
+- 产品内预览入口仍为 `ui/src/scaffold/App.vue`；`ui/src/index.ts` 精确公开十项源码导出（原八项加 AppNotificationProvider/useAppNotification），依赖 Vue 与原始 Naive UI 组件的运行时代码。独立 starter 默认使用 `src/crabpad.vue`，可在 `crabpad.config.cjs` 中选择项目内 `.vue` 或 `.js` 组件；构建别名目前指向复制的 native barrel，但未验的内部别名不等于已支持；不启动编辑器/会议服务。无 Chrome 依赖与无 JavaScript/组件库依赖是两回事。
 - 独立 `init/dev/build/run/package`、外置样式和 Vue HMR 已有开发态实现与真实作者用例；不是只有点击的旧预览切片。完整输入、CSS 合成/动画、消息矩阵、许可/干净机器和轻量指标仍未形成完整验收。
 
 ## 已有作者链路
@@ -17,7 +17,7 @@
 ui/src/scaffold/App.vue
   ├─ import { ref } from 'vue'
   └─ import App* from 'crabpad-ui'
-       ↓ SFC + esbuild（tools/build-ui.cjs）
+       ↓ SFC + esbuild（packages/crabpad-sdk/crabpad/build/build-ui.cjs）
 target/bundles/ui-bundle.cjs
        ↓ VlineApp::new_scene / VlineWindowApp
 QuickJS + Vue runtime-core
@@ -25,7 +25,7 @@ QuickJS + Vue runtime-core
 Rust 原生窗口
 ```
 
-上图是产品内预览，不是独立项目的默认入口。它的使用命令与静态样式重编顺序见 [README](README.md)。独立项目由 `backend/tools/create-scaffold.cjs` 生成（根同名脚本兼容委托），作者改生成项目的 `src/App.vue`，通过项目内 `native/cli.cjs` 执行 dev/build/run/package；bundle、作者样式、组件样式和清单作为同一 generation 落 `target/build/`，不要求每次 CSS 修改重编 Rust。模板/CSS 更新使用 Vue HMR，script/模块身份变化按明确的重挂载语义重置状态。
+上图是产品内预览，不是独立项目的默认入口。它的使用命令与静态样式重编顺序见 [README](README.md)。独立项目由 `packages/crabpad-sdk/export/create-scaffold.cjs` 生成，默认入口为 `src/crabpad.vue`，由 `crabpad.config.cjs` 选择 `.vue` 或 `.js` 组件；通过项目内 `native/cli.cjs` 执行 dev/build/run/package。bundle、作者样式、组件样式和清单作为同一 generation 落 `target/build/`，不要求每次 CSS 修改重编 Rust。模板/CSS 更新使用 Vue HMR，script/模块身份变化按明确的重挂载语义重置状态。
 
 ## 哪些组件库能用
 
@@ -38,9 +38,9 @@ Rust 原生窗口
 | Headless Vue 组件 | 无外观不代表无 DOM 依赖 | focus trap、aria 状态、键盘导航、事件传播、Teleport、滚动锁 |
 | React、Svelte 等非 Vue 框架 | 没有现成宿主适配 | 分别实现 renderer/compiler/事件与生命周期适配；复用 Rust 绘制底座不等于换 import 即用 |
 
-当前构建将 `vue` 指向 `platform/vue-native.js`，禁止 `@vue/runtime-dom` 进入原生包。Naive 使用组件级 ESM 深路径；`css-render` 的运行时挂载由适配层接管，样式依赖构建期提取，而不是任意网页 `<style>` 都能自动生效。
+产品构建将 `vue` 指向 `packages/crabpad-sdk/vue-native/vue-native.js`；生成项目使用同一适配的 `native/vue-native/` 副本。两者均禁止 `@vue/runtime-dom` 进入原生包。Naive 使用组件级 ESM 深路径；`css-render` 的运行时挂载由适配层接管，样式依赖构建期提取，而不是任意网页 `<style>` 都能自动生效。
 
-关键实现：`tools/lib/ui-build-plugins.cjs::{nativeVuePlugin,naiveEsmPlugin,createVueSfcPlugin}`、`backend/tools/vue-nativec/extract-naive.mjs`、`platform/{vue-native,cssr-native}.js`。
+关键实现：`packages/crabpad-sdk/build/ui-build-plugins.cjs::{nativeVuePlugin,naiveEsmPlugin,createVueSfcPlugin}`、`packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs`、`packages/crabpad-sdk/vue-native/{vue-native,cssr-native}.js`。
 
 ## CSS 与视觉效果：已消费不等于浏览器完全一致
 
@@ -131,7 +131,7 @@ Rust 原生窗口
 
 ### 控件第一批与尺寸链（2026-11-12，开发增量）
 
-- `backend/tools/fixtures/controls.vue` 是普通 Vue SFC：原 Button/Card/Checkbox/Radio/RadioGroup/Switch/Tag 对象、props/slots/v-model 与作者状态；`AppConfigProvider` 注入真实明暗主题，不以页面颜色冒充组件主题。普通与 primary 共用计数处理器，disabled/loading 同一处理器不得执行；Radio 不含作者 click 改状态的绕行。
+- `packages/crabpad-sdk/tests/fixtures/controls.vue` 是普通 Vue SFC：原 Button/Card/Checkbox/Radio/RadioGroup/Switch/Tag 对象、props/slots/v-model 与作者状态；`AppConfigProvider` 注入真实明暗主题，不以页面颜色冒充组件主题。普通与 primary 共用计数处理器，disabled/loading 同一处理器不得执行；Radio 不含作者 click 改状态的绕行。
 - SVG 单轴声明（含 `%`）保留 viewBox 比例给 Taffy，在真实宽/高定值后求 auto 轴；两轴都无声明保留现役裸图标回退，显式双轴不被改写。14×100 越界、单轴 28×40 与 GPU 盒外着色三条红样 → 三DPI几何/像素/命中绿。
 - `border-radius` 单值百分比在当前统一圆角路径按 used box 求值，继承、unset、百分比动画、阴影/outline/图像/祖先裁剪与命中同源。三条新行为红绿及圆角家族12项通过；**非正方形百分比椭圆与四角半径仍不宣称标准兼容**，多值不再静默取第一值冒充支持。
 - 真实 label 的显式 `for`/隐式 control 激活经过统一事件通道；checkbox/radio pre-activation、preventDefault 回滚、按 name＋form＋根范围的互斥、disabled 与交互后代不转发有8条行为红绿。它是 DOM 交互规则，不是产品桥或前端业务；本批未认证系统键盘/焦点默认行为。
@@ -142,7 +142,7 @@ Rust 原生窗口
 
 ### 控件第二批：NInput/textarea 作者矩阵（2026-11-13，开发增量）
 
-- `backend/tools/fixtures/inputs.vue` 是普通 Vue SFC：原 NInput（default/textarea/disabled/readonly 变体）、v-model、明暗主题注入；焦点/输入事件经宿主 input 通道（载荷与 native bin `focus_node`/`commit_input` 同形）。六例＝明暗×DPI1/1.5/2，六阶段36PNG：聚焦态（focus 类、state-border 焦点色=上游 primaryColorHover、caret 上屏）、输入往返（Insert"Hi 好"→v-model、`__inputValue` 绘制、占位符让位）、字素退格/全选替换、禁用不可聚焦/只读编辑被拒且无 input 事件、textarea 多行值与卸载清理。GPU：caret 像素≈值前景色且与合成底色对比>0.2（暗色 caret 是亮的）；字形墨水与可见底色差>60。负控删 104 条 n-input 规则照红。键盘编辑核心（Home/End/Ctrl 系/IME）由 native bin 单测持有，本批不重复认证；活窗键盘/IME 未验。
+- `packages/crabpad-sdk/tests/fixtures/inputs.vue` 是普通 Vue SFC：原 NInput（default/textarea/disabled/readonly 变体）、v-model、明暗主题注入；焦点/输入事件经宿主 input 通道（载荷与 native bin `focus_node`/`commit_input` 同形）。六例＝明暗×DPI1/1.5/2，六阶段36PNG：聚焦态（focus 类、state-border 焦点色=上游 primaryColorHover、caret 上屏）、输入往返（Insert"Hi 好"→v-model、`__inputValue` 绘制、占位符让位）、字素退格/全选替换、禁用不可聚焦/只读编辑被拒且无 input 事件、textarea 多行值与卸载清理。GPU：caret 像素≈值前景色且与合成底色对比>0.2（暗色 caret 是亮的）；字形墨水与可见底色差>60。负控删 104 条 n-input 规则照红。键盘编辑核心（Home/End/Ctrl 系/IME）由 native bin 单测持有，本批不重复认证；活窗键盘/IME 未验。
 - 三项引擎级修复（各有红样）：① host-shims 补 DOM 事件构造器族——QuickJS 无 `InputEvent`，naive Input 的 `e instanceof InputEvent` 首步即 ReferenceError，v-model 输入链断；桩只承诺可实例化/可 instanceof/init 落位，派发事件仍是普通对象。② CSS specificity 计分修正（stylec + 提取器两侧）：属性选择器/伪类与类同权、伪元素按元素——此前组件 `.a.b`(2000) 压过作者同权 `.c[attr]`(1000)，浏览器平手由源序决、作者后到胜；产品表 220 行 spec 随之修正，产品三套截图全过。③ `::placeholder` 声明通道：提取层重编码为 `__placeholder-color`（naive 上游用它隐藏原生占位符、由 placeholder span 接管显示，此前伪元素被静默丢弃导致双份占位符）；引擎声明优先、缺省 0.62 降透明不变，透明声明不产字形行，caret 恒用值文本色。
 - 本切片同代：workspace 库 756/0/1（+stylec spec-scoring 2）、UI 389/389、vue-tsc 0、inputs 闸门 1/1；完整 verify 15/18（产品47帧/V线2/组件6；三条红均为已登记阻塞）。证据归档已随 2026-11-19 文档整理清理。**尚未 clean release、未认证 Select/Slider/Menu/Modal 键盘矩阵、活窗键盘/IME、reduced-motion 或 SDK 终验。**
 
@@ -207,7 +207,7 @@ Rust 原生窗口
 
 该合同与示例见 [README 的延时回调章节](README.md#延时回调与帧回调)。**真实 timer 不等于 CSS 动画或公开消息 API 已完成。** 后续消息生命周期回归已直接挂载真实 Naive Provider/useMessage：普通按钮调用、独立到期、手动关闭、空容器/记录清理，以及 Provider 子树卸载不误取消其他组件定时器均有行为测试；不是 mock 消息实现。
 
-生命周期批次补两处已有适配：平台单项 `Transition` 复用 `BaseTransition` 的 JS 生命周期；`nativeVuePlugin` 在构建时为 `MessageEnvironment` 注入卸载取消，原安装包不变，依赖源码锚点缺失/重复时拒编。测试夹具位于 `backend/tools/fixtures/message-lifecycle.js` 与 `backend/crates/crabpad-runtime/examples/message-lifecycle.rs`，Node 与真实 QuickJS 宿主消费同一作者组件。后续展示批次增加两个公开别名、页内消息按钮与真实 message 样式提取（28模块，message 33规则）；展示/关闭/命中必须另由当批原生像素与活窗验证，不能外推全部Naive消息功能。
+生命周期批次补两处已有适配：平台单项 `Transition` 复用 `BaseTransition` 的 JS 生命周期；`nativeVuePlugin` 在构建时为 `MessageEnvironment` 注入卸载取消，原安装包不变，依赖源码锚点缺失/重复时拒编。测试夹具位于 `packages/crabpad-sdk/tests/fixtures/message-lifecycle.js` 与 `backend/crates/crabpad-runtime/examples/message-lifecycle.rs`，Node 与真实 QuickJS 宿主消费同一作者组件。后续展示批次增加两个公开别名、页内消息按钮与真实 message 样式提取（28模块，message 33规则）；展示/关闭/命中必须另由当批原生像素与活窗验证，不能外推全部Naive消息功能。
 
 消息生命周期批次最终为 Rust 695/0/1、主程序11/11、UI232/232、tools186/186、原生16/16、窗口7/7及已有scaffold活窗56/56；后两者仅是共享适配的回归，不是消息视觉证据。136份校验归档及红绿/审查记录已随 2026-11-19 文档整理清理。
 
@@ -228,7 +228,7 @@ Rust 原生窗口
 5. **跨引擎不能借旧绿。** 最新真实同轮浏览器参照为 11/12，关于对话框亮字 1339 像素低于既有 1500 闸门；随后源变更要求重新采集。102 组合真实 DPR 1/1.5/2 矩阵未完成，缺件照记失败。
 6. **轻量与分发尚未验完。** 系统运行库/干净机器、完整许可、目录体积与冷暖首帧、工作集/private、空闲 CPU、重复 HMR 的资源增长仍需本轮实测。无 Chrome 不等于已经量化“轻量”。
 
-`tools/package-scaffold.cjs` 是保留的产品内预览候选工具；独立 starter 的候选通过项目内 `native/cli.cjs package` 创建。二者都不能把清单合法直接等同于许可证齐全或干净机器可运行。共享 crate 拆分在后续实施计划中已获准，不再等待旧提案中的边界选择；新增第三方依赖、产品桥变化、主仓许可选择与公开发布仍需另行确认。
+`packages/crabpad-sdk/crabpad/package/package-scaffold.cjs` 是保留的产品内预览候选工具；独立 starter 的候选通过项目内 `native/cli.cjs package` 创建。二者都不能把清单合法直接等同于许可证齐全或干净机器可运行。共享 crate 拆分在后续实施计划中已获准，不再等待旧提案中的边界选择；新增第三方依赖、产品桥变化、主仓许可选择与公开发布仍需另行确认。
 
 2026-11-09 静态文本批次开发态核验：workspace lib **708 passed / 1 ignored**（另有符号链接用例因当前环境不能创建链接而自报未执行）、UI **284 passed**、vue-tsc exit0。静态文本及分数宽度修复后的完整闸门为 **15/18**，三套产品截图均通过；剩余工具404/405（脱仓选区红项）和两条未提供真实浏览器导入的闸门仍失败。此前14/18红轮、指针/active 增量证据、静态文本最终程序及截图、产品测试构造修复/全量库输出均已随 2026-11-19 文档整理清理。这些都是开发态证据，不是完整 SDK 或最终发行验收。
 
@@ -252,7 +252,7 @@ HTML 与 svg 根改为真正的离屏组，不再逐项乘祖先 alpha；保留 
 
 ## 框架能力矩阵（2026-11-15）
 
-当前能力边界由机器可读清单 `tools/framework-capabilities.json` 和 fail-closed 校验器 `tools/lib/framework-capabilities.cjs` 固定；`tools/create-scaffold.cjs` 在写出 starter 前校验清单，并把同一文件复制到生成项目的 `native/framework-capabilities.json`。`tools/tests/framework-capability.test.cjs` 直接覆盖正常矩阵、未知框架降级和过度宣称/缺件/重复项红样。
+当前能力边界由机器可读清单 `packages/crabpad-sdk/export/framework-capabilities.json` 和 fail-closed 校验器 `packages/crabpad-sdk/export/framework-capabilities.cjs` 固定；`packages/crabpad-sdk/export/create-scaffold.cjs` 在写出 starter 前校验清单，并把同一文件复制到生成项目的 `native/framework-capabilities.json`。`packages/crabpad-sdk/tests/scaffold/framework-capability.test.cjs` 直接覆盖正常矩阵、未知框架降级和过度宣称/缺件/重复项红样。
 
 | 框架/入口 | 状态 | 范围 | 结论 |
 |---|---|---|---|
@@ -269,11 +269,11 @@ HTML 与 svg 根改为真正的离屏组，不再逐项乘祖先 alpha；保留 
 
 | 公开 API | 适配范围 | 直接证据 |
 |---|---|---|
-| `AppButton` / `AppCard` | controls 的展示、状态和命中子集 | `tools/tests/controls.test.cjs`、`tools/tests/starter-controls.test.cjs` |
-| `AppSwitch` / `AppSelect` | v-model:value、选项、菜单键盘与选择回流子集 | `tools/tests/controls.test.cjs`、`tools/tests/navigation.test.cjs`、`tools/tests/native-file-author.test.cjs` |
-| `AppConfigProvider` / `appDarkTheme` | 明暗主题注入及主题令牌子集 | `tools/tests/controls.test.cjs`、`tools/tests/navigation.test.cjs` |
-| `AppMessageProvider` / `useAppMessage` | fixed top-right 消息的调用、自动/手动关闭、卸载清理与错误诊断子集 | `tools/tests/ui-build-message-provider.test.cjs`、`tools/tests/ui-build-message-lifecycle.test.cjs` |
-| `AppNotificationProvider` / `useAppNotification` | placement、堆叠、更新、hover、关闭和滚动容器的已测子集 | `tools/tests/ui-build-notification-lifecycle.test.cjs`、`tools/tests/notification.test.cjs` |
+| `AppButton` / `AppCard` | controls 的展示、状态和命中子集 | `packages/crabpad-sdk/tests/runtime/controls.test.cjs`、`packages/crabpad-sdk/tests/scaffold/starter-controls.test.cjs` |
+| `AppSwitch` / `AppSelect` | v-model:value、选项、菜单键盘与选择回流子集 | `packages/crabpad-sdk/tests/runtime/controls.test.cjs`、`packages/crabpad-sdk/tests/runtime/navigation.test.cjs`、`packages/crabpad-sdk/tests/runtime/native-file-author.test.cjs` |
+| `AppConfigProvider` / `appDarkTheme` | 明暗主题注入及主题令牌子集 | `packages/crabpad-sdk/tests/runtime/controls.test.cjs`、`packages/crabpad-sdk/tests/runtime/navigation.test.cjs` |
+| `AppMessageProvider` / `useAppMessage` | fixed top-right 消息的调用、自动/手动关闭、卸载清理与错误诊断子集 | `packages/crabpad-sdk/tests/compiler/ui-build-message-provider.test.cjs`、`packages/crabpad-sdk/tests/compiler/ui-build-message-lifecycle.test.cjs` |
+| `AppNotificationProvider` / `useAppNotification` | placement、堆叠、更新、hover、关闭和滚动容器的已测子集 | `packages/crabpad-sdk/tests/compiler/ui-build-notification-lifecycle.test.cjs`、`packages/crabpad-sdk/tests/runtime/notification.test.cjs` |
 
 `ui/src/components/native/index.ts` 还包含更深的原生组件出口（例如 Input、Modal、Slider、Table、Dropdown）；这些不是 `ui/src/index.ts` 的脚手架公开 API，除非单独加入声明与直接证据，否则按未认证处理。固定的五个 Naive/通知场景不能代表组件库整体兼容。
 

@@ -1183,7 +1183,7 @@ fn css_key(
     ///
     /// 为什么不在 `apply` 里直接抹子树：Vue 的 keyed move 就是「同批 ops 先
     /// `remove(el)` 再 `insert(el, …)`」，当场抹掉会让整棵被移动的 subtree 隐身
-    /// （`ui/native/components/renderer-ops.js` 头部注释记录过这个坑），批末按可达性判定才两头都对。
+    /// （`packages/crabpad-sdk/vue-native/runtime/renderer-ops.js` 头部注释记录过这个坑），批末按可达性判定才两头都对。
     pub fn sweep_detached(&mut self) -> usize {
         if self.pending_sweep.is_empty() {
             return 0;
@@ -1460,7 +1460,7 @@ mod tests {
     }
 
     /// 反向锁：Vue keyed move = 同批 ops 先 remove 再 insert，被移动的**子树**
-    /// 不得被回收（`ui/native/components/renderer-ops.js` 头部注释记录过的「隐身」坑）。
+    /// 不得被回收（`packages/crabpad-sdk/vue-native/runtime/renderer-ops.js` 头部注释记录过的「隐身」坑）。
     #[test]
     fn move_within_batch_keeps_subtree_alive() {
         let raw = [

@@ -1,4 +1,4 @@
-# native-naive.tbl — 由 tools/vue-nativec/extract-naive.mjs 生成，请勿手改
+# native-naive.tbl — 由 packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs 生成，请勿手改
 # 源: naive-ui@2.45.3（css-render 构建期 SSR 挂载，无 Vue/DOM）
 # 组件: global, button, card, alert, message, notification, checkbox, switch, tag, data-table, form, form-item, input, radio, radio-group, divider, spin, icon, empty, pagination, internal-close, internal-loading, internal-wave, internal-base-icon, internal-clear, select, popover, dropdown, internal-selection, internal-select-menu, internal-scrollbar, modal, slider
 # 胶水: vueuc v-binder 定位壳 3 条（Follower 运行时自挂，不在 naive 包内）

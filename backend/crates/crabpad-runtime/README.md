@@ -15,8 +15,8 @@ Cargo targets、显式模块、内嵌资源与 Rust probes 都属于本 crate；
 在仓库根：
 
 ```text
-cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1
-node --test tools/tests/runtime-source-package.test.cjs
+cargo test --offline --locked --release --workspace --all-targets -- --test-threads=2
+node --test packages/crabpad-sdk/tests/runtime/runtime-source-package.test.cjs
 ```
 
 后者仅复制 assets/runtime/stylec 三个源码包与锁文件到全新工作区，先编译全部 targets，再执行 lib/bin/integration/examples；不复制产品、UI 或 tools。测试字体 Noto Sans SC 两份/OFL 在独立 workspace 之外，校验字节后用 CRABPAD_TEST_FONT_DIR 明示传入。四个父工作区 release 二进制前后身份必须相同，不能拿子包构建覆盖产品。

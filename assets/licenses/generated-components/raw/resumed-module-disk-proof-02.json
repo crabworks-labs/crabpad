@@ -1,22 +1,22 @@
 {
   "schemaVersion": 1,
   "status": "PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK",
-  "started": "2026-11-28T14:42:15.686Z",
-  "finished": "2026-11-28T14:42:16.252Z",
+  "started": "2026-11-30T00:39:25.813Z",
+  "finished": "2026-11-30T00:39:26.331Z",
   "input": {
     "path": "resumed-observed-module-inputs-02.json",
-    "sha256": "68425b5567e2d2e791a43dae56ff02cb8abde098ee7289e81c536c5979ca5230"
+    "sha256": "9bc1206d805198b7ae4c90699e908368f053d88b8dd123af1f2aa2d2203f351e"
   },
   "traceIdentity": {
-    "bytes": 286275,
-    "sha256": "c210837a3254829d3e270aae34982d61d1dcd01c5236708f280801b1fdfd582e",
+    "bytes": 286377,
+    "sha256": "304edc4055047e768ec410001d7bc818a343dee72def0f416d6fe10073fe174f",
     "eventCount": 744
   },
   "checked": 106,
   "matched": 106,
   "results": [
     {
-      "path": "backend/tools/vue-nativec/radio-decoration.mjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/vue-nativec/radio-decoration.mjs",
       "expected": {
         "bytes": 803,
         "sha256": "c67b425ad896bde8c5f969190348dad9da93c425ea6496b3b23f2d957fca89c8"

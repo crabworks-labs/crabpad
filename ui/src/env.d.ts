@@ -4,7 +4,7 @@ declare module '*.vue' {
   export default component
 }
 
-/** 宿主桥（原生线由 ui/native/components/host-shims.js 注入 window.chrome.webview） */
+/** 宿主桥（原生线由 packages/crabpad-sdk/vue-native/runtime/host-shims.js 注入 window.chrome.webview） */
 interface HostBridge {
   postMessage(message: unknown): void
   addEventListener(type: 'message', listener: (ev: MessageEvent) => void): void

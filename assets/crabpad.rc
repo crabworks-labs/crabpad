@@ -1,8 +1,9 @@
 // CrabPad 资源表：ID 1 主图标（DefaultIcon 索引 0）；
 // ID 2-9 文件类型图标（DefaultIcon 索引 = ID - 1），源 assets/icons/
-// 生成/再生成：python tools/gen-file-icons.py
+// 生成/再生成：python packages/crabpad-sdk/crabpad/tools/generate/gen-icon.py
 // 版本信息块（VERSIONINFO）：资源管理器属性页/任务管理器等展示的产品元数据；
-// 版本号三处同步：本文件、tools/crabpad.iss 的 AppVersion、tools/build-installer.ps1 产物名。
+// 版本号三处同步：本文件、packages/crabpad-sdk/crabpad/package/crabpad-vline.iss 的 AppVersion、
+// packages/crabpad-sdk/crabpad/package/build-installer-vline.cjs 的产物名。
 // 本文件为 UTF-8 编码，code_page(65001) 使 rc.exe 正确解析中文（build.rs 调 rc.exe 未传 /c）。
 #pragma code_page(65001)
 

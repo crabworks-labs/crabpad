@@ -241,7 +241,7 @@ mod tests {
         let p = crate::paths::target_dir()
             .join("bundles")
             .join("app-bundle.cjs");
-        assert!(p.exists(), "app-bundle.cjs 缺失（先跑 node tools/build-ui.cjs）");
+        assert!(p.exists(), "app-bundle.cjs 缺失（先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs）");
         VlineHost::new_overlay_entry(&p, "mount", "", "{}")
     }
 
@@ -393,7 +393,7 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| crate::paths::target_dir()
                 .join("bundles/app-full-bundle.cjs"));
-        assert!(bundle.is_file(), "{} 缺失（先跑 node tools/build-ui.cjs）", bundle.display());
+        assert!(bundle.is_file(), "{} 缺失（先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs）", bundle.display());
         let mut chrome = crate::vline::VlineApp::new(&bundle);
 
         // 经真实 store 的宿主打开链路建一个标签（openFromHost 是 store 的真实入口）
@@ -477,7 +477,7 @@ mod tests {
         eprintln!("missing-bundle child exit={:?}\n{log}", output.status.code());
         assert_eq!(output.status.code(), Some(101), "缺件必须由真实测试失败退出，不可跳过: {log}");
         assert!(log.contains("test result: FAILED. 0 passed; 1 failed"), "缺件必须落成失败测试: {log}");
-        assert!(log.contains("missing-app-full-") && log.contains("node tools/build-ui.cjs"),
+        assert!(log.contains("missing-app-full-") && log.contains("node packages/crabpad-sdk/crabpad/build/build-ui.cjs"),
             "缺件失败必须带路径与可再生指引: {log}");
     }
 

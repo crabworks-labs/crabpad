@@ -38,7 +38,7 @@
 
 ## 编辑器指针补修后的增量轮（2026-11-23）
 
-`ui/native/components/ops-core.js` 的 `createShell` / `setRects` 补逻辑 `window.innerWidth/innerHeight`，在几何/resize/ResizeObserver 回调前可读；真实产品菜单的 DPI 1/1.5/2 定位及五项动作/关闭回归通过。host 同批修拖选立即重绘、右键释放、中文字符选区与剪贴板动作，不改运行时模块边界/桥表/依赖或历史捕获物料。新 release 完整 workspace/all-targets 为 **1316/0/4**（103 条终态）、UI **435/435**、vue-tsc exit=0；这不是重新从零构建。
+`packages/crabpad-sdk/vue-native/runtime/ops-core.js` 的 `createShell` / `setRects` 补逻辑 `window.innerWidth/innerHeight`，在几何/resize/ResizeObserver 回调前可读；真实产品菜单的 DPI 1/1.5/2 定位及五项动作/关闭回归通过。host 同批修拖选立即重绘、右键释放、中文字符选区与剪贴板动作，不改运行时模块边界/桥表/依赖或历史捕获物料。新 release 完整 workspace/all-targets 为 **1316/0/4**（103 条终态）、UI **435/435**、vue-tsc exit=0；这不是重新从零构建。
 
 完整补修总闸为 **16/18、exit=1、signal=null**（Node **1191/1191**、47 帧 fails=0、V 线 2/2、组件 6/6），输入与保护文件无漂移。本轮 webref 为新官方采集实际 DPR/视口不符后未导入的前置缺件 FAIL，不能沿用补修前 About 比较当本轮结果；layout 实际 102/102、51 比较通过/51 缺件，DPR 历史边界保留。官方活窗截图不可用，只有单个窗口 AX，未发送输入、不绕过、不证明产品健康或正常退出。451 份原始输出已按字节保全；详情和入口见 [构建与发布状态](../build-release/plan.md)。下列 r3/r5/r6 与原 live 轮次均为补修前历史，不混算本轮或绿色收口。
 
@@ -64,8 +64,8 @@
 
 - `crabpad-native.rs` 在 `CRABPAD_MEASURE` 门控内增加原生输入记录（`measurement_input_record` / `measurement_input_kind` / `measurement_input_complete`）：与 `measurement_snapshot` 同一时钟和 buildId，带递增序号；窗口生命周期事件（`Focused`、`RedrawRequested`、`Ime::Enabled/Disabled`）不计为输入。运行时单测 8/8，重编 exit=0，运行时 SHA-256 `e385bfc2…`。
 - 分类器 `inputWindowSummary` 以首/末实际快照为观察边界，原始事件全部保留，只有窗口内输入进入“期望 0”；`transitionTimingSummary` 另给出不改判定的 `inputWindow.byKind`。
-- 采集器 `native-live-session.cjs` 的合并证据日志改为只收整行并用 UTF-8 解码器：winit 的 stderr 诊断不带缓冲、一行分多次写，旧实现会把 stdout 记录截进诊断行中间（实窗首次观测即出现，分类器如实判证据不完整）。保存的 `native.log` 现即分类器的输入。
-- `tools/tests/native-input-provenance.test.cjs` 按新合同改写（旧格式日志只有诊断行，已被分类器改动弄红而未被跑过）：窗口内输入仍判红、非输入诊断仍不计数、无覆盖声明即证据不完整；引用被改模块的六份测试 123/123。
+- 当时的临时活窗采集器所写合并证据日志改为只收整行并用 UTF-8 解码器：winit 的 stderr 诊断不带缓冲、一行分多次写，旧实现会把 stdout 记录截进诊断行中间（实窗首次观测即出现，分类器如实判证据不完整）。保存的 `native.log` 现即分类器的输入；相关临时诊断采集器已于 2026-11-29 清理移除。
+- 当时的专用输入来源诊断回归按新合同改写（旧格式日志只有诊断行，已被分类器改动弄红而未被跑过）：窗口内输入仍判红、非输入诊断仍不计数、无覆盖声明即证据不完整；引用被改模块的六份测试 123/123。该专用诊断回归随对应临时采集链于 2026-11-29 清理；此处结果仅为历史记录。
 - 三次正常动画实窗观测均因桌面真实输入/失焦判 FAIL；六段时长与采样间隙在受扰轮次里落在预算内，不作为验收。慢动画负控与真实指针菜单取证待无人操作的桌面。
 - 证据与分项结论见 [构建与发布状态](../build-release/plan.md) 的 2026-11-25 小节。
 
@@ -88,7 +88,7 @@ CSS 百分比 inset 进 calc() 整条失效；图像登记只在解析期；全�
 
 - native 输入记录新增单调序号、同源时间戳与 buildId，快照带 `inputEvents` 水位；idle/motion 分类共用双向序号和时钟检查，并验证事件时间落在首末快照的闭区间内。stdout/stderr 按完整行合并、UTF-8 解码；输入、窗口进入/离开及焦点变化均不忽略。动画标准仍为 300ms。
 - 定向回归：六个相关 Node 套件 181/181、窗口套件 19/19、Rust snapshot 水位测试 1/1；完整 Node 串行套件 1239/1239。正常动画三次实窗尝试均因真实桌面输入/焦点事件判 FAIL；3000ms 慢动画负控与真实指针验收未完成，实窗安静时段耗尽后未重启桌面，不能记为运行时交互通过。
-- Release workspace all-targets 测试 exit=0（4 项明确 ignored），Release workspace build exit=0；UI 435/435、`vue-tsc --noEmit` exit=0。完整 `node tools/verify.cjs` 为 18 门 / 16 PASS / 2 FAIL / exit=1。`shot-app-full` 47 帧 fails=0、V 线 2/2、原生 UI 6/6 PASS；这不抵消两项跨引擎输入失败。
+- Release workspace all-targets 测试 exit=0（4 项明确 ignored），Release workspace build exit=0；UI 435/435、`vue-tsc --noEmit` exit=0。完整 `node packages/crabpad-sdk/crabpad/check/verify.cjs` 为 18 门 / 16 PASS / 2 FAIL / exit=1。`shot-app-full` 47 帧 fails=0、V 线 2/2、原生 UI 6/6 PASS；这不抵消两项跨引擎输入失败。
 - webref 因当前 source/input seal mismatch 未接受 Browser Use 输入，未形成有效本轮双侧像素比较；layout 执行 102/102，51 行通过、51 行因 `Missing envelope` 缺 Browser envelope。历史 DPR 一致性仍未认证；不补造截图、viewport、DPR 或几何数据。
 - 总闸原始日志、结论、包对账和 checksums 已归档；分项结果及未认证边界见 [构建与发布计划](../build-release/plan.md) 的“2026-11-25 P0–P4 本地验证收口”。该轮为本机验证，不是全绿发布验收；完整活窗、浏览器采集和许可/分发认证仍未完成。
 - 委派审阅回执 7/7 usable、0 failed/stopped/empty；审阅缺陷均与修复及行为测试对照，专门的 Ctrl+A `on_key` 事件路由探针未单独实现。读代码/回执审阅不构成实窗或浏览器验收；具体覆盖和未覆盖原因见同日构建发布计划的“委派审阅对账”。

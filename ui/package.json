@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node ../packages/crabpad-sdk/crabpad/check/test.cjs"
   },
   "dependencies": {
     "naive-ui": "^2.45.3",

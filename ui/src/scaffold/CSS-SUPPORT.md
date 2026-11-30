@@ -1,10 +1,10 @@
 # Batch30 CSS 能力与验证边界
 
-> **当前源码指针（2026-11-22）**：共享实现现位于 `backend/crates/crabpad-runtime/` 与 `backend/crates/crabpad-stylec/`，专项作者夹具位于 `backend/tools/fixtures/`。本文 Batch30 的旧路径、日志与数值保留为历史记录，不表示旧目录或证据仍在场；后端当前索引见 [backend/README.md](../../../backend/README.md)。
+> **当前源码指针（2026-11-22）**：共享实现现位于 `backend/crates/crabpad-runtime/` 与 `backend/crates/crabpad-stylec/`，专项作者夹具位于 `packages/crabpad-sdk/tests/fixtures/`。本文 Batch30 的旧路径、日志与数值保留为历史记录，不表示旧目录或证据仍在场；后端当前索引见 [backend/README.md](../../../backend/README.md)。
 
 > **证据留痕说明（2026-11-19）**：本文引用的历史证据已随文档与构建目录整理清理，不再在盘上；结论文字保留为历史记录，git 历史可查。当前验收口径见 `docs/build-release/design.md`。
 
-> **机器可读清单注记（2026-11-15）**：[CSS 能力清单](../../../tools/css-capabilities.json) 与 [校验器](../../../backend/tools/lib/css-capabilities.cjs) 把当前有界/定向支持及未认证范围交给 starter 作者；生成的项目保留 `native/css-capabilities.json`，非法声明在输出目录创建前失败。清单是能力边界与仓库证据引用，不是本次渲染测试通过记录，不改变本文历史数字，也不能替代缺失的浏览器、活窗或 clean 发布验收。当前公开 API 与最新兼容状态以 [README](README.md) 和 [COMPATIBILITY](COMPATIBILITY.md) 为准。
+> **机器可读清单注记（2026-11-15）**：[CSS 能力清单](../../../packages/crabpad-sdk/export/css-capabilities.json) 与 [校验器](../../../packages/crabpad-sdk/export/css-capabilities.cjs) 把当前有界/定向支持及未认证范围交给 starter 作者；生成的项目保留 `native/css-capabilities.json`，非法声明在输出目录创建前失败。清单是能力边界与仓库证据引用，不是本次渲染测试通过记录，不改变本文历史数字，也不能替代缺失的浏览器、活窗或 clean 发布验收。当前公开 API 与最新兼容状态以 [README](README.md) 和 [COMPATIBILITY](COMPATIBILITY.md) 为准。
 
 > **后续接口注记（2026-11-13）**：absolute static祖先跳过/fixed视口ICB、有界@media与!important、减弱运动、Modal/Slider/Select/Menu键盘及通知溢出已有新开发态原生/GPU合同；这些不改变本文历史102组合与浏览器缺测结果。当前状态见 [COMPATIBILITY](COMPATIBILITY.md)。
 
@@ -94,7 +94,7 @@
 
 ## 102 组合究竟检查什么
 
-真源是 `ui/src/scaffold/LayoutFixture.vue` 与 `tools/webref/layout-cases.cjs`；比较器位于 `tools/lib/layout-parity.cjs`，入口为 `tools/check-layout.cjs`。
+真源是 `ui/src/scaffold/LayoutFixture.vue` 与 `packages/crabpad-sdk/crabpad/reference/webref/layout-cases.cjs`；比较器位于 `packages/crabpad-sdk/crabpad/lib/layout-parity.cjs`，入口为 `packages/crabpad-sdk/crabpad/reference/check-layout.cjs`。
 
 - 固定 **17 family × 2 宽度 × 3 DPR（1、1.5、2）= 102 pairs**。17 family 为：`flex-row-center`、`flex-column-center`、`grid-center`、`padding-margin-px`、`margin-auto-block`、`margin-auto-flex`、`negative-margin`、`percentage-padding`、`percentage-margin`、`percentage-gap`、`align-self-stretch`、`border-box`、`content-box`、`border-edges`、`flex-grow`、`em-short-long`、`em-long-short`。
 - 每个 case 包含 root 与 2–4 个无文本盒。清单保存独立数学期望矩形和明确的 `expectedParents`，不是把某引擎结果录为基准。
@@ -106,7 +106,7 @@
 
 以下是验证工具的使用说明，**不是本轮已经全量执行的命令记录**。先确保当前原生二进制、bundle、规则表及浏览器构建输入配套；构建步骤仍见 `ui/src/scaffold/README.md`。SDK/agent 路径只由批准的浏览器 SDK 采集真实结果，不能为了跑闸门转去 shell 启动浏览器。
 
-`tools/build-layoutref.cjs` 生成真实 DOM runtime 使用的页面与 `sources.json`；页面的 JS/CSS URL 带产物 hash query，并带 SRI。采集器从运行时 `view.__layoutBuild` 读取三个 seal 字段，记录实际视口、DPR 和 DOMRect。发现缓存件或完整性错误应保留为错误、修复后重采，不可删除校验或把当前构建 metadata 填回旧记录。
+`packages/crabpad-sdk/crabpad/reference/build-layoutref.cjs` 生成真实 DOM runtime 使用的页面与 `sources.json`；页面的 JS/CSS URL 带产物 hash query，并带 SRI。采集器从运行时 `view.__layoutBuild` 读取三个 seal 字段，记录实际视口、DPR 和 DOMRect。发现缓存件或完整性错误应保留为错误、修复后重采，不可删除校验或把当前构建 metadata 填回旧记录。
 
 ### 输入合同
 
@@ -123,7 +123,7 @@
 ### 命令（仓库根）
 
 ```text
-node tools/check-layout.cjs --browser-results <实际capture index.json> --out <新的target子目录>
+node packages/crabpad-sdk/crabpad/reference/check-layout.cjs --browser-results <实际capture index.json> --out <新的target子目录>
 ```
 
 将两个占位符替换为已有的真实 index 与尚未使用的输出目录；输出必须在 `target/` 之下，已有非空目录会被拒绝。显式 `--browser-results` 优先于 `CRABPAD_LAYOUT_BROWSER_RESULTS` 环境变量，检查器复用输入 `runId`，只跳过浏览器二进制发现/启动，**仍运行全部原生 case 并执行比较**。

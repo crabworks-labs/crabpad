@@ -16,11 +16,11 @@
 // 样式纪律（sheet.rs 受控规则）：真实组件的 class 名需在 sheet.rs 有对应规则才
 // 出视觉——未登记的 class 静默忽略（本轮 R1-C 先跑通结构，样式补全见 R1-F）。
 
-import '../components/host-shims.js'
+import '../../../packages/crabpad-sdk/vue-native/runtime/host-shims.js'
 import '../components/editor-shim.js'
 import { createRenderer, h, reactive, Transition, TransitionGroup } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { createShell, createTransport, createTap } from '../components/ops-core.js'
+import { createShell, createTransport, createTap } from '../../../packages/crabpad-sdk/vue-native/runtime/ops-core.js'
 
 // —— 真实三件套（源码零改动）——
 import MenuBar from '../../src/components/MenuBar.vue'

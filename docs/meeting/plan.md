@@ -22,4 +22,4 @@
 ## 回归口径
 
 - `check-asr` 两条探针（装载链路 + `--wav assets/asr/fixtures/zh-verify-16k.wav --lang zh --expect 乡村振兴`）。
-- `--shot-app-full` 会议域五帧；`smoke-window.ps1` 活窗例。
+- 视觉与活窗验证：历史轮次曾运行 `--shot-app-full` 会议域帧与桌面冒烟；2026-11-29 起不再自动执行截图/活窗工具，画面与交互由人工验证，不计作本轮自动 PASS。

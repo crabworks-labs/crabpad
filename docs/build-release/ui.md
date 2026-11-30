@@ -1,21 +1,19 @@
-# 构建与发布 — 验收界面
+# 构建与发布 — 人工验收
 
-## 出图验收
+## 正式自动流程
 
-- 三套 `--shot*` 截图：app-full 帧表与行为在 `backend/crates/crabpad-host/src/appshell/shotreg.rs` 及子模块；ui 六场景与 vline 保留各自终态。帧数从本轮输出取，不写死历史数。
-- 活窗冒烟 `tools/smoke-window.ps1 -Suite all` 七例（BitBlt 桌面真值；含 scaffold 活窗例）。
-- webref/layout 两门：同源多帧双侧不变量 + 几何 parity（缺官方采集照记 FAIL）。
+```sh
+npm run release
+```
+
+该命令读取根 `crabpad.config.cjs`，由 SDK 从干净 target 构建 bundle 与 Rust release，运行全 workspace 测试和 14 项自动功能/结构验收，通过后才生成目录包与 ZIP。自动流程不另跑产品截图、桌面窗口探针或 Browser Use 采集。Node 功能回归中的离屏像素断言不替代用户对产品画面和交互的人工检查；后者不记为自动 PASS。
 
 ## 证据落点
 
-- 运行期证据只在 `target/verify/`（下一轮编译前会被清空）。
-- 需要留底的批次：`crabpad-tools.exe archive-evidence <批次>` → `.tmp/test-evidence/<批次>/`。
-- docs/ 不再保存批次证据（2026-11-19 起）；历史证据已清理，git 历史可查。
+- 运行期原始输出与 Node 文件收据位于所选 `<target>/verify/`，下一次正式构建会清空该目录。
+- 需要长期保存的批次使用 `crabpad-tools.exe archive-evidence <批次>`，归档到 `.tmp/test-evidence/<批次>/` 并检查 checksums。
+- `docs/` 记录流程与状态，不保存单轮截图/日志证据。
 
-## 环境坑速查
+## 环境说明
 
-- PowerShell 取退出码：`tools/build-paths.ps1::Invoke-WaitedBuildProcess` 使用 ProcessStartInfo、UseShellExecute=false 并等待真实退出；不要读 PS 5.1 的空 ExitCode 或陈旧 LASTEXITCODE。
-- 含中文 `.ps1` 必须 UTF-8 带 BOM；控制台重定向落盘是 GBK。
-- agent 沙箱：新构建 exe 写 `src/`/`docs/` 可能被进程级过滤拒绝（os error 5）——
-  归档直跑报拒绝即正确行为，用临时根 `--root` 绕行，别改成静默。
-- `crabpad-tools styles` 在沙箱里复算进 scratch 目录 + cmp 校验，不能拿 -SkipStyles 当过关。
+构建并发设置为 Cargo jobs=2、Rust 测试线程=2、Node worker=2；系统可用内存须保持至少 4096 MiB，否则流程停止。该设置是可用内存保护，并非整个进程树的 4 GiB 硬上限。目标路径由 `packages/crabpad-sdk/crabpad/lib/build-paths.cjs::resolveBuildPaths` 统一解释；测试临时目录为 `<target>/tmp/`。

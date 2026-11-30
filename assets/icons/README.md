@@ -19,16 +19,16 @@ CrabPad 文件类型关联图标 SVG 源。v2（2026-08-31）起为自研 **Flue
 
 ```sh
 # 主图标（满幅珊瑚底板，N2 起四边无留白）
-python tools/gen-icon.py --svg assets/crabpad-logo.svg \
+python packages/crabpad-sdk/crabpad/tools/generate/gen-icon.py --svg assets/crabpad-logo.svg \
     --ico assets/crabpad.ico --png-dir assets/icons --png-prefix crabpad \
     --sizes 16,32,48,64,128,256,512
 # 文件类型图标同理（逐语言 svg → assets/crabpad-<类型>.ico）
-python tools/gen-icon.py --svg assets/icons/txt.svg --ico assets/crabpad-txt.ico --sizes 16,32,48,64,128,256
+python packages/crabpad-sdk/crabpad/tools/generate/gen-icon.py --svg assets/icons/txt.svg --ico assets/crabpad-txt.ico --sizes 16,32,48,64,128,256
 ```
 
 要求：Edge（系统自带）+ Python 3 标准库（不需要 Pillow）。渲染走 Edge headless
 （Chromium SVG 引擎，透明背景），类型图标逐尺寸独立渲染保证 16px 锐利，
-六尺寸（16/32/48/64/128/256）封包。`tools/gen-icon.py` 自带**满幅断言**：
+六尺寸（16/32/48/64/128/256）封包。`packages/crabpad-sdk/crabpad/tools/generate/gen-icon.py` 自带**满幅断言**：
 画稿四边一旦退回留白（旧主图标底板是 240/256），任务栏上就会比邻座应用小一圈
 （N2），脚本直接 FAIL 而不是静默产出一套小图标。ICO/PNG 产物已随仓库提交，
 离线 cargo 构建不依赖 Python。

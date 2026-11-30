@@ -1,6 +1,6 @@
 # CrabPad 后端工作区
 
-所有 Rust 编译入口、业务实现、通用运行时与后端专项工具归入此目录。根 `Cargo.toml` 是 virtual workspace，唯一 Cargo.lock/.cargo/默认 target 仍在仓库根；产品名称、版本、旗标与协议不因迁移改变。
+所有 Rust 编译入口、业务实现与运行时归入此目录。构建、发布、验证及 CrabPad 专项维护工具统一由 `packages/crabpad-sdk/crabpad/` 提供。根 `Cargo.toml` 是 virtual workspace，唯一 Cargo.lock/.cargo/默认 target 仍在仓库根；产品名称、版本、旗标与协议不因迁移改变。
 
 ## 组合与依赖方向
 
@@ -18,7 +18,7 @@ meeting → assets
 editor / text / store / plugins / assets 不依赖窗口或 QuickJS
 ```
 
-host 不依赖 tools 或 product；runtime 不依赖产品业务。真实 Cargo metadata 的传递图与反例由 `tools/tests/backend-domain-graph.test.cjs`、`tools/tests/src-responsibility.test.cjs` 核验，不靠 manifest 字面自证。
+host 不依赖 tools 或 product；runtime 不依赖产品业务。真实 Cargo metadata 的传递图与反例由 `packages/crabpad-sdk/tests/build/backend-domain-graph.test.cjs`、`packages/crabpad-sdk/tests/build/src-responsibility.test.cjs` 核验，不靠 manifest 字面自证。
 
 ## 职责索引
 
@@ -53,18 +53,17 @@ host 不依赖 tools 或 product；runtime 不依赖产品业务。真实 Cargo 
 
 ## 工具与夹具
 
-- `backend/tools/lib/`：脚手架、许可/物料与源码审计的单一实现。根 `tools/lib/` 对相应 API 保留兼容导出，不能复制算法。
-- `backend/tools/vue-nativec/`：Naive 定向提取、表编码与 Radio 降级适配；根同名入口只委托。
-- `backend/tools/{collect-generated-components,check-generated-modules,trace-generated-modules,capture-generated-components}.cjs`：真实 A/B、模块加载来源、独立磁盘证明、PREPARE。`captureGeneratedMaterials` 是唯一物料提升口；PREPARE 不冒充提升。
-- `backend/tools/check-coverage-tools.py`：真实控制台口径锁；根 Python 是 UTF-8 兼容入口。
-- `backend/tools/tests/`：后端专项自测。全仓 verify 同时运行根与 backend 两目录，不缩测试分母。
-- `backend/tools/fixtures/`：作者 Vue/JS/CSS 与会话驱动夹具。Rust 探针归运行时自己的 examples/tests，不从工具目录跨包编译源码。
+- `backend/packages/crabpad-sdk/crabpad/lib/`：后端脚手架、许可/物料与源码审计实现；根 `packages/crabpad-sdk/crabpad/lib/` 放跨 UI 构建、发布编排和参考校验共用实现，不充当兼容转发层。
+- CrabPad 专用工具统一位于 `packages/crabpad-sdk/crabpad/tools/`，分为 `asr/`、`check/`、`generate/`、`materials/` 与 `vue-nativec/`；Rust 工程目录不保留脚本副本或转发器。
+- `materials/` 承载真实 A/B、模块加载来源、独立磁盘证明与 PREPARE；`captureGeneratedMaterials` 是唯一物料提升口，PREPARE 不冒充提升。
+- SDK 脚手架和许可证机制的 Node 回归位于 `packages/crabpad-sdk/tests/scaffold/`。SDK 构建及产品配置回归位于 `packages/crabpad-sdk/tests/build/`，CrabPad 产品验收位于 `packages/crabpad-sdk/tests/crabpad/acceptance/`。`node packages/crabpad-sdk/crabpad/check/test.cjs` 统一发现并执行这些用例，`ui/package.json` 的 `npm test` 委托给同一入口。
+- `packages/crabpad-sdk/tests/fixtures/`：作者 Vue/JS/CSS 与会话驱动夹具。Rust 探针归运行时自己的 examples/tests，不从工具目录跨包编译源码。
 
 生成的作者项目仍采用 native/cli.cjs、native/components.tbl、bin、target/build、target/package；这些是分发拓扑，不能机械加 backend 前缀。
 
 ## 验证与历史路径
 
-在仓库根运行 `cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1`。裸产品 lib 不代表全部 crates；静态图、局部单测、脱仓源码包、真实 GPU、活窗与跨引擎各自报告结果，不混算分母。
+在仓库根运行 `cargo test --offline --locked --release --workspace --all-targets -- --test-threads=2`。裸产品 lib 不代表全部 crates；静态图、局部单测、脱仓源码包、真实 GPU、活窗与跨引擎各自报告结果，不混算分母。
 
 脱仓 SDK 测试只复制 assets/runtime/stylec 三个源码包，外部字体明确传入，禁止隐藏产品/UI/工具源码依赖；这不是干净机器或发布认证。
 

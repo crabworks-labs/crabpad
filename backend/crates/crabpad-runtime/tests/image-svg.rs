@@ -1,6 +1,15 @@
 use cosmic_text::{FontSystem, SwashCache};
 use crabpad_runtime::render::{ImageSpec, Renderer, Scene, SceneDraw, image::{decode, Format, CAPS}};
 use crabpad_runtime::vline::{parse_ops, Tree, VLayout, paint::{paint, PaintOp}, sheet::ThemeKind};
+use std::sync::{Mutex, MutexGuard};
+
+static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn gpu_test_guard() -> MutexGuard<'static, ()> {
+    GPU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn image_tree(svg: &str, extra: &str, dpi: f32) -> (Tree, VLayout) {
     let source = format!("data:image/svg+xml,{svg}");
@@ -21,6 +30,7 @@ fn image_tree(svg: &str, extra: &str, dpi: f32) -> (Tree, VLayout) {
 }
 
 fn render(tree: &Tree, layout: &VLayout) -> (u32, u32, Vec<u8>) {
+    let _gpu = gpu_test_guard();
     let mut font = FontSystem::new();
     let painted = paint(tree, layout, &mut font);
     let mut renderer = Renderer::new_offscreen(layout.viewport.0 as u32, layout.viewport.1 as u32);

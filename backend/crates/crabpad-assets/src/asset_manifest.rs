@@ -116,7 +116,7 @@ pub fn verify_bundle(bundle: &std::path::Path) -> Option<String> {
     }
 }
 
-/// 打包期生成清单并落盘（`crabpad.exe --write-manifest <dir>`，由 `tools/package-app.ps1` 调用）。
+/// 打包期生成清单并落盘（`crabpad.exe --write-manifest <dir>`，由 `packages/crabpad-sdk/crabpad/package/package-app.cjs` 调用）。
 ///
 /// 为什么在宿主而不在打包脚本：判定端一直是这里的 `sha256_hex`，此前生成端用
 /// PowerShell `Get-FileHash`——同一契约两份实现，换机器/换 PS 版本就可能「清单说

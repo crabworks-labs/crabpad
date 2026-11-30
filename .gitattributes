@@ -11,13 +11,9 @@ assets/licenses/** -text
 assets/licenses/generated-components/sources/** whitespace=-blank-at-eol,cr-at-eol
 assets/licenses/rquickjs-sys-0.14.0-QUICKJS-LICENSE.txt whitespace=-blank-at-eol
 backend/crates/crabpad-runtime/src/vline/native-*.tbl -text
-backend/tools/lib/generated-materials.cjs -text
-backend/tools/capture-generated-components.cjs -text
-backend/tools/trace-generated-modules.cjs -text
-backend/tools/check-generated-modules.cjs -text
-backend/tools/collect-generated-components.cjs -text
-backend/tools/vue-nativec/*.mjs -text whitespace=cr-at-eol
-tools/vue-nativec/*.mjs whitespace=cr-at-eol
+packages/crabpad-sdk/licenses/generated-materials.cjs -text
+packages/crabpad-sdk/crabpad/tools/materials/*.cjs -text
+packages/crabpad-sdk/crabpad/tools/vue-nativec/*.mjs -text whitespace=cr-at-eol
 Cargo.toml -text whitespace=cr-at-eol
 Cargo.lock -text
 backend/build.rs -text whitespace=cr-at-eol

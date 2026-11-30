@@ -446,9 +446,9 @@ pub fn reach(repo: &Repo, args: &[String]) -> i32 {
     println!("     大文件标签上发 searchFile；而大文件标签需要宿主发 fileLarge）。");
     println!("  2) 本表只证「调用点写在哪个源文件」，**不证该文件在原生壳里真生效**：");
     println!("     bundle 是压缩产物、无模块路径标记，逐组件可达性须按 crabpad.js");
-    println!("     的 import 面 + `ui/native/components/` 里 editor-shim/host-shims 的覆盖度另判。");
+    println!("     的 import 面 + `ui/native/components/editor-shim.js` 与 `packages/crabpad-sdk/vue-native/runtime/host-shims.js` 的覆盖度另判。");
     println!("     （曾有一列「【桩】」按 `stubs/<Name>.vue` 是否存在来判不可达——该判据");
-    println!("      已收缴：桩从未进过任何 bundle，见 tools/build-ui.cjs 注。）");
+    println!("      已收缴：桩从未进过任何 bundle，见 packages/crabpad-sdk/crabpad/build/build-ui.cjs 注。）");
     if degraded {
         println!("  3) **本次为降级态**：命令清单取自新架构 bridge_command，故「宿主臂」一列");
         println!("     全为「有」属定义使然、不含信息；老架构分母与 EXPECT_OLD 比对已跳过。");

@@ -6,7 +6,7 @@ fn native_dialog_and_buttons_have_stable_geometry() {
     // 使用当前 MessageBox/AppButton 真源，不能让已退役的 .btn 手写兜底代替组件。
     std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
         let bundle = crate::paths::target_dir().join("bundles/ui-bundle.cjs");
-        assert!(bundle.is_file(), "missing ui-bundle.cjs; run node tools/build-ui.cjs");
+        assert!(bundle.is_file(), "missing ui-bundle.cjs; run node packages/crabpad-sdk/crabpad/build/build-ui.cjs");
         let mut app = VlineApp::new_scene(&bundle, Some("MessageBox"), None);
         assert!(app.call_void("openConfirm") > 0);
         let mut font = FontSystem::new();

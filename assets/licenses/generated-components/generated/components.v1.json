@@ -5,31 +5,31 @@
   "licensesComplete": false,
   "component": {
     "path": "components.tbl",
-    "size": 166657,
-    "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
+    "size": 166686,
+    "sha256": "0818cd179246154b2ed50356c0936d076c8bbfd6d701003750bf0a0752f5c53a"
   },
   "pipeline": "extract-naive-styles/1",
   "inputs": [
     {
       "id": "producer",
       "root": "repo",
-      "path": "backend/tools/vue-nativec/extract-naive.mjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs",
       "role": "producer",
       "bytes": {
-        "size": 16789,
-        "sha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294"
+        "size": 16860,
+        "sha256": "2c194a464151feac839e29f3513444d5198d79bfa92feaeb49cc6f08450660bd"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/df9ac9ee0c22303cd5a7a16906326647ff2cef7df7bc0d953b7adc65d6826c64.source",
-        "size": 16789,
-        "sha256": "14cdf55cfc490e1954c3ac282d485f64d6cbaaf2ce90fbe382a03fd04d4be294"
+        "path": "sources/cea3a287746ebc2b895d3b62a2a35dc09c50531aee1f8a72045d0b43fc990be8.source",
+        "size": 16860,
+        "sha256": "2c194a464151feac839e29f3513444d5198d79bfa92feaeb49cc6f08450660bd"
       }
     },
     {
       "id": "js-encoder",
       "root": "repo",
-      "path": "backend/tools/vue-nativec/tbl.mjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/vue-nativec/tbl.mjs",
       "role": "js-encoder",
       "bytes": {
         "size": 4669,
@@ -37,7 +37,7 @@
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/cc52311c86427a801d52692536484f96065273165395cfb467a4436f850ff0a0.source",
+        "path": "sources/db44653f665affe6e8bca10154129cfaab096dc8b4d36e7f5150a1dfe3cd22b7.source",
         "size": 4669,
         "sha256": "fc0416010d8b159a00dc3dabb14670ab173c07cbc4270d15fab241b2456e4ec3"
       }
@@ -45,7 +45,7 @@
     {
       "id": "radio-lowering",
       "root": "repo",
-      "path": "backend/tools/vue-nativec/radio-decoration.mjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/vue-nativec/radio-decoration.mjs",
       "role": "radio-lowering",
       "bytes": {
         "size": 803,
@@ -53,7 +53,7 @@
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/09fe64a4174df8fa9c6371bd5bb3fd195e3a08784ee0513664c04ae5b60e4ae2.source",
+        "path": "sources/abc81e06a3f8781e2b6d8b2029a1f1515f0c9008dfa11465b74ba3d30adc8fb2.source",
         "size": 803,
         "sha256": "c67b425ad896bde8c5f969190348dad9da93c425ea6496b3b23f2d957fca89c8"
       }
@@ -9152,14 +9152,14 @@
       "path": "backend/crates/crabpad-tools/src/lib.rs",
       "role": "rust-driver",
       "bytes": {
-        "size": 19948,
-        "sha256": "63426f9969ec3804cbc1074fa0a3d567fd809d647c38f7234070e27864a72b44"
+        "size": 19950,
+        "sha256": "51029b3716bb7c90625098f7e031bc579470590fdb0c11370eecfe8ad14343b8"
       },
       "packageId": null,
       "snapshot": {
         "path": "sources/87e0b0fb2382d776532095f9b7c9151e0298989b174a78cac72325cc22b56708.source",
-        "size": 19948,
-        "sha256": "63426f9969ec3804cbc1074fa0a3d567fd809d647c38f7234070e27864a72b44"
+        "size": 19950,
+        "sha256": "51029b3716bb7c90625098f7e031bc579470590fdb0c11370eecfe8ad14343b8"
       }
     },
     {
@@ -9296,90 +9296,90 @@
       "path": "backend/crates/crabpad-runtime/src/vline/native-naive.tbl",
       "role": "import-helper",
       "bytes": {
-        "size": 166657,
-        "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
+        "size": 166686,
+        "sha256": "0818cd179246154b2ed50356c0936d076c8bbfd6d701003750bf0a0752f5c53a"
       },
       "packageId": null,
       "snapshot": null
     },
     {
-      "id": "import-helper-445ab1714435baa638b4d6fd",
+      "id": "import-helper-ed1964ee57da3f312ef3602a",
       "root": "repo",
-      "path": "backend/tools/lib/generated-materials.cjs",
+      "path": "packages/crabpad-sdk/licenses/generated-materials.cjs",
       "role": "import-helper",
       "bytes": {
-        "size": 68674,
-        "sha256": "f6870d7aab97e4a52c04dd51c4f44557d05ed6aab7b9fca21212f7eda4697c8d"
+        "size": 68737,
+        "sha256": "e6b3d5a8588dc41cc71591baf208eaa17da322ebff978c6a44f75fb0741d6b2b"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/b49128e9ad6964c56ac29c022c5f37822eb41f7944604230ddc9db14fdbce3a1.source",
-        "size": 68674,
-        "sha256": "f6870d7aab97e4a52c04dd51c4f44557d05ed6aab7b9fca21212f7eda4697c8d"
+        "path": "sources/28821277a32d2efa6ca5ca5166a8251b97affcae3d504e16cfab42a8fb5693af.source",
+        "size": 68737,
+        "sha256": "e6b3d5a8588dc41cc71591baf208eaa17da322ebff978c6a44f75fb0741d6b2b"
       }
     },
     {
-      "id": "import-helper-7ab07ca00d6ca9d8a0f18e39",
+      "id": "import-helper-02a7b7bc611ce6e4be36a062",
       "root": "repo",
-      "path": "backend/tools/capture-generated-components.cjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/materials/capture-generated-components.cjs",
       "role": "import-helper",
       "bytes": {
-        "size": 61810,
-        "sha256": "1cd89ad3879acb72bb5b0a96f40ce723276ef61b52ee5d1367cfd5edc3da2611"
+        "size": 62044,
+        "sha256": "902a4d80bcd0a966f64b2c1ba547ef1bbc7843b28253362ba59162ce1c4ab195"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/68f692c3cd7d2ce4656f26d3e3bf6c589c16db7488ecbea13f0f9de5f6b340af.source",
-        "size": 61810,
-        "sha256": "1cd89ad3879acb72bb5b0a96f40ce723276ef61b52ee5d1367cfd5edc3da2611"
+        "path": "sources/e01e611688f94833eb491a9744c41768796163d87c77a5b3424c764932fc8afb.source",
+        "size": 62044,
+        "sha256": "902a4d80bcd0a966f64b2c1ba547ef1bbc7843b28253362ba59162ce1c4ab195"
       }
     },
     {
-      "id": "source-verifier-c4b9c174286aba2432650b35",
+      "id": "source-verifier-5821e873aa06809ea9dcc9ce",
       "root": "repo",
-      "path": "backend/tools/trace-generated-modules.cjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/materials/trace-generated-modules.cjs",
       "role": "source-verifier",
       "bytes": {
-        "size": 2685,
-        "sha256": "0f0f37d17de00bd4c1518bc75e44a1cd3008dd232c4f6b894a84e1cb0e8804bc"
+        "size": 2695,
+        "sha256": "517fa2eb0078a2778f5c60b419d0f8846607d767e9cf53dd11e6d2df4ee7221b"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/31b8189131b9919a8c85415de10f72193a66d7b9d2ca427985a1f00eebfe70cd.source",
-        "size": 2685,
-        "sha256": "0f0f37d17de00bd4c1518bc75e44a1cd3008dd232c4f6b894a84e1cb0e8804bc"
+        "path": "sources/66b8fba955fb1325dbdf0ff080e4e01942db06c4f37aef7998fe6ef0c80f1ea4.source",
+        "size": 2695,
+        "sha256": "517fa2eb0078a2778f5c60b419d0f8846607d767e9cf53dd11e6d2df4ee7221b"
       }
     },
     {
-      "id": "import-helper-2e771ab0469e56d07723cd82",
+      "id": "import-helper-058321f68bca620919508912",
       "root": "repo",
-      "path": "backend/tools/check-generated-modules.cjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/materials/check-generated-modules.cjs",
       "role": "import-helper",
       "bytes": {
-        "size": 9209,
-        "sha256": "62b7579c29e8fc65e655fa337e305934c524704964d803550180983428dddc54"
+        "size": 9219,
+        "sha256": "a6b78eb6bd32e059c8a8a7fd07eccb00fc7b1573e0aa4e60c786068809ef4ff1"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/76994e38ad1cdd57fbb1e69a14781503e41e2d1311558cd76d6c598fdf3ec2b0.source",
-        "size": 9209,
-        "sha256": "62b7579c29e8fc65e655fa337e305934c524704964d803550180983428dddc54"
+        "path": "sources/70d895b5391a7f75477377f77943064e8eb0e4772328cf5c42a913db2c79cc27.source",
+        "size": 9219,
+        "sha256": "a6b78eb6bd32e059c8a8a7fd07eccb00fc7b1573e0aa4e60c786068809ef4ff1"
       }
     },
     {
-      "id": "import-helper-d4eb1afe143b748a17bbc66e",
+      "id": "import-helper-27114c3c2bd2b959f4631423",
       "root": "repo",
-      "path": "backend/tools/collect-generated-components.cjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/materials/collect-generated-components.cjs",
       "role": "import-helper",
       "bytes": {
-        "size": 16386,
-        "sha256": "c5de11d064166f0d09b0107f5373539a808056ce4ddd6919f7b977002d10e991"
+        "size": 16399,
+        "sha256": "3ecfa6c88e25832fbf2abd4b47b450a1f53f18751e83a510f719ebbd207a94a5"
       },
       "packageId": null,
       "snapshot": {
-        "path": "sources/05e0782b5479756f02f7273e5b4716f0483a04f534ab431bccb360307343cf20.source",
-        "size": 16386,
-        "sha256": "c5de11d064166f0d09b0107f5373539a808056ce4ddd6919f7b977002d10e991"
+        "path": "sources/f4266af5b60fbf6d882d48e388808a10a39685c4cf7e368dc2f9770fbe6240c1.source",
+        "size": 16399,
+        "sha256": "3ecfa6c88e25832fbf2abd4b47b450a1f53f18751e83a510f719ebbd207a94a5"
       }
     },
     {
@@ -9549,7 +9549,7 @@
       "role": "compiler-executable",
       "bytes": {
         "size": 7517184,
-        "sha256": "f71570bbc6e331a190f420ad38699f0eb47b2f1361abb6e3116b44f89db279d8"
+        "sha256": "b19eb3b064099b7b989ae049263c583af137f1d4dbf60c68522076e6961e227f"
       },
       "packageId": null,
       "snapshot": null
@@ -9752,8 +9752,8 @@
     "architecture": "x64",
     "argv": [
       "--require",
-      "${repo}/backend/tools/trace-generated-modules.cjs",
-      "${repo}/backend/tools/vue-nativec/extract-naive.mjs",
+      "${repo}/packages/crabpad-sdk/crabpad/tools/materials/trace-generated-modules.cjs",
+      "${repo}/packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs",
       "${repo}",
       "--out-root",
       "${output}",
@@ -9768,36 +9768,36 @@
       "CRABPAD_OUT_ROOT": "${output}"
     }
   },
-  "inputsSha256": "f8b0ceea814f8f20630c70c7c568cde222641eb93c7fe2b4e951ad3cabdb54cb",
-  "derivationSha256": "e07c596664e6649b6d0c43c4a750dcc8a08682997ca703c6ce668d6bdbaa88d9",
+  "inputsSha256": "13e017e61f77cf45ac171946020dfc6ecf4462556b4c5eb3f9bf93f52ff47c53",
+  "derivationSha256": "1c1b89f4c5abed9cd2945ca8983d78976433cec5a82162280ecad04f4c67ffdd",
   "reproduction": {
     "runs": [
       {
         "label": "A",
         "receipt": {
           "path": "evidence/run-a.v1.json",
-          "size": 1167,
-          "sha256": "9fe17ccd9edbeb0cbe6acc76a0033d0b664fabfdfda3024f833b919f1901049a"
+          "size": 1219,
+          "sha256": "a22fb7e2c404e83f77ec7ed21913a89843b58b196b846c433cb717e02b497f8e"
         },
         "exitCode": 0,
-        "inputsSha256": "f8b0ceea814f8f20630c70c7c568cde222641eb93c7fe2b4e951ad3cabdb54cb",
+        "inputsSha256": "13e017e61f77cf45ac171946020dfc6ecf4462556b4c5eb3f9bf93f52ff47c53",
         "output": {
-          "size": 166657,
-          "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
+          "size": 166686,
+          "sha256": "0818cd179246154b2ed50356c0936d076c8bbfd6d701003750bf0a0752f5c53a"
         }
       },
       {
         "label": "B",
         "receipt": {
           "path": "evidence/run-b.v1.json",
-          "size": 1167,
-          "sha256": "2d93c83c61b1df8443ae3ea0f68e0010555c0c98e14c4c7919adb75b91f589dd"
+          "size": 1219,
+          "sha256": "37dc1cb6cffc6ecdce6d3ee18c2de8cbb7baee7709a3f48616b439e11a47bef3"
         },
         "exitCode": 0,
-        "inputsSha256": "f8b0ceea814f8f20630c70c7c568cde222641eb93c7fe2b4e951ad3cabdb54cb",
+        "inputsSha256": "13e017e61f77cf45ac171946020dfc6ecf4462556b4c5eb3f9bf93f52ff47c53",
         "output": {
-          "size": 166657,
-          "sha256": "683e3b2a8f9b1e373e381cdb2c1ecd500a709e395f0ab4258bd4a83409635cde"
+          "size": 166686,
+          "sha256": "0818cd179246154b2ed50356c0936d076c8bbfd6d701003750bf0a0752f5c53a"
         }
       }
     ],
@@ -9809,48 +9809,48 @@
     "trace": {
       "path": "evidence/module-trace.v2.json",
       "size": 157308,
-      "sha256": "a55fd9df8e1f6da33248e40d5deceda35a0c021a2364f2cef9d0dd6101e2dbf5"
+      "sha256": "56ff6da5a62aac573194ec008cc7feffe725a9899159bebd144602eaf5769546"
     },
     "sourceProofs": [
       {
         "path": "evidence/source-proof-01.v2.json",
         "size": 27508,
-        "sha256": "028d3f30615460c67289f9e4e91342b5faad891ad2c4e4d1b03b768d44976f80"
+        "sha256": "4c950b90d537befb6c73d92473a961b2494c4852080951d101097c40f1ad35b0"
       },
       {
         "path": "evidence/source-proof-02.v2.json",
         "size": 27422,
-        "sha256": "6b7c6b2bdfc2420bb83748ac59748f08cb280825b258d9d8fb466d25f3ea20cb"
+        "sha256": "bec7cc3f0266c63e8fefd12703aac1335d21229240c134900af6746fbc064874"
       },
       {
         "path": "evidence/source-proof-03.v2.json",
         "size": 27464,
-        "sha256": "c8e5b682bf0ef841567f0c3f180a16ca2bd7d2c6ade473db3b5f66dbba710441"
+        "sha256": "a747666e8ded5b8df18ab2eca9aefb19d062a29357c3b7b7eb5225530bac3549"
       },
       {
         "path": "evidence/source-proof-04.v2.json",
         "size": 27470,
-        "sha256": "464748ffdd148cee8b72905ca06e87cb4c6f70f98baa216940aca9fd212d12d6"
+        "sha256": "2fbe19fe98920ea8e018987214ba7f8666fcc20972f19150ddad0c43810e2878"
       },
       {
         "path": "evidence/source-proof-05.v2.json",
         "size": 27486,
-        "sha256": "2d6113af7a2aaf4bb24b990714cb1fd3c7aecbf3fbfc5eaa905eb021e308db1e"
+        "sha256": "7f24ec0d0da796f150b779a69076b3aa96d71b41a354f3ef167113d36d1ee19a"
       },
       {
         "path": "evidence/source-proof-06.v2.json",
         "size": 27263,
-        "sha256": "94983cf372e0d5fa6cec0baf6a0c6ed980a53b92608129680a52ecf1e5213262"
+        "sha256": "1fe722939d4a3da07dc2eea18cf9f343a08e62a16bd88a97a9abc2f03919dd69"
       },
       {
         "path": "evidence/source-proof-07.v2.json",
         "size": 27291,
-        "sha256": "e8954c9376261320b79d4daf01b583b145d1278384c1312a28919682b87ee383"
+        "sha256": "04c9b980a25d3aa2bf929e9199afd7bfeb7b5bf7bf70aca80d12b698a078b8bd"
       }
     ],
     "verifier": {
-      "size": 68674,
-      "sha256": "f6870d7aab97e4a52c04dd51c4f44557d05ed6aab7b9fca21212f7eda4697c8d"
+      "size": 68737,
+      "sha256": "e6b3d5a8588dc41cc71591baf208eaa17da322ebff978c6a44f75fb0741d6b2b"
     },
     "events": 744,
     "declaredEntries": [

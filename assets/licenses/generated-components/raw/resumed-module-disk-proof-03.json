@@ -1,22 +1,22 @@
 {
   "schemaVersion": 1,
   "status": "PASS_OBSERVED_RETURNED_SOURCE_MATCHES_CURRENT_DISK",
-  "started": "2026-11-28T14:42:17.208Z",
-  "finished": "2026-11-28T14:42:17.765Z",
+  "started": "2026-11-30T00:39:27.465Z",
+  "finished": "2026-11-30T00:39:27.978Z",
   "input": {
     "path": "resumed-observed-module-inputs-03.json",
-    "sha256": "4f9c1245d96b17e43516bff93a444eb534f94ea0829b590cc3c7eddce65403d8"
+    "sha256": "4506ae421a5b2f1779e4ea8d324b748538a0442f76d6494f04d31f3ec40b339e"
   },
   "traceIdentity": {
-    "bytes": 286275,
-    "sha256": "c210837a3254829d3e270aae34982d61d1dcd01c5236708f280801b1fdfd582e",
+    "bytes": 286377,
+    "sha256": "304edc4055047e768ec410001d7bc818a343dee72def0f416d6fe10073fe174f",
     "eventCount": 744
   },
   "checked": 106,
   "matched": 106,
   "results": [
     {
-      "path": "backend/tools/vue-nativec/tbl.mjs",
+      "path": "packages/crabpad-sdk/crabpad/tools/vue-nativec/tbl.mjs",
       "expected": {
         "bytes": 4669,
         "sha256": "fc0416010d8b159a00dc3dabb14670ab173c07cbc4270d15fab241b2456e4ec3"

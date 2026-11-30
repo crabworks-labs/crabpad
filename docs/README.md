@@ -33,11 +33,10 @@ CrabPad = **Rust 原生宿主（winit + wgpu + cosmic-text + Taffy）+ QuickJS �
 ## 快速命令
 
 ```sh
-pwsh -File tools/build-all.ps1 -PrepareChecks -Test  # 第一段：从零构建，准备新采集
-# 外部官方 Browser Use 采集本轮六帧及 102 配对后，保持相同 target：
-pwsh -File tools/build-all.ps1 -FinishChecks         # 第二段：验同一构建，红闸不组包
-cargo test --offline --locked --release --workspace --all-targets -- --test-threads=1
-node --test --test-concurrency=1 "tools/tests/*.test.cjs" "backend/tools/tests/*.test.cjs"
-node tools/verify.cjs                # 18 项；缺官方浏览器采集仍 FAIL
-node tools/clean-target.cjs          # 先归档证据；默认保留最新构建与对照资产
+npm run release                       # 唯一正式入口：从零构建、全量测试、14 项自动验证、目录包与 ZIP
+npm run build -- --test --installer  # 另生成 Inno Setup 安装器
+npm --prefix ui test                  # 统一运行 UI 业务和 SDK Node 回归
+node packages/crabpad-sdk/crabpad/check/verify.cjs                  # 仅对已构建 release 执行自动验证；截图由人工检查
+node packages/crabpad-sdk/crabpad/build/clean-target.cjs --check-only  # 清理安全预检，不删除文件
+node packages/crabpad-sdk/crabpad/build/clean-target.cjs           # 清理可再生目标产物；先归档需保留的证据
 ```

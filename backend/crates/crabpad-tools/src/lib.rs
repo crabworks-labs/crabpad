@@ -173,14 +173,14 @@ fn usage() {
     println!("  coverage-reach [归档目录]     桥命令 UI 可达性（原 coverage-reach.py；也读 CRABPAD_OLD_BRIDGE）");
     println!("  ledger-complete [归档目录]    台账逐条覆盖（原 check-ledger-complete.py；也读 CRABPAD_OLD_BRIDGE）");
     println!("  coverage-sheet               sheet.rs 注册 vs CSS 声明 class 对账（原 vue-nativec/coverage-sheet.py）");
-    println!("  prepare-fonts                随包字体 sha256 闸门（原 prepare-fonts.ps1）");
+    println!("  prepare-fonts                随包字体 sha256 闸门");
     println!("  sha256-const                 从素数推导 SHA-256 K/H 常量（原 sha256-const.mjs）");
     println!("  check-bridge                 桥通道预检：chrome.webview 收发语义（原 check-bridge.cjs）");
     println!("  check-app                    真实 App.vue 整壳装载验收（原 check-app.cjs）");
     println!("  check-chrome                 chrome 三件套装载 + store 驱动重渲染（原 check-chrome.cjs）");
     println!("  check-kernel                 内核桥退化路径 + 真内核 rope 链路（原 check-kernel.cjs）");
     println!("  check-stores                 documents store 装载与驱动（原 check-stores.cjs）");
-    println!("                               装载预检五档跑真实 bundle，缺 bundle 先跑 node tools/build-ui.cjs");
+    println!("                               装载预检五档跑真实 bundle，缺 bundle 先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs");
     println!("  stacking-report [--bundle app-full] [--class <cls>] [--theme light|dark|green] [--dpi 2] [--width 1280] [--height 800]");
     println!("                               层叠诊断：上下文树 + 指定类的「后画且相交」节点 + 中心点命中归属（devtool）");
     println!("  asr-assets [--package <id>] [--asr-root <dir>]  ASR 随包资产校验（清单/哈希/版本配对）");
