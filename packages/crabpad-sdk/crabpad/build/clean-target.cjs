@@ -4,9 +4,9 @@
 // 相对 CARGO_TARGET_DIR 相对仓库根，链接与源码目录在任何删除之前拒绝。
 const fs = require('node:fs')
 const path = require('node:path')
-const { PROTECTED_SOURCE_DIRS } = require('../lib/build-paths.cjs')
+const { resolveSdkBuildPaths, resolveApplicationBuildPaths, assertPlainTree } = require('../lib/build-paths.cjs')
 const ROOT = path.resolve(__dirname, '../../../..')
-const KEEP = ['sdk', 'app', 'release', 'bundles', 'webref', 'layoutref', 'native-styles.json', '.rustc_info.json', 'CACHEDIR.TAG']
+const KEEP = ['release', 'bundles', 'webref', 'layoutref', 'native-styles.json', '.rustc_info.json', 'cachedir.tag']
 const CAPTURE_NAMES = new Set(['capture-manifest.json', 'browser-results.json', 'layout-results.json', 'crabpad-check-handoff.json'])
 
 function inside(root, file) {
@@ -14,13 +14,7 @@ function inside(root, file) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
 }
 function targetDirectory(root, env) {
-  root = path.resolve(root)
-  const target = path.resolve(root, env.CARGO_TARGET_DIR || 'target')
-  if (target === path.parse(target).root || inside(target, root)
-      || PROTECTED_SOURCE_DIRS.some(name => inside(path.join(root, name), target))) {
-    throw new Error(`构建目录不能覆盖仓库、源码或磁盘根：${target}`)
-  }
-  return target
+  return resolveApplicationBuildPaths(root, '', env).target
 }
 function ordinary(file) {
   const stat = fs.lstatSync(file)
@@ -36,11 +30,10 @@ function inspectTree(file) {
     throw new Error(`采集输入不可清理：${file}；请保全原件或选择全新的 target，不会迁移或重用旧图`)
   }
 }
-function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = false) {
-  const target = targetDirectory(root, env)
+function inspectRemovableEntries(root, env, target, keep) {
   if (!fs.existsSync(target)) {
-    console.log(`clean-target: 构建目录不存在，无需清理：${target}`)
-    return { target, removed: [], errors: 0 }
+    assertPlainTree(target)
+    return null
   }
   for (let current = target; ; current = path.dirname(current)) {
     if (!ordinary(current).isDirectory()) throw new Error(`构建目录不是目录：${current}`)
@@ -51,10 +44,25 @@ function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = fa
     const file = path.resolve(root, env[key])
     if (inside(target, file) && fs.existsSync(file)) throw new Error(`采集输入不可清理：${key}=${file}`)
   }
-  const keep = new Set(checkOnly ? [] : all ? ['.rustc_info.json', 'CACHEDIR.TAG'] : KEEP)
-  const selected = fs.readdirSync(target).filter(name => !keep.has(name))
+  const selected = fs.readdirSync(target).filter(name => !keep.has(name.toLowerCase()))
   for (const name of selected) inspectTree(path.join(target, name))
-  if (checkOnly) return { target, removed: [], errors: 0 }
+  return selected
+}
+
+function resetTarget(root, env, scope) {
+  const target = scope === 'sdk' ? resolveSdkBuildPaths(root, env).target : targetDirectory(root, env)
+  const selected = inspectRemovableEntries(root, env, target, new Set())
+  if (selected === null) return
+  fs.rmSync(target, { recursive: true })
+  console.log(`clean-target: ${target} 已清理 ${selected.length} 项`)
+}
+
+function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = false) {
+  const target = targetDirectory(root, env)
+  const keep = new Set(checkOnly ? [] : all ? ['.rustc_info.json', 'cachedir.tag'] : KEEP)
+  const selected = inspectRemovableEntries(root, env, target, keep)
+  if (selected === null) console.log(`clean-target: 构建目录不存在，无需清理：${target}`)
+  if (selected === null || checkOnly) return { target, removed: [], errors: 0 }
   const removed = []
   let errors = 0
   for (const name of selected) {
@@ -70,11 +78,18 @@ function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = fa
   if (errors) console.error(`clean-target: ${errors} 项删除失败；请关闭占用进程后重跑`)
   return { target, removed, errors }
 }
-module.exports = { cleanTarget, targetDirectory }
+module.exports = { cleanTarget, resetTarget, targetDirectory }
 if (require.main === module) {
   try {
     const args = process.argv.slice(2)
-    if (args.length > 1 || args.some(arg => !['--all', '--check-only'].includes(arg))) throw new Error('用法：node packages/crabpad-sdk/crabpad/build/clean-target.cjs [--all | --check-only]')
-    process.exitCode = cleanTarget(ROOT, process.env, args[0] === '--all', args[0] === '--check-only').errors ? 1 : 0
+    const [mode] = args
+    if (args.length > 1 || (args.length === 1 && !['--all', '--check-only', '--fresh-app', '--fresh-sdk'].includes(mode))) {
+      throw new Error('用法：node packages/crabpad-sdk/crabpad/build/clean-target.cjs [--all | --check-only | --fresh-app | --fresh-sdk]')
+    }
+    if (mode === '--fresh-app' || mode === '--fresh-sdk') {
+      resetTarget(ROOT, process.env, mode === '--fresh-app' ? 'app' : 'sdk')
+    } else {
+      process.exitCode = cleanTarget(ROOT, process.env, mode === '--all', mode === '--check-only').errors ? 1 : 0
+    }
   } catch (error) { console.error(`clean-target: ${error.message}`); process.exitCode = 1 }
 }

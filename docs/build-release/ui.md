@@ -16,4 +16,4 @@ npm run release
 
 ## 环境说明
 
-构建并发设置为 Cargo jobs=2、Rust 测试线程=2、Node worker=2；系统可用内存须保持至少 4096 MiB，否则流程停止。该设置是可用内存保护，并非整个进程树的 4 GiB 硬上限。目标路径由 `packages/crabpad-sdk/crabpad/lib/build-paths.cjs::resolveBuildPaths` 统一解释；测试临时目录为 `<target>/tmp/`。
+构建并发设置为 Cargo jobs=2、Rust 测试线程=2、Node worker=2；系统可用内存须保持至少 4096 MiB，否则流程停止。该设置是可用内存保护，并非整个进程树的 4 GiB 硬上限。`packages/crabpad-sdk/crabpad/lib/build-paths.cjs` 根据仓库根解析 SDK 与应用各自的 target；测试临时目录为 `<target>/tmp/`。

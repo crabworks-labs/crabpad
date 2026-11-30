@@ -17,7 +17,9 @@ SDK 构建编译 Rust 工作区，核对规则表，运行工作区全部 target
 
 应用发布清理自己的输出目录并复制已验证的二进制，随后构建前端 bundle、逐字节核对 CSS 规则表、封印 bundle、运行 14 项自动验收，输出目录包和 ZIP。使用 `-- --installer` 可以追加 Inno Setup 安装器。应用发布总限时 10 分钟，SDK 构建不设总限时。两者均保留至少 4096 MiB 系统可用内存。
 
-默认 SDK 使用 `target/sdk/`，应用使用 `target/app/`。`CARGO_TARGET_DIR` 非空时覆盖本轮输出位置，相对路径按仓库根解析。夹具和子进程临时文件使用所选 `<target>/tmp/`。清理先校验整棵目录，发现链接、源码重叠或受保护的采集文件时拒绝运行。
+SDK 默认清理 `packages/target/` 后编译，验收通过后更新 `packages/.artifacts/crabpad-sdk/`。应用发布默认清理根 `target/` 后构建，目录包和 ZIP 输出到 `target/dist-app/`。`CARGO_TARGET_DIR` 非空时覆盖本轮输出位置，相对路径按仓库根解析。夹具和子进程临时文件使用所选 `<target>/tmp/`。清理先校验本轮待删除的目录和文件，发现链接、源码重叠或受保护的采集文件时拒绝运行。
+
+构建脚本的文件读写以解析出的仓库根、所选 target 或生成项目根为基准，使用 `path.join` / `path.resolve`，不依赖命令的当前目录，也不写死本机绝对路径。同包模块的 `require('./…')` 和 `require('../…')` 按调用文件定位，与文件系统路径分开；前端导入别名不用于找构建产物。
 
 ## 工具目录职责
 

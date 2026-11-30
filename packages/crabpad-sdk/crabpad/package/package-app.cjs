@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
-const { resolveBuildPaths, assertPlainTree } = require('../lib/build-paths.cjs')
+const { resolveApplicationBuildPaths, assertPlainTree } = require('../lib/build-paths.cjs')
 const { copyAssetTree } = require('../../build/copy-assets.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
@@ -167,7 +167,7 @@ function promotePackage(stagedOutput, stagedArchive, output, archive, { rename =
 }
 
 function packageApp(options = {}) {
-  const paths = resolveBuildPaths(ROOT, options.outDir || '', process.env)
+  const paths = resolveApplicationBuildPaths(ROOT, options.outDir || '', process.env)
   const env = {
     ...process.env,
     CARGO_TARGET_DIR: paths.target,

@@ -393,7 +393,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
     （`flush_auto_migrate`）被忙位拒绝时那条 `Reply` **无人投递**（`pump_bridge` 派发循环已跑完），
     必须据 `started` 把 target 放回 pending，否则「第二次改根时首次迁移还在跑」会静默丢掉这次
     自动迁移（复核第二轮 N1）。桥命令路径取 `.0` 照常投递拒绝包。
-- **统一构建路径与清理**：`packages/crabpad-sdk/crabpad/lib/build-paths.cjs::resolveBuildPaths`、host `paths.rs` 与 tools `Repo::discover` 使用一致的仓库根和 selected target 语义。两个正式构建入口都先校验普通目录/祖先，拒绝源目录重叠与链接，再清空各自所选 target；相对 `CARGO_TARGET_DIR` 按仓库根解释。`packages/crabpad-sdk/crabpad/build/clean-target.cjs` 的单独清理会先全树检查，不跟随 junction。
+- **统一构建路径与清理**：`packages/crabpad-sdk/crabpad/lib/build-paths.cjs` 的 `resolveApplicationBuildPaths` 和 `resolveSdkBuildPaths` 统一解析仓库根与各自的构建目录；host `paths.rs` 和 tools `Repo::discover` 消费选定的 `CARGO_TARGET_DIR`，相对值按仓库根解释。正式构建先校验目录及祖先，拒绝源码重叠和链接，再清空各自的 target。`packages/crabpad-sdk/crabpad/build/clean-target.cjs` 不跟随 junction。
 - **内存与并发保护**：应用发布总限时 10 分钟，SDK 无总限时。Cargo jobs=2、Rust 测试线程=2、Node worker=2。系统可用内存低于 4096 MiB 时停下并终止子进程树。这是并发/剩余可用内存保护，不是 4 GiB 的进程树硬上限。失败后不得续跑或根据旧收据跳测。
 - **测试和工具目录边界**：产品全量发布由根 `crabpad.config.cjs` 配置，并通过 SDK 的 `cli/build-crabpad.cjs` 执行；CrabPad 产品配置与适配命令位于 SDK 的 `crabpad/` profile，其 `build/`、`check/`、`package/`、`reference/`、`tools/` 按职责放置产品实现。SDK 通用实现位于 `packages/crabpad-sdk/{build,testing,project,export,cli}/`，SDK 导出在 `packages/crabpad-sdk/cli/package-sdk.cjs`，回归在 `packages/crabpad-sdk/tests/`。CrabPad 专用 ASR、生成、物料与 Vue 原生工具统一位于 `packages/crabpad-sdk/crabpad/tools/`；仓库根不保留 `tests/` 或 `tools/`，也不保留重复转发器、`.ps1`、截图探针或临时诊断入口。
 - **随包资产必须 fail-closed**：`packages/crabpad-sdk/crabpad/package/package-app.cjs` 校验必需字体、插件目录与 ASR 白名单后再拷贝，缺件立即中止，不静默跳过。字体授权/来源与哈希闸仍须分别维护；哈希一致不替代来源追溯。
@@ -464,7 +464,7 @@ runtime → assets；workspace → editor/text；meeting → assets。业务无 
 npm run release
 ```
 
-此命令使用 `packages/.artifacts/crabpad-sdk/` 的已验证成品。首次构建或 SDK 输入变动时执行 `npm run sdk:build`。根 `crabpad.config.cjs` 指定应用入口、10 分钟应用发布上限和 4096 MiB 内存余量。两个入口默认分别使用 `target/sdk/` 和 `target/app/`，也可通过 `CARGO_TARGET_DIR` 为本轮指定隔离目录。先归档需要长期保存的日志，再清理旧 target。
+此命令使用 `packages/.artifacts/crabpad-sdk/` 的已验证成品。首次构建或 SDK 输入变动时执行 `npm run sdk:build`。根 `crabpad.config.cjs` 指定应用入口、10 分钟应用发布上限和 4096 MiB 内存余量。SDK 默认先清理 `packages/target/`，再编译和验证。验收通过后更新 `packages/.artifacts/crabpad-sdk/`。应用发布先清理根 `target/`，组包产物默认落在 `target/dist-app/`。可通过 `CARGO_TARGET_DIR` 为本轮指定隔离目录。先归档需要长期保存的日志，再执行发布。
 
 `node packages/crabpad-sdk/crabpad/check/verify.cjs` 只针对已构建 release 跑 14 项自动功能/结构检查；`npm --prefix ui test` 仅跑统一 Node 测试集。截图、活窗和视觉对照由用户人工验证；它们不会被统计成自动 PASS。不要从同一轮收据跳过失败测试，也不要以单独 `cargo test --lib` 代替 `--workspace --all-targets`。
 

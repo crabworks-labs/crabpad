@@ -9,13 +9,13 @@ const zlib = require('node:zlib')
 const { createHash } = require('node:crypto')
 const { createRequire } = require('node:module')
 const { spawnSync } = require('node:child_process')
-const { testTempRoot } = require('../../../../packages/crabpad-sdk/tests/helpers/project-temp.cjs')
+const { ownedScratch } = require('../helpers/cargo-target.cjs')
+const { testTempRoot } = require('../helpers/project-temp.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
 const CHECKER = path.join(ROOT, 'packages/crabpad-sdk/crabpad/reference/check-webref.cjs')
 const HELPER = path.join(ROOT, 'packages/crabpad-sdk/crabpad/lib/webref-browser-results.cjs')
-const TEST_TMP = testTempRoot(ROOT)
-const RUN = fs.mkdtempSync(path.join(TEST_TMP, 'webref-import-fixtures-'))
+const RUN = ownedScratch(test, 'webref-import-fixtures-')
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const FRAME_NAMES = ['mbox#1', 'banner#0', 'about#2', 'fileicon#0', 'fileicon#1', 'select#0']
 const helper = fs.existsSync(HELPER) ? require(HELPER) : {}
@@ -773,5 +773,5 @@ test('real Node CLI exits nonzero with an attributable import failure without la
 
 test('evidence is explicitly synthetic and remains isolated under target', (t) => {
   t.diagnostic(`SYNTHETIC importer/predicate fixtures only; no browser, Rust build or clean-machine certification. artifacts=${RUN}`)
-  assert.equal(path.dirname(RUN), TEST_TMP)
+  assert.equal(path.dirname(RUN), fs.realpathSync(testTempRoot(ROOT)))
 })

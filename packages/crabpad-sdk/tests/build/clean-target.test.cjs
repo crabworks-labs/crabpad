@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { cleanTarget, targetDirectory } = require('../../../../packages/crabpad-sdk/crabpad/build/clean-target.cjs')
+const { cleanTarget, resetTarget, targetDirectory } = require('../../../../packages/crabpad-sdk/crabpad/build/clean-target.cjs')
 const ROOT = path.resolve(__dirname, '../../../..')
 const CLI = path.join(ROOT, 'packages/crabpad-sdk/crabpad/build/clean-target.cjs')
 
@@ -17,6 +17,47 @@ function put(file, bytes = 'owned fixture output') {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, bytes, { flag: 'wx' })
 }
+
+test('application rebuild clears the old outputs but preserves separate SDK work and the verified SDK', t => {
+  const { directory, target } = fixture(t)
+  const sdkWork = path.join(directory, 'packages/target/browser-results.json')
+  const sdkArtifact = path.join(directory, 'packages/.artifacts/crabpad-sdk/sdk.manifest.json')
+  const oldOutputs = ['sdk/release/old.exe', 'app/bundles/old.js', 'bundles/old.js', 'dist-app/crabpad-vline.zip',
+    'custom-output/old.zip', 'release/old.exe', 'verify/old.log', 'tmp/old.txt']
+  put(sdkWork, 'sdk work')
+  put(sdkArtifact, 'sdk artifact')
+  for (const output of oldOutputs) put(path.join(target, output))
+  resetTarget(directory, {}, 'app')
+  assert.equal(fs.existsSync(target), false)
+  assert.equal(fs.readFileSync(sdkWork, 'utf8'), 'sdk work')
+  assert.equal(fs.readFileSync(sdkArtifact, 'utf8'), 'sdk artifact')
+})
+
+test('SDK rebuild clears its workspace and preserves the application, SDK source, and verified SDK', t => {
+  const { directory, target } = fixture(t)
+  const sdkTarget = path.join(directory, 'packages/target')
+  const oldOutputs = ['release/crabpad.exe', 'tmp/sdk-export/old.js', 'verify/old.log']
+  const preserved = [path.join(target, 'dist-app/current.zip'),
+    path.join(directory, 'packages/crabpad-sdk/package.json'),
+    path.join(directory, 'packages/.artifacts/crabpad-sdk/sdk.manifest.json')]
+  for (const output of oldOutputs) put(path.join(sdkTarget, output))
+  for (const output of preserved) put(output)
+  resetTarget(directory, {}, 'sdk')
+  assert.equal(fs.existsSync(sdkTarget), false)
+  for (const output of preserved) assert.equal(fs.readFileSync(output, 'utf8'), 'owned fixture output')
+})
+
+test('application rebuild refuses protected inputs before removing any old output', t => {
+  const { directory, target } = fixture(t)
+  const oldBundle = path.join(target, 'bundles/old.js')
+  const capture = path.join(target, 'webref/browser-results.json')
+  put(oldBundle)
+  put(capture)
+  assert.throws(() => resetTarget(directory, {}, 'app'), /采集输入/)
+  assert.ok(fs.existsSync(oldBundle))
+  assert.ok(fs.existsSync(capture))
+})
+
 
 test('both cleanup modes protect configured capture inputs and discover official capture manifests before deletion', t => {
   for (const all of [false, true]) for (const which of ['CRABPAD_WEBREF_BROWSER_RESULTS', 'CRABPAD_LAYOUT_BROWSER_RESULTS', 'manifest']) {
@@ -34,7 +75,7 @@ test('cleanup target is checkout-relative and rejects source, evidence, ancestor
   for (const value of [undefined, '']) assert.equal(targetDirectory(ROOT, { CARGO_TARGET_DIR: value }), path.join(ROOT, 'target'))
   assert.equal(targetDirectory(ROOT, { CARGO_TARGET_DIR: 'target/selected' }), path.join(ROOT, 'target/selected'))
   for (const value of ['.', '..', 'backend', 'backend/crates', 'ui', '.tmp/evidence', path.parse(ROOT).root, 'packages/crabpad-sdk', 'tests/acceptance']) {
-    assert.throws(() => targetDirectory(ROOT, { CARGO_TARGET_DIR: value }), /不能覆盖/, value)
+    assert.throws(() => targetDirectory(ROOT, { CARGO_TARGET_DIR: value }), /cannot/, value)
   }
 })
 

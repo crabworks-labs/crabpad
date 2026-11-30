@@ -37,7 +37,7 @@ function writeNew(file, value) {
 }
 function inputFiles(root, target) {
   const extensions = new Set(['.rs', '.wgsl', '.tbl', '.js', '.mjs', '.ts', '.cjs', '.vue', '.css', '.py', '.ps1', '.json', '.base64', '.toml', '.md', '.ttf', '.otf', '.txt'])
-  const directories = ['backend', 'ui/native', 'ui/src', 'ui/tests', 'packages', 'assets/fonts', 'assets/licenses']
+  const directories = ['backend', 'ui/native', 'ui/src', 'ui/tests', 'packages/crabpad-sdk', 'assets/fonts', 'assets/licenses']
   const selected = directories.flatMap(name => files(path.join(root, name)).filter(file => extensions.has(path.extname(file))))
   for (const name of ['crabpad.js', 'Cargo.toml', 'Cargo.lock', 'AGENTS.md', '.gitignore', '.gitattributes',
     '.cargo/config.toml', 'ui/package.json', 'ui/package-lock.json']) selected.push(path.join(root, name))

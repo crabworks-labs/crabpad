@@ -99,6 +99,22 @@ test('final input identity includes every owning crate manifest, backend tool an
   assert.equal(files.some(file => file.startsWith(path.join(root, 'src') + path.sep)), false)
 })
 
+test('evidence inventories SDK sources without traversing its work or publish directories', t => {
+  const { directory } = fixture(t)
+  const sourceFile = path.join(directory, 'packages/crabpad-sdk/fixture.cjs')
+  for (const name of ['backend', 'ui/native', 'ui/src', 'ui/tests', 'packages/crabpad-sdk', 'assets/fonts', 'assets/licenses']) {
+    fs.mkdirSync(path.join(directory, name), { recursive: true })
+  }
+  fs.writeFileSync(sourceFile, 'SDK test fixture')
+  fs.symlinkSync(path.dirname(sourceFile), path.join(directory, 'packages/target'), 'junction')
+  const artifact = path.join(directory, 'packages/.artifacts/crabpad-sdk/sdk.manifest.json')
+  fs.mkdirSync(path.dirname(artifact), { recursive: true })
+  fs.writeFileSync(artifact, '{}')
+  const inputs = evidence.inputFiles(directory, path.join(directory, 'target'))
+  assert.ok(inputs.includes(sourceFile))
+  assert.ok(!inputs.includes(artifact))
+})
+
 test('evidence checksum inventory rejects malformed schema and missing inventory', t => {
   const { source } = fixture(t)
   assert.throws(() => evidence.check(source), /ENOENT/)

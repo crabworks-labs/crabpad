@@ -2,15 +2,31 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createScaffold } = require('../export/create-scaffold.cjs')
+const { resolveSdkBuildPaths } = require('../crabpad/lib/build-paths.cjs')
 const SDK = path.resolve(__dirname, '..')
+const ROOT = path.resolve(__dirname, '../../..')
 const { inventoryStarter } = require(path.join(SDK, 'cli/starter.cjs'))
 
-function packageSdk(output) {
+function inside(parent, candidate) {
+  const relative = path.relative(parent, candidate)
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+// Candidate exports never pollute the packages source tree. The only place they may
+// occupy under packages is the SDK build workspace: sdk:build seeds its export in
+// <sdk target>/tmp and the SDK suite keeps its fixtures there, and every sdk:build
+// clears that workspace first.
+function assertCandidateOutput(output, env = process.env) {
   const directory = path.resolve(output)
-  const relative = path.relative(path.dirname(SDK), directory)
-  if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
-    throw new Error('Candidate exports must be outside packages. Use npm run sdk:build for the verified SDK.')
+  const workspace = resolveSdkBuildPaths(ROOT, env).target
+  if (inside(path.dirname(SDK), directory) && !inside(workspace, directory)) {
+    throw new Error(`Candidate exports must be outside packages except inside the SDK build workspace ${workspace}. Use npm run sdk:build for the verified SDK.`)
   }
+  return directory
+}
+
+function packageSdk(output, env = process.env) {
+  const directory = assertCandidateOutput(output, env)
   if (fs.existsSync(directory)) throw new Error(`Output already exists; refusing overwrite: ${directory}`)
   fs.mkdirSync(path.dirname(directory), { recursive: true })
   fs.mkdirSync(directory)
@@ -27,6 +43,8 @@ function packageSdk(output) {
   fs.unlinkSync(marker)
   return directory
 }
+
+module.exports = { packageSdk, assertCandidateOutput }
 
 if (require.main === module) {
   try {

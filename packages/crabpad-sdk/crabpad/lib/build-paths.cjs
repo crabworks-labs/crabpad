@@ -1,6 +1,7 @@
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
+const SDK_BUILD_TARGET = 'packages/target'
 const PROTECTED_SOURCE_DIRS = Object.freeze(['backend', 'ui', 'assets', 'docs', 'tools', 'templates', 'packages', 'tests', '.git', '.cargo', '.tmp'])
 
 function inside(parent, candidate) {
@@ -12,17 +13,29 @@ function samePath(a, b) {
   return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
 }
 
-function resolveBuildPaths(repositoryRoot, outputDirectory = '', env = process.env) {
+function buildPaths(repositoryRoot, outputDirectory, env, scope) {
   const root = path.resolve(repositoryRoot)
-  const selected = env.CARGO_TARGET_DIR || 'target'
+  const sdk = scope === 'sdk'
+  const selected = env.CARGO_TARGET_DIR || (sdk ? SDK_BUILD_TARGET : 'target')
   const target = path.resolve(root, selected)
   const targetRoot = path.parse(target).root
   if (samePath(target, targetRoot) || samePath(target, root) || inside(target, root)) {
     throw new Error(`Build target cannot be a volume/repository root or an ancestor: ${target}`)
   }
+  const sdkTarget = path.join(root, SDK_BUILD_TARGET)
+  const sdkTmp = path.join(sdkTarget, 'tmp')
+  const isSdkTarget = path.relative(sdkTarget, target) === ''
+  // The SDK suite exercises the same commands inside disposable fixture targets.
+  const isSdkFixture = inside(sdkTmp, target) && path.relative(sdkTmp, target) !== ''
+  const canUsePackages = (scope !== 'app' && isSdkTarget) || isSdkFixture
   for (const name of PROTECTED_SOURCE_DIRS) {
     const source = path.join(root, name)
-    if (inside(source, target)) throw new Error(`Build target cannot be inside source directory ${name}: ${target}`)
+    if (inside(source, target) && !(name === 'packages' && canUsePackages)) {
+      throw new Error(`Build target cannot be inside source directory ${name}: ${target}`)
+    }
+  }
+  if (sdk && inside(path.join(root, 'target'), target)) {
+    throw new Error(`SDK build target cannot overlap the application target: ${target}`)
   }
   const distribution = outputDirectory
     ? path.resolve(root, outputDirectory)
@@ -41,6 +54,18 @@ function resolveBuildPaths(repositoryRoot, outputDirectory = '', env = process.e
     installer: path.join(target, 'installer'),
     productManifest: path.join(root, 'backend', 'Cargo.toml'),
   })
+}
+
+function resolveApplicationBuildPaths(repositoryRoot, outputDirectory = '', env = process.env) {
+  return buildPaths(repositoryRoot, outputDirectory, env, 'app')
+}
+
+function resolveSdkBuildPaths(repositoryRoot, env = process.env) {
+  return buildPaths(repositoryRoot, '', env, 'sdk')
+}
+
+function resolveVerificationBuildPaths(repositoryRoot, env = process.env) {
+  return buildPaths(repositoryRoot, '', env, 'verify')
 }
 
 function assertPlainTree(directory) {
@@ -67,4 +92,4 @@ function assertPlainTree(directory) {
   visit(selected)
 }
 
-module.exports = { resolveBuildPaths, assertPlainTree, PROTECTED_SOURCE_DIRS }
+module.exports = { resolveApplicationBuildPaths, resolveSdkBuildPaths, resolveVerificationBuildPaths, assertPlainTree }

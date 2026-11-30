@@ -148,11 +148,16 @@ test('application cleanup uses the output preflight without calling Cargo', asyn
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }))
 
   const calls = []
-  const runner = { async run(name) {
+  const runner = { async run(name, file, args, options) {
     calls.push(name)
+    const result = spawnSync(file, args, {
+      cwd: ROOT, env: { ...process.env, ...options.env }, encoding: 'utf8', windowsHide: true,
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
   } }
-  await assert.doesNotReject(clearTarget({ target }, runner))
-  assert.deepEqual(calls, ['0a build-output safety preflight'])
+  await clearTarget({ target }, runner, 'app')
+  assert.deepEqual(calls, ['0a Clean previous build outputs'])
   assert.equal(fs.existsSync(target), false)
 })
 
@@ -176,7 +181,7 @@ test('build cleanup rejects captured browser evidence before Cargo clean or targ
     throw new Error('protected capture stopped the build')
   } }
   await assert.rejects(clearTarget({ target }, runner), /protected capture/)
-  assert.deepEqual(calls, ['0a build-output safety preflight'])
+  assert.deepEqual(calls, ['0a Clean previous build outputs'])
   assert.equal(fs.readFileSync(capture, 'utf8'), '{"capture":"preserve"}\n')
 })
 

@@ -69,7 +69,7 @@ npm run release
 - `npm run sdk:build` 编译 Rust、执行 Rust 工作区全部 targets 测试和 SDK Node 用例，通过后更新 `packages/.artifacts/crabpad-sdk/`。SDK 构建不设总时限。共享源码、Rust 或编入二进制的资源发生变化时重跑。
 - `npm run release` 校验并复用 SDK 成品，重建五档 JS bundle、核对 CSS 规则表、封印 bundle、完成应用验收并输出目录包与 ZIP。限时 10 分钟。运行目录包中的 `crabpad.exe` 即可启动。可追加 `-- --installer` 生成 Inno Setup 安装器。
 
-SDK 默认使用 `target/sdk/`，应用默认使用 `target/app/`。`CARGO_TARGET_DIR` 非空时可为本轮选择独立目录，相对路径按仓库根解析。夹具、临时文件及子进程临时目录统一进入所选 `<target>/tmp/`。构建最多使用 2 个 Cargo jobs，Rust 测试最多 2 个线程，Node 测试最多 2 个 worker。系统可用内存低于 4096 MiB 时停止。
+SDK 默认先清理 `packages/target/`，再编译和验证。验证通过后更新 `packages/.artifacts/crabpad-sdk/`。应用发布先清理根 `target/`，再生成 `target/bundles/`、`target/dist-app/crabpad-vline/` 和 `target/dist-app/crabpad-vline.zip`。`CARGO_TARGET_DIR` 非空时可为本轮选择独立目录，相对路径按仓库根解析。夹具、临时文件及子进程临时目录统一进入所选 `<target>/tmp/`。构建最多使用 2 个 Cargo jobs，Rust 测试最多 2 个线程，Node 测试最多 2 个 worker。系统可用内存低于 4096 MiB 时停止。
 
 前端 JS 真源位于根 `crabpad.js`、`ui/native/` 和 `ui/src/`，不使用 Vite 作为产品打包入口；`node packages/crabpad-sdk/crabpad/build/build-ui.cjs` 仅用于单独重建五档 bundle。CSS 规则表仍是 Rust 编译期资源；手工更新后需重编消费它的 Rust 并运行 `node packages/crabpad-sdk/crabpad/build/seal-bundles.cjs`。
 
@@ -77,7 +77,7 @@ SDK 默认使用 `target/sdk/`，应用默认使用 `target/app/`。`CARGO_TARGE
 
 自动验证入口 `node packages/crabpad-sdk/crabpad/check/verify.cjs` 需要已有 release 二进制，执行 14 项功能/结构检查：QuickJS 装载预检、桥和覆盖率/台账、ASR 中文内容、Python 口径锁、Vue/TypeScript 类型检查与 Node 测试。**截图、窗口图像与交互保真不再作为自动闸门，由人工验证**；Browser Use / webref / layout 专项工具不属于正式全量构建的必跑步骤。
 
-验证原始输出与终态留在 `<target>/verify/`。再次执行正式构建会清空所选 `target/`；需要长期保留证据时，先用 `crabpad-tools.exe archive-evidence <批次标签>` 归档到 `.tmp/test-evidence/`。`node packages/crabpad-sdk/crabpad/build/clean-target.cjs --check-only` 可单独预检清理安全；存在受保护的采集材料、链接或异常目录时，正式清理会拒绝继续。
+验证原始输出与终态留在 `<target>/verify/`。再次执行正式应用发布会清理上一轮应用产物。需要长期保留证据时，先用 `crabpad-tools.exe archive-evidence <批次标签>` 归档到 `.tmp/test-evidence/`。`node packages/crabpad-sdk/crabpad/build/clean-target.cjs --check-only` 可单独预检清理安全；存在受保护的采集材料、链接或异常目录时，正式清理会拒绝继续。
 
 
 ## 工具目录

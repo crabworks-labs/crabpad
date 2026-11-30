@@ -1,5 +1,6 @@
 'use strict'
 const { testTempRoot } = require('../helpers/project-temp.cjs')
+const { ownedScratch } = require('../helpers/cargo-target.cjs')
 // Fixture-only behavior probes. No extraction/Cargo, production capture or cleanup.
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -9,7 +10,7 @@ const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const shared = require('../scaffold/helpers/generated-material-fixture.cjs')
 const ROOT = require('../helpers/repository-root.cjs')
-const BASE = path.join(testTempRoot(ROOT), 'generated-material-capture-fixtures')
+const BASE = ownedScratch(test, 'generated-material-capture-fixtures-')
 const MODULE = path.join(ROOT, 'packages/crabpad-sdk/licenses/generated-materials.cjs')
 const DRIVER = path.join(ROOT, 'packages/crabpad-sdk/crabpad/tools/materials/capture-generated-components.cjs')
 const ORIGINAL_TARGET = process.env.CARGO_TARGET_DIR

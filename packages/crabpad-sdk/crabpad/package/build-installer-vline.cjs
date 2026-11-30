@@ -3,7 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { resolveBuildPaths } = require('../lib/build-paths.cjs')
+const { resolveApplicationBuildPaths } = require('../lib/build-paths.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
 
@@ -34,7 +34,7 @@ function findIscc(env = process.env) {
 }
 
 function buildInstaller(options = {}) {
-  const paths = resolveBuildPaths(ROOT, options.outDir || '', process.env)
+  const paths = resolveApplicationBuildPaths(ROOT, options.outDir || '', process.env)
   const version = productVersion(paths.productManifest)
   const iscc = findIscc()
   if (!iscc) throw new Error('Inno Setup 6 ISCC.exe was not found')

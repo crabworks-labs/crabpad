@@ -1,7 +1,7 @@
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
-const { assertPlainTree, resolveBuildPaths } = require('./crabpad/lib/build-paths.cjs')
+const { assertPlainTree, resolveApplicationBuildPaths } = require('./crabpad/lib/build-paths.cjs')
 const { createRunner, runBuildPipeline } = require('./build/build-pipeline.cjs')
 const { MIN_FREE_MEMORY_MB } = require('./build/process-budget.cjs')
 const { artifactDirectory, sourceIdentity, loadArtifact, stageProduct, publishArtifact } = require('./sdk-artifact.cjs')
@@ -64,15 +64,14 @@ async function runWorkspaceTests(target, runner) {
   return file
 }
 
-async function clearTarget(paths, runner) {
+async function clearTarget(paths, runner, scope) {
   if (!fs.existsSync(paths.target)) {
     assertPlainTree(paths.target) // Validate every existing ancestor even when the selected leaf is new.
     return
   }
-  await runner.run('0a build-output safety preflight', process.execPath, [path.join(ROOT, 'packages/crabpad-sdk/crabpad/build/clean-target.cjs'), '--check-only'])
-  assertPlainTree(paths.target)
-  if (fs.existsSync(paths.target)) fs.rmSync(paths.target, { recursive: true, force: false })
-  if (fs.existsSync(paths.target)) throw new Error(`Build target was not cleared: ${paths.target}`)
+  const mode = scope === 'sdk' ? '--fresh-sdk' : '--fresh-app'
+  await runner.run('0a Clean previous build outputs', process.execPath,
+    [path.join(__dirname, 'crabpad/build/clean-target.cjs'), mode], { env: { CARGO_TARGET_DIR: paths.target } })
 }
 
 function assertGeneratedTableMatches(label, checkedIn, generated) {
@@ -109,7 +108,7 @@ function runSdkBuild(paths, runner) {
   let identity, seed, hmrExe
   return runBuildPipeline([
     () => { identity = sourceIdentity(ROOT) },
-    () => clearTarget(paths, runner),
+    () => clearTarget(paths, runner, 'sdk'),
     () => { fs.mkdirSync(path.join(target, 'tmp'), { recursive: true }) },
     node('1 Frontend fixtures for SDK tests', 'crabpad/build/build-ui.cjs'),
     { name: '2 Rust release workspace', command: 'cargo', args: ['build', '--offline', '--locked', '--release', '--workspace'] },
@@ -134,10 +133,10 @@ function runSdkBuild(paths, runner) {
 }
 
 async function prepareApplication() {
-  const paths = resolveBuildPaths(ROOT, '', process.env)
+  const paths = resolveApplicationBuildPaths(ROOT)
   const artifact = loadArtifact(artifactDirectory(ROOT), sourceIdentity(ROOT))
   const reserve = Number(process.env.CRABPAD_MIN_FREE_MEMORY_MB || MIN_FREE_MEMORY_MB)
-  await clearTarget(paths, createRunner(ROOT, process.env, null, reserve))
+  await clearTarget(paths, createRunner(ROOT, process.env, null, reserve), 'app')
   fs.mkdirSync(path.join(paths.target, 'tmp'), { recursive: true })
   stageProduct(artifact, paths.target)
 }

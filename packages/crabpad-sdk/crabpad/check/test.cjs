@@ -1,6 +1,6 @@
 'use strict'
 const path = require('node:path')
-const { resolveBuildPaths } = require('../lib/build-paths.cjs')
+const { resolveSdkBuildPaths, resolveVerificationBuildPaths } = require('../lib/build-paths.cjs')
 const { discoverTests, runTests, safeJournal } = require('../../testing/test-runner.cjs')
 
 const root = path.resolve(__dirname, '../../../..')
@@ -18,9 +18,7 @@ async function main() {
   const args = process.argv.slice(2)
   if (args.length > 1) throw new Error('Usage: test.cjs [all|app|sdk]')
   const scope = args[0] || 'all'
-  const { target } = resolveBuildPaths(root, '', {
-    ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || (scope === 'app' ? 'target/app' : 'target/sdk'),
-  })
+  const { target } = scope === 'sdk' ? resolveSdkBuildPaths(root) : resolveVerificationBuildPaths(root)
   const journal = safeJournal(target, process.env.CRABPAD_NODE_TEST_JOURNAL)
   process.exitCode = await runTests({ root, target, files: discoverRepositoryTests(scope), journal,
     checkReceipts: scope === 'sdk', unlimited: scope === 'sdk' })

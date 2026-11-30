@@ -2,7 +2,7 @@
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
-const { resolveBuildPaths, assertPlainTree } = require('../crabpad/lib/build-paths.cjs')
+const { resolveSdkBuildPaths, resolveApplicationBuildPaths, assertPlainTree } = require('../crabpad/lib/build-paths.cjs')
 const { createRunner } = require('../build/build-pipeline.cjs')
 const { MIN_FREE_MEMORY_MB: DEFAULT_MIN_FREE_MEMORY_MB } = require('../build/process-budget.cjs')
 const { prepareEnvironment, runBuild, runSdkBuild } = require('../crabpad-build.cjs')
@@ -55,8 +55,9 @@ function loadBuildPolicy(root = ROOT) {
 async function main(args = process.argv.slice(2)) {
   const options = validateOptions(parseArgs(args))
   const policy = loadBuildPolicy()
-  const selection = { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || (options.sdk ? 'target/sdk' : 'target/app') }
-  const paths = resolveBuildPaths(ROOT, options.outDir, selection)
+  const paths = options.sdk
+    ? resolveSdkBuildPaths(ROOT)
+    : resolveApplicationBuildPaths(ROOT, options.outDir)
   const env = prepareEnvironment(paths, policy)
   const budget = options.sdk ? null : policy.maxRunMs
   const runner = createRunner(ROOT, env, budget, policy.minFreeMemoryMb)

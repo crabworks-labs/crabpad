@@ -2,7 +2,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
-const { resolveBuildPaths, assertPlainTree } = require('../../../../packages/crabpad-sdk/crabpad/lib/build-paths.cjs')
+const { resolveApplicationBuildPaths, resolveSdkBuildPaths, resolveVerificationBuildPaths, assertPlainTree } = require('../../../../packages/crabpad-sdk/crabpad/lib/build-paths.cjs')
 const { testTempRoot } = require('../../../../packages/crabpad-sdk/tests/helpers/project-temp.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
@@ -10,7 +10,7 @@ const ROOT = path.resolve(__dirname, '../../../..')
 test('build paths are checkout-rooted for unset, empty, relative and absolute target values', () => {
   const base = path.resolve(ROOT, 'target/tmp/path-fixture')
   for (const selected of [undefined, '', 'target/tmp/path-fixture', base]) {
-    const result = resolveBuildPaths(ROOT, '', { CARGO_TARGET_DIR: selected })
+    const result = resolveApplicationBuildPaths(ROOT, '', { CARGO_TARGET_DIR: selected })
     const expected = selected ? path.resolve(ROOT, selected) : path.join(ROOT, 'target')
     assert.equal(result.target, expected)
     assert.equal(result.bundles, path.join(expected, 'bundles'))
@@ -21,17 +21,47 @@ test('build paths are checkout-rooted for unset, empty, relative and absolute ta
   }
 })
 
+test('application paths default to the repository target and reserve the SDK workspace', () => {
+  for (const selected of [undefined, '', 'target', path.join(ROOT, 'target')]) {
+    const result = resolveApplicationBuildPaths(ROOT, '', { CARGO_TARGET_DIR: selected })
+    assert.equal(result.target, path.join(ROOT, 'target'))
+    assert.equal(result.distribution, path.join(ROOT, 'target/dist-app'))
+  }
+  for (const sdk of ['packages/target', 'packages/target/nested']) {
+    assert.throws(() => resolveApplicationBuildPaths(ROOT, '', { CARGO_TARGET_DIR: sdk }), /packages/)
+    assert.throws(() => resolveApplicationBuildPaths(ROOT, sdk, {}), /under/)
+  }
+  const sdkFixture = 'packages/target/tmp/fixture/target'
+  assert.equal(resolveApplicationBuildPaths(ROOT, '', { CARGO_TARGET_DIR: sdkFixture }).target, path.join(ROOT, sdkFixture))
+  assert.throws(() => resolveApplicationBuildPaths(ROOT, '', { CARGO_TARGET_DIR: 'packages/target/tmp' }), /packages/)
+  assert.equal(resolveVerificationBuildPaths(ROOT, { CARGO_TARGET_DIR: 'packages/target' }).target, path.join(ROOT, 'packages/target'))
+  const selected = 'target/custom-app'
+  assert.equal(resolveApplicationBuildPaths(ROOT, '', { CARGO_TARGET_DIR: selected }).target, path.join(ROOT, selected))
+})
+
+test('SDK paths reserve only packages/target inside packages and protect application outputs', () => {
+  const expected = path.join(ROOT, 'packages/target')
+  for (const selected of [undefined, '', 'packages/target', expected]) {
+    assert.equal(resolveSdkBuildPaths(ROOT, { CARGO_TARGET_DIR: selected }).target, expected)
+  }
+  for (const selected of ['packages', 'packages/target/nested', 'packages/.artifacts', 'target', 'target/dist-app']) {
+    assert.throws(() => resolveSdkBuildPaths(ROOT, { CARGO_TARGET_DIR: selected }), /source|application/)
+  }
+  const isolated = path.join(path.dirname(ROOT), 'test-build-target')
+  assert.equal(resolveSdkBuildPaths(ROOT, { CARGO_TARGET_DIR: isolated }).target, isolated)
+})
+
 test('target path rejects root, repository, ancestor, and source-owned directories', () => {
   for (const target of ['.', '..', 'backend', 'backend/build', 'ui/tests', 'tools', '.tmp/evidence', 'packages/crabpad-sdk', 'tests/acceptance']) {
-    assert.throws(() => resolveBuildPaths(ROOT, '', { CARGO_TARGET_DIR: target }), /cannot|source|root|repository/i, target)
+    assert.throws(() => resolveApplicationBuildPaths(ROOT, '', { CARGO_TARGET_DIR: target }), /cannot|source|root|repository/i, target)
   }
 })
 
 test('package output must stay under the selected target and cannot overlap build inputs', () => {
   for (const output of ['outside', 'target', 'target/release', 'target/release/pkg', 'target/bundles', 'target/bundles/pkg']) {
-    assert.throws(() => resolveBuildPaths(ROOT, output, {}), /under|overlap|input/i, output)
+    assert.throws(() => resolveApplicationBuildPaths(ROOT, output, {}), /under|overlap|input/i, output)
   }
-  const result = resolveBuildPaths(ROOT, 'target/tmp/custom-dist', {})
+  const result = resolveApplicationBuildPaths(ROOT, 'target/tmp/custom-dist', {})
   assert.equal(result.distribution, path.join(ROOT, 'target/tmp/custom-dist'))
 })
 
