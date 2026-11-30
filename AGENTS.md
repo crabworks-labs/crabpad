@@ -90,7 +90,8 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   五档 bundle 全是构建产物、**一律落 `target/bundles/` 且不入库**：改任何 JS 源后在根跑
   `node packages/crabpad-sdk/crabpad/build/build-ui.cjs` 重打；未重打时宿主按「bundle 缺失」可读地 fatal，不回退旧副本
 - **SDK 与业务分别发布**：`npm run sdk:build` 编译并验证 Rust 工作区、共享编译器、原生运行时和脚手架，通过后更新 `packages/.artifacts/crabpad-sdk/`。SDK 没有总墙钟上限。`npm run release` 读取根 `crabpad.config.cjs`，校验成品后清理应用 target、复用预编译宿主、重打 bundle、核对规则表、完成业务自动验收和目录包/ZIP，限时 10 分钟。可追加 `-- --installer` 生成安装器。
-  Cargo jobs=2、Rust 测试线程=2、Node worker=2。系统可用内存低于 4096 MiB 时停止并保存本轮证据。下一轮使用空的隔离 target 重新验证，不根据旧收据跳测。
+  Cargo jobs=2、Rust 测试线程=2、Node worker=2。系统可用内存低于 4096 MiB 时停止并保存本轮证据。
+  **SDK 测试状态收据**（`packages/crabpad-sdk/crabpad/lib/sdk-test-state.cjs` → `packages/.artifacts/sdk-test-state.json`）：SDK 两组测试（Rust 工作区、SDK Node）通过后按「源码身份 + 平台 + 工具链（rustc/cargo/node 版本）+ 测试命令」记一条收据；下次 `npm run sdk:build` 四者完全一致且两组都有通过记录即跳过测试阶段（成品也仍有效时整轮直接报 up to date，不清理不重编）。身份/平台/工具链/命令任一变化、文件缺失或损坏、任一组没有通过记录 ⇒ 测试全部照常跑；失败永不写收据；`npm run sdk:build -- --force` 无视收据强制重跑。收据只钉源码身份，测试数据（如 `assets/asr/fixtures` 语料）变化不触发重跑，需要时用 `--force`。
 - **自动验证当前 14 项**：五个真实 QuickJS 装载预检 + 四个覆盖率/台账工具 + 两条 ASR 检查（装载与真中文内容）+ `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` + Vue/TypeScript 检查 + 一个统一 Node 测试入口。
   `node packages/crabpad-sdk/crabpad/check/verify.cjs` 只检查已构建的 release；正式入口 `npm run release` 编排并在每个阶段继承总时限和内存保护。根配置指定应用入口和保护参数。截图、窗口图像比较和桌面交互不再自动运行，留给用户人工验证，不计入自动通过。webref/layout 专项仍可独立使用，但缺少外部采集不会阻塞正式构建。
 - **测试与执行框架分开**：UI 业务用例放在 `ui/tests/`；CrabPad 产品验收及 SDK 构建、编译器、运行时、脚手架和测试框架回归统一放在 `packages/crabpad-sdk/tests/` 的对应域目录；生成项目示例用例放 `packages/crabpad-sdk/templates/vue/tests/`。`packages/crabpad-sdk/testing/` 提供唯一 Node 测试框架及报告器，`packages/crabpad-sdk/crabpad/check/test.cjs` 是仓库模式入口。`app` 扫描 `ui/tests/` 与 `packages/crabpad-sdk/tests/crabpad/`，`sdk` 扫描其余 SDK 用例，无参数时扫描两组。两个 worker 并行，逐文件收据落在 `<target>/verify/node-test-files.jsonl`，并核对文件集合、同一 PID、TAP 终态与退出码。SDK 打包复制同一框架，生成项目只执行自己的 `tests/`，且组包前必须通过。测试用例不放入任何工具目录；不保留 `.ps1` 构建/测试入口。
@@ -394,7 +395,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
     必须据 `started` 把 target 放回 pending，否则「第二次改根时首次迁移还在跑」会静默丢掉这次
     自动迁移（复核第二轮 N1）。桥命令路径取 `.0` 照常投递拒绝包。
 - **统一构建路径与清理**：`packages/crabpad-sdk/crabpad/lib/build-paths.cjs` 的 `resolveApplicationBuildPaths` 和 `resolveSdkBuildPaths` 统一解析仓库根与各自的构建目录；host `paths.rs` 和 tools `Repo::discover` 消费选定的 `CARGO_TARGET_DIR`，相对值按仓库根解释。正式构建先校验目录及祖先，拒绝源码重叠和链接，再清空各自的 target。`packages/crabpad-sdk/crabpad/build/clean-target.cjs` 不跟随 junction。
-- **内存与并发保护**：应用发布总限时 10 分钟，SDK 无总限时。Cargo jobs=2、Rust 测试线程=2、Node worker=2。系统可用内存低于 4096 MiB 时停下并终止子进程树。这是并发/剩余可用内存保护，不是 4 GiB 的进程树硬上限。失败后不得续跑或根据旧收据跳测。
+- **内存与并发保护**：应用发布总限时 10 分钟，SDK 无总限时。Cargo jobs=2、Rust 测试线程=2、Node worker=2。系统可用内存低于 4096 MiB 时停下并终止子进程树。这是并发/剩余可用内存保护，不是 4 GiB 的进程树硬上限。失败后不得续跑；测试阶段只能凭上条所述与当前输入完全一致的 SDK 测试状态收据跳过，不得凭任何其他旧收据跳测。
 - **测试和工具目录边界**：产品全量发布由根 `crabpad.config.cjs` 配置，并通过 SDK 的 `cli/build-crabpad.cjs` 执行；CrabPad 产品配置与适配命令位于 SDK 的 `crabpad/` profile，其 `build/`、`check/`、`package/`、`reference/`、`tools/` 按职责放置产品实现。SDK 通用实现位于 `packages/crabpad-sdk/{build,testing,project,export,cli}/`，SDK 导出在 `packages/crabpad-sdk/cli/package-sdk.cjs`，回归在 `packages/crabpad-sdk/tests/`。CrabPad 专用 ASR、生成、物料与 Vue 原生工具统一位于 `packages/crabpad-sdk/crabpad/tools/`；仓库根不保留 `tests/` 或 `tools/`，也不保留重复转发器、`.ps1`、截图探针或临时诊断入口。
 - **随包资产必须 fail-closed**：`packages/crabpad-sdk/crabpad/package/package-app.cjs` 校验必需字体、插件目录与 ASR 白名单后再拷贝，缺件立即中止，不静默跳过。字体授权/来源与哈希闸仍须分别维护；哈希一致不替代来源追溯。
 - **闸门输出即证据**：FAIL 必须自带归因，复合判据拆成可定位的子项；只打印不参与成功终态的段落不能影响退出码。截图、窗口像素和桌面交互已从自动闸门移除，用户人工确认；不能把未执行的视觉面报告为自动 PASS。

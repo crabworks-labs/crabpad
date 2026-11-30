@@ -14,10 +14,11 @@ const ROOT = path.resolve(__dirname, '../../..')
 const MAX_RUN_MS = 10 * 60 * 1000
 
 function parseArgs(args) {
-  const options = { sdk: false, installer: false, outDir: '' }
+  const options = { sdk: false, installer: false, outDir: '', force: false }
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--sdk') { options.sdk = true; continue }
     if (args[i] === '--installer') { options.installer = true; continue }
+    if (args[i] === '--force') { options.force = true; continue }
     if (args[i] === '--test') continue // Existing callers already request full verification.
     if (args[i] === '--out-dir') {
       if (i + 1 >= args.length || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error('--out-dir requires a value')
@@ -31,6 +32,7 @@ function parseArgs(args) {
 
 function validateOptions(options) {
   if (options.sdk && (options.installer || options.outDir)) throw new Error('--sdk uses a fixed SDK output; --installer and --out-dir are application options')
+  if (options.force && !options.sdk) throw new Error('--force rebuilds and retests the SDK; it applies to --sdk only')
   return options
 }
 
@@ -65,7 +67,7 @@ async function main(args = process.argv.slice(2)) {
   assertPlainTree(directory)
   fs.mkdirSync(directory, { recursive: true })
   const succeeded = await withResourceLock('workspace-build',
-    () => options.sdk ? runSdkBuild(paths, runner) : runBuild(options, paths, runner), { directory, timeoutMs: 1 })
+    () => options.sdk ? runSdkBuild(paths, runner, { force: options.force }) : runBuild(options, paths, runner), { directory, timeoutMs: 1 })
   if (!succeeded) throw new Error('Build stopped before completing all required stages')
   console.log(`\nBuild target: ${paths.target}`)
   if (!options.sdk) console.log(`Runnable folder: ${paths.package}`)

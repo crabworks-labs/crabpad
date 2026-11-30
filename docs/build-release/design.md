@@ -15,6 +15,8 @@ npm run release
 
 SDK 构建编译 Rust 工作区，核对规则表，运行工作区全部 targets 的测试和 SDK Node 回归，导出并验证 `packages/.artifacts/crabpad-sdk/`。成品包含独立脚手架与 CrabPad 预编译 profile。校验清单绑定平台、SDK 输入和成品文件 SHA-256，成品缺失、过期或字节不匹配时应用发布立即报错。
 
+两组测试通过后，`crabpad/lib/sdk-test-state.cjs` 把结果记到 `packages/.artifacts/sdk-test-state.json`，收据钉住源码身份、平台、工具链版本和测试命令。再次执行时四者一致且两组都有通过记录就跳过测试阶段；成品仍有效时整轮不清理不重编，直接报 up to date。任一项变化、收据缺失或损坏都会完整重跑，失败不写收据，`npm run sdk:build -- --force` 无视收据。收据不覆盖源码身份之外的测试数据（如 ASR 语料）。
+
 应用发布清理自己的输出目录并复制已验证的二进制，随后构建前端 bundle、逐字节核对 CSS 规则表、封印 bundle、运行 14 项自动验收，输出目录包和 ZIP。使用 `-- --installer` 可以追加 Inno Setup 安装器。应用发布总限时 10 分钟，SDK 构建不设总限时。两者均保留至少 4096 MiB 系统可用内存。
 
 SDK 默认清理 `packages/target/` 后编译，验收通过后更新 `packages/.artifacts/crabpad-sdk/`。应用发布默认清理根 `target/` 后构建，目录包和 ZIP 输出到 `target/dist-app/`。`CARGO_TARGET_DIR` 非空时覆盖本轮输出位置，相对路径按仓库根解析。夹具和子进程临时文件使用所选 `<target>/tmp/`。清理先校验本轮待删除的目录和文件，发现链接、源码重叠或受保护的采集文件时拒绝运行。

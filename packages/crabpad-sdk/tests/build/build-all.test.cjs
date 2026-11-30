@@ -7,15 +7,19 @@ const { spawnSync } = require('node:child_process')
 const { testTempRoot } = require('../../../../packages/crabpad-sdk/tests/helpers/project-temp.cjs')
 const { parseArgs, validateOptions, resolveBuildPolicy, loadBuildPolicy, MAX_RUN_MS, DEFAULT_MIN_FREE_MEMORY_MB } = require('../../cli/build-crabpad.cjs')
 const {
-  prepareEnvironment, runWorkspaceTests, clearTarget, assertGeneratedTableMatches, verifyStyleTables,
+  prepareEnvironment, runWorkspaceTests, clearTarget, assertGeneratedTableMatches, verifyStyleTables, runSdkBuild, TEST_COMMANDS, TEST_STAGES,
 } = require('../../../../packages/crabpad-sdk/crabpad-build.cjs')
+const { resolveSdkBuildPaths } = require('../../../../packages/crabpad-sdk/crabpad/lib/build-paths.cjs')
+const { INPUTS: SDK_INPUTS } = require('../../../../packages/crabpad-sdk/sdk-artifact.cjs')
+const testState = require('../../../../packages/crabpad-sdk/crabpad/lib/sdk-test-state.cjs')
 const ROOT = path.resolve(__dirname, '../../../..')
 
 test('build-all exposes one Node build/test entry with the documented flags', () => {
   const options = parseArgs(['--installer', '--out-dir', 'target/release-out'])
   assert.deepEqual(options, {
-    sdk: false, installer: true, outDir: 'target/release-out',
+    sdk: false, installer: true, outDir: 'target/release-out', force: false,
   })
+  assert.deepEqual(parseArgs(['--sdk', '--force']), { sdk: true, installer: false, outDir: '', force: true })
   assert.throws(() => parseArgs(['--prepare-checks']), /Unknown option/)
   assert.throws(() => parseArgs(['--finish-checks']), /Unknown option/)
   assert.throws(() => parseArgs(['--not-a-build-option']), /Unknown option/)
@@ -24,6 +28,8 @@ test('build-all exposes one Node build/test entry with the documented flags', ()
 
 test('build-all rejects contradictory package options and enforces the run budgets', () => {
   assert.throws(() => validateOptions(parseArgs(['--sdk', '--installer'])), /fixed SDK output/)
+  assert.throws(() => validateOptions(parseArgs(['--force'])), /applies to --sdk only/)
+  assert.doesNotThrow(() => validateOptions(parseArgs(['--sdk', '--force'])))
   assert.doesNotThrow(() => validateOptions(parseArgs(['--test'])))
   assert.ok(Number.isSafeInteger(MAX_RUN_MS) && MAX_RUN_MS === 10 * 60 * 1000)
   assert.ok(Number.isSafeInteger(DEFAULT_MIN_FREE_MEMORY_MB) && DEFAULT_MIN_FREE_MEMORY_MB === 4096)
@@ -67,22 +73,30 @@ test('SDK workspace tests keep two threads and require the current Cargo HMR exe
     target: { name: 'starter-hmr', kind: ['test'] }, profile: { test: true }, executable }
   const runner = { async run(name, file, args, io) {
     calls.push([name, file, args, io])
-    if (name === '3 Rust workspace tests') {
+    if (name === TEST_STAGES['rust-workspace-tests']) {
       io.onStdoutLine('running 1 test')
+      io.onStdoutLine('test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s')
       io.onStdoutLine(JSON.stringify({ ...art, target: { name: 'other', kind: ['test'] } }))
       io.onStdoutLine(JSON.stringify(art))
     }
   } }
-  assert.equal(await runWorkspaceTests(target, runner), executable)
-  const rustTests = calls.find(([name]) => name === '3 Rust workspace tests')
+  const result = await runWorkspaceTests(target, runner)
+  assert.equal(result.executable, executable)
+  assert.deepEqual({ binaries: result.binaries, passed: result.passed, failed: result.failed, ignored: result.ignored },
+    { binaries: 1, passed: 5, failed: 0, ignored: 1 }, 'the libtest summary lines become the receipt counts')
+  const rustTests = calls.find(([name]) => name === TEST_STAGES['rust-workspace-tests'])
   assert.ok(rustTests, 'the all-target workspace test step must run')
   assert.ok(rustTests[2].includes('--workspace'))
   assert.ok(rustTests[2].includes('--all-targets'))
   assert.ok(rustTests[2].includes('--test-threads=2'), 'Rust tests must not be forced to one thread')
   assert.ok(rustTests[2].includes('--message-format=json-render-diagnostics'))
+  // A run whose summary lines were not observed is not evidence.
+  await assert.rejects(runWorkspaceTests(target, { async run(name, file, args, io) {
+    io.onStdoutLine(JSON.stringify(art))
+  } }), /no libtest summary/)
   for (const bad of [[], [{ ...art, executable: path.join(target, '..', 'stale.exe') }], [art, art]]) {
     await assert.rejects(runWorkspaceTests(target, { async run(name, file, args, io) {
-      assert.equal(name, '3 Rust workspace tests', 'invalid artifacts must stop before packaging or verification')
+      assert.equal(name, TEST_STAGES['rust-workspace-tests'], 'invalid artifacts must stop before packaging or verification')
       for (const record of bad) io.onStdoutLine(JSON.stringify(record))
     } }), /starter-hmr/)
   }
@@ -230,4 +244,106 @@ test('native stylesheet coverage report stays at the selected target root', asyn
   await verifyStyleTables(target, runner)
   assert.equal(calls.length, 2)
   assert.equal(fs.readFileSync(path.join(target, 'native-styles.json'), 'utf8'), '{}\n')
+})
+
+// Behavior probe for the SDK test receipt: a passing run records it, a matching
+// receipt skips the test stages, and any mismatch or --force runs them again.
+test('SDK build records test state once and skips test stages only behind a matching receipt', async t => {
+  const scratch = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'sdk-build-state-'))
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }))
+  const root = path.join(scratch, 'repo')
+  const directories = new Set(['.cargo', 'backend', 'assets/icons', 'assets/fonts', 'assets/licenses', 'ui/public/plugins', 'packages/crabpad-sdk'])
+  for (const input of SDK_INPUTS) {
+    const file = path.join(root, input)
+    fs.mkdirSync(directories.has(input) ? file : path.dirname(file), { recursive: true })
+    if (!directories.has(input)) fs.writeFileSync(file, `fixture ${input}\n`)
+  }
+  const paths = resolveSdkBuildPaths(root, {})
+  const nativeTable = path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl')
+  const naiveTable = path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-naive.tbl')
+  const fakeRunner = calls => ({
+    check() { calls.push('check') },
+    async run(name, file, args, io = {}) {
+      calls.push(name)
+      if (name === '2 Rust release workspace') {
+        fs.mkdirSync(path.join(paths.target, 'release'), { recursive: true })
+        for (const exe of ['crabpad.exe', 'crabpad-tools.exe']) fs.writeFileSync(path.join(paths.target, 'release', exe), exe)
+      } else if (name === '2b Generate native CSS table') {
+        fs.mkdirSync(path.dirname(args[2]), { recursive: true })
+        fs.writeFileSync(args[2], '{}\n')
+        const generated = path.join(args[1], 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl')
+        fs.mkdirSync(path.dirname(generated), { recursive: true })
+        fs.copyFileSync(nativeTable, generated)
+      } else if (name === '2c Generate Naive CSS table') {
+        const generated = path.join(args[args.indexOf('--out-root') + 1], 'crates/crabpad-runtime/src/vline/native-naive.tbl')
+        fs.mkdirSync(path.dirname(generated), { recursive: true })
+        fs.copyFileSync(naiveTable, generated)
+      } else if (name === TEST_STAGES['rust-workspace-tests']) {
+        io.onStdoutLine('test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s')
+        const executable = path.join(paths.target, 'release', 'deps', 'starter_hmr-fixture.exe')
+        fs.mkdirSync(path.dirname(executable), { recursive: true })
+        fs.writeFileSync(executable, 'fixture')
+        io.onStdoutLine(JSON.stringify({ reason: 'compiler-artifact', manifest_path: path.join(ROOT, 'backend/crates/crabpad-runtime/Cargo.toml'),
+          target: { name: 'starter-hmr', kind: ['test'] }, profile: { test: true }, executable }))
+      } else if (name === TEST_STAGES['sdk-node-tests']) {
+        const journal = io.env.CRABPAD_NODE_TEST_JOURNAL
+        fs.mkdirSync(path.dirname(journal), { recursive: true })
+        fs.writeFileSync(journal, [
+          { kind: 'file-end', file: 'a.test.cjs', status: 'PASS' },
+          { kind: 'runner-summary', run: 'fixture-run', success: true, counts: { tests: 2, passed: 2, failed: 0 } },
+        ].map(record => JSON.stringify(record)).join('\n') + '\n')
+      } else if (name === '6 Export verified starter') {
+        fs.mkdirSync(path.join(args[1], 'starter'), { recursive: true })
+        fs.writeFileSync(path.join(args[1], 'README.md'), 'candidate\n')
+      }
+    },
+  })
+  const stateFile = testState.stateFile(root)
+  const artifact = path.join(root, 'packages', '.artifacts', 'crabpad-sdk')
+  const testStages = calls => calls.filter(name => name === TEST_STAGES['rust-workspace-tests'] || name === TEST_STAGES['sdk-node-tests'])
+  const both = [TEST_STAGES['rust-workspace-tests'], TEST_STAGES['sdk-node-tests']]
+  const covers = () => testState.covers(testState.load(root),
+    testState.describe({ identity: testState.load(root)?.identity, toolchain: testState.toolchain(), commands: TEST_COMMANDS })).ok
+
+  // 1. No receipt: every stage runs and the passing run writes one.
+  const first = []
+  assert.equal(await runSdkBuild(paths, fakeRunner(first), { root }), true)
+  assert.deepEqual(testStages(first), both)
+  assert.equal(covers(), true, 'a passing run must leave a receipt that covers its inputs')
+  const receipt = testState.load(root)
+  assert.equal(receipt.families['rust-workspace-tests'].passed, 3)
+  assert.equal(receipt.families['sdk-node-tests'].files, 1)
+  assert.ok(fs.existsSync(path.join(artifact, 'sdk.manifest.json')))
+
+  // 2. Receipt + valid artifact: nothing runs.
+  const second = []
+  assert.equal(await runSdkBuild(paths, fakeRunner(second), { root }), true)
+  assert.deepEqual(second, [])
+
+  // 3. Artifact missing: compile/export/publish run while the test stages stay skipped.
+  fs.rmSync(artifact, { recursive: true, force: true })
+  const third = []
+  assert.equal(await runSdkBuild(paths, fakeRunner(third), { root }), true)
+  assert.ok(third.includes('2 Rust release workspace') && third.includes('6 Export verified starter'))
+  assert.deepEqual(testStages(third), [])
+  assert.ok(fs.existsSync(path.join(artifact, 'sdk.manifest.json')))
+
+  // 4. --force reruns the tests and rewrites the receipt.
+  const forced = []
+  assert.equal(await runSdkBuild(paths, fakeRunner(forced), { root, force: true }), true)
+  assert.deepEqual(testStages(forced), both)
+
+  // 5. A corrupt receipt runs the tests again.
+  fs.writeFileSync(stateFile, '{ corrupt')
+  const corrupt = []
+  assert.equal(await runSdkBuild(paths, fakeRunner(corrupt), { root }), true)
+  assert.deepEqual(testStages(corrupt), both)
+
+  // 6. Any source identity change runs the tests again and re-keys the receipt.
+  const before = testState.load(root).identity
+  fs.appendFileSync(path.join(root, 'Cargo.toml'), '# changed\n')
+  const changed = []
+  assert.equal(await runSdkBuild(paths, fakeRunner(changed), { root }), true)
+  assert.deepEqual(testStages(changed), both)
+  assert.notEqual(testState.load(root).identity, before)
 })

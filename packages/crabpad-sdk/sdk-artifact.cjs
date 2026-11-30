@@ -119,4 +119,4 @@ function publishArtifact(root, seed, release, identity, beforeCommit) {
   return destination
 }
 
-module.exports = { artifactDirectory, sourceIdentity, writeReceipt, loadArtifact, stageProduct, publishArtifact, PRODUCT_FILES }
+module.exports = { artifactDirectory, sourceIdentity, writeReceipt, loadArtifact, stageProduct, publishArtifact, PRODUCT_FILES, INPUTS }
