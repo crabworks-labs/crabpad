@@ -239,7 +239,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `prepare-real-materials-r2.sh`（UNVERIFIED_PREPARATION_ONLY，钉 size+sha256
   的单链 node.exe 副本——原 node.exe 是 nvm4w 硬链接 nlink=2，工具要求
   `nlink===1` ordinary 文件；checkpoint `target/native-autonomous-20261115/`
-  只读）→ `capture-promote-real.cjs`（`captureGeneratedMaterials` 唯一授权；**注意（2026-11-30）：两个脚本已随 `tools/` 删除、不在当前工作树，checkpoint 也随根 `target/` 整删消失——改动钉身份的校验器前必须先从 git 历史恢复此链**）
+  只读）→ `capture-promote-real.cjs`（`captureGeneratedMaterials` 唯一授权；**注意（2026-12-01 更正）：两个脚本从未入库（`git log --all` 无记录）、不在工作树，checkpoint 也随根 `target/` 整删消失——要改钉身份的校验器只能按上述叙事重写整条链；M1 的 O(N²) 应改用夹具嵌套布局清掉，不依赖此链**）
   提升口）→ **`assets/licenses/generated-components/`（80 文件，component=
   活表 166657/683e3b2a，A/B 封存原件 byteEqual）**。两处同族放行：raw trace
   的 `coverage` 自曝键（normalizer+helper 的闭合 shape 加 optional——
