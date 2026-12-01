@@ -125,9 +125,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `..`/绝对路径、**叶子** lstat（普通文件、可读；符号链接叶子与 nlink>1 拒绝）、删除类工具
   （`clean-target`）拒绝链接的删除根与树内链接条目；**不再**对每个文件从盘符根逐段重走祖先去拒
   junction/符号链接——pnpm/Dev Drive/junction 迁移 `target/` 等正当环境必须可用，且该重走是
-  fs 调用放大 10–100× 的根因。例外：被物料记录钉住身份的三个校验器
-  （`generated-materials` / `trace-generated-modules` / `check-generated-modules`）仍走旧口径，改动前
-  必须先恢复真实捕获链。保留名大小写问题用归一化比较解决，不靠重走文件系统。
+  fs 调用放大 10–100× 的根因。保留名大小写问题用归一化比较解决，不靠重走文件系统。
 - 恢复老侧校验的入口（**不要把归档文件拷回工作树**）：`crabpad-tools.exe coverage-reach <归档目录|文件>`
   或 `CRABPAD_OLD_BRIDGE=…`（`backend/crates/crabpad-tools/src/coverage.rs` 的
   `old_bridge_candidates()` + `resolve_old_bridge()`）；当前派发定位由 tools 的 `DISPATCH_SOURCE`
@@ -235,7 +233,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   ② 同族归因形状——`scaffold-project.cjs` 的 `generatedProblem` 补
   `componentPath:'components.tbl'`（全族唯一缺者），漂移三轮
   「component copy/last source check/last copied-material check」确定性绿；
-  ③ **生成物料真实捕获链打通**（dsh 会话始终未跑成的一段）：
+  ③ **生成物料真实捕获链打通**（**已于 2026-12-01 整体退役**，改为构建时从依赖图生成许可证清单；本条仅作历史记录）（dsh 会话始终未跑成的一段）：
   `prepare-real-materials-r2.sh`（UNVERIFIED_PREPARATION_ONLY，钉 size+sha256
   的单链 node.exe 副本——原 node.exe 是 nvm4w 硬链接 nlink=2，工具要求
   `nlink===1` ordinary 文件；checkpoint `target/native-autonomous-20261115/`
@@ -429,12 +427,12 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 | `backend/crates/crabpad-stylec/src/` | 共享 CSS 解析/表编码，独立编译器壳与 tools styles 复用 |
 | `backend/crates/crabpad-host/src/` | 产品 appio/appicon/mem/surface/vline 接线、entry/ 模式与 appshell/ 唯一状态/事件/桥/后台/绘制/截图 |
 | `backend/crates/crabpad-tools/src/` | 真 QuickJS 装载、coverage/ledger、styles、资源/ASR、归档、stacking、K0 CLI |
-| `packages/crabpad-sdk/crabpad/tools/` | ASR、生成、检查、物料和 Vue 原生编译工具；不放测试目录 |
+| `packages/crabpad-sdk/crabpad/tools/` | ASR、生成、检查和 Vue 原生编译工具；不放测试目录 |
 | `crabpad.config.cjs` | 仓库应用入口与正式构建保护参数，由 SDK 构建入口读取 |
 | `crabpad.js` / `ui/native/` / `ui/src/` | 五档 JS 真源、renderer/host shims、Vue 组件、协议镜像、styles.css |
 | `ui/tests/` / `packages/crabpad-sdk/tests/` | 分别放 UI 业务用例、CrabPad 产品验收、SDK 回归和共享测试辅助 |
 | `ui/public/plugins/` | 16 个系统语言插件真源；发布拷 exe 同级 plugins，不从外网读取 |
-| `assets/` / `assets/fonts/` / `assets/licenses/` | 图标、两份 Noto+OFL、来源物料；ASR approved 缓存忽略规则保留 |
+| `assets/` / `assets/fonts/` / `assets/licenses/` | 图标、两份 Noto+OFL、随包许可原文与 `sources.json`；ASR approved 缓存忽略规则保留 |
 | `packages/crabpad-sdk/` | SDK CLI、共用 Vue/CSS-render 原生适配与 Vue 脚手架模板；生成项目仍使用 `native/vue-native/` 与 `native/cli.cjs` |
 | `target/` | 缺省唯一构建目录，或明确选择的 CARGO_TARGET_DIR；`release/` 兼作成品目录（解压版 ZIP + 安装器 + SHA256SUMS）；清理前搬证据 |
 | `docs/` | 八模块 design/ui/plan 和 native-runtime/parity-ledger；历史数字与本轮结果分开 |
@@ -465,7 +463,7 @@ runtime → assets；workspace → editor/text；meeting → assets。业务无 
 | 插件注册 / policy / 真资源测试 | `backend/crates/crabpad-plugins/src/registry.rs`：load_at / list_payload / read_asset；同 crate policy.rs；`backend/tests/plugins.rs`；host resources.rs 注入根，不反向依赖 store |
 | 截图 / PNG | `backend/crates/crabpad-host/src/appshell/shotreg.rs` 与 shotreg/：ShotState / shot_step / 子判据；`backend/crates/crabpad-runtime/src/render/shot.rs`：write |
 | 闸门 / K0 CLI | `backend/crates/crabpad-tools/src/`：check / coverage / styles / evidence / k0；`backend/src/bin/` 只转 args 和 exit |
-| 物料真实链 | `packages/crabpad-sdk/crabpad/tools/materials/collect-generated-components.cjs` → `check-generated-modules.cjs` → `capture-generated-components.cjs` PREPARE → `packages/crabpad-sdk/licenses/generated-materials.cjs::captureGeneratedMaterials` 唯一提升 |
+| 第三方许可证清单 | `packages/crabpad-sdk/licenses/license-materials.cjs`：captureCargo / writeDistribution / readDistribution（构建时从 Cargo 包表与 esbuild metafile 生成 `third-party/`）；`licenses/audit-scaffold-licenses.cjs`：jsPackages；`export/cargo-licenses.cjs`：cargoPackages |
 | 闸门编排 | 根 `crabpad.config.cjs` / `packages/crabpad-sdk/cli/build-crabpad.cjs` / `packages/crabpad-sdk/crabpad/check/verify.cjs` / `packages/crabpad-sdk/crabpad/check/test.cjs`；`packages/crabpad-sdk/tests/build/verify-gates.test.cjs` 证明判据区分力 |
 
 ## 构建 / 验证（本机）
@@ -496,10 +494,12 @@ npm run release
   长文件拆分让 worker 填满；runner 按上轮收据逐文件时长最长优先排程；offscreen example
   矩阵经并发对照后不持 `gpu-renderer` 锁（窗口类仍持）。每个结构改动配塌样（改共享基底一字节
   → 依赖用例仍以原归因失败），用例数与断言逐条不变。
-- **捕获身份与历史不可改写**：修改 backend material helper/normalizer/trace/checker/collector
-  或被钉住的输入后重跑真实 collect → PREPARE → 唯一 captureGeneratedMaterials。
-  旧 raw A/B/proof/receipt 整体按字节留底，不手工改历史字段；Git index/checkout 字节往返要真跑。
-  CANDIDATE_ONLY、licensesComplete:false、runtimeVerified:false 和 OS/非模块闭包未认证边界保留。
+- **第三方许可证清单按主流做法在构建时生成（2026-12-01 起）**：`license-materials.cjs` 从依赖图
+  （Cargo 包表 + esbuild metafile 里实际消费的 npm 包）生成 `third-party/`（inventory.json + 许可原文 +
+  NOTICES.md）随包分发；`native/components.tbl` 是 UI 编译步骤的普通构建产物。已退役「生成物料」证明链
+  （自指校验器、A/B 逐字节复现、collect/trace/check 工具与 `assets/licenses/generated-components/`，
+  git 历史可查；清单归档 `.tmp/test-evidence/2026-12-01-materials-retirement/`）。
+  `licensesComplete:false`、`runtimeVerified:false`、CANDIDATE_ONLY 与「清单不是再分发放行」的边界保留。
 - **改判据的那一批必须留红样**：新闸门/新断言落地时，同批附一条「它塌起来长什么样」的
   探针或日志，进批次上下文留底（`target/verify/batch*-context/` 先例）。
 - **如遇冲突先问**：方案与协议/模块边界/依赖新增/删文件冲突时先请示，不要自作主张。

@@ -87,11 +87,11 @@ SDK 先清 `packages/target/` 的 scratch 但保留 Cargo 缓存（`release/`、
 - `packages/crabpad-sdk/build/`、`testing/`、`project/`：生成项目与 CrabPad 共用的构建、测试和项目流程实现；
 - `packages/crabpad-sdk/crabpad/`：CrabPad 的构建配置、产品验收、目录包和可选跨引擎检查；
 - `packages/crabpad-sdk/cli/`：SDK 初始化、项目命令与 SDK 导出入口；
-- `packages/crabpad-sdk/crabpad/tools/`：CrabPad 专用的 ASR 模型分片、图标与源码生成、物料、检查和 Vue 原生编译工具；
+- `packages/crabpad-sdk/crabpad/tools/`：CrabPad 专用的 ASR 模型分片、图标与源码生成、检查和 Vue 原生编译工具；
 
 能力清单位于 `packages/crabpad-sdk/export/`，产品与 SDK 的 Node 回归统一位于 `packages/crabpad-sdk/tests/`；根目录不再保留 Windows 脚本、重复入口或测试目录。
 
-## 脚手架与物料
+## 脚手架与许可证清单
 
 ```powershell
 node packages/.artifacts/crabpad-sdk/cli/crabpad-sdk.cjs init <应用目录>
@@ -104,9 +104,8 @@ CrabPad 专属工具源码统一位于 SDK 的 `crabpad/tools/`，`backend/` 只
 生成项目仍采用 `native/cli.cjs`、`native/components.tbl`、`bin/`、`target/build/` 和 `target/package/`，不把仓库的 `backend/` 前缀塞进作者项目。
 失败保留 `INCOMPLETE.txt`，dev/build/package 都拒绝未完成项目。
 
-当前物料链是实际 A/B 生成 → 七个独立模块来源/磁盘证明 → `prepareGeneratedComponentCapture` → `captureGeneratedMaterials` 唯一提升口。
-工具在 `packages/crabpad-sdk/crabpad/tools/materials/`；真实原件与旧记录不手工改写，迁移后的物料记录必须经真实采集和校验更新。
-模块来源证明不等于完整 OS/非模块读闭包、历史生成认证或法律放行。候选保持 `CANDIDATE_ONLY`、`runtimeVerified:false`、`licensesComplete:false`。
+第三方许可证清单在打包时从依赖图生成：Cargo 包表（`export/cargo-licenses.cjs`）与 esbuild metafile 里实际消费的 npm 包（`licenses/audit-scaffold-licenses.cjs`）→ `third-party/`（inventory.json、许可原文、NOTICES.md），实现在 `packages/crabpad-sdk/licenses/license-materials.cjs`。`native/components.tbl` 是 UI 编译步骤的普通构建产物；带自指校验器的「生成物料」证明链已于 2026-12-01 退役。
+许可证清单不等于完整再分发审核或法律放行。候选保持 `CANDIDATE_ONLY`、`runtimeVerified:false`、`licensesComplete:false`。
 
 ## 安装与数据
 

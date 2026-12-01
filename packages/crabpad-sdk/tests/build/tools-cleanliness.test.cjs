@@ -35,17 +35,13 @@ test('repository root contains no tests or tools directories', () => {
     'tools/check/check-coverage-tools.py',
     'tools/generate/gen-icon.py',
     'tools/generate/port-fns.py',
-    'tools/materials/capture-generated-components.cjs',
-    'tools/materials/check-generated-modules.cjs',
-    'tools/materials/collect-generated-components.cjs',
-    'tools/materials/trace-generated-modules.cjs',
     'tools/vue-nativec/extract-naive.mjs',
     'tools/vue-nativec/radio-decoration.mjs',
     'tools/vue-nativec/tbl.mjs',
   ]) assert.ok(files.includes(tool), `CrabPad tool implementation missing from SDK: ${tool}`)
 
   for (const wrapper of [
-    'css-capabilities.cjs', 'framework-capabilities.cjs', 'generated-materials.cjs',
+    'css-capabilities.cjs', 'framework-capabilities.cjs',
     'license-materials.cjs', 'license-supplement.cjs', 'scaffold-dev.cjs',
     'scaffold-package.cjs', 'scaffold-project.cjs', 'scaffold-watch.cjs',
   ]) assert.ok(!files.includes('lib/' + wrapper), `backend compatibility shim remains: ${wrapper}`)

@@ -32,11 +32,10 @@ function checkCandidate(t, parent, directory, generation) {
     assert.ok(manifest.files.some(entry => entry.path === file), `distribution inventory must cover ${file}`)
   }
   const licenses = JSON.parse(fs.readFileSync(path.join(directory, 'third-party/inventory.json')))
-  assert.equal(licenses.schemaVersion, 2)
+  assert.equal(licenses.schemaVersion, 1)
   assert.equal(licenses.status, 'INVENTORY_NOT_DISTRIBUTION_CLEARANCE')
-  assert.equal(licenses.generatedComponents.componentPath, 'components.tbl')
   for (const name of ['naive-ui', 'vueuc', 'css-render', '@css-render/plugin-bem']) {
-    assert.equal(licenses.packages.filter(pkg => pkg.ecosystem === 'npm' && pkg.name === name).length, 1, 'generated contributors stay merged with actual npm identities')
+    assert.equal(licenses.packages.filter(pkg => pkg.ecosystem === 'npm' && pkg.name === name).length, 1, 'the component library and its dependencies appear exactly once as actual npm identities')
   }
   assert.equal(licenses.buildId, generation)
   assert.ok(licenses.packages.some(pkg => pkg.ecosystem === 'npm' && pkg.name === '@vue/runtime-core'))
@@ -65,8 +64,8 @@ test('SDK E2E: export, init, test, build scoped components, reject bad edits and
   assert.equal(fs.existsSync(path.join(sdk, 'starter/native/tests')), false, 'SDK repository suites do not enter the starter')
   assert.equal(fs.existsSync(path.join(sdk, 'Cargo.toml')), false)
   assert.equal(fs.globSync('**/editor-shim.js', { cwd: sdk }).length, 0, 'SDK must not distribute the editor-specific shim')
-  assert.equal(fs.globSync('**/generated/components.v1.json', { cwd: sdk }).length, 1,
-    'SDK must distribute one verified provenance snapshot')
+  assert.equal(fs.globSync('**/components.v1.json', { cwd: sdk }).length, 0, 'the retired provenance snapshot is not distributed')
+  assert.equal(fs.existsSync(path.join(sdk, 'starter/native/components.tbl')), true, 'the compiled component table ships as an ordinary build output')
   const template = path.join(sdk, 'starter/src/counter.js')
   const original = fs.readFileSync(template)
   fs.appendFileSync(template, '// tampered')

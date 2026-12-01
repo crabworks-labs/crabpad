@@ -22,13 +22,12 @@ function capabilitySnapshot(file, validate, label) {
   return bytes
 }
 
-function copyTree(source, destination, snapshots, copied, generatedSources, exclude) {
-  if (source === exclude) return
+function copyTree(source, destination, snapshots, copied) {
   const stat = fs.lstatSync(source)
   if (stat.isSymbolicLink()) throw new Error(`Linked starter source: ${source}`)
   if (stat.isDirectory()) {
     fs.mkdirSync(destination, { recursive: true })
-    for (const name of fs.readdirSync(source)) copyTree(path.join(source, name), path.join(destination, name), snapshots, copied, generatedSources, exclude)
+    for (const name of fs.readdirSync(source)) copyTree(path.join(source, name), path.join(destination, name), snapshots, copied)
   } else if (stat.isFile()) {
     fs.mkdirSync(path.dirname(destination), { recursive: true })
     const snapshot = snapshots.get(source), value = snapshot || fs.readFileSync(source)
@@ -36,44 +35,19 @@ function copyTree(source, destination, snapshots, copied, generatedSources, excl
     else fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL)
     copied.set(destination, { source, value })
     const actual = fs.readFileSync(destination)
-    if (!value.equals(actual)) {
-      if (generatedSources.has(source)) throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', destination, hash(value), hash(actual))
-      throw new Error(`Starter copy mismatch: ${destination}`)
-    }
+    if (!value.equals(actual)) throw new Error(`Starter copy mismatch: ${destination}`)
   } else throw new Error(`Unsupported starter input: ${source}`)
 }
 
+// The starter is assembled from the template, the SDK tooling sources and the prebuilt native
+// runtime. Third-party license texts for the starter's own dependencies are captured from the
+// Cargo package graph (cargo-licenses) and from the npm lockfile at package time; the compiled
+// component table (components.tbl) is an ordinary build output of the UI compile step.
 function createScaffold(directory, options = {}) {
   directory = path.resolve(directory)
   if (fs.existsSync(directory)) throw new Error(`Output already exists; refusing overwrite: ${directory}`)
-  const generatedDirectory = path.resolve(options.generatedDirectory || path.join(ROOT, 'assets/licenses/generated-components'))
-  const companionPath = 'generated/components.v1.json'
-  if (!fs.existsSync(path.join(generatedDirectory, companionPath))) {
-    throw generatedProblem('GENERATED_PROVENANCE_MISSING', companionPath, 'required supported companion', null)
-  }
   const componentSource = path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-naive.tbl')
   const componentBytes = fs.readFileSync(componentSource)
-  const { readGeneratedMaterials } = require('../licenses/generated-materials.cjs')
-  const generated = readGeneratedMaterials(generatedDirectory, componentBytes)
-  const generatedSources = new Set([componentSource])
-  const materialSnapshots = new Map([[componentSource, componentBytes]])
-  for (const [name, value] of generated.contents) {
-    const file = path.join(generatedDirectory, name)
-    materialSnapshots.set(file, value)
-    generatedSources.add(file)
-  }
-  const nativeGlue = []
-  for (const input of generated.companion.inputs.filter(row => row.root === 'repo' && row.role === 'native-glue')) {
-    const file = path.join(ROOT, input.path)
-    if (!fs.existsSync(file)) continue // Absent development input remains BUILD_TIME_ONLY, not newly audited.
-    const value = fs.readFileSync(file)
-    if (value.length !== input.bytes.size || hash(value) !== input.bytes.sha256) {
-      throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', input.path, input.bytes, { size: value.length, sha256: hash(value) })
-    }
-    materialSnapshots.set(file, value)
-    generatedSources.add(file)
-    nativeGlue.push(input.path)
-  }
   const target = path.resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target')
   const sources = [
     ['packages/crabpad-sdk/templates/vue', ''],
@@ -85,29 +59,23 @@ function createScaffold(directory, options = {}) {
     ['ui/src/components/native/index.ts', 'native/ui/src/components/native/index.ts'],
     [path.join(target, 'release/crabpad-native.exe'), 'native/crabpad-native.exe'],
     [path.join(target, 'release/crabpad-stylec.exe'), 'native/crabpad-stylec.exe'],
-    ['backend/crates/crabpad-runtime/src/vline/native-naive.tbl', 'native/components.tbl'],
+    [componentSource, 'native/components.tbl'],
     ['assets/fonts', 'native/fonts'],
   ]
-  for (const file of nativeGlue) if (!sources.some(([from]) => file === from || file.startsWith(from + '/'))) sources.push([file, 'native/' + file])
   for (const [from] of sources) if (!fs.existsSync(path.resolve(ROOT, from))) throw new Error(`Required starter input missing: ${from}; build runtime first`)
   const copied = new Map()
   const snapshots = new Map([
-    ...materialSnapshots,
+    [componentSource, componentBytes],
     [FRAMEWORK_CAPABILITIES_PATH, capabilitySnapshot(FRAMEWORK_CAPABILITIES_PATH, validateFrameworkCapabilities, 'Framework')],
     [CSS_CAPABILITIES_PATH, capabilitySnapshot(CSS_CAPABILITIES_PATH, validateCssCapabilities, 'CSS')],
   ])
   fs.mkdirSync(path.dirname(directory), { recursive: true })
   fs.mkdirSync(directory)
   fs.writeFileSync(path.join(directory, 'INCOMPLETE.txt'), 'Starter generation incomplete\n', { flag: 'wx' })
-  const canonicalComponents = path.join(ROOT, 'assets/licenses/generated-components')
-  for (const [from, to] of sources) {
-    // Generated provenance is copied separately from the validated snapshot.
-    copyTree(path.resolve(ROOT, from), path.join(directory, to), snapshots, copied, generatedSources, canonicalComponents)
-  }
+  for (const [from, to] of sources) copyTree(path.resolve(ROOT, from), path.join(directory, to), snapshots, copied)
   const packages = require('./cargo-licenses.cjs').cargoPackages(ROOT)
   require('../licenses/license-materials.cjs').captureCargo({ packages, runtime: path.join(directory, 'native/crabpad-native.exe'),
     directory: path.join(directory, 'native/cargo-licenses') })
-  copyTree(generatedDirectory, path.join(directory, 'native/generated-components'), snapshots, copied, generatedSources)
   const checkCopies = () => {
     for (const [destination, item] of copied) {
       for (const file of [item.source, destination]) {
@@ -116,22 +84,15 @@ function createScaffold(directory, options = {}) {
           if (!fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink()) throw new Error('not a plain file')
           actual = fs.readFileSync(file)
         } catch (error) {
-          if (generatedSources.has(item.source)) throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', path.relative(directory, destination).split(path.sep).join('/'), hash(item.value), null)
-          throw error
+          throw new Error('Starter copy mismatch: ' + file + ': ' + error.message)
         }
-        if (!actual.equals(item.value)) {
-          if (generatedSources.has(item.source)) throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', path.relative(directory, destination).split(path.sep).join('/'), hash(item.value), hash(actual))
-          throw new Error('Starter copy mismatch: ' + file)
-        }
+        if (!actual.equals(item.value)) throw new Error('Starter copy mismatch: ' + file)
       }
     }
   }
   checkCopies()
-  const inherited = readGeneratedMaterials(path.join(directory, 'native/generated-components'), fs.readFileSync(path.join(directory, 'native/components.tbl')))
-  for (const [name, value] of generated.contents) if (!inherited.contents.get(name)?.equals(value)) {
-    throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', name, hash(value), inherited.contents.has(name) ? hash(inherited.contents.get(name)) : null)
-  }
-  checkCopies()
+  const componentCopy = path.join(directory, 'native/components.tbl')
+  if (hash(fs.readFileSync(componentCopy)) !== hash(componentBytes)) throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', 'native/components.tbl', hash(componentBytes), hash(fs.readFileSync(componentCopy)))
   // Removing the marker is the commit point; no fallible I/O follows it.
   fs.unlinkSync(path.join(directory, 'INCOMPLETE.txt'))
   return directory

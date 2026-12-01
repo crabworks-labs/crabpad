@@ -79,4 +79,31 @@ function jsPackages(metafileFile,{root=path.dirname(path.resolve(metafileFile)),
   return [...packages.values()].map(pkg=>({...pkg,inputs:[...new Set(pkg.inputs)].sort()}))
     .sort((a,b)=>a.name.localeCompare(b.name)||a.version.localeCompare(b.version)||a.directory.localeCompare(b.directory))
 }
-module.exports = { jsPackages, licenseFiles }
+// Packages that are not consumed by the bundle but are declared inputs of a shipped build
+// artifact (components.tbl is compiled from the component library). They enter the license
+// inventory with the same lockfile identity and original texts as bundle inputs, marked by an
+// empty inputs list. A declared input that is not installed is an error, not a silent omission.
+function declaredPackages(names,{root,index,lockfile,resolveFrom}={}){
+  if(!Array.isArray(names)||!names.length)throw new Error('Declared component inputs must be a non-empty list')
+  const packages=new Map()
+  for(const name of names){
+    if(typeof name!=='string'||!/^(?:@[a-z0-9-]+\/)?[a-z0-9-]+$/i.test(name))throw new Error('Invalid declared npm package name: '+name)
+    let manifest
+    for(const base of [path.join(root,'node_modules',name),...(resolveFrom?[path.dirname(resolveFrom(name+'/package.json'))]:[])]){
+      if(fs.existsSync(path.join(base,'package.json'))){manifest=path.join(base,'package.json');break}
+    }
+    if(!manifest)throw new Error('Declared component input is not installed: '+name)
+    const directory=path.dirname(manifest)
+    if(packages.has(directory))continue
+    const stat=plain(manifest)
+    if(!stat.size||stat.size>1024*1024)throw new Error('Required bounded npm manifest: '+manifest)
+    const manifestBytes=fs.readFileSync(manifest)
+    if(manifestBytes.length!==stat.size)throw new Error('Npm manifest changed during capture: '+manifest)
+    const value=JSON.parse(manifestBytes.toString('utf8'))
+    if(value.name!==name)throw new Error('Declared component input manifest name mismatch: '+name)
+    packages.set(directory,{...supplement({name:value.name,version:value.version,license:value.license??null,
+      licenseFiles:licenseFiles(directory),directory},'npm',index,lockfile),sourceEvidence:npmSource(directory,manifestBytes,value,lockfile),inputs:[]})
+  }
+  return [...packages.values()]
+}
+module.exports = { jsPackages, declaredPackages, licenseFiles }

@@ -113,13 +113,9 @@ function resourceManifest(bytes) {
   for (const name of REQUIRED) if (!manifest.assets.some(row => row.path === name)) throw new Error(`Missing required resource: ${name}`)
   return manifest
 }
-function checkBytes(bytes, expected, generated = false) {
+function checkBytes(bytes, expected) {
   if (bytes.length === expected.size && digest(bytes) === expected.sha256) return
-  if (!generated) throw new Error(`Size/hash mismatch: ${expected.path}`)
-  const code = 'GENERATED_COPY_HASH_MISMATCH'
-  const issue = { kind: 'generated', code, componentPath: 'components.tbl', subject: expected.path,
-    expected: { size: expected.size, sha256: expected.sha256 }, actual: { size: bytes.length, sha256: digest(bytes) } }
-  throw Object.assign(new Error(code + ': size/hash mismatch: ' + expected.path), issue, { issues: [issue] })
+  throw new Error(`Size/hash mismatch: ${expected.path}`)
 }
 function checkGeneration(manifest, contents) {
   const build = contents.get('build-id.txt').toString('utf8').trim()
@@ -166,7 +162,7 @@ function verify(directory, expectedBuild, pending = false) {
   }
   if (!contents.has(ASSETS) || !contents.has(RUNTIME) || !contents.get(RUNTIME).length) throw new Error('Missing resource manifest/runtime executable')
   const manifest = resourceManifest(contents.get(ASSETS))
-  const licenses = readDistribution(directory, contents.get(RUNTIME), manifest.buildId, { componentBytes: contents.get('components.tbl') })
+  const licenses = readDistribution(directory, contents.get(RUNTIME), manifest.buildId)
   const payloadNames = [...manifest.assets.map(row => row.path), ASSETS, RUNTIME, ...Object.keys(GENERATED), ...licenses.keys()].sort()
   if (JSON.stringify(rows.map(row => row.path).sort()) !== JSON.stringify(payloadNames)) throw new Error('Distribution/resource inventory mismatch')
   if (distribution.buildId !== manifest.buildId || (expectedBuild && expectedBuild !== manifest.buildId)) throw new Error('Distribution build ID mismatch')
@@ -205,19 +201,18 @@ function packageStandalone({ projectRoot, source, runtime, outDir } = {}) {
   const runtimeBytes = read(runtime)
   if (!runtimeBytes.length) throw new Error('Required nonempty runtime executable')
   originals.set(RUNTIME, { source: runtime, bytes: runtimeBytes })
-  for (const [name, bytes] of readDistribution(source, runtimeBytes, manifest.buildId, { componentBytes: originals.get('components.tbl').bytes })) {
+  for (const [name, bytes] of readDistribution(source, runtimeBytes, manifest.buildId)) {
     if (originals.has(name)) throw new Error(`License material conflicts with a runtime resource: ${name}`)
     originals.set(name, { source: path.join(source, name), bytes })
   }
   const payload = new Map([...originals].map(([name, item]) => [name, item.bytes]))
   for (const [name, value] of Object.entries(GENERATED)) payload.set(name, Buffer.from(value))
   const rows = entries([...payload].map(([name, bytes]) => record(name, bytes)).sort((a, b) => a.path.localeCompare(b.path)), 'distribution')
-  const isGeneratedCopy = name => name === 'components.tbl' || name.startsWith('third-party/')
   const checkOriginals = () => {
     for (const [name, item] of originals) checkBytes(read(item.source), record(name, item.bytes))
   }
   const checkCopies = distributionBytes => {
-    for (const [name, expected] of payload) checkBytes(read(path.join(directory, name)), record(name, expected), isGeneratedCopy(name))
+    for (const [name, expected] of payload) checkBytes(read(path.join(directory, name)), record(name, expected))
     checkBytes(read(path.join(directory, DISTRIBUTION)), record(DISTRIBUTION, distributionBytes))
     const wanted = [...payload.keys(), DISTRIBUTION, INCOMPLETE].sort()
     if (JSON.stringify(listFiles(directory)) !== JSON.stringify(wanted)) throw new Error('Candidate file set changed before commit')
@@ -236,7 +231,7 @@ function packageStandalone({ projectRoot, source, runtime, outDir } = {}) {
       fs.mkdirSync(path.dirname(destination), { recursive: true })
       plainPath(path.dirname(destination))
       fs.copyFileSync(item.source, destination, fs.constants.COPYFILE_EXCL)
-      checkBytes(read(destination), record(name, item.bytes), isGeneratedCopy(name))
+      checkBytes(read(destination), record(name, item.bytes))
     }
     for (const [name, value] of Object.entries(GENERATED)) fs.writeFileSync(path.join(directory, name), value, { flag: 'wx' })
     const distribution = { schemaVersion: 1, buildId: manifest.buildId, runtimeAbi: 1, styleAbi: 2,

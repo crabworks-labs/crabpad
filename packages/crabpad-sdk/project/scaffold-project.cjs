@@ -12,6 +12,9 @@ function starterProblem(code, subject, expected, actual) {
   return Object.assign(new Error(code + ': ' + subject + '; expected=' + JSON.stringify(expected) + '; actual=' + JSON.stringify(actual)), issue, { issues: [issue] })
 }
 
+// The shipped components.tbl is compiled from these npm packages (extract-naive.mjs); they are
+// declared inputs of the candidate even when the author bundle does not import them.
+const COMPONENT_INPUTS = Object.freeze(['naive-ui', 'vueuc', 'css-render', '@css-render/plugin-bem'])
 function files(directory, prefix = '') {
   return fs.readdirSync(path.join(directory, prefix), { withFileTypes: true }).flatMap(entry => {
     const name = prefix ? `${prefix}/${entry.name}` : entry.name
@@ -107,26 +110,13 @@ class NativeProject {
     const sources = require('./scaffold-dev.cjs').createBuildSources({ onRead: onInput })
     const { config, configFile, entryFile } = require('./project-config.cjs').loadProjectConfig(root, { read: sources.read })
     const componentFile = path.join(native, 'components.tbl')
-    const generatedDirectory = path.join(native, 'generated-components')
-    const companionPath = 'generated/components.v1.json'
-    onInput(path.join(generatedDirectory, companionPath))
-    if (!fs.existsSync(path.join(generatedDirectory, companionPath))) {
-      throw generatedProblem('GENERATED_PROVENANCE_MISSING', companionPath, 'required supported companion', null)
-    }
+    if (!fs.existsSync(componentFile)) throw generatedProblem('GENERATED_PROVENANCE_MISSING', 'components.tbl', 'compiled component table shipped with the starter', null)
+    onInput(componentFile)
     const componentBytes = fs.readFileSync(componentFile)
-    const { readGeneratedMaterials } = require('../licenses/generated-materials.cjs')
-    const inherited = readGeneratedMaterials(generatedDirectory, componentBytes)
-    const generatedSources = new Map([[componentFile, componentBytes], ...[...inherited.contents].map(([name, value]) => [path.join(generatedDirectory, name), value])])
-    for (const input of inherited.companion.inputs.filter(row => row.root === 'repo' && row.role === 'native-glue')) {
-      const file = path.join(native, input.path)
-      if (!fs.existsSync(file)) continue // Missing development-only input is not reconstructed or promoted to audited.
-      const value = fs.readFileSync(file)
-      if (value.length !== input.bytes.size || hash(value) !== input.bytes.sha256) {
-        throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', input.path, input.bytes, { size: value.length, sha256: hash(value) })
-      }
-      generatedSources.set(file, value)
-    }
-    for (const file of [require.resolve('../licenses/generated-materials.cjs'), require.resolve('../licenses/license-materials.cjs')]) generatedSources.set(file, fs.readFileSync(file))
+    // The compiled component table and the license tool are the build's pinned inputs; both are
+    // re-checked after the build so a change underneath the generation fails loudly.
+    const licenseTool = require.resolve('../licenses/license-materials.cjs')
+    const generatedSources = new Map([[componentFile, componentBytes], [licenseTool, fs.readFileSync(licenseTool)]])
     const checkGeneratedSources = () => {
       for (const [file, expected] of generatedSources) {
         let value
@@ -184,28 +174,10 @@ class NativeProject {
     this.command(path.join(native, 'crabpad-stylec.exe'), [cssFile, path.join(output, 'author.tbl')])
     checkGeneratedSources()
     fs.copyFileSync(componentFile, path.join(output, 'components.tbl'))
-    const copiedGeneratedDirectory = path.join(output, 'generated-components')
-    for (const [name, expected] of inherited.contents) {
-      const destination = path.join(copiedGeneratedDirectory, name)
-      fs.mkdirSync(path.dirname(destination), { recursive: true })
-      fs.copyFileSync(path.join(generatedDirectory, name), destination, fs.constants.COPYFILE_EXCL)
-      const actual = fs.readFileSync(destination)
-      if (!actual.equals(expected)) throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', name, hash(expected), hash(actual))
-    }
     const checkGeneratedCopies = () => {
       checkGeneratedSources()
       const table = fs.readFileSync(path.join(output, 'components.tbl'))
       if (!table.equals(componentBytes)) throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', 'components.tbl', hash(componentBytes), hash(table))
-      for (const [name, expected] of inherited.contents) {
-        let actual
-        try { actual = fs.readFileSync(path.join(copiedGeneratedDirectory, name)) }
-        catch { throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', name, hash(expected), null) }
-        if (!actual.equals(expected)) throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', name, hash(expected), hash(actual))
-      }
-      const copied = readGeneratedMaterials(copiedGeneratedDirectory, table)
-      for (const [name, expected] of inherited.contents) if (!copied.contents.get(name)?.equals(expected)) {
-        throw generatedProblem('GENERATED_COPY_HASH_MISMATCH', name, hash(expected), copied.contents.has(name) ? hash(copied.contents.get(name)) : null)
-      }
     }
     checkGeneratedCopies()
 
@@ -248,14 +220,16 @@ class NativeProject {
   }
   packageBuild(source) {
     const { root, native } = this
-    const javascript = require('../licenses/audit-scaffold-licenses.cjs').jsPackages(path.join(source, 'metafile.json'), {
-      index: path.join(native, 'assets/licenses/sources.json'),
-      lockfile: path.join(this.nodeModules, '../package-lock.json'),
-    })
+    const lockfile = path.join(this.nodeModules, '../package-lock.json')
+    const index = path.join(native, 'assets/licenses/sources.json')
+    const audit = require('../licenses/audit-scaffold-licenses.cjs')
+    // Bundle inputs plus the component library the shipped components.tbl is compiled from.
+    const javascript = [...audit.jsPackages(path.join(source, 'metafile.json'), { index, lockfile }),
+      ...audit.declaredPackages(COMPONENT_INPUTS, { root: this.nodeModules, index, lockfile,
+        resolveFrom: name => require.resolve(name, { paths: [path.join(this.nodeModules, 'naive-ui')] }) })]
     require('../licenses/license-materials.cjs').writeDistribution({ source,
       buildId: fs.readFileSync(path.join(source, 'build-id.txt'), 'utf8').trim(),
-      runtime: path.join(native, 'crabpad-native.exe'), cargoDirectory: path.join(native, 'cargo-licenses'), javascript,
-      generatedDirectory: path.join(source, 'generated-components'), componentBytes: fs.readFileSync(path.join(source, 'components.tbl')) })
+      runtime: path.join(native, 'crabpad-native.exe'), cargoDirectory: path.join(native, 'cargo-licenses'), javascript })
     const result = require('./scaffold-package.cjs').packageStandalone({
       projectRoot: root, source, runtime: path.join(native, 'crabpad-native.exe'),
     })

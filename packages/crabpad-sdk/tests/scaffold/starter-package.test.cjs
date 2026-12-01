@@ -11,7 +11,7 @@ const { packageStandalone, verifyStandaloneCandidate } = require('../../project/
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 // Shared read-only bases, built once per file:
 //   S = the staged source the former per-test fixture() produced (generation, fixture runtime,
-//       Cargo snapshot, third-party distribution and the captured generated-material fixture)
+//       Cargo snapshot and the third-party distribution)
 //   C = a real packageStandalone product of a byte copy of S, so S itself keeps no target/package
 // Every test copies what it needs (clone) and mutates inside that private copy; fs mocks still
 // hit the real packageStandalone on the private copy. C is never hand-written: the production
@@ -19,13 +19,11 @@ const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 function stageSource(projectRoot) {
   const source = path.join(projectRoot, 'target/build/test-generation')
   const runtime = path.join(projectRoot, 'native/crabpad-native.exe')
-  const generated = require('./helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(projectRoot, 'generated-fixture'))
-  generated.capture()
   fs.mkdirSync(path.join(source, 'fonts'), { recursive: true })
   fs.mkdirSync(path.dirname(runtime), { recursive: true })
   const data = {
     'app.cjs': '/*! crabpad-build-id: test-generation */\nvoid 0;',
-    'author.tbl': '', 'components.tbl': generated.args.componentBytes, 'build-id.txt': 'test-generation\n',
+    'author.tbl': '', 'components.tbl': 'fixture compiled component table', 'build-id.txt': 'test-generation\n',
     'native.config.json': '{"width":640,"height":480}',
     'fonts/NotoSansSC-Regular.ttf': 'fixture-font-regular',
     'fonts/NotoSansSC-Bold.ttf': 'fixture-font-bold', 'fonts/OFL.txt': 'fixture notice',
@@ -42,10 +40,8 @@ function stageSource(projectRoot) {
   const cargoDirectory = path.join(projectRoot, 'native/cargo-licenses')
   captureCargo({ packages: [{ name: 'TEST-ONLY fixture-runtime', version: '0.0.0', license: null,
     manifest: path.join(root, 'Cargo.toml'), licenseFiles: [] }], runtime, directory: cargoDirectory })
-  writeDistribution({ source, runtime, cargoDirectory, buildId: 'test-generation', javascript: [],
-    generatedDirectory: generated.directory, componentBytes: generated.args.componentBytes })
-  return { projectRoot, source, runtime, outDir:path.join(projectRoot, 'target/package/candidate'),
-    generatedDirectory: generated.directory, componentBytes: generated.args.componentBytes }
+  writeDistribution({ source, runtime, cargoDirectory, buildId: 'test-generation', javascript: [] })
+  return { projectRoot, source, runtime, outDir:path.join(projectRoot, 'target/package/candidate') }
 }
 let S, C, Sbase
 beforeAll(() => {
@@ -67,11 +63,10 @@ function clone(t, { candidate = false } = {}) {
   if (candidate) fs.cpSync(C, path.join(projectRoot, 'target/package/candidate'), { recursive: true })
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
   const relocate = file => path.join(projectRoot, path.relative(S.projectRoot, file))
-  return { projectRoot, source: relocate(S.source), runtime: relocate(S.runtime), outDir:path.join(projectRoot, 'target/package/candidate'),
-    generatedDirectory: relocate(S.generatedDirectory), componentBytes: S.componentBytes }
+  return { projectRoot, source: relocate(S.source), runtime: relocate(S.runtime), outDir:path.join(projectRoot, 'target/package/candidate') }
 }
 
-test('candidate finalizer copies only declared resources, accepts empty author styles with bound generated components and verifies after relocation', t => {
+test('candidate finalizer copies only declared resources, accepts empty author styles and verifies after relocation', t => {
   const f = clone(t)
   const result = packageStandalone(f)
   assert.equal(result.runtimeVerified, false)
@@ -153,8 +148,7 @@ test('candidate launcher preserves exclamation marks with inherited delayed expa
   captureCargo({ packages: [{ name: 'TEST-ONLY fixture-runtime', version: '0.0.0', license: null,
     manifest: path.join(root, 'Cargo.toml'), licenseFiles: [] }], runtime: f.runtime, directory: cargoDirectory })
   fs.rmSync(path.join(f.source, 'third-party'), { recursive: true })
-  writeDistribution({ source: f.source, runtime: f.runtime, cargoDirectory, buildId: 'test-generation', javascript: [],
-    generatedDirectory: f.generatedDirectory, componentBytes: f.componentBytes })
+  writeDistribution({ source: f.source, runtime: f.runtime, cargoDirectory, buildId: 'test-generation', javascript: [] })
   f.outDir = path.join(f.projectRoot, 'target/package/with!literal!marks')
   packageStandalone(f)
   // A missing resource fails before any window/GPU is created. The launcher must
@@ -311,12 +305,8 @@ test('candidate dereferences linked source directories and follows a linked outp
   fs.mkdirSync(external)
   fs.symlinkSync(external, packageDir, 'junction')
   t.after(() => { if (fs.existsSync(packageDir) && fs.lstatSync(packageDir).isSymbolicLink()) fs.unlinkSync(packageDir) })
-  // Ancestors of the output are the user's filesystem as far as this module is concerned, but the
-  // candidate is read back through the pinned generated-materials verifier, which still refuses a
-  // linked ancestor (GENERATED_PATH_INVALID) and cannot change without the real capture chain.
-  assert.throws(() => packageStandalone(g), /GENERATED_PATH_INVALID|link/i)
-  // The attempt starts (files copied into the claimed output) and fails at the pinned read-back, so
-  // the claimed output keeps its INCOMPLETE marker and is never promoted to a candidate.
-  const leftover = fs.readdirSync(external, { recursive: true }).map(String)
-  assert.ok(leftover.some(name => /INCOMPLETE/i.test(name)), `expected an INCOMPLETE marker, saw ${leftover.join(', ')}`)
+  // Ancestors of the output are the user's filesystem (mainstream path policy): the candidate is
+  // written through the junction and verifies there.
+  packageStandalone(g)
+  assert.ok(fs.readdirSync(external, { recursive: true }).map(String).some(name => /assets\.manifest\.json/i.test(name)), 'the candidate landed through the linked output parent')
 })

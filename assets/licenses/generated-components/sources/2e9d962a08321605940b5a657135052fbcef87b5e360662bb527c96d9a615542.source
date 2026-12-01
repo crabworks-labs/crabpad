@@ -1,9 +1,0 @@
-[workspace]
-members = ["backend", "backend/crates/*"]
-default-members = ["backend"]
-resolver = "3"
-
-# MSVC 19.50 can fail with D8050 while recording the QuickJS C command line.
-# Keep developer debug info for the Rust workspace and skip it for this dependency.
-[profile.dev.package.rquickjs-sys]
-debug = 0

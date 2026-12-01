@@ -1,5 +1,12 @@
 // Complete original bytes accompany the candidate. A file inventory is not a
 // license grant, final linker map or permission to redistribute the application.
+//
+// Mainstream license inventory (SBOM-style): generated at build time from the actual dependency
+// graph — the Cargo package list for the runtime and the npm packages an esbuild bundle really
+// consumed — with every original license text stored verbatim and every unresolved input listed.
+// The retired "generated components" attestation (self-pinning verifier, A/B byte reproduction,
+// raw traces) was removed on 2026-12-01; components.tbl is an ordinary build output of the UI
+// compile step and is covered by the dependency declarations below.
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -40,22 +47,15 @@ function record(name, value) { return { path: name, size: value.length, sha256: 
 function checked(value, row) {
   if (!row || value.length !== row.size || hash(value) !== row.sha256) throw new Error(`License material size/hash mismatch: ${row?.path}`)
 }
-const COMPANION = 'generated/components.v1.json'
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value
 const encoded = value => Buffer.from(JSON.stringify(canonical(value)))
 const packageKey = pkg => [pkg.ecosystem, pkg.name, pkg.version].join(String.fromCharCode(0))
-function generatedError(code, subject, expected, actual) {
-  const issue = { kind: 'generated', code, componentPath: 'components.tbl', subject, expected, actual }
-  const error = new Error(code + ': ' + subject + '; expected=' + JSON.stringify(expected) + '; actual=' + JSON.stringify(actual))
-  Object.assign(error, issue, { issues: [issue] })
-  return error
-}
 function conflict(pkg, subject, expected, actual) {
-  throw generatedError('GENERATED_MATERIAL_CONFLICT', pkg.name + '@' + pkg.version + ': ' + subject, expected, actual)
+  throw new Error(`License material conflict: ${pkg.name}@${pkg.version}: ${subject}; expected=${JSON.stringify(expected)}; actual=${JSON.stringify(actual)}`)
 }
 function addMaterial(contents, name, value) {
-  if (contents.has(name) && !contents.get(name).equals(value)) throw generatedError('GENERATED_MATERIAL_CONFLICT', name, hash(contents.get(name)), hash(value))
+  if (contents.has(name) && !contents.get(name).equals(value)) throw new Error(`License material conflict: ${name}: ${hash(contents.get(name))} vs ${hash(value)}`)
   contents.set(name, value)
   return record(name, value)
 }
@@ -117,16 +117,12 @@ function validateNpmSource(pkg, contents) {
       || actual.sourceIdentitySha256 !== pkg.sourceIdentitySha256 || source.resolved !== actual.resolved
       || source.integrity !== actual.integrity || source.gitHead !== actual.gitHead) conflict(pkg, 'portable selected source identity', pkg.sourceIdentitySha256, actual.sourceIdentitySha256)
 }
-function combineNpm(previous, incoming, requireOriginals = false) {
+function combineNpm(previous, incoming) {
   if (previous.manifestSha256 !== incoming.manifestSha256 || previous.sourceIdentitySha256 !== incoming.sourceIdentitySha256
-      || previous.license !== incoming.license || requireOriginals && (!previous.source || !incoming.source)) {
+      || previous.license !== incoming.license) {
     conflict(incoming, 'matching package/manifest/archive identity', incoming.sourceIdentitySha256, previous.sourceIdentitySha256)
   }
   const originals = new Map(previous.licenseFiles.map(file => [file.path, file]))
-  if (requireOriginals) for (const file of incoming.licenseFiles) {
-    const actual = originals.get(file.path)
-    if (!actual || actual.size !== file.size || actual.sha256 !== file.sha256) conflict(incoming, 'complete required original ' + file.path, file.sha256, actual?.sha256 || null)
-  }
   for (const file of incoming.licenseFiles) {
     const actual = originals.get(file.path)
     if (actual && (actual.size !== file.size || actual.sha256 !== file.sha256
@@ -137,53 +133,6 @@ function combineNpm(previous, incoming, requireOriginals = false) {
   const associations = new Map([...(previous.associations || []), ...(incoming.associations || [])].map(row => [encoded(row).toString('utf8'), row]))
   return { ...previous, licenseFiles: [...originals.values()].sort((a, b) => a.path.localeCompare(b.path)),
     associations: [...associations.values()].sort((a, b) => encoded(a).compare(encoded(b))) }
-}
-function availableInputs(pkg, generatedPackage, companion, observe) {
-  const marker = 'node_modules/' + generatedPackage.name + '/'
-  for (const input of companion.inputs.filter(row => row.packageId === generatedPackage.id)) {
-    const index = input.path.lastIndexOf(marker)
-    if (index < 0) continue // native adaptation/source associations are not npm module loads
-    const relative = input.path.slice(index + marker.length)
-    let value
-    try { value = observe(path.join(pkg.directory, relative), 64 * MAX_TEXT) }
-    catch (error) { conflict(pkg, 'required available input ' + relative, input.bytes.sha256, null) }
-    if (value.length !== input.bytes.size || hash(value) !== input.bytes.sha256) conflict(pkg, 'consumed input ' + relative,
-      input.bytes.sha256 + '/' + input.bytes.size, hash(value) + '/' + value.length)
-  }
-}
-function generatedPackages(snapshot) {
-  return snapshot.companion.packages.map(pkg => {
-    const associations = snapshot.companion.associations.filter(row => row.packageId === pkg.id)
-    const originals = new Map(associations.flatMap(row => row.originals).map(row => [row.path, row]))
-    return { ...packageIdentity({ ...pkg, licenseFiles: [...originals.values()] }, 'npm'), source: pkg.source,
-      sourceIdentitySha256: pkg.sourceIdentitySha256, manifestSha256: pkg.source.manifest.sha256,
-      licenseFiles: [...originals.values()].sort((a, b) => a.path.localeCompare(b.path)), associations }
-  })
-}
-function validateGenerated(inventory, snapshot, contents) {
-  const entry = inventory.generatedComponents
-  if (!entry) throw generatedError('GENERATED_PROVENANCE_MISSING', 'generatedComponents', 'required generated entry', null)
-  if (JSON.stringify(Object.keys(entry).sort()) !== JSON.stringify(['companion', 'componentPath', 'derivationSha256'])
-      || entry.componentPath !== 'components.tbl' || entry.companion?.path !== COMPANION
-      || entry.derivationSha256 !== snapshot.companion.derivationSha256) throw generatedError('GENERATED_SCHEMA_UNSUPPORTED', 'generatedComponents', 'supported exact generated entry', null)
-  checked(contents.get(COMPANION), entry.companion)
-  for (const [name, value] of snapshot.contents) {
-    if (!contents.get(name)?.equals(value)) throw generatedError('GENERATED_COPY_HASH_MISMATCH', name, hash(value), contents.has(name) ? hash(contents.get(name)) : null)
-  }
-  for (const expected of generatedPackages(snapshot)) {
-    const actual = inventory.packages.find(pkg => packageKey(pkg) === packageKey(expected))
-    if (!actual || actual.manifestSha256 !== expected.manifestSha256 || actual.sourceIdentitySha256 !== expected.sourceIdentitySha256
-        || actual.license !== expected.license || !actual.source) conflict(expected, 'required generated npm identity', expected.sourceIdentitySha256, actual?.sourceIdentitySha256 || null)
-    for (const original of expected.licenseFiles) {
-      const row = actual.licenseFiles.find(file => file.path === original.path)
-      if (!row || row.size !== original.size || row.sha256 !== original.sha256) conflict(expected, 'required original ' + original.path, original.sha256, row?.sha256 || null)
-    }
-    if (!encoded(actual.associations).equals(encoded(expected.associations))) conflict(expected, 'distinct generated associations', encoded(expected.associations).toString('utf8'), encoded(actual.associations).toString('utf8'))
-  }
-  const generatedKeys = new Set(generatedPackages(snapshot).map(packageKey))
-  for (const pkg of inventory.packages.filter(pkg => pkg.ecosystem === 'npm' && !generatedKeys.has(packageKey(pkg)))) {
-    if (pkg.associations.length) conflict(pkg, 'unclaimed generated association', 'no generated association', null)
-  }
 }
 function packageIdentity(pkg, ecosystem) {
   if (!pkg || !['cargo', 'npm'].includes(ecosystem) || typeof pkg.name !== 'string' || !pkg.name || pkg.name.length > 240
@@ -220,15 +169,16 @@ function collect(packages, ecosystem, contents, observe = bytes) {
     return result
   })
 }
-function missing(packages, distribution = false, issues = []) {
+function missing(packages, distribution = false) {
   const rows = packages.filter(pkg => !pkg.license || !pkg.licenseFiles.length).map(pkg => ({
     ecosystem: pkg.ecosystem, name: pkg.name, version: pkg.version,
     reason: !pkg.license ? 'no license expression declared' : 'no complete original license/notice found',
   }))
-  if (!distribution) return rows
-  rows.push(...packages.filter(pkg => pkg.ecosystem === 'npm' && !pkg.source).map(pkg => ({
-    ecosystem: pkg.ecosystem, name: pkg.name, version: pkg.version, reason: 'selected npm source identity unresolved (source:null)',
-  })), ...issues)
+  if (distribution) {
+    rows.push(...packages.filter(pkg => pkg.ecosystem === 'npm' && !pkg.source).map(pkg => ({
+      ecosystem: pkg.ecosystem, name: pkg.name, version: pkg.version, reason: 'selected npm source identity unresolved (source:null)',
+    })))
+  }
   return rows.sort((a, b) => encoded(a).compare(encoded(b)))
 }
 function list(directory, prefix = '', found = []) {
@@ -243,27 +193,24 @@ function list(directory, prefix = '', found = []) {
   }
   return found.sort()
 }
-function schema(inventory, kind, runtimeBytes, buildId, context) {
-  if (kind === 'distribution' && inventory?.schemaVersion !== 2) throw generatedError('GENERATED_SCHEMA_UNSUPPORTED', 'distribution inventory schemaVersion', 2, inventory?.schemaVersion ?? null)
-  if (inventory?.schemaVersion !== (kind === 'distribution' ? 2 : 1) || inventory.status !== STATUS || inventory.licensesComplete !== false
+const DISTRIBUTION_KEYS = ['schemaVersion', 'kind', 'status', 'licensesComplete', 'buildId', 'runtimeSha256', 'packages', 'missing', 'files', 'caveats']
+function schema(inventory, kind, runtimeBytes, buildId) {
+  if (inventory?.schemaVersion !== 1 || inventory.status !== STATUS || inventory.licensesComplete !== false
       || inventory.kind !== kind || !Array.isArray(inventory.packages) || !inventory.packages.length || inventory.packages.length > MAX_PACKAGES
       || !Array.isArray(inventory.files) || inventory.files.length > 4096 || !Array.isArray(inventory.missing)) {
     throw new Error('Invalid license inventory certification/schema')
   }
   if (inventory.runtimeSha256 !== hash(runtimeBytes)) throw new Error('License material runtime identity mismatch')
   if (kind === 'distribution') {
-    const keys = ['schemaVersion', 'kind', 'status', 'licensesComplete', 'buildId', 'runtimeSha256', 'packages', 'missing', 'files', 'caveats', 'generatedComponents']
-    if (!inventory.generatedComponents) throw generatedError('GENERATED_PROVENANCE_MISSING', 'generatedComponents', 'required generated entry', null)
-    if (JSON.stringify(Object.keys(inventory).sort()) !== JSON.stringify(keys.sort())) throw generatedError('GENERATED_SCHEMA_UNSUPPORTED', 'distribution inventory keys', 'exact v2 fields', null)
-    if (!Buffer.isBuffer(context?.componentBytes)) throw generatedError('GENERATED_PROVENANCE_MISSING', 'actual components.tbl Buffer', 'required componentBytes context', null)
+    if (JSON.stringify(Object.keys(inventory).sort()) !== JSON.stringify([...DISTRIBUTION_KEYS].sort())) throw new Error('Distribution inventory must carry exactly the declared fields')
     if (inventory.buildId !== buildId) throw new Error('License material build generation mismatch')
   }
 }
-function load(directory, runtimeBytes, kind, buildId, pending = false, context) {
+function load(directory, runtimeBytes, kind, buildId, pending = false) {
   directory = path.resolve(directory)
   const inventoryBytes = bytes(path.join(directory, 'inventory.json'), 2 * MAX_TEXT)
   const inventory = JSON.parse(inventoryBytes.toString('utf8'))
-  schema(inventory, kind, runtimeBytes, buildId, context)
+  schema(inventory, kind, runtimeBytes, buildId)
   const result = new Map([['inventory.json', inventoryBytes]])
   const names = new Set(['inventory.json', 'incomplete.txt'])
   let total = 0
@@ -292,17 +239,14 @@ function load(directory, runtimeBytes, kind, buildId, pending = false, context) 
       checked(result.get(file.path), file)
     }
   }
-  let generated
   if (kind === 'distribution') {
     if (!result.has('NOTICES.md')) throw new Error('Missing license distribution notices')
     for (const pkg of inventory.packages.filter(pkg => pkg.ecosystem === 'npm')) validateNpmSource(pkg, result)
-    generated = pending && context.snapshot ? context.snapshot : require('./generated-materials.cjs').readGeneratedMaterials(directory, context.componentBytes)
-    validateGenerated(inventory, generated, result)
   }
-  if (JSON.stringify(missing(inventory.packages, kind === 'distribution', generated?.companion.missing || [])) !== JSON.stringify(inventory.missing)) throw new Error('License unresolved inventory mismatch')
+  if (JSON.stringify(missing(inventory.packages, kind === 'distribution')) !== JSON.stringify(inventory.missing)) throw new Error('License unresolved inventory mismatch')
   return { inventory, contents: result }
 }
-function write(directory, inventory, contents, runtimeBytes, context, checkInputs = () => {}) {
+function write(directory, inventory, contents, runtimeBytes, checkInputs = () => {}) {
   directory = path.resolve(directory)
   plain(directory, true)
   if (fs.existsSync(directory)) throw new Error(`License output already exists; refusing overwrite: ${directory}`)
@@ -313,17 +257,8 @@ function write(directory, inventory, contents, runtimeBytes, context, checkInput
   if (inventoryBytes.length > 2 * MAX_TEXT || files.length > 4095) throw new Error('License material inventory exceeds limits')
   const checkCopies = () => {
     for (const [name, expected] of [...contents, ['inventory.json', inventoryBytes]]) {
-      const generated = context?.snapshot?.contents.has(name)
-      let actual
-      try { actual = bytes(path.join(directory, name), name === 'inventory.json' ? 2 * MAX_TEXT : MAX_TEXT) }
-      catch (error) {
-        if (generated) throw generatedError('GENERATED_COPY_HASH_MISMATCH', name, hash(expected), null)
-        throw error
-      }
-      if (!actual.equals(expected)) {
-        if (generated) throw generatedError('GENERATED_COPY_HASH_MISMATCH', name, hash(expected), hash(actual))
-        throw new Error('License material size/hash mismatch: ' + name)
-      }
+      const actual = bytes(path.join(directory, name), name === 'inventory.json' ? 2 * MAX_TEXT : MAX_TEXT)
+      if (!actual.equals(expected)) throw new Error('License material size/hash mismatch: ' + name)
     }
   }
   checkInputs()
@@ -339,12 +274,14 @@ function write(directory, inventory, contents, runtimeBytes, context, checkInput
       fs.writeFileSync(file, value, { flag: 'wx' })
     }
     fs.writeFileSync(path.join(directory, 'inventory.json'), inventoryBytes, { flag: 'wx' })
-    if (inventory.kind === 'distribution') checkCopies()
-    load(directory, runtimeBytes, inventory.kind, inventory.buildId, true, context)
+    if (inventory.kind === 'distribution') {
+      checkCopies()
+      load(directory, runtimeBytes, inventory.kind, inventory.buildId, true)
+    }
     checkInputs()
     if (inventory.kind === 'distribution') {
       checkCopies()
-      load(directory, runtimeBytes, inventory.kind, inventory.buildId, true, context)
+      load(directory, runtimeBytes, inventory.kind, inventory.buildId, true)
     }
     // Removing the marker is the commit point; no fallible I/O follows it.
     fs.unlinkSync(marker)
@@ -362,28 +299,23 @@ function captureCargo({ packages, runtime, directory }) {
   return write(directory, { schemaVersion: 1, kind: 'cargo', status: STATUS, licensesComplete: false,
     runtimeSha256: hash(runtimeBytes), packages: inventoryPackages, missing: missing(inventoryPackages), caveats: CAVEATS }, contents, runtimeBytes)
 }
-function writeDistribution({ source, buildId, runtime, cargoDirectory, javascript, generatedDirectory, componentBytes }) {
+// One distribution inventory per build: the runtime's Cargo snapshot plus the npm packages the
+// bundle actually consumed, each with its original license texts. components.tbl is observed so
+// the write fails if the compiled component table changes underneath it.
+function writeDistribution({ source, buildId, runtime, cargoDirectory, javascript }) {
   if (typeof buildId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9+._-]{0,199}$/.test(buildId)) throw new Error('Invalid license material build ID')
-  if (typeof generatedDirectory !== 'string' || !generatedDirectory || !fs.existsSync(path.join(generatedDirectory, COMPANION))) {
-    throw generatedError('GENERATED_PROVENANCE_MISSING', COMPANION, 'required supported companion', null)
-  }
-  if (!Buffer.isBuffer(componentBytes)) throw generatedError('GENERATED_PROVENANCE_MISSING', 'actual components.tbl Buffer', 'required componentBytes', null)
-  const { readGeneratedMaterials } = require('./generated-materials.cjs')
-  const snapshot = readGeneratedMaterials(generatedDirectory, componentBytes)
   const observations = new Map()
   const observe = (file, limit = MAX_TEXT) => {
     file = path.resolve(file)
     const value = bytes(file, limit)
-    if (observations.has(file) && !observations.get(file).value.equals(value)) throw generatedError('GENERATED_SOURCE_IDENTITY_MISMATCH', file, hash(observations.get(file).value), hash(value))
+    if (observations.has(file) && !observations.get(file).value.equals(value)) throw new Error(`License input changed during capture: ${file}`)
     observations.set(file, { value, limit })
     return value
   }
   const runtimeBytes = observe(runtime, 64 * MAX_TEXT)
-  const actualComponent = observe(path.join(source, 'components.tbl'), 64 * MAX_TEXT)
-  if (!actualComponent.equals(componentBytes)) throw generatedError('GENERATED_ASSET_HASH_MISMATCH', 'components.tbl', hash(componentBytes), hash(actualComponent))
+  observe(path.join(source, 'components.tbl'), 64 * MAX_TEXT)
   const cargo = load(cargoDirectory, runtimeBytes, 'cargo')
   const contents = new Map([...cargo.contents].filter(([name]) => name.startsWith('texts/')))
-  for (const [name, value] of snapshot.contents) addMaterial(contents, name, value)
   const actual = collect(javascript, 'npm', contents, observe)
   const merged = new Map()
   const installations = new Map()
@@ -398,46 +330,33 @@ function writeDistribution({ source, buildId, runtime, cargoDirectory, javascrip
       installations.get(key).push(live)
     } else { merged.set(key, pkg); installations.set(key, [live]) }
   }
-  for (const pkg of generatedPackages(snapshot)) {
-    const key = packageKey(pkg)
-    if (merged.has(key)) {
-      for (const live of installations.get(key)) availableInputs(live, snapshot.companion.packages.find(row => row.name === pkg.name && row.version === pkg.version), snapshot.companion, observe)
-      merged.set(key, combineNpm(merged.get(key), pkg, true))
-    } else merged.set(key, pkg) // portable rows: never collect an absent original dev directory
-  }
+    const declared = new Set(javascript.filter(pkg => Array.isArray(pkg.inputs) && !pkg.inputs.length).map(packageKey))
   const packages = [...cargo.inventory.packages, ...[...merged.values()].sort((a, b) => packageKey(a).localeCompare(packageKey(b)))]
   if (packages.length > MAX_PACKAGES) throw new Error('Invalid bounded license package inventory')
-  const unresolved = missing(packages, true, snapshot.companion.missing)
+  const unresolved = missing(packages, true)
   const notices = [
     '# Third-party original license materials', '', STATUS, '',
     'This inventory does not grant a main-project license or certify redistribution. Missing inputs remain listed below.', '',
     ...CAVEATS.map(value => '- ' + value), '', '## Dependency declarations', '',
-    ...packages.map(pkg => '- ' + pkg.ecosystem + ' ' + pkg.name + '@' + pkg.version + ': ' + (pkg.license || 'UNRESOLVED') + '; original texts: ' + (pkg.licenseFiles.map(file => file.path).join(', ') || 'MISSING')),
-    '', '## Generated component data', '',
-    '- components.tbl; companion: ' + COMPANION + '; derivation: ' + snapshot.companion.derivationSha256,
-    '- DECLARED_COMPONENT_PIPELINE only. Absent dev source/tool bytes remain BUILD_TIME_ONLY; allInputsAudited:false; semanticOriginalAudited:false.',
-    ...snapshot.companion.associations.map(row => {
-      const pkg = snapshot.companion.packages.find(pkg => pkg.id === row.packageId)
-      return '- npm ' + pkg.name + '@' + pkg.version + ': ' + row.role + '; complete originals: ' + row.originals.map(file => file.path).join(', ')
-    }), '', '## Unresolved inputs', '', ...unresolved.map(pkg => '- ' + (pkg.ecosystem || pkg.kind) + ' ' + (pkg.name || pkg.subject) + (pkg.version ? '@' + pkg.version : '') + ': ' + (pkg.reason || pkg.code)), '',
+    ...packages.map(pkg => '- ' + pkg.ecosystem + ' ' + pkg.name + '@' + pkg.version + ': ' + (pkg.license || 'UNRESOLVED') + '; original texts: ' + (pkg.licenseFiles.map(file => file.path).join(', ') || 'MISSING')
+      + (declared.has(packageKey(pkg)) ? '; role: declared input of components.tbl (not consumed by the bundle)' : '')),
+    '', '## Compiled component data', '',
+    '- components.tbl is a build output of the UI compile step; its inputs are the npm packages declared above (component library) and are not redistributed as source.',
+    '', '## Unresolved inputs', '', ...unresolved.map(pkg => '- ' + pkg.ecosystem + ' ' + pkg.name + '@' + pkg.version + ': ' + pkg.reason), '',
   ].join('\n')
   contents.set('NOTICES.md', Buffer.from(notices))
   const checkInputs = () => {
     for (const [file, item] of observations) {
       const value = bytes(file, item.limit)
-      if (!item.value.equals(value)) throw generatedError('GENERATED_COPY_HASH_MISMATCH', file, hash(item.value), hash(value))
+      if (!item.value.equals(value)) throw new Error(`License input changed during capture: ${file}`)
     }
-    const current = readGeneratedMaterials(generatedDirectory, componentBytes)
-    for (const [name, value] of snapshot.contents) if (!current.contents.get(name)?.equals(value)) throw generatedError('GENERATED_COPY_HASH_MISMATCH', name, hash(value), current.contents.has(name) ? hash(current.contents.get(name)) : null)
   }
   checkInputs()
-  return write(path.join(source, 'third-party'), { schemaVersion: 2, kind: 'distribution', status: STATUS, licensesComplete: false,
-    buildId, runtimeSha256: hash(runtimeBytes), generatedComponents: { componentPath: 'components.tbl',
-      companion: record(COMPANION, snapshot.contents.get(COMPANION)), derivationSha256: snapshot.companion.derivationSha256 },
-    packages, missing: unresolved, caveats: CAVEATS }, contents, runtimeBytes, { componentBytes, snapshot }, checkInputs)
+  return write(path.join(source, 'third-party'), { schemaVersion: 1, kind: 'distribution', status: STATUS, licensesComplete: false,
+    buildId, runtimeSha256: hash(runtimeBytes), packages, missing: unresolved, caveats: CAVEATS }, contents, runtimeBytes, checkInputs)
 }
-function readDistribution(source, runtimeBytes, buildId, context) {
-  const { contents } = load(path.join(source, 'third-party'), runtimeBytes, 'distribution', buildId, false, context)
+function readDistribution(source, runtimeBytes, buildId) {
+  const { contents } = load(path.join(source, 'third-party'), runtimeBytes, 'distribution', buildId)
   return new Map([...contents].map(([name, value]) => ['third-party/' + name, value]))
 }
 

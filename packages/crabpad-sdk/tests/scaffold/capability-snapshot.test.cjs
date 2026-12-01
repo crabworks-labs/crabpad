@@ -75,9 +75,6 @@ function copyWithConcurrentEdit(name) {
     if (id === 'node:path') return path
     if (id === './framework-capabilities.cjs') return frameworkApi
     if (id === './css-capabilities.cjs') return cssApi
-    // Provenance preflight runs before the capability snapshot; this race unit
-    // isolates it (no real generated materials are read or certified here).
-    if (id === '../licenses/generated-materials.cjs') return { readGeneratedMaterials: () => ({ contents: new Map(), companion: { inputs: [] } }) }
     if (id === './cargo-licenses.cjs') return { cargoPackages() { throw licenseBoundary } }
     throw new Error('Unexpected generator dependency: ' + id)
   }

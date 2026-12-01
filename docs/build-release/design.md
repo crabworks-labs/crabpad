@@ -41,7 +41,7 @@ SDK 先清理 `packages/target/` 的 scratch（tmp/verify/bundles）并保留 Ca
 
 `packages/crabpad-sdk/crabpad/package/package-app.cjs` 硬闸校验必需字体、插件目录与 ASR 白名单后再拷贝，缺项立即失败；不允许“缺了就跳过”。目录包与随包依赖是 `crabpad.exe` 同级磁盘文件，不是单 exe 内嵌。安装器版本来自 `backend/Cargo.toml`；Inno Setup 由 `packages/crabpad-sdk/crabpad/package/build-installer-vline.cjs` 调用；安装器把整包（目录树减 `Data\`）作为载荷编进单个 Setup exe（`crabpad-vline.iss` `[Files]` + `SolidCompression`），`verifyInstallerPayload` 对照包目录树核对载荷清单与体积下限（≥0.4×ZIP，启发式），`verify-installer-vline.cjs` 可选静默安装逐文件比对；`publish-release.cjs` 只搬运已验成品、按白名单清理 `release/` 内旧成品并复核哈希。
 
-分发包仍须遵守物料来源与许可证审核结论。构建成功和测试通过不等于干净机器启动、运行内存表现、再分发许可或生产部署验收；未经对应验收，不得把候选包标记为已发布。
+分发包仍须遵守第三方许可证审核结论。构建成功和测试通过不等于干净机器启动、运行内存表现、再分发许可或生产部署验收；未经对应验收，不得把候选包标记为已发布。
 
 ## 清理与材料
 

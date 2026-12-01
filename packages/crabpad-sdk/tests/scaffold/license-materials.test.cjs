@@ -8,19 +8,8 @@ const { captureCargo, writeDistribution, readDistribution } = require('../../lic
 const root = path.resolve(__dirname, '../../../..')
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
-// One captured generated-material fixture per file (create + capture ≈ 3.3 s, almost all
-// of it per-segment path validation). `prepared()` only references its snapshot, read-only:
-// every mutation in this file lands on the per-test private cargo snapshot, third-party/
-// or runtime, never on the generated directory or its inputs.
-let G, Gbase
-beforeAll(() => {
-  fs.mkdirSync(testTempRoot(root), { recursive: true })
-  Gbase = fs.mkdtempSync(path.join(testTempRoot(root), 'license-materials-shared-'))
-  G = require('./helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(Gbase, 'fixture'))
-  G.snapshot = G.capture()
-})
-afterAll(() => { if (Gbase) fs.rmSync(Gbase, { recursive: true, force: true }) })
-
+// `prepared()` builds a per-test private Cargo snapshot; every mutation in this file lands on
+// that snapshot, third-party/ or the runtime.
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'license-materials-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
@@ -46,8 +35,7 @@ function prepared(t) {
   const f = fixture(t)
   captureCargo({ packages: [f.pkg, { name: 'workspace-owner', version: '0.1.0', license: null,
     manifest: f.manifest, licenseFiles: [] }], runtime: f.runtime, directory: f.cargoDirectory })
-  f.generatedDirectory = G.directory
-  f.componentBytes = G.args.componentBytes
+  f.componentBytes = Buffer.from('TEST-ONLY compiled component table\n')
   fs.writeFileSync(path.join(f.source, 'components.tbl'), f.componentBytes)
   return f
 }
@@ -64,7 +52,7 @@ test('license material snapshot preserves exact text and expressions without dec
   assert.equal(JSON.stringify(captured).includes(f.installed), false, 'portable material inventories cannot retain registry paths')
 })
 
-test('author distribution merges actual npm inputs with the sealed runtime material snapshot and survives relocation', t => {
+test('author distribution merges actual npm inputs with the runtime Cargo snapshot and survives relocation', t => {
   const f = prepared(t)
   const npmManifest = { name: '@fixture/component', version: f.pkg.version, license: f.pkg.license }
   const npm = path.join(f.directory, 'node_modules/@fixture/component')
@@ -82,16 +70,16 @@ test('author distribution merges actual npm inputs with the sealed runtime mater
   assert.equal(inventory.status, 'INVENTORY_NOT_DISTRIBUTION_CLEARANCE')
   assert.equal(inventory.licensesComplete, false)
   assert.deepEqual(inventory.missing.map(pkg => pkg.name), ['workspace-owner'])
-  assert.equal(inventory.schemaVersion, 2)
-  assert.equal(inventory.packages.filter(pkg => pkg.ecosystem === 'npm').length, 5)
+  assert.equal(inventory.schemaVersion, 1)
+  assert.equal(inventory.packages.filter(pkg => pkg.ecosystem === 'npm').length, 1, 'only the packages the bundle actually consumed')
   assert.equal(inventory.packages.filter(pkg => pkg.ecosystem === 'cargo').length, 2)
-  const bytes = readDistribution(f.source, fs.readFileSync(f.runtime), f.buildId, { componentBytes: fs.readFileSync(path.join(f.source, 'components.tbl')) })
+  const bytes = readDistribution(f.source, fs.readFileSync(f.runtime), f.buildId)
   assert.ok(bytes.has('third-party/inventory.json'))
   assert.ok(bytes.has('third-party/NOTICES.md'))
   assert.ok([...bytes.values()].some(value => value.equals(f.text)))
   assert.equal(fs.existsSync(path.join(f.source, 'third-party/INCOMPLETE.txt')), false)
   fs.renameSync(f.source, path.join(f.directory, 'relocated'))
-  assert.equal(readDistribution(path.join(f.directory, 'relocated'), fs.readFileSync(f.runtime), f.buildId, { componentBytes: fs.readFileSync(path.join(f.directory, 'relocated/components.tbl')) }).size, bytes.size)
+  assert.equal(readDistribution(path.join(f.directory, 'relocated'), fs.readFileSync(f.runtime), f.buildId).size, bytes.size)
 })
 
 for (const [name, mutate] of [

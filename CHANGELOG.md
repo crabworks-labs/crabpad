@@ -2,6 +2,15 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布] - 2026-12-01
+
+### 退役「生成物料」证明链，许可证清单改为构建时从依赖图生成
+
+- **决策（用户拍板）**：与主流脚手架/SBOM 做法对齐——保留并前置「第三方许可证清单 + 许可原文 + NOTICES」，退役比主流严得多的「验货程序自指指纹 + A/B 逐字节复现」证明层；它因校验器指纹被钉死而无法演进，且从未完成分发许可审核。
+- **删除**：`licenses/generated-materials.cjs`、`crabpad/tools/materials/`（collect/trace/check/capture-generated-components）、`assets/licenses/generated-components/`（90 文件，清单归档 `.tmp/test-evidence/2026-12-01-materials-retirement/retired-generated-components-sha256.txt`，字节留在 git 历史）、六个物料测试文件与三个夹具 helper、`generated-distribution.test.cjs`（其 STARTER_INCOMPLETE 证明迁入新建的 `starter-incomplete.test.cjs`），`.gitattributes` 对应钉规则。
+- **改动**：`license-materials.cjs` 回到 distribution schemaVersion 1（Cargo 包表 + esbuild metafile 实际消费的 npm 包，lockfile 身份与许可原文不变），移除 `generatedComponents` 条目与 componentBytes 绑定；`scaffold-package.cjs`/`scaffold-project.cjs` 去掉物料读取与 v2 绑定；`create-scaffold.cjs` 不再要求/复制物料快照，`components.tbl` 作为普通构建产物复制；`material-git-roundtrip.test.cjs` 缩为只保护两张规则表与许可原文的字节往返。
+- **副作用**：M1（4096 文件边界）用例随测试一并退役；此前阻塞它的「钉身份校验器不能改」问题不复存在。
+
 ## [未发布] - 2026-11-30
 
 ### 发布成品收口到 target/release/ + 安装器默认生成

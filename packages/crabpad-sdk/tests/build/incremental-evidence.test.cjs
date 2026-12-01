@@ -89,8 +89,8 @@ test('final input identity includes every owning crate manifest, backend tool an
     'backend/crates/crabpad-runtime/Cargo.toml', 'backend/crates/crabpad-store/Cargo.toml',
     'backend/crates/crabpad-stylec/Cargo.toml', 'backend/crates/crabpad-text/Cargo.toml',
     'backend/crates/crabpad-tools/Cargo.toml', 'backend/crates/crabpad-workspace/Cargo.toml',
-    'packages/crabpad-sdk/licenses/generated-materials.cjs', 'packages/crabpad-sdk/crabpad/tools/materials/check-generated-modules.cjs',
-    'packages/crabpad-sdk/tests/scaffold/generated-materials.test.cjs', 'packages/crabpad-sdk/tests/fixtures/controls.vue',
+    'packages/crabpad-sdk/licenses/license-materials.cjs', 'packages/crabpad-sdk/crabpad/tools/vue-nativec/tbl.mjs',
+    'packages/crabpad-sdk/tests/scaffold/license-materials.test.cjs', 'packages/crabpad-sdk/tests/fixtures/controls.vue',
     'packages/crabpad-sdk/tests/scaffold/distribution.test.cjs', 'packages/crabpad-sdk/cli/crabpad-sdk.cjs',
     'packages/crabpad-sdk/templates/vue/tests/counter.test.mjs',
     '.cargo/config.toml', 'ui/package-lock.json']) {
