@@ -4,8 +4,10 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { resolveApplicationBuildPaths, resolveSdkBuildPaths, resolveVerificationBuildPaths, assertPlainTree } = require('../../../../packages/crabpad-sdk/crabpad/lib/build-paths.cjs')
 const { testTempRoot } = require('../../../../packages/crabpad-sdk/tests/helpers/project-temp.cjs')
+const { productVersion } = require('../../../../packages/crabpad-sdk/crabpad/lib/release-names.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
+const VERSION = productVersion(path.join(ROOT, 'backend', 'Cargo.toml'))
 
 test('build paths are checkout-rooted for unset, empty, relative and absolute target values', () => {
   const base = path.resolve(ROOT, 'target/tmp/path-fixture')
@@ -15,8 +17,10 @@ test('build paths are checkout-rooted for unset, empty, relative and absolute ta
     assert.equal(result.target, expected)
     assert.equal(result.bundles, path.join(expected, 'bundles'))
     assert.equal(result.distribution, path.join(expected, 'dist-app'))
-    assert.equal(result.package, path.join(expected, 'dist-app', 'crabpad-vline'))
+    // The unpacked folder carries the product version; finished deliverables land in release/.
+    assert.equal(result.package, path.join(expected, 'dist-app', `crabpad-app-v${VERSION}`))
     assert.equal(result.installer, path.join(expected, 'installer'))
+    assert.equal(result.deliverables, path.join(expected, 'release'))
     assert.equal(result.productManifest, path.join(ROOT, 'backend/Cargo.toml'))
   }
 })
@@ -80,15 +84,19 @@ test('cleanup rejects a symlink/reparse entry before descending into build outpu
     fs.rmSync(temp, { recursive: true, force: true })
   }
 })
-test('cleanup rejects a reparse point in any ancestor of the selected build directory', t => {
+test('cleanup follows linked ancestors (user layout) while refusing linked entries inside the tree', t => {
   const fs = require('node:fs')
   const temp = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'build-path-parent-link-'))
   const real = path.join(temp, 'real')
   const alias = path.join(temp, 'alias')
+  const outside = path.join(temp, 'outside')
   fs.mkdirSync(real)
+  fs.mkdirSync(outside)
   try {
     fs.symlinkSync(real, alias, 'junction')
-    assert.throws(() => assertPlainTree(path.join(alias, 'target')), /link|reparse/i)
+    assert.doesNotThrow(() => assertPlainTree(path.join(alias, 'target')), 'a linked ancestor is the user\'s layout, not a build-path error')
+    fs.symlinkSync(outside, path.join(real, 'inner'), 'junction')
+    assert.throws(() => assertPlainTree(alias), /link|reparse/i, 'linked entries inside the tree are still refused')
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
   }

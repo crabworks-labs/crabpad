@@ -67,14 +67,15 @@ test('the Node journal summary carries counts, finished files and a digest', t =
   const root = ownedScratch(t, 'sdk-test-state-')
   const journal = path.join(root, 'sdk-node-test-files.jsonl')
   fs.writeFileSync(journal, [
-    { kind: 'file-begin', file: 'a.test.cjs' }, { kind: 'file-end', file: 'a.test.cjs', status: 'PASS' },
-    { kind: 'file-end', file: 'b.test.cjs', status: 'FAIL' },
+    { kind: 'file-begin', file: 'a.test.cjs' }, { kind: 'file-end', file: 'a.test.cjs', status: 'PASS', durationMs: 1234.4 },
+    { kind: 'file-end', file: 'b.test.cjs', status: 'FAIL', durationMs: 300 },
     { kind: 'runner-summary', success: false, run: 'run-1', counts: { tests: 5, passed: 4, failed: 1 } },
   ].map(record => JSON.stringify(record) + '\n').join(''))
   const summary = state.nodeJournalSummary(journal)
   assert.deepEqual({ run: summary.run, success: summary.success, files: summary.files, counts: summary.counts },
     { run: 'run-1', success: false, files: 1, counts: { tests: 5, passed: 4, failed: 1 } })
   assert.equal(summary.sha256, state.fileDigest(journal))
+  assert.deepEqual(summary.durations, { 'a.test.cjs': 1234, 'b.test.cjs': 300 }, 'per-file durations feed longest-first scheduling')
   assert.equal(state.nodeJournalSummary(path.join(root, 'missing.jsonl')), null)
   fs.writeFileSync(journal, '{"kind":"runner-summary","success":true}\n')
   assert.equal(state.nodeJournalSummary(journal), null, 'a summary without counts is not evidence')

@@ -71,6 +71,14 @@ function sourceVerification({ failed = false, drift = false, unreadable = false,
   const requireFile = createRequire(file)
   const selected = path.join(testTempRoot(root), 'selected-cargo-contract')
   const selectedTmp = path.join(selected, 'tmp')
+  const detached = path.join(selectedTmp, 'source-package-target')
+  const work = path.join(selectedTmp, 'runtime-source-package-controlled', 'workspace')
+  const sourcePath = path.join(work, 'crates/crabpad-runtime/src/lib.rs')
+  // The detached run now enumerates (--list), classifies (metadata + source scan), inventories
+  // (JSON compiler-artifacts) and then executes the non-GPU test executables directly. Six
+  // binaries with sixty listed tests each sit above every denominator gate; `short` keeps one.
+  const binaries = Array.from({ length: short ? 1 : 6 }, (_, index) => `crabpad_runtime-fixture${index}.exe`)
+  const executable = name => path.join(detached, 'release/deps', name)
   let compiled = false
   const fakeFs = {
     ...fs,
@@ -90,20 +98,38 @@ function sourceVerification({ failed = false, drift = false, unreadable = false,
       if (name === 'node:test') return (name, options, body) => registered.set(name, body || options)
       if (name === 'node:fs') return fakeFs
       if (name === '../helpers/project-temp.cjs') return { testTempRoot: () => selectedTmp }
-      if (name === '../../testing/resource-lock.cjs') return { withResourceLockSync(resource, operation) {
-        assert.equal(resource, 'gpu-renderer')
-        return operation()
-      } }
+      if (name === '../../testing/resource-lock.cjs') return { withResourceLockSync(resource, operation) { return operation() } }
       if (name === 'node:child_process') return { spawnSync(command, args, options) {
-        assert.equal(command, 'cargo')
-        assert.equal(options.env.CARGO_TARGET_DIR, path.join(selectedTmp, 'source-package-target'))
-        if (args.includes('--no-run')) return { status: 0, stdout: '', stderr: '' }
-        compiled = true
-        return {
-          status: failed ? 101 : 0, error: launchError ? new Error('synthetic launch failure') : undefined,
-          stdout: failed ? 'test selection_host FAILED\ntest result: FAILED. 58 passed; 1 failed;' : 'test result: ok. 50 passed; 0 failed;\n'.repeat(short ? 1 : 6),
-          stderr: failed ? 'selection actual empty; expected emoji' : '',
+        if (command !== 'cargo') {
+          // Direct execution of an enumerated non-GPU test executable, cwd = package root.
+          assert.ok(binaries.includes(path.basename(command)), `unexpected executable ${command}`)
+          assert.equal(options.cwd, path.dirname(path.dirname(sourcePath)))
+          return {
+            status: failed ? 101 : 0,
+            stdout: failed ? 'test selection_host FAILED\ntest result: FAILED. 58 passed; 1 failed; 0 ignored;' : 'test result: ok. 60 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s',
+            stderr: failed ? 'selection actual empty; expected emoji' : '',
+          }
         }
+        assert.equal(options.env.CARGO_TARGET_DIR, detached)
+        if (launchError) return { status: null, stdout: '', stderr: '', error: new Error('synthetic launch failure') }
+        if (args.includes('--list')) {
+          return {
+            status: 0,
+            stdout: binaries.map((name, index) => Array.from({ length: 60 }, (_, n) => `case_${index}_${n}: test`).join('\n') + '\n60 tests, 0 benchmarks\n').join(''),
+            stderr: binaries.map(name => `     Running unittests src/lib.rs (${executable(name)})`).join('\n') + '\n',
+          }
+        }
+        if (args[0] === 'metadata') {
+          return { status: 0, stderr: '', stdout: JSON.stringify({ packages: [{ name: 'crabpad-runtime',
+            manifest_path: path.join(work, 'crates/crabpad-runtime/Cargo.toml'),
+            targets: [{ kind: ['lib'], name: 'crabpad_runtime', src_path: sourcePath }] }] }) }
+        }
+        if (!compiled) { compiled = true; return { status: 0, stdout: '', stderr: '' } }
+        if (args.includes('--message-format=json')) {
+          return { status: 0, stderr: '', stdout: binaries.map(name => JSON.stringify({ reason: 'compiler-artifact', executable: executable(name),
+            profile: { test: true }, target: { src_path: sourcePath } })).join('\n') + '\n' }
+        }
+        throw new Error(`unexpected cargo invocation: ${args.join(' ')}`)
       } }
       return requireFile(name)
     },
@@ -125,17 +151,17 @@ test('detached source verification reports child failure and binary drift togeth
   assert.match(failure.message, /selected binary changed:.*crabpad-native\.exe/)
   assert.ok(records.some(row => row.file.endsWith('target-identity.json')))
   const verdict = JSON.parse(records.find(row => row.file.endsWith('verdict.json')).text)
-  assert.ok(verdict.failures.some(message => message.includes('child exit=101')))
+  assert.ok(verdict.failures.some(message => message.includes('exit=101')))
   assert.ok(verdict.failures.some(message => message.includes('selected binary changed')))
 })
 
 for (const [name, controls, expected, absent] of [
   ['child failure only', { failed: true }, /selection_host FAILED/, /selected binary changed/],
-  ['binary drift only', { drift: true }, /selected binary changed/, /child exit=/],
-  ['unreadable selected input', { unreadable: true }, /selected input unreadable before:.*crabpad-native\.exe.*EACCES/, /child exit=/],
-  ['missing selected input', { missing: true }, /selected input unreadable before:.*crabpad-native\.exe.*ENOENT/, /child exit=/],
+  ['binary drift only', { drift: true }, /selected binary changed/, /exit=101/],
+  ['unreadable selected input', { unreadable: true }, /selected input unreadable before:.*crabpad-native\.exe.*EACCES/, /exit=101/],
+  ['missing selected input', { missing: true }, /selected input unreadable before:.*crabpad-native\.exe.*ENOENT/, /exit=101/],
   ['insufficient target coverage', { short: true }, /target coverage incomplete/, /selected binary changed/],
-  ['launch error', { launchError: true }, /child launch\/error: synthetic launch failure/, /selected binary changed/],
+  ['launch error', { launchError: true }, /launch\/error: synthetic launch failure/, /selected binary changed/],
 ]) {
   test(`detached source verdict attributes ${name}`, () => {
     const { failure } = sourceVerification(controls)

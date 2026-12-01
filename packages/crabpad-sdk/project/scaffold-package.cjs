@@ -49,20 +49,18 @@ function inside(parent, file) {
   const rel = path.relative(parent, file)
   return rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
 }
+// Leaf-only path check (mainstream packaging): the path must exist and be an ordinary entry;
+// ancestors are the user's filesystem and are followed as laid out (a junctioned target/ or
+// output parent is legitimate). Linked entries inside the candidate tree are refused by
+// listFiles, and entry names by safeName.
 function plainPath(file, missing = false) {
-  const root = path.parse(file).root
-  let current = root
-  const parts = file.slice(root.length).split(path.sep).filter(Boolean)
-  for (let i = 0; i <= parts.length; i++) {
-    if (i) current = path.join(current, parts[i - 1])
-    let stat
-    try { stat = fs.lstatSync(current) } catch (error) {
-      if (missing && error.code === 'ENOENT') return
-      throw new Error(`Required plain path ${current}: ${error.message}`)
-    }
-    if (stat.isSymbolicLink()) throw new Error(`Link/junction is not allowed: ${current}`)
-    if (i < parts.length && !stat.isDirectory()) throw new Error(`Parent is not a directory: ${current}`)
+  let stat
+  try { stat = fs.statSync(file) } catch (error) {
+    if (missing && error.code === 'ENOENT') return
+    throw new Error(`Required plain path ${file}: ${error.message}`)
   }
+  if (!stat.isFile() && !stat.isDirectory()) throw new Error(`Unsupported path type: ${file}`)
+  return stat
 }
 function noCandidateAncestor(directory, packageRoot) {
   for (let parent = path.dirname(directory); parent === packageRoot || inside(packageRoot, parent); parent = path.dirname(parent)) {

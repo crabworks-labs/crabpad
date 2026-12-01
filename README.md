@@ -2,7 +2,7 @@
 
 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运行时**。不使用 Chrome、Chromium 或 WebView2 作为产品运行时；Vue 组件通过原生适配层生成节点操作，Rust 负责布局、绘制、编辑与业务服务。
 
-跨平台是路线约束，**目前只在 Windows/MSVC 上验证**。分发是目录包，不是单文件 exe：bundle、字体、插件与本地 ASR 资产放在 `crabpad.exe` 同级。缺少运行必需资产时给出可读错误，不借旧副本静默回退。
+跨平台是路线约束，**目前只在 Windows/MSVC 上验证**。分发是目录包，不是单文件 exe：bundle、字体、插件与本地 ASR 资产放在 `crabpad.exe` 同级（安装器只是把这棵树作为载荷编进单个 Setup exe，装完仍是同一布局）。缺少运行必需资产时给出可读错误，不借旧副本静默回退。
 
 > 旧 WebView2 架构留底在 `release/webview2`，不拷回当前工作树。2026-11 后端重组将所有 Rust 编译入口与实现归入 `backend/`；通用构建、测试和脚手架能力统一由 `packages/crabpad-sdk/` 提供，根配置为 `crabpad.config.cjs`。
 
@@ -67,9 +67,9 @@ npm run release
 ```
 
 - `npm run sdk:build` 编译 Rust、执行 Rust 工作区全部 targets 测试和 SDK Node 用例，通过后更新 `packages/.artifacts/crabpad-sdk/`。SDK 构建不设总时限。共享源码、Rust 或编入二进制的资源发生变化时重跑。测试通过状态记录在 `packages/.artifacts/sdk-test-state.json`：源码身份、平台、工具链和测试命令都没变时，再次执行会跳过两组测试（成品仍有效时整轮秒级报 up to date）；任何一项变化、收据缺失或损坏都会完整重跑；`npm run sdk:build -- --force` 强制重跑。
-- `npm run release` 校验并复用 SDK 成品，重建五档 JS bundle、核对 CSS 规则表、封印 bundle、完成应用验收并输出目录包与 ZIP。限时 10 分钟。运行目录包中的 `crabpad.exe` 即可启动。可追加 `-- --installer` 生成 Inno Setup 安装器。
+- `npm run release` 校验并复用 SDK 成品，重建五档 JS bundle、核对 CSS 规则表、封印 bundle、完成应用验收，输出目录包与 ZIP，默认生成 Inno Setup 安装器，并把解压版 `crabpad-app-v<版本>.zip` 与安装器 `crabpad-app-v<版本>.exe` 移入 `target/release/`（附 `SHA256SUMS.txt`）。限时 10 分钟。运行目录包中的 `crabpad.exe` 即可启动。`-- --no-installer` 显式跳过安装器；`-- --installer-probe` 追加静默安装逐文件比对（写 HKCU 卸载键，需在非沙箱终端运行）。
 
-SDK 默认先清理 `packages/target/`，再编译和验证。验证通过后更新 `packages/.artifacts/crabpad-sdk/`。应用发布先清理根 `target/`，再生成 `target/bundles/`、`target/dist-app/crabpad-vline/` 和 `target/dist-app/crabpad-vline.zip`。`CARGO_TARGET_DIR` 非空时可为本轮选择独立目录，相对路径按仓库根解析。夹具、临时文件及子进程临时目录统一进入所选 `<target>/tmp/`。构建最多使用 2 个 Cargo jobs，Rust 测试最多 2 个线程，Node 测试最多 2 个 worker。系统可用内存低于 4096 MiB 时停止。
+SDK 先清 `packages/target/` 的 scratch 但保留 Cargo 缓存（`release/`、`tools-tests/`），再编译和验证。验证通过后更新 `packages/.artifacts/crabpad-sdk/`。应用发布先清理根 `target/`，再生成 `target/bundles/` 与解压树 `target/dist-app/crabpad-app-v<版本>/`；成品落 `target/release/`：`crabpad-app-v<版本>.zip`（解压即用）、`crabpad-app-v<版本>.exe`（安装器，整包作为载荷内嵌）与 `SHA256SUMS.txt`。`CARGO_TARGET_DIR` 非空时可为本轮选择独立目录，相对路径按仓库根解析。夹具、临时文件及子进程临时目录统一进入所选 `<target>/tmp/`。并发度未配置时按机器推算（RAM/8 GiB 为 cargo jobs 与 Node worker、RAM/5 GiB 为 Rust 测试线程，上限为逻辑核数−2；22 核/32 GiB 推出 4/6/4，机器未知回落 2），`crabpad.config.cjs` 的 `build.cargoJobs / rustTestThreads / nodeTestWorkers` 显式配置时优先；Node 回归按上轮逐文件时长最长优先排程；系统可用内存低于 4096 MiB 时停止。
 
 前端 JS 真源位于根 `crabpad.js`、`ui/native/` 和 `ui/src/`，不使用 Vite 作为产品打包入口；`node packages/crabpad-sdk/crabpad/build/build-ui.cjs` 仅用于单独重建五档 bundle。CSS 规则表仍是 Rust 编译期资源；手工更新后需重编消费它的 Rust 并运行 `node packages/crabpad-sdk/crabpad/build/seal-bundles.cjs`。
 
@@ -110,7 +110,7 @@ CrabPad 专属工具源码统一位于 SDK 的 `crabpad/tools/`，`backend/` 只
 
 ## 安装与数据
 
-`npm run release -- --installer` 在应用测试与自动验收通过后生成目录包/ZIP及 Inno Setup 安装器；版本来自 `backend/Cargo.toml`。
+`npm run release` 在应用测试与自动验收通过后生成目录包/ZIP 与 Inno Setup 安装器（`-- --no-installer` 跳过安装器），成品统一落 `target/release/`；版本来自 `backend/Cargo.toml`。
 包内必需字体、插件和 ASR 资产先校验再拷贝，缺件即中止。实际体积随本轮资产与构建记录报告，不拿历史体积作为当前结论。
 
 设置数据根保持现有策略：`CRABPAD_DATA_ROOT` 显式覆盖；便携包 `Data/portable.marker` 存在时用包内 `Data/`，否则使用 `%APPDATA%/CrabPadVline`。

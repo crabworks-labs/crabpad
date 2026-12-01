@@ -2,6 +2,11 @@
 const { testTempRoot } = require('../helpers/project-temp.cjs')
 // Independent RED tests: actual owned fixture bytes and public boundaries only.
 // Never run the generator or alter production, installed data, or prior evidence.
+// Structure (2026-11-30 speed batch): the file builds ONE pristine fixture in a
+// `before` hook through the existing createGeneratedMaterialFixture + capture API.
+// Every case clones it privately — cpSync of the owned bytes, structuredClone of the
+// record, Buffer.from re-wrapped bytes, and the fixture writers rebound to the clone
+// root — before applying its own mutation. No case sees another case's bytes or record.
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -38,7 +43,7 @@ function ownedWrite(file, bytes) {
   }
   fs.writeFileSync(resolved, bytes)
 }
-function create() {
+function buildPristine() {
   const f = shared.createGeneratedMaterialFixture(BASE)
   Object.assign(f.args.runEvidence.execution.settings, {
     TEMP: token('output') + '/.tmp/te', TMP: token('output') + '/.tmp/te', CRABPAD_OUT_ROOT: token('output')
@@ -46,6 +51,22 @@ function create() {
   f.refreshIdentities()
   return f
 }
+// One pristine fixture per file (before hook); every case clones it privately through the
+// shared helper (fresh mkdtemp root, cpSync of the live roots + evidence, structuredClone of
+// the record, Buffer.from re-packs, and the helper's own writers rebound to the clone root).
+let PRISTINE = null
+function create() {
+  const f = shared.cloneGeneratedMaterialFixture(PRISTINE, BASE)
+  // The copied raw/evidence JSON still embeds the pristine root path; one refresh through
+  // the helper's own closure re-embeds this clone's root exactly as a fresh fixture would.
+  f.refreshIdentities()
+  return f
+}
+test.before(() => { PRISTINE = { fixture: buildPristine() } })
+test.after(() => {
+  assert.ok(BASE.startsWith(testTempRoot(ROOT) + path.sep), 'owned fixture root before cleanup')
+  fs.rmSync(BASE, { recursive: true, force: true })
+})
 const rowJSON = (f, row) => parse(fs.readFileSync(path.join(f.args.evidenceDirectory, row.path)))
 function changeReceipt(f, label, mutate) {
   const ref = f.args.runEvidence.reproduction.runs.find(x => x.label === label).receipt
@@ -253,6 +274,7 @@ for (const boundary of ['capture', 'normalizer']) {
     attributed(f, boundary, 'SCHEMA_UNSUPPORTED', () => validate(f), /TMP/)
   })
 }
+
 test('F3 mixed missing UI + raw TMP=null must fail SCHEMA_UNSUPPORTED in a real capture child', () => {
   const f = create(); mixedScalar(f)
   assertProbe(f, 'capture', 'SCHEMA_UNSUPPORTED', /TMP/)

@@ -2,6 +2,11 @@
 const { testTempRoot } = require('../helpers/project-temp.cjs')
 const { ownedScratch } = require('../helpers/cargo-target.cjs')
 // Fixture-only behavior probes. No extraction/Cargo, production capture or cleanup.
+// Structure (2026-11-30 speed batch): one pristine corpus per file (before hook);
+// every case deep-copies it — structuredClone declaration, Buffer.from re-wrapped
+// byte maps and refs — before mutating, so the normalizer never sees another case's
+// bytes. The prepare cases share one fake repository tree written once; the case
+// that appends bytes to the repository owns a private fixture instead.
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -28,11 +33,11 @@ const dig = b => ({ size: b.length, sha256: crypto.createHash('sha256').update(b
 const bytes = o => Buffer.from(JSON.stringify(o, null, 2) + '\n')
 const readJSON = b => JSON.parse(b.toString('utf8'))
 const copy = o => structuredClone(o)
-function corpus() {
-  const f = shared.createGeneratedMaterialFixture(BASE), r = f.args.runEvidence
+function buildCorpus(f) {
+  const r = f.args.runEvidence
   const ref = row => ({ path: row.path, data: Buffer.from(f.files.get(row.path)) })
   const t = readJSON(f.files.get(r.verification.trace.path))
-  const p = {
+  return {
     declaration: copy({ inputs: r.inputs, packages: r.packages, associations: r.associations, adaptations: r.adaptations, execution: r.execution }),
     materialBytes: new Map([...f.files].map(([k, v]) => [k, Buffer.from(v)])),
     sourceBytes: new Map(r.inputs.map(x => [x.id, fs.readFileSync(path.join(f.args.roots[x.root], ...x.path.split('/')))])),
@@ -41,7 +46,26 @@ function corpus() {
     componentBytes: Buffer.from(f.args.componentBytes), runBytes: { A: Buffer.from(f.args.runBytes.A), B: Buffer.from(f.args.runBytes.B) },
     verifierBytes: fs.readFileSync(MODULE)
   }
-  return { f, p }
+}
+// structuredClone turns Buffer into Uint8Array: every byte container is rebuilt with
+// Buffer.from so the normalizer's Buffer.isBuffer guards see real Buffers.
+function cloneCorpus(p) {
+  const ref = x => ({ path: x.path, data: Buffer.from(x.data) })
+  return {
+    declaration: copy(p.declaration),
+    materialBytes: new Map([...p.materialBytes].map(([k, v]) => [k, Buffer.from(v)])),
+    sourceBytes: new Map([...p.sourceBytes].map(([k, v]) => [k, Buffer.from(v)])),
+    rawTrace: ref(p.rawTrace), rawProofs: p.rawProofs.map(ref),
+    rawReceipts: Object.fromEntries(Object.entries(p.rawReceipts).map(([k, x]) => [k, ref(x)])),
+    componentBytes: Buffer.from(p.componentBytes), runBytes: { A: Buffer.from(p.runBytes.A), B: Buffer.from(p.runBytes.B) },
+    verifierBytes: Buffer.from(p.verifierBytes)
+  }
+}
+let PRISTINE = null
+function corpus() { return { f: PRISTINE.f, p: cloneCorpus(PRISTINE.p) } }
+function privateCorpus() {
+  const f = shared.createGeneratedMaterialFixture(BASE), c = { f, p: buildCorpus(f) }
+  writeRepository(c); return c
 }
 function mutation(ref, change) { const o = readJSON(ref.data); change(o); ref.data = bytes(o); return o }
 function traceLinks(p) {
@@ -67,9 +91,36 @@ function rehashMaterial(p, file, body) {
 }
 function normalize(p) { return api().normalizeGeneratedComponentEvidence(p) }
 function normalizedTrace(result) { return readJSON(result.contents.get(result.runEvidence.verification.trace.path)) }
-function prepareCase() {
-  const c = corpus(), f = c.f, p = c.p, repo = f.args.roots.repo
-  const cp = path.join(path.dirname(repo), 'checkpoint'), out = path.join(path.dirname(repo), 'prepared')
+const FIXED_REFERENCES = [
+  'Cargo.toml', 'Cargo.lock', 'backend/Cargo.toml', 'backend/build.rs', '.cargo/config.toml',
+  'backend/crates/crabpad-tools/Cargo.toml', 'backend/crates/crabpad-tools/src/styles.rs', 'backend/crates/crabpad-tools/src/lib.rs',
+  'backend/src/bin/crabpad-tools.rs', 'backend/crates/crabpad-stylec/Cargo.toml', 'backend/crates/crabpad-stylec/src/lib.rs',
+  'backend/crates/crabpad-stylec/src/css.rs', 'backend/crates/crabpad-stylec/src/table.rs', 'backend/crates/crabpad-stylec/src/media.rs',
+  'backend/crates/crabpad-runtime/src/vline/style.rs', 'backend/crates/crabpad-runtime/src/vline/animation.rs',
+  'backend/crates/crabpad-runtime/src/vline/native-naive.tbl', 'packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs',
+  'packages/crabpad-sdk/crabpad/tools/vue-nativec/tbl.mjs', 'packages/crabpad-sdk/crabpad/tools/vue-nativec/radio-decoration.mjs',
+  'packages/crabpad-sdk/licenses/generated-materials.cjs', 'packages/crabpad-sdk/crabpad/tools/materials/capture-generated-components.cjs',
+  'packages/crabpad-sdk/crabpad/tools/materials/trace-generated-modules.cjs', 'packages/crabpad-sdk/crabpad/tools/materials/check-generated-modules.cjs',
+  'packages/crabpad-sdk/crabpad/tools/materials/collect-generated-components.cjs', 'ui/package-lock.json',
+  'ui/node_modules/naive-ui/package.json', 'ui/node_modules/vueuc/package.json', 'ui/node_modules/css-render/package.json',
+  'ui/node_modules/@css-render/plugin-bem/package.json', 'ui/node_modules/vueuc/es/binder/src/Follower.js',
+  'ui/node_modules/naive-ui/LICENSE', 'ui/node_modules/vueuc/LICENSE', 'assets/licenses/css-render-0.15.14-LICENSE.txt'
+]
+// Fake repository tree the preparation reads: written once per fixture (shared tree for
+// the pristine, private for the case that mutates it); `wx` + existence guard keeps it idempotent.
+function writeRepository({ f, p }) {
+  const repo = f.args.roots.repo
+  const originalFor = name => { const pkg = p.declaration.packages.find(x => x.name === name), a = p.declaration.associations.find(x => x.packageId === pkg.id); return p.materialBytes.get(a.originals[0].path) }
+  const add = (relative, b) => { const file = path.join(repo, ...relative.split('/')); fs.mkdirSync(path.dirname(file), { recursive: true }); if (!fs.existsSync(file)) fs.writeFileSync(file, b, { flag: 'wx' }) }
+  add('ui/node_modules/naive-ui/LICENSE', originalFor('naive-ui')); add('ui/node_modules/vueuc/LICENSE', originalFor('vueuc'))
+  add('assets/licenses/naive-ui-2.45.3-LICENSE.txt', originalFor('naive-ui')); add('assets/licenses/vueuc-0.4.66-LICENSE.txt', originalFor('vueuc')); add('assets/licenses/css-render-0.15.14-LICENSE.txt', originalFor('css-render'))
+  add('backend/crates/crabpad-runtime/src/vline/native-naive.tbl', p.componentBytes)
+  for (const x of FIXED_REFERENCES) add(x, Buffer.from('// fixture explicit declared input ' + x + '\n'))
+}
+function prepareCase({ privateRepository = false } = {}) {
+  const c = privateRepository ? privateCorpus() : corpus(), f = c.f, p = c.p, repo = f.args.roots.repo
+  const caseDirectory = fs.mkdtempSync(path.join(BASE, 'prepare-'))
+  const cp = path.join(caseDirectory, 'checkpoint'), out = path.join(caseDirectory, 'prepared')
   fs.mkdirSync(cp)
   const put = (relative, body) => { const file = path.join(cp, ...relative.split('/')); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body, { flag: 'wx' }) }
   put('run-a/receipt.json', p.rawReceipts.A.data); put('run-b/receipt.json', p.rawReceipts.B.data)
@@ -82,33 +133,18 @@ function prepareCase() {
   }
   const t = readJSON(p.rawTrace.data), fileCount = t.events.filter(x => x.path !== null).length
   put('resumed-module-disk-verification.json', bytes({ schemaVersion: 1, status: 'PASS_ALL_OBSERVED_MODULE_RETURNED_SOURCES_MATCH_CURRENT_DISK', traceIdentity: { sha256: dig(p.rawTrace.data).sha256, bytes: p.rawTrace.data.length, lineCount: p.rawTrace.data.toString().split('\n').length }, runs: ['a', 'b'], sameRawTraceBytes: true, eventCountPerRun: t.events.length, observedFileLoadsPerRun: fileCount, uniqueFileSources: fileCount, checked: fileCount, matched: fileCount, builtinLoadsPerRun: t.events.length - fileCount, independentProofs: proofs, allOSAndNonmoduleReadClosureVerified: false, historicGenerationAuthenticated: false, legalClearanceClaimed: false }))
-  const fixed = [
-    'Cargo.toml', 'Cargo.lock', 'backend/Cargo.toml', 'backend/build.rs', '.cargo/config.toml',
-    'backend/crates/crabpad-tools/Cargo.toml', 'backend/crates/crabpad-tools/src/styles.rs', 'backend/crates/crabpad-tools/src/lib.rs',
-    'backend/src/bin/crabpad-tools.rs', 'backend/crates/crabpad-stylec/Cargo.toml', 'backend/crates/crabpad-stylec/src/lib.rs',
-    'backend/crates/crabpad-stylec/src/css.rs', 'backend/crates/crabpad-stylec/src/table.rs', 'backend/crates/crabpad-stylec/src/media.rs',
-    'backend/crates/crabpad-runtime/src/vline/style.rs', 'backend/crates/crabpad-runtime/src/vline/animation.rs',
-    'backend/crates/crabpad-runtime/src/vline/native-naive.tbl', 'packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs',
-    'packages/crabpad-sdk/crabpad/tools/vue-nativec/tbl.mjs', 'packages/crabpad-sdk/crabpad/tools/vue-nativec/radio-decoration.mjs',
-    'packages/crabpad-sdk/licenses/generated-materials.cjs', 'packages/crabpad-sdk/crabpad/tools/materials/capture-generated-components.cjs',
-    'packages/crabpad-sdk/crabpad/tools/materials/trace-generated-modules.cjs', 'packages/crabpad-sdk/crabpad/tools/materials/check-generated-modules.cjs',
-    'packages/crabpad-sdk/crabpad/tools/materials/collect-generated-components.cjs', 'ui/package-lock.json',
-    'ui/node_modules/naive-ui/package.json', 'ui/node_modules/vueuc/package.json', 'ui/node_modules/css-render/package.json',
-    'ui/node_modules/@css-render/plugin-bem/package.json', 'ui/node_modules/vueuc/es/binder/src/Follower.js',
-    'ui/node_modules/naive-ui/LICENSE', 'ui/node_modules/vueuc/LICENSE', 'assets/licenses/css-render-0.15.14-LICENSE.txt'
-  ]
-  const originalFor = name => { const pkg = p.declaration.packages.find(x => x.name === name), a = p.declaration.associations.find(x => x.packageId === pkg.id); return p.materialBytes.get(a.originals[0].path) }
-  const add = (relative, b) => { const file = path.join(repo, ...relative.split('/')); fs.mkdirSync(path.dirname(file), { recursive: true }); if (!fs.existsSync(file)) fs.writeFileSync(file, b, { flag: 'wx' }) }
-  add('ui/node_modules/naive-ui/LICENSE', originalFor('naive-ui')); add('ui/node_modules/vueuc/LICENSE', originalFor('vueuc'))
-  add('assets/licenses/naive-ui-2.45.3-LICENSE.txt', originalFor('naive-ui')); add('assets/licenses/vueuc-0.4.66-LICENSE.txt', originalFor('vueuc')); add('assets/licenses/css-render-0.15.14-LICENSE.txt', originalFor('css-render'))
-  add('backend/crates/crabpad-runtime/src/vline/native-naive.tbl', p.componentBytes)
-  for (const x of fixed) add(x, Buffer.from('// fixture explicit declared input ' + x + '\n'))
-  put('resumed-input-pins-final.json', bytes({ schemaVersion: 1, checks: fixed.map(relative => { const b = fs.readFileSync(path.join(repo, ...relative.split('/'))); return { path: relative, expected: { bytes: b.length, sha256: dig(b).sha256 } } }) }))
+  put('resumed-input-pins-final.json', bytes({ schemaVersion: 1, checks: FIXED_REFERENCES.map(relative => { const b = fs.readFileSync(path.join(repo, ...relative.split('/'))); return { path: relative, expected: { bytes: b.length, sha256: dig(b).sha256 } } }) }))
   put('run-a/crates/crabpad-runtime/src/vline/native-naive.tbl', p.runBytes.A); put('run-b/crates/crabpad-runtime/src/vline/native-naive.tbl', p.runBytes.B)
   const nodeFile = path.join(f.args.roots.node, p.declaration.inputs.find(x => x.role === 'node-executable').path)
   const compilerFile = path.join(f.args.roots.compiler, p.declaration.inputs.find(x => x.role === 'compiler-executable').path)
   return { ...c, cp, out, options: { repositoryRoot: repo, checkpointDirectory: cp, nodeFile, nodeIdentity: dig(fs.readFileSync(nodeFile)), compilerFile, outputDirectory: out } }
 }
+// Root hooks run at registration under node:test; register after every declaration above.
+test.before(() => {
+  const f = shared.createGeneratedMaterialFixture(BASE)
+  PRISTINE = { f, p: buildCorpus(f) }
+  writeRepository(PRISTINE)
+})
 
 test('complete API exists before behavioral probes', () => { api() })
 test('valid parsed evidence yields only UNVERIFIED draft and a bounded exact reference map', () => {
@@ -173,7 +209,7 @@ test('target-only preparation returns exact six fields, never calls capture or p
   } finally { helper.captureGeneratedMaterials = original }
 })
 test('existing output is untouched and cannot be canonical fallback', () => { api(); const c = prepareCase(); fs.mkdirSync(c.out); const sentinel = path.join(c.out, 'sentinel'); fs.writeFileSync(sentinel, 'unchanged', { flag: 'wx' }); assert.throws(() => api().prepareGeneratedComponentCapture(c.options), e => /COPY_FAILED|PATH_INVALID/.test(e.code)); assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged'); assert.deepEqual(fs.readdirSync(c.out), ['sentinel']); const c2 = prepareCase(); c2.options.outputDirectory = path.join(ROOT, 'assets/licenses'); assert.throws(() => api().prepareGeneratedComponentCapture(c2.options), e => /PATH_INVALID/.test(e.code)); assert.equal(fs.existsSync(c2.out), false) })
-test('actual input mismatch prevents any preparation directory', () => { api(); const c = prepareCase(), file = path.join(c.options.repositoryRoot, 'backend/crates/crabpad-tools/src/styles.rs'); fs.appendFileSync(file, 'changed'); assert.throws(() => api().prepareGeneratedComponentCapture(c.options), e => /SOURCE_IDENTITY_MISMATCH/.test(e.code)); assert.equal(fs.existsSync(c.out), false) })
+test('actual input mismatch prevents any preparation directory', () => { api(); const c = prepareCase({ privateRepository: true }), file = path.join(c.options.repositoryRoot, 'backend/crates/crabpad-tools/src/styles.rs'); fs.appendFileSync(file, 'changed'); assert.throws(() => api().prepareGeneratedComponentCapture(c.options), e => /SOURCE_IDENTITY_MISMATCH/.test(e.code)); assert.equal(fs.existsSync(c.out), false) })
 test('explicit same-byte compiler relocation retains immutable recorded path', () => { api(); const c = prepareCase(), dir = path.join(path.dirname(c.cp), 'preserved'); fs.mkdirSync(dir); const old = c.options.compilerFile, relocated = path.join(dir, path.basename(old)); fs.copyFileSync(old, relocated, fs.constants.COPYFILE_EXCL); c.options.compilerFile = relocated; const r = api().prepareGeneratedComponentCapture(c.options); assert.equal(r.roots.compiler, dir); assert.equal(readJSON(fs.readFileSync(path.join(c.cp, 'run-a/receipt.json'))).args.at(-1), old); assert.equal(r.runEvidence.execution.argv.at(-1), '\$' + '{compiler}/' + path.basename(old)); fs.appendFileSync(relocated, 'wrong future tools'); const c2 = prepareCase(); c2.options.compilerFile = relocated; assert.throws(() => api().prepareGeneratedComponentCapture(c2.options), e => /REPRODUCIBILITY_MISMATCH|SOURCE_IDENTITY_MISMATCH/.test(e.code)); assert.equal(fs.existsSync(c2.out), false) })
 test('explicit Node current identity mismatch never substitutes another file/version', () => { api(); const c = prepareCase(); c.options.nodeIdentity.sha256 = 'a'.repeat(64); assert.throws(() => api().prepareGeneratedComponentCapture(c.options), e => /SOURCE_IDENTITY_MISMATCH/.test(e.code)); assert.equal(fs.existsSync(c.out), false) })
 test('linked source ancestors fail before reads/output (junction fixture only)', () => { api(); const c = prepareCase(), linked = path.join(path.dirname(c.cp), 'linked-repo'); fs.symlinkSync(c.options.repositoryRoot, linked, 'junction'); c.options.repositoryRoot = linked; assert.throws(() => api().prepareGeneratedComponentCapture(c.options), e => /PATH_INVALID/.test(e.code)); assert.equal(fs.existsSync(c.out), false) })

@@ -81,7 +81,7 @@ test('bundle seal: application build seals and verifies before packaging without
   assert.ok(seal >= 0 && verify > seal && packageApp > verify)
   const failure = new Error('fixture: product verification failed')
   await assert.rejects(runBuild({}, { target }, { ...runner, async run(name, ...args) {
-    assert.doesNotMatch(name, /Package|installer/)
+    assert.doesNotMatch(name, /Package|installer|Publish/i)
     if (name === '4 Application verification') throw failure
     return runner.run(name, ...args)
   } }), error => error === failure)

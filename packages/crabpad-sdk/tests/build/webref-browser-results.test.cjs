@@ -2,6 +2,7 @@
 // They are NOT browser/native capture evidence. No browser, CDP, DOMRect or DPR shim runs.
 const assert = require('node:assert/strict')
 const test = require('node:test')
+const { before } = require('node:test')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
@@ -170,6 +171,30 @@ function replaceImage(f, number, bytes) {
   mutateIndex(f, (index) => { index.results[number].imageHash = sha(bytes) })
 }
 
+// One real baseline per file: prepareBrowserCapture (builder subprocess, seals, SRI pages)
+// followed by the six synthetic PNGs and the envelope. Every reader case below clones that
+// directory instead of re-running the builder. The clone rebinds the two fields the reader
+// pins to the absolute location (manifest.captureRoot, then index.manifestHash) and refreshes
+// the capture timestamps, exactly as mutateManifest already does for edited manifests. All
+// files stay on disk and are still read/hashed/decoded by the real readBrowserResults.
+// Preparation rejection paths, the vm runner cases and the R5/CLI cases keep real subprocesses.
+let base
+before(() => { base = capture() })
+function fresh() {
+  assert.ok(base, 'baseline capture must exist before cloning')
+  const root = fs.mkdtempSync(path.join(RUN, 'project-'))
+  fs.cpSync(base.root, root, { recursive: true })
+  const captureRoot = path.join(root, 'target/capture'), webrefDir = path.join(root, 'target/webref')
+  const manifestPath = path.join(captureRoot, 'capture-manifest.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')), file = path.join(captureRoot, 'browser-results.json')
+  const index = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const f = { root, captureRoot, webrefDir, result: manifest, manifestPath, manifest, file, index }
+  mutateManifest(f, (m) => { m.captureRoot = captureRoot })
+  const capturedAt = new Date().toISOString()
+  mutateIndex(f, (v) => { v.provenance.capturedAt = capturedAt; for (const record of v.results) record.capturedAt = capturedAt })
+  return f
+}
+
 test('webref import APIs are inert and the six frames come from the current checker contract', () => {
   api('main', checker); api('compareCaptures', checker); api('prepareBrowserCapture'); api('readBrowserResults')
   assert.deepEqual(checker.SHOTS.map((s) => `${s.scene}#${s.frame}`), FRAME_NAMES)
@@ -228,16 +253,17 @@ test('preparation refuses stale artifacts left by a builder that exits successfu
   assert.equal(fs.existsSync(path.join(captureRoot, 'capture-manifest.json')), false)
 })
 
-test('preparation rejects linked capture roots without executing the builder', () => {
+test('preparation follows a linked capture root laid out by the user (mainstream path policy)', () => {
   const f = fixture(), real = path.join(f.root, 'target/real-capture')
   fs.mkdirSync(real, { recursive: true })
   fs.symlinkSync(real, f.captureRoot, process.platform === 'win32' ? 'junction' : 'dir')
-  assert.throws(() => prepareFixtureCapture(f), /link/i)
-  assert.equal(fs.existsSync(f.webrefDir), false)
+  // Ancestors are the user's filesystem; only linked leaves and entries inside the tree are refused.
+  prepareFixtureCapture(f)
+  assert.equal(fs.existsSync(path.join(real, 'capture-manifest.json')), true, 'the capture landed through the junction')
 })
 
 test('reader verifies all six actual PNG bytes and preserves supplied provenance without inventing capabilities', () => {
-  const f = capture(), result = read(f)
+  const f = fresh(), result = read(f)
   assert.equal(result.runId, f.index.runId)
   assert.equal(result.fileHash, sha(fs.readFileSync(f.file)))
   assert.equal(result.manifestHash, f.index.manifestHash)
@@ -252,7 +278,7 @@ test('reader verifies all six actual PNG bytes and preserves supplied provenance
 
 test('reader refuses arbitrary envelopes, absent manifests, unreadable JSON and linked manifest files', () => {
   api('readBrowserResults')
-  const f = capture()
+  const f = fresh()
   assert.throws(() => api('readBrowserResults')(path.join(f.captureRoot, 'absent.json'), { root: f.root }), /read|ENOENT|missing/i)
   const arbitrary = path.join(f.captureRoot, 'arbitrary.json')
   json(arbitrary, { schemaVersion: 1, results: f.index.results })
@@ -311,13 +337,13 @@ const badRecords = [
   ['PNG hash', (v) => { v.results[0].imageHash = '0'.repeat(64) }, /imageHash/i],
 ]
 for (const [label, change, reason] of badRecords) test(`reader fail-closed: ${label}`, () => {
-  const f = capture(); mutateIndex(f, change)
+  const f = fresh(); mutateIndex(f, change)
   assert.throws(() => read(f), reason, label)
 })
 
 test('current sources and installed dependency bytes invalidate old captures even if supplied seals agree with each other', () => {
   for (const source of ['ui/src/Fixture.vue', 'packages/crabpad-sdk/crabpad/reference/webref/entries/harness.js', 'packages/crabpad-sdk/crabpad/reference/build-webref.cjs', 'packages/crabpad-sdk/build/ui-build-plugins.cjs', 'packages/crabpad-sdk/vue-native/vue-native.js', 'ui/node_modules/fixture-package/index.js']) {
-    const f = capture()
+    const f = fresh()
     fs.appendFileSync(path.join(f.root, source), '\n// changed after capture')
     assert.throws(() => read(f), /sourceHash|browserSourceHash|source.*mismatch/i, source)
   }
@@ -325,16 +351,16 @@ test('current sources and installed dependency bytes invalidate old captures eve
 
 test('source and dependency additions/removals invalidate captures instead of trusting a caller-selected list', () => {
   for (const relative of ['ui/src/Added.vue', 'ui/node_modules/fixture-package/added.js']) {
-    const f = capture(); write(path.join(f.root, relative), '// added after seal')
+    const f = fresh(); write(path.join(f.root, relative), '// added after seal')
     assert.throws(() => read(f), /source|input|seal/i, relative)
   }
-  const f = capture(); fs.unlinkSync(path.join(f.root, 'ui/src/Fixture.vue'))
+  const f = fresh(); fs.unlinkSync(path.join(f.root, 'ui/src/Fixture.vue'))
   assert.throws(() => read(f), /source|read|ENOENT/i)
 })
 
 test('all current build outputs and sealed page copies are checked, not merely the fixture source hash', () => {
   for (const ext of ['html', 'js', 'css']) for (const where of ['live', 'snapshot']) {
-    const f = capture()
+    const f = fresh()
     const file = where === 'live' ? path.join(f.webrefDir, 'select', `index.${ext}`) : path.join(f.captureRoot, 'pages/select', `index.${ext}`)
     fs.appendFileSync(file, '\n/* changed build artifact */')
     assert.throws(() => read(f), /build|artifact|Hash|seal/i, `${where} ${ext}`)
@@ -353,14 +379,14 @@ test('manifest root, complete source/build lists, frame contract and dimensions 
     ['dpi', (m) => { m.dpi = 2 }],
     ['page', (m) => { m.pages[0].html = '../index.html' }],
   ]) {
-    const f = capture(); mutateManifest(f, change)
+    const f = fresh(); mutateManifest(f, change)
     assert.throws(() => read(f), /root|source|input|build|frame|image|viewport|dpi|DPR|page|manifest/i, label)
   }
 })
 
-test('missing, non-file, hardlinked images and symlink/junction ancestors are rejected before pixel comparison', () => {
+test('missing, non-file and hardlinked images are rejected before pixel comparison; linked ancestors are followed', () => {
   for (const variant of ['missing', 'directory', 'hardlink', 'parent-link', 'root-link']) {
-    const f = capture(), imageFile = path.join(f.captureRoot, f.index.results[0].image)
+    const f = fresh(), imageFile = path.join(f.captureRoot, f.index.results[0].image)
     if (variant === 'missing') fs.unlinkSync(imageFile)
     if (variant === 'directory') { fs.unlinkSync(imageFile); fs.mkdirSync(imageFile) }
     if (variant === 'hardlink') fs.linkSync(imageFile, path.join(f.root, 'target/image-alias.png'))
@@ -374,13 +400,15 @@ test('missing, non-file, hardlinked images and symlink/junction ancestors are re
       fs.renameSync(f.captureRoot, moved)
       fs.symlinkSync(moved, f.captureRoot, process.platform === 'win32' ? 'junction' : 'dir')
     }
-    assert.throws(() => read(f), /read|missing|ENOENT|file|link/i, variant)
+    // Mainstream path policy: linked ancestors are the user's layout and are followed; leaf checks stay.
+    if (variant === 'parent-link' || variant === 'root-link') assert.equal(read(f).images.size, 6, variant)
+    else assert.throws(() => read(f), /read|missing|ENOENT|file|link/i, variant)
   }
 })
 
 test('valid PNGs with wrong physical dimensions still fail when claimed viewport and DPR are correct', () => {
   for (const [width, height] of [[959, 560], [960, 559], [1920, 1120]]) {
-    const f = capture(); replaceImage(f, 0, image(width, height))
+    const f = fresh(); replaceImage(f, 0, image(width, height))
     assert.throws(() => read(f), /dimensions|960.*560|size/i, `${width}x${height}`)
   }
 })
@@ -404,17 +432,17 @@ test('PNG parser rejects corruption even after the envelope image hash is update
     ['zero width', rawPng(0, 560, raw)],
     ['oversize header', rawPng(0x7fffffff, 560, raw)],
   ]) {
-    const f = capture(); replaceImage(f, 0, bytes)
+    const f = fresh(); replaceImage(f, 0, bytes)
     assert.throws(() => read(f), /PNG|CRC|filter|zlib|inflate|dimensions|size|rows|data|chunk|trailing|length/i, label)
   }
 })
 
 test('review R1: effective TypeScript configs and inherited dependency overrides cannot bypass the input seal', () => {
-  const f = capture()
+  const f = fresh()
   json(path.join(f.root, 'ui/tsconfig.json'), { compilerOptions: { target: 'ES2020', paths: { selected: ['./src/Fixture.vue'] } } })
   assert.throws(() => read(f), /source|input|config|seal/i, 'a config-only edit must invalidate a capture')
   for (const name of ['tsconfig.json', 'packages/crabpad-sdk/tsconfig.json', 'ui/src/tsconfig.json', 'ui/src/tsconfig.base.json']) {
-    const changed = capture()
+    const changed = fresh()
     json(path.join(changed.root, name), { compilerOptions: { jsxFactory: 'h' } })
     assert.throws(() => read(changed), /source|input|config|seal/i, name)
   }
@@ -448,13 +476,13 @@ test('review R1: config inheritance or external resolution outside the supported
 
 test('review R1: alternative ancestor package roots cannot shadow the sealed installation', () => {
   for (const relative of ['node_modules/shadow/package.json', 'packages/crabpad-sdk/crabpad/node_modules/shadow/package.json', 'ui/src/nested/node_modules/shadow/package.json']) {
-    const f = capture()
+    const f = fresh()
     json(path.join(f.root, relative), { name: 'shadow' })
     assert.throws(() => read(f), /source|input|installation|seal/i, relative)
   }
 })
 
-test('review R2: missing leaves below junctions are rejected without redirected writes or a builder invocation', () => {
+test('review R2 (mainstream path policy): junctions in the output layout are followed, the builder runs and writes land through the link', () => {
   for (const variant of ['capture-parent', 'scene', 'build-parent']) {
     const f = fixture(), redirected = path.join(f.root, 'redirected')
     fs.mkdirSync(redirected, { recursive: true })
@@ -464,9 +492,10 @@ test('review R2: missing leaves below junctions are rejected without redirected 
     fs.mkdirSync(path.dirname(link), { recursive: true })
     fs.symlinkSync(redirected, link, process.platform === 'win32' ? 'junction' : 'dir')
     if (variant === 'capture-parent') f.captureRoot = path.join(link, 'new-capture')
-    assert.throws(() => prepareFixtureCapture(f), /link/i, variant)
-    assert.equal(fs.existsSync(marker), false, `${variant}: builder cannot run before ancestor validation`)
-    assert.deepEqual(fs.readdirSync(redirected), [], `${variant}: rejection must not leave redirected output`)
+    // Ancestors are the user's layout (junctioned target/ is legitimate); only linked leaves are refused.
+    prepareFixtureCapture(f)
+    assert.equal(fs.existsSync(marker), true, `${variant}: the builder ran`)
+    assert.ok(fs.readdirSync(redirected).length > 0, `${variant}: writes landed through the junction`)
   }
 })
 
@@ -483,7 +512,7 @@ test('review R3: invalid raw chunk names and unsupported palette or transparency
     ['RGB transparency', Buffer.concat([good.subarray(0, 33), chunk('tRNS', Buffer.alloc(6)), good.subarray(33)])],
     ['animation control', Buffer.concat([good.subarray(0, 33), chunk('acTL', Buffer.alloc(8)), good.subarray(33)])],
   ]) {
-    const f = capture(); replaceImage(f, 0, bytes)
+    const f = fresh(); replaceImage(f, 0, bytes)
     assert.throws(() => read(f), /PNG|chunk|palette|transparen|format/i, label)
   }
 })
@@ -499,12 +528,12 @@ test('review R3: screenshot PNG metadata is either validated neutral metadata or
     ['sBIT', Buffer.from([4, 4, 4, 4])],
     ['bKGD', Buffer.alloc(6)],
   ]) {
-    const f = capture()
+    const f = fresh()
     replaceImage(f, 0, Buffer.concat([good.subarray(0, 33), chunk(type, payload), good.subarray(33)]))
     assert.throws(() => read(f), /PNG|chunk|metadata/i, type)
   }
   for (const payload of [Buffer.alloc(8), Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 2])]) {
-    const f = capture()
+    const f = fresh()
     replaceImage(f, 0, Buffer.concat([good.subarray(0, 33), chunk('pHYs', payload), good.subarray(33)]))
     assert.throws(() => read(f), /PNG|chunk|metadata/i, 'invalid physical metadata')
   }
@@ -512,14 +541,14 @@ test('review R3: screenshot PNG metadata is either validated neutral metadata or
 
 test('review R3: neutral physical metadata remains accepted and duplicate/late copies are refused', () => {
   const good = image(960, 560, RECTS['mbox#1'], 4), phys = chunk('pHYs', Buffer.from([0, 0, 14, 196, 0, 0, 14, 196, 1]))
-  const f = capture()
+  const f = fresh()
   replaceImage(f, 0, Buffer.concat([good.subarray(0, 33), phys, good.subarray(33)]))
   assert.equal(read(f).images.size, 6)
   for (const bytes of [
     Buffer.concat([good.subarray(0, 33), phys, phys, good.subarray(33)]),
     Buffer.concat([good.subarray(0, -12), phys, good.subarray(-12)]),
   ]) {
-    const bad = capture(); replaceImage(bad, 0, bytes)
+    const bad = fresh(); replaceImage(bad, 0, bytes)
     assert.throws(() => read(bad), /PNG|chunk|metadata/i)
   }
 })
@@ -542,7 +571,7 @@ test('review R4: invisible RGBA pixels fail ingestion before any native executio
 
 test('review R4: public comparator also rejects transparent native or browser images without shrinking invariants', () => {
   for (const side of ['native', 'browser']) {
-    const f = capture(), imported = read(f), nativeDir = nativeFiles(f), frame = imported.images.get('mbox#1')
+    const f = fresh(), imported = read(f), nativeDir = nativeFiles(f), frame = imported.images.get('mbox#1')
     const stride = frame.w * frame.ch, raw = Buffer.alloc((stride + 1) * frame.h)
     for (let y = 0; y < frame.h; y++) {
       frame.px.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride)
@@ -603,10 +632,10 @@ function compare(f, imported = read(f)) {
 }
 
 test('imported captures run the original twelve pixel/geometry predicates and do not turn a blank frame into PASS', () => {
-  const f = capture(), result = compare(f)
+  const f = fresh(), result = compare(f)
   assert.equal(result.pass, 12); assert.equal(result.fail, 0)
   for (let n = 0; n < 6; n++) {
-    const bad = capture(); replaceImage(bad, n, image())
+    const bad = fresh(); replaceImage(bad, n, image())
     const failed = compare(bad)
     assert.ok(failed.fail > 0, FRAME_NAMES[n]); assert.match(failed.logs, /FAIL/)
     assert.match(failed.logs, new RegExp(FRAME_NAMES[n]))
@@ -615,7 +644,7 @@ test('imported captures run the original twelve pixel/geometry predicates and do
 
 test('imported parity keeps x/y/w<=12 and h<=24; every axis fails independently just outside the old tolerance', () => {
   for (let axis = 0; axis < 4; axis++) for (const over of [0, 1]) {
-    const f = capture(), rect = [64, 72, 80, 12]
+    const f = fresh(), rect = [64, 72, 80, 12]
     rect[axis] += (axis === 3 ? 24 : 12) + over
     replaceImage(f, 5, image(960, 560, [[...rect, [240, 240, 240]]]))
     const result = compare(f)
@@ -633,7 +662,7 @@ test('text-band absolute minimum and diagnostics apply independently to both eng
   for (const [nativeCount, browserCount, expectedFail] of [
     [1500, 1500, 0], [1500, 1499, 1], [1499, 1500, 1], [1574, 1339, 1], [1574, 1340, 1],
   ]) {
-    const f = capture(), imported = read(f), nativeDir = nativeFiles(f)
+    const f = fresh(), imported = read(f), nativeDir = nativeFiles(f)
     write(path.join(nativeDir, 'ui-about-2.png'), frame(nativeCount))
     imported.images.set('about#2', api('decodePng')('synthetic text-band threshold', frame(browserCount)))
     const logs = []
@@ -646,7 +675,7 @@ test('text-band absolute minimum and diagnostics apply independently to both eng
 })
 
 test('native missing/corrupt/mismatched outputs remain failures, not smaller successful comparison sets', () => {
-  const f = capture(), imported = read(f), nativeDir = nativeFiles(f)
+  const f = fresh(), imported = read(f), nativeDir = nativeFiles(f)
   const run = () => api('compareCaptures', checker)({ nativeDir, browserImages: imported.images, log: () => {} })
   const file = path.join(nativeDir, checker.SHOTS[0].nativeFile)
   fs.unlinkSync(file); assert.ok(run().fail > 0)

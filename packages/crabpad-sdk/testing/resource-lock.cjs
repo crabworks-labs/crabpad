@@ -75,8 +75,10 @@ function reclaimStaleLock(file) {
   } catch (error) {
     if (descriptor !== undefined) fs.closeSync(descriptor)
     // A recovery marker is never reclaimed by a competing waiter. An interrupted
-    // recovery requires a fresh test run, so it cannot displace a new owner.
-    if (error.code === 'EEXIST') return false
+    // recovery requires a fresh test run, so it cannot displace a new owner. Windows reports a
+    // marker that another waiter still holds open as EPERM/EACCES/EBUSY rather than EEXIST; with
+    // several test workers racing for one resource all of them mean "another waiter is recovering".
+    if (error.code === 'EEXIST' || error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'EBUSY') return false
     throw error
   }
 

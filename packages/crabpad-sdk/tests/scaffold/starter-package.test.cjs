@@ -1,5 +1,5 @@
 const { testTempRoot } = require('../helpers/project-temp.cjs')
-const test = require('node:test')
+const { test, before: beforeAll, after: afterAll } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -9,8 +9,14 @@ const root = path.resolve(__dirname, '../../../..')
 const crypto = require('node:crypto')
 const { packageStandalone, verifyStandaloneCandidate } = require('../../project/scaffold-package.cjs')
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
-function fixture(t) {
-  const projectRoot = fs.mkdtempSync(path.join(testTempRoot(root), 'package-contract-'))
+// Shared read-only bases, built once per file:
+//   S = the staged source the former per-test fixture() produced (generation, fixture runtime,
+//       Cargo snapshot, third-party distribution and the captured generated-material fixture)
+//   C = a real packageStandalone product of a byte copy of S, so S itself keeps no target/package
+// Every test copies what it needs (clone) and mutates inside that private copy; fs mocks still
+// hit the real packageStandalone on the private copy. C is never hand-written: the production
+// finalizer produces it from the same bytes every test starts from.
+function stageSource(projectRoot) {
   const source = path.join(projectRoot, 'target/build/test-generation')
   const runtime = path.join(projectRoot, 'native/crabpad-native.exe')
   const generated = require('./helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(projectRoot, 'generated-fixture'))
@@ -38,13 +44,35 @@ function fixture(t) {
     manifest: path.join(root, 'Cargo.toml'), licenseFiles: [] }], runtime, directory: cargoDirectory })
   writeDistribution({ source, runtime, cargoDirectory, buildId: 'test-generation', javascript: [],
     generatedDirectory: generated.directory, componentBytes: generated.args.componentBytes })
-  t.after(() => fs.rmSync(projectRoot, { recursive: true, force: true }))
   return { projectRoot, source, runtime, outDir:path.join(projectRoot, 'target/package/candidate'),
     generatedDirectory: generated.directory, componentBytes: generated.args.componentBytes }
 }
+let S, C, Sbase
+beforeAll(() => {
+  fs.mkdirSync(testTempRoot(root), { recursive: true })
+  Sbase = fs.mkdtempSync(path.join(testTempRoot(root), 'package-contract-base-'))
+  S = stageSource(path.join(Sbase, 'staged'))
+  const goldenRoot = path.join(Sbase, 'golden')
+  fs.cpSync(S.projectRoot, goldenRoot, { recursive: true })
+  const golden = { projectRoot: goldenRoot, source: path.join(goldenRoot, path.relative(S.projectRoot, S.source)),
+    runtime: path.join(goldenRoot, path.relative(S.projectRoot, S.runtime)), outDir: path.join(goldenRoot, 'target/package/candidate') }
+  packageStandalone(golden)
+  C = golden.outDir
+})
+afterAll(() => { if (Sbase) fs.rmSync(Sbase, { recursive: true, force: true }) })
+function clone(t, { candidate = false } = {}) {
+  const base = fs.mkdtempSync(path.join(testTempRoot(root), 'package-contract-'))
+  const projectRoot = path.join(base, 'project')
+  fs.cpSync(S.projectRoot, projectRoot, { recursive: true })
+  if (candidate) fs.cpSync(C, path.join(projectRoot, 'target/package/candidate'), { recursive: true })
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const relocate = file => path.join(projectRoot, path.relative(S.projectRoot, file))
+  return { projectRoot, source: relocate(S.source), runtime: relocate(S.runtime), outDir:path.join(projectRoot, 'target/package/candidate'),
+    generatedDirectory: relocate(S.generatedDirectory), componentBytes: S.componentBytes }
+}
 
 test('candidate finalizer copies only declared resources, accepts empty author styles with bound generated components and verifies after relocation', t => {
-  const f = fixture(t)
+  const f = clone(t)
   const result = packageStandalone(f)
   assert.equal(result.runtimeVerified, false)
   assert.equal(result.licensesComplete, false)
@@ -60,16 +88,15 @@ test('candidate finalizer copies only declared resources, accepts empty author s
 
 for (const file of ['crabpad-native.exe', 'app.cjs', 'assets.manifest.json', 'run.cmd', 'README.md']) {
   test(`candidate verification rejects corrupted ${file}`, t => {
-    const f = fixture(t)
-    packageStandalone(f)
+    // C is the real finalizer product; only its verification is under test here.
+    const f = clone(t, { candidate: true })
     fs.appendFileSync(path.join(f.outDir, file), 'corrupt')
     assert.throws(() => verifyStandaloneCandidate(f.outDir), /hash mismatch/i)
   })
 }
 
 test('candidate verification rejects missing and unexpected files', t => {
-  const f = fixture(t)
-  packageStandalone(f)
+  const f = clone(t, { candidate: true })
   fs.writeFileSync(path.join(f.outDir, 'extra.txt'), 'unexpected')
   assert.throws(() => verifyStandaloneCandidate(f.outDir), /file set mismatch/)
   fs.unlinkSync(path.join(f.outDir, 'extra.txt'))
@@ -78,8 +105,7 @@ test('candidate verification rejects missing and unexpected files', t => {
 })
 
 test('candidate refuses nested output without changing an existing package', t => {
-  const f = fixture(t)
-  packageStandalone(f)
+  const f = clone(t, { candidate: true })
   const snapshot = directory => Object.fromEntries(fs.readdirSync(directory, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => {
       const file = path.join(entry.parentPath, entry.name)
@@ -92,7 +118,7 @@ test('candidate refuses nested output without changing an existing package', t =
 })
 
 test('candidate completion has no fallible verification after removing its incomplete marker', t => {
-  const f = fixture(t)
+  const f = clone(t)
   const marker = path.join(f.outDir, 'INCOMPLETE.txt')
   const unlink = fs.unlinkSync, read = fs.readFileSync, append = fs.appendFileSync
   let committed = false, readsAfterCommit = 0
@@ -119,7 +145,7 @@ test('candidate completion has no fallible verification after removing its incom
 })
 
 test('candidate launcher preserves exclamation marks with inherited delayed expansion', { skip: process.platform !== 'win32' }, t => {
-  const f = fixture(t)
+  const f = clone(t)
   const selected = path.resolve(process.env.CARGO_TARGET_DIR || path.join(root, 'target'))
   fs.copyFileSync(path.join(selected, 'release/crabpad-native.exe'), f.runtime)
   const { captureCargo, writeDistribution } = require('../../licenses/license-materials.cjs')
@@ -148,7 +174,7 @@ test('candidate launcher preserves exclamation marks with inherited delayed expa
 
 for (const marker of ['INCOMPLETE.txt', 'distribution.manifest.json']) {
   test(`candidate refuses an existing ${marker} ancestor before claiming output`, t => {
-    const f = fixture(t)
+    const f = clone(t)
     fs.mkdirSync(f.outDir, { recursive: true })
     fs.writeFileSync(path.join(f.outDir, marker), 'previous attempt')
     assert.throws(() => packageStandalone({ ...f, outDir: path.join(f.outDir, 'deeper/output') }), /existing candidate|nested candidate/i)
@@ -157,14 +183,14 @@ for (const marker of ['INCOMPLETE.txt', 'distribution.manifest.json']) {
 }
 
 test('candidate accepts a nested fresh grouping directory that is not a candidate', t => {
-  const f = fixture(t)
+  const f = clone(t)
   f.outDir = path.join(f.projectRoot, 'target/package/group/new')
   assert.equal(packageStandalone(f).buildId, 'test-generation')
   assert.equal(verifyStandaloneCandidate(f.outDir).buildId, 'test-generation')
 })
 
 test('candidate keeps the original marker when final source verification and failure annotation both fail', t => {
-  const f = fixture(t)
+  const f = clone(t)
   const read = fs.readFileSync, append = fs.appendFileSync
   const marker = path.join(f.outDir, 'INCOMPLETE.txt')
   let finalCheck = false
@@ -189,7 +215,7 @@ test('candidate keeps the original marker when final source verification and fai
 })
 
 test('candidate keeps its incomplete marker if the commit unlink is denied', t => {
-  const f = fixture(t), unlink = fs.unlinkSync
+  const f = clone(t), unlink = fs.unlinkSync
   const marker = path.join(f.outDir, 'INCOMPLETE.txt')
   t.mock.method(fs, 'unlinkSync', file => {
     if (file === marker) throw new Error('commit unlink denied')
@@ -201,8 +227,7 @@ test('candidate keeps its incomplete marker if the commit unlink is denied', t =
 })
 
 test('candidate refuses existing output and outputs outside its package directory', t => {
-  const f = fixture(t)
-  packageStandalone(f)
+  const f = clone(t, { candidate: true })
   assert.throws(() => packageStandalone(f), /already exists/i)
   for (const outDir of [f.source, path.join(f.projectRoot,'outside'), path.join(f.projectRoot,'target/package/../escape')]) {
     assert.throws(() => packageStandalone({ ...f, outDir }), /Invalid|fresh target\/package/)
@@ -211,7 +236,7 @@ test('candidate refuses existing output and outputs outside its package director
 
 for (const bad of ['../escape', 'Fonts/OFL.txt', 'entry.js', 'fonts/NUL.txt', 'fonts/../OFL.txt']) {
   test(`candidate rejects unsafe, duplicate or build-only manifest entry ${bad}`, t => {
-    const f = fixture(t)
+    const f = clone(t)
     const file = path.join(f.source, 'assets.manifest.json')
     const manifest = JSON.parse(fs.readFileSync(file, 'utf8'))
     manifest.assets.push({ path:bad, size:0, sha256:digest('') })
@@ -223,7 +248,7 @@ for (const bad of ['../escape', 'Fonts/OFL.txt', 'entry.js', 'fonts/NUL.txt', 'f
 
 test('candidate refuses invalid ABI and mismatched generation before writing', t => {
   for (const key of ['runtimeAbi','styleAbi','buildId']) {
-    const f = fixture(t), file = path.join(f.source, 'assets.manifest.json')
+    const f = clone(t), file = path.join(f.source, 'assets.manifest.json')
     const manifest = JSON.parse(fs.readFileSync(file, 'utf8'))
     manifest[key] = key === 'buildId' ? 'other-generation' : 99
     fs.writeFileSync(file, JSON.stringify(manifest))
@@ -234,7 +259,7 @@ test('candidate refuses invalid ABI and mismatched generation before writing', t
 
 for (const name of ['third-party/inventory.json', 'third-party/NOTICES.md']) {
   test(`candidate refuses missing ${name} before claiming output`, t => {
-    const f = fixture(t)
+    const f = clone(t)
     fs.unlinkSync(path.join(f.source, name))
     assert.throws(() => packageStandalone(f), /ENOENT|license|inventory/i)
     assert.equal(fs.existsSync(f.outDir), false)
@@ -242,7 +267,7 @@ for (const name of ['third-party/inventory.json', 'third-party/NOTICES.md']) {
 }
 
 test('candidate detects copied runtime corruption and retains incomplete output', t => {
-  const f = fixture(t), copy = fs.copyFileSync
+  const f = clone(t), copy = fs.copyFileSync
   t.mock.method(fs, 'copyFileSync', (from, to, flags) => {
     copy(from, to, flags)
     if (to === path.join(f.outDir, 'crabpad-native.exe')) fs.appendFileSync(to, 'tampered copy')
@@ -253,7 +278,7 @@ test('candidate detects copied runtime corruption and retains incomplete output'
 })
 
 test('candidate detects source changes after its snapshot instead of resealing them', t => {
-  const f = fixture(t), copy = fs.copyFileSync
+  const f = clone(t), copy = fs.copyFileSync
   t.mock.method(fs, 'copyFileSync', (from, to, flags) => {
     copy(from, to, flags)
     if (from === f.runtime) fs.appendFileSync(from, 'late source change')
@@ -263,7 +288,7 @@ test('candidate detects source changes after its snapshot instead of resealing t
 })
 
 test('candidate keeps partial copy failure and never reports a complete package', t => {
-  const f = fixture(t), copy = fs.copyFileSync
+  const f = clone(t), copy = fs.copyFileSync
   t.mock.method(fs, 'copyFileSync', (from, to, flags) => {
     if (to.endsWith('components.tbl')) throw new Error('simulated disk write failure')
     copy(from, to, flags)
@@ -272,19 +297,26 @@ test('candidate keeps partial copy failure and never reports a complete package'
   assert.match(fs.readFileSync(path.join(f.outDir, 'INCOMPLETE.txt'), 'utf8'), /FAILED/)
 })
 
-test('candidate refuses junction resources and linked output parents', t => {
-  const f = fixture(t), fonts = path.join(f.source, 'fonts'), saved = path.join(f.projectRoot, 'real-fonts')
+test('candidate dereferences linked source directories and follows a linked output parent (mainstream path policy)', t => {
+  const f = clone(t), fonts = path.join(f.source, 'fonts'), saved = path.join(f.projectRoot, 'real-fonts')
   fs.renameSync(fonts, saved)
   fs.symlinkSync(saved, fonts, 'junction')
   t.after(() => { if (fs.existsSync(fonts) && fs.lstatSync(fonts).isSymbolicLink()) fs.unlinkSync(fonts) })
-  assert.throws(() => packageStandalone(f), /Link\/junction/)
+  // A linked source directory is dereferenced: the candidate carries the real font bytes.
+  packageStandalone(f)
   fs.unlinkSync(fonts)
   fs.renameSync(saved, fonts)
-  const packageDir = path.join(f.projectRoot, 'target/package')
-  const external = path.join(f.projectRoot, 'external')
+  const g = clone(t), packageDir = path.join(g.projectRoot, 'target/package')
+  const external = path.join(g.projectRoot, 'external')
   fs.mkdirSync(external)
   fs.symlinkSync(external, packageDir, 'junction')
   t.after(() => { if (fs.existsSync(packageDir) && fs.lstatSync(packageDir).isSymbolicLink()) fs.unlinkSync(packageDir) })
-  assert.throws(() => packageStandalone(f), /Link\/junction/)
-  assert.deepEqual(fs.readdirSync(external), [])
+  // Ancestors of the output are the user's filesystem as far as this module is concerned, but the
+  // candidate is read back through the pinned generated-materials verifier, which still refuses a
+  // linked ancestor (GENERATED_PATH_INVALID) and cannot change without the real capture chain.
+  assert.throws(() => packageStandalone(g), /GENERATED_PATH_INVALID|link/i)
+  // The attempt starts (files copied into the claimed output) and fails at the pinned read-back, so
+  // the claimed output keeps its INCOMPLETE marker and is never promoted to a candidate.
+  const leftover = fs.readdirSync(external, { recursive: true }).map(String)
+  assert.ok(leftover.some(name => /INCOMPLETE/i.test(name)), `expected an INCOMPLETE marker, saw ${leftover.join(', ')}`)
 })

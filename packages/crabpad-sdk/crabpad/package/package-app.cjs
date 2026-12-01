@@ -5,6 +5,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { resolveApplicationBuildPaths, assertPlainTree } = require('../lib/build-paths.cjs')
+const { productVersion, portableArchiveName } = require('../lib/release-names.cjs')
 const { copyAssetTree } = require('../../build/copy-assets.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
@@ -193,12 +194,14 @@ function packageApp(options = {}) {
 
   fs.mkdirSync(paths.distribution, { recursive: true })
   const output = paths.package
-  const archive = path.join(paths.distribution, 'crabpad-vline.zip')
-  const stagingRoot = path.join(paths.distribution, `.crabpad-vline-staging-${process.pid}`)
+  const version = productVersion(paths.productManifest)
+  const archiveName = portableArchiveName(version)
+  const archive = path.join(paths.distribution, archiveName)
+  const stagingRoot = path.join(paths.distribution, `.crabpad-app-staging-${process.pid}`)
   if (fs.existsSync(stagingRoot)) throw new Error(`Package staging path already exists: ${stagingRoot}`)
   fs.mkdirSync(stagingRoot)
-  const stagedOutput = path.join(stagingRoot, 'crabpad-vline')
-  const stagedArchive = path.join(stagingRoot, 'crabpad-vline.zip')
+  const stagedOutput = path.join(stagingRoot, path.basename(paths.package))
+  const stagedArchive = path.join(stagingRoot, archiveName)
   const incomplete = path.join(stagingRoot, 'INCOMPLETE.txt')
   fs.writeFileSync(incomplete, 'Application package staging is incomplete.\n', { flag: 'wx' })
   const copiedBundles = []
@@ -230,7 +233,7 @@ function packageApp(options = {}) {
     const generatedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
     run(path.join(stagedOutput, 'crabpad.exe'), ['--write-manifest', stagedOutput, '--build-id', buildId, '--generated-at', generatedAt], env)
     const size = sumFiles(stagedOutput)
-    run('tar.exe', ['-a', '-c', '-f', stagedArchive, '-C', stagingRoot, 'crabpad-vline'], env)
+    run('tar.exe', ['-a', '-c', '-f', stagedArchive, '-C', stagingRoot, path.basename(paths.package)], env)
     if (!fs.existsSync(stagedArchive) || fs.statSync(stagedArchive).size === 0) throw new Error(`Package archive was not created: ${stagedArchive}`)
     run('tar.exe', ['-t', '-f', stagedArchive], env)
     promotePackage(stagedOutput, stagedArchive, output, archive)
@@ -243,7 +246,7 @@ function packageApp(options = {}) {
       throw error
     }
     console.log(`package: ${output} (${(size / 1024 / 1024).toFixed(1)} MB, plugins=${pluginCount}, monarch=${languageCount}, bundles=${copiedBundles.join(',')}) + zip -> ${archive}`)
-    return { output, archive, size, pluginCount, languageCount, copiedBundles, buildId }
+    return { output, archive, version, size, pluginCount, languageCount, copiedBundles, buildId }
   } catch (error) {
     if (committed || error.committed) {
       try {
@@ -284,4 +287,4 @@ if (require.main === module) {
   catch (error) { console.error(`package-app: ${error.message}`); process.exitCode = 1 }
 }
 
-module.exports = { parseArgs, copyTree, promotePackage, validateBundles, validatePlugins, packageApp }
+module.exports = { parseArgs, copyTree, promotePackage, validateBundles, validatePlugins, packageApp, PACKAGE_BUNDLES }

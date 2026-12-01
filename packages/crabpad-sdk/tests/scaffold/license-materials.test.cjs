@@ -1,5 +1,5 @@
 const { testTempRoot } = require('../helpers/project-temp.cjs')
-const test = require('node:test')
+const { test, before: beforeAll, after: afterAll } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -7,6 +7,19 @@ const crypto = require('node:crypto')
 const { captureCargo, writeDistribution, readDistribution } = require('../../licenses/license-materials.cjs')
 const root = path.resolve(__dirname, '../../../..')
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
+
+// One captured generated-material fixture per file (create + capture ≈ 3.3 s, almost all
+// of it per-segment path validation). `prepared()` only references its snapshot, read-only:
+// every mutation in this file lands on the per-test private cargo snapshot, third-party/
+// or runtime, never on the generated directory or its inputs.
+let G, Gbase
+beforeAll(() => {
+  fs.mkdirSync(testTempRoot(root), { recursive: true })
+  Gbase = fs.mkdtempSync(path.join(testTempRoot(root), 'license-materials-shared-'))
+  G = require('./helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(Gbase, 'fixture'))
+  G.snapshot = G.capture()
+})
+afterAll(() => { if (Gbase) fs.rmSync(Gbase, { recursive: true, force: true }) })
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(testTempRoot(root), 'license-materials-'))
@@ -33,10 +46,8 @@ function prepared(t) {
   const f = fixture(t)
   captureCargo({ packages: [f.pkg, { name: 'workspace-owner', version: '0.1.0', license: null,
     manifest: f.manifest, licenseFiles: [] }], runtime: f.runtime, directory: f.cargoDirectory })
-  const generated = require('./helpers/generated-material-fixture.cjs').createGeneratedMaterialFixture(path.join(f.directory, 'generated-fixture'))
-  generated.capture()
-  f.generatedDirectory = generated.directory
-  f.componentBytes = generated.args.componentBytes
+  f.generatedDirectory = G.directory
+  f.componentBytes = G.args.componentBytes
   fs.writeFileSync(path.join(f.source, 'components.tbl'), f.componentBytes)
   return f
 }

@@ -33,8 +33,8 @@ CrabPad = **Rust 原生宿主（winit + wgpu + cosmic-text + Taffy）+ QuickJS �
 ## 快速命令
 
 ```sh
-npm run release                       # 唯一正式入口：从零构建、全量测试、14 项自动验证、目录包与 ZIP
-npm run build -- --test --installer  # 另生成 Inno Setup 安装器
+npm run release                       # 唯一正式入口：从零构建、全量测试、14 项自动验证、目录包与 ZIP、安装器（成品落 target/release/）
+npm run release -- --installer-probe  # 可选：静默安装逐文件比对探针（安装器默认已生成；写 HKCU，勿在沙箱跑）
 npm --prefix ui test                  # 统一运行 UI 业务和 SDK Node 回归
 node packages/crabpad-sdk/crabpad/check/verify.cjs                  # 仅对已构建 release 执行自动验证；截图由人工检查
 node packages/crabpad-sdk/crabpad/build/clean-target.cjs --check-only  # 清理安全预检，不删除文件

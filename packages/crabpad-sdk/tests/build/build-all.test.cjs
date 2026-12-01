@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process')
 const { testTempRoot } = require('../../../../packages/crabpad-sdk/tests/helpers/project-temp.cjs')
 const { parseArgs, validateOptions, resolveBuildPolicy, loadBuildPolicy, MAX_RUN_MS, DEFAULT_MIN_FREE_MEMORY_MB } = require('../../cli/build-crabpad.cjs')
 const {
-  prepareEnvironment, runWorkspaceTests, clearTarget, assertGeneratedTableMatches, verifyStyleTables, runSdkBuild, TEST_COMMANDS, TEST_STAGES,
+  prepareEnvironment, runWorkspaceTests, clearTarget, assertGeneratedTableMatches, verifyStyleTables, runSdkBuild, testCommands, TEST_STAGES,
 } = require('../../../../packages/crabpad-sdk/crabpad-build.cjs')
 const { resolveSdkBuildPaths } = require('../../../../packages/crabpad-sdk/crabpad/lib/build-paths.cjs')
 const { INPUTS: SDK_INPUTS } = require('../../../../packages/crabpad-sdk/sdk-artifact.cjs')
@@ -17,9 +17,12 @@ const ROOT = path.resolve(__dirname, '../../../..')
 test('build-all exposes one Node build/test entry with the documented flags', () => {
   const options = parseArgs(['--installer', '--out-dir', 'target/release-out'])
   assert.deepEqual(options, {
-    sdk: false, installer: true, outDir: 'target/release-out', force: false,
+    sdk: false, installer: true, installerExplicit: true, probe: false, outDir: 'target/release-out', force: false,
   })
-  assert.deepEqual(parseArgs(['--sdk', '--force']), { sdk: true, installer: false, outDir: '', force: true })
+  assert.deepEqual(parseArgs(['--sdk', '--force']), { sdk: true, installer: true, installerExplicit: false, probe: false, outDir: '', force: true })
+  // The installer is a default deliverable; --no-installer opts out and --installer-probe is opt-in.
+  assert.deepEqual(parseArgs([]), { sdk: false, installer: true, installerExplicit: false, probe: false, outDir: '', force: false })
+  assert.deepEqual(parseArgs(['--no-installer', '--installer-probe']), { sdk: false, installer: false, installerExplicit: true, probe: true, outDir: '', force: false })
   assert.throws(() => parseArgs(['--prepare-checks']), /Unknown option/)
   assert.throws(() => parseArgs(['--finish-checks']), /Unknown option/)
   assert.throws(() => parseArgs(['--not-a-build-option']), /Unknown option/)
@@ -28,6 +31,10 @@ test('build-all exposes one Node build/test entry with the documented flags', ()
 
 test('build-all rejects contradictory package options and enforces the run budgets', () => {
   assert.throws(() => validateOptions(parseArgs(['--sdk', '--installer'])), /fixed SDK output/)
+  assert.throws(() => validateOptions(parseArgs(['--sdk', '--no-installer'])), /fixed SDK output/)
+  assert.throws(() => validateOptions(parseArgs(['--sdk', '--installer-probe'])), /fixed SDK output/)
+  assert.throws(() => validateOptions(parseArgs(['--no-installer', '--installer-probe'])), /needs the installer/)
+  assert.doesNotThrow(() => validateOptions(parseArgs(['--installer-probe'])))
   assert.throws(() => validateOptions(parseArgs(['--force'])), /applies to --sdk only/)
   assert.doesNotThrow(() => validateOptions(parseArgs(['--sdk', '--force'])))
   assert.doesNotThrow(() => validateOptions(parseArgs(['--test'])))
@@ -40,6 +47,29 @@ test('root CrabPad config selects the application entry and bounded release poli
   assert.equal(path.relative(ROOT, policy.entryFile).replace(/\\/g, '/'), 'crabpad.js')
   assert.equal(policy.maxRunMs, MAX_RUN_MS)
   assert.equal(policy.minFreeMemoryMb, DEFAULT_MIN_FREE_MEMORY_MB)
+  // Concurrency is derived from the machine unless the config pins it; this repo pins nothing.
+  assert.deepEqual(Object.values(policy.concurrencySources).filter(source => source === 'config'), [])
+  for (const [key, value] of Object.entries({ cargoJobs: policy.cargoJobs, rustTestThreads: policy.rustTestThreads, nodeTestWorkers: policy.nodeTestWorkers })) {
+    assert.ok(Number.isSafeInteger(value) && value >= 1, key)
+  }
+  const pick = policy => [policy.cargoJobs, policy.rustTestThreads, policy.nodeTestWorkers]
+  const machine = { logical: 22, totalBytes: 32 * 2 ** 30 }
+  const derived = resolveBuildPolicy({ build: {} }, machine)
+  assert.deepEqual(pick(derived), [4, 6, 4], '22 cores / 32 GiB derives 4 / 6 / 4')
+  assert.deepEqual(derived.concurrencySources, { cargoJobs: 'machine', rustTestThreads: 'machine', nodeTestWorkers: 'machine' })
+  assert.deepEqual(pick(resolveBuildPolicy({ build: {} }, { logical: 8, totalBytes: 16 * 2 ** 30 })), [2, 3, 2], 'RAM-bound')
+  assert.deepEqual(pick(resolveBuildPolicy({ build: {} }, { logical: 4, totalBytes: 8 * 2 ** 30 })), [1, 2, 1], 'units round to the nearest, never below one')
+  assert.deepEqual(pick(resolveBuildPolicy({ build: {} }, { logical: 2, totalBytes: 64 * 2 ** 30 })), [1, 1, 1], 'the desktop keeps two cores')
+  const fallback = resolveBuildPolicy({ build: {} }, null)
+  assert.deepEqual(pick(fallback), [2, 2, 2], 'an unknown machine keeps the historical two')
+  assert.deepEqual(fallback.concurrencySources, { cargoJobs: 'default', rustTestThreads: 'default', nodeTestWorkers: 'default' })
+  const pinned = resolveBuildPolicy({ build: { cargoJobs: 7 } }, machine)
+  assert.deepEqual(pick(pinned), [7, 6, 4], 'a pinned key wins, the rest still derive')
+  assert.equal(pinned.concurrencySources.cargoJobs, 'config')
+  assert.equal(resolveBuildPolicy({ build: { nodeTestWorkers: undefined } }, machine).nodeTestWorkers, 4, 'an unset key is derived, not validated as a value')
+  for (const [key, value] of [['cargoJobs', 0], ['rustTestThreads', 33], ['nodeTestWorkers', 1.5]]) {
+    assert.throws(() => resolveBuildPolicy({ build: { [key]: value } }, machine), new RegExp(`build\\.${key}`))
+  }
   assert.throws(() => resolveBuildPolicy({ build: { maxRunMinutes: 11 } }), /maxRunMinutes/)
   assert.throws(() => resolveBuildPolicy({ build: { minFreeMemoryMb: 4095 } }), /minFreeMemoryMb/)
 })
@@ -52,11 +82,15 @@ test('release commands reject every stage-skipping flag', () => {
   assert.doesNotThrow(() => validateOptions(parseArgs(['--test', '--installer', '--out-dir', 'release-out'])))
 })
 
-test('SDK workspace tests keep two threads and require the current Cargo HMR executable', async t => {
+test('SDK workspace tests run with the policy thread count and require the current Cargo HMR executable', async t => {
   const policy = loadBuildPolicy(ROOT)
   const env = prepareEnvironment({ target: path.join(ROOT, 'target') }, policy)
-  assert.equal(env.CARGO_BUILD_JOBS, '2')
-  assert.equal(env.RUST_TEST_THREADS, '2')
+  assert.equal(env.CARGO_BUILD_JOBS, String(policy.cargoJobs))
+  assert.equal(env.RUST_TEST_THREADS, String(policy.rustTestThreads))
+  assert.equal(env.CRABPAD_TEST_WORKERS, String(policy.nodeTestWorkers))
+  assert.notEqual(policy.rustTestThreads, 1, 'Rust tests must not be forced to one thread')
+  const legacy = prepareEnvironment({ target: path.join(ROOT, 'target') }, { minFreeMemoryMb: policy.minFreeMemoryMb })
+  assert.equal(legacy.CARGO_BUILD_JOBS, '2', 'callers without a policy keep the historical two jobs')
   assert.match(env.RUSTFLAGS, /(?:^|\s)--deny\s+warnings(?:\s|$)/, 'formal Rust builds must reject compiler warnings')
   assert.deepEqual(env.CARGO_ENCODED_RUSTFLAGS.split('\x1f').slice(-2), ['--deny', 'warnings'])
   assert.equal(env.CRABPAD_MIN_FREE_MEMORY_MB, String(policy.minFreeMemoryMb))
@@ -80,7 +114,7 @@ test('SDK workspace tests keep two threads and require the current Cargo HMR exe
       io.onStdoutLine(JSON.stringify(art))
     }
   } }
-  const result = await runWorkspaceTests(target, runner)
+  const result = await runWorkspaceTests(target, runner, policy.rustTestThreads)
   assert.equal(result.executable, executable)
   assert.deepEqual({ binaries: result.binaries, passed: result.passed, failed: result.failed, ignored: result.ignored },
     { binaries: 1, passed: 5, failed: 0, ignored: 1 }, 'the libtest summary lines become the receipt counts')
@@ -88,7 +122,7 @@ test('SDK workspace tests keep two threads and require the current Cargo HMR exe
   assert.ok(rustTests, 'the all-target workspace test step must run')
   assert.ok(rustTests[2].includes('--workspace'))
   assert.ok(rustTests[2].includes('--all-targets'))
-  assert.ok(rustTests[2].includes('--test-threads=2'), 'Rust tests must not be forced to one thread')
+  assert.ok(rustTests[2].includes(`--test-threads=${policy.rustTestThreads}`), 'the receipt command carries the policy thread count')
   assert.ok(rustTests[2].includes('--message-format=json-render-diagnostics'))
   // A run whose summary lines were not observed is not evidence.
   await assert.rejects(runWorkspaceTests(target, { async run(name, file, args, io) {
@@ -135,7 +169,7 @@ test('formal Rust flags reject inherited lint caps and forced warnings', () => {
   assert.equal(strict.CARGO_ENCODED_RUSTFLAGS, '--cfg\x1fcrabpad_test\x1f--deny\x1fwarnings')
 })
 
-test('build cleanup rejects a link in the target ancestry even when the target is new', async t => {
+test('build cleanup follows a linked target ancestor when the target is new (nothing to clean)', async t => {
   const parent = testTempRoot(ROOT)
   fs.mkdirSync(parent, { recursive: true })
   const scratch = fs.mkdtempSync(path.join(parent, 'build-all-link-'))
@@ -146,8 +180,10 @@ test('build cleanup rejects a link in the target ancestry even when the target i
     fs.symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir')
     const calls = []
     const runner = { run: async (...args) => { calls.push(args) } }
-    await assert.rejects(clearTarget({ target: path.join(alias, 'new-target') }, runner), /link|reparse/i)
-    assert.deepEqual(calls, [], 'unsafe output ancestry must be rejected before child processes start')
+    // Ancestors are the user's filesystem (mainstream path policy); only the deletion root and
+    // linked entries inside it are refused (see clean-target tests).
+    await clearTarget({ target: path.join(alias, 'new-target') }, runner)
+    assert.deepEqual(calls, [], 'a missing target under a linked ancestor has nothing to clean')
   } finally {
     if (fs.existsSync(alias)) fs.rmdirSync(alias)
     fs.rmSync(scratch, { recursive: true, force: true })
@@ -303,7 +339,7 @@ test('SDK build records test state once and skips test stages only behind a matc
   const testStages = calls => calls.filter(name => name === TEST_STAGES['rust-workspace-tests'] || name === TEST_STAGES['sdk-node-tests'])
   const both = [TEST_STAGES['rust-workspace-tests'], TEST_STAGES['sdk-node-tests']]
   const covers = () => testState.covers(testState.load(root),
-    testState.describe({ identity: testState.load(root)?.identity, toolchain: testState.toolchain(), commands: TEST_COMMANDS })).ok
+    testState.describe({ identity: testState.load(root)?.identity, toolchain: testState.toolchain(), commands: testCommands(2) })).ok
 
   // 1. No receipt: every stage runs and the passing run writes one.
   const first = []

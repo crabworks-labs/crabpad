@@ -1,6 +1,7 @@
 const { testTempRoot } = require('../../../../packages/crabpad-sdk/tests/helpers/project-temp.cjs')
 const assert = require('node:assert/strict')
 const test = require('node:test')
+const { before, after } = require('node:test')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
@@ -37,24 +38,31 @@ test('naive table encoder: explicit universal selector contributes zero specific
   assert.deepEqual(ruleFields({ chain: [compound('', ['foo']), compound('*', [], '>')], decls: [{ prop: 'pointer-events', value: 'all' }] }), [1000, ',,,foo,,,|c,*,,,,,', 'pointer-events', 'all'])
 })
 
-test('naive extractor: present Rust CSS parser and explicit output root regenerate the follower contract', t => {
+// 用例 3/4 的输入相同（已安装 naive-ui + 在场 crabpad-tools.exe），只跑一次 extract；两例各自保留全部断言，读同一份隔离产物。
+// 用例 5 的拒绝路径输入是合成包，仍各自起进程；用例 1 的 cargo 探针不动。
+let sharedExtract
+before(() => {
   const dir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'naive-extract-contract-'))
   const scratchBase = testTempRoot(ROOT)
   const existingScratch = new Set(fs.readdirSync(scratchBase).filter(name => name.startsWith('naive-css-')))
-  t.after(() => {
-    for (const name of fs.readdirSync(scratchBase).filter(name => name.startsWith('naive-css-') && !existingScratch.has(name))) {
-      fs.rmSync(path.join(scratchBase, name), { recursive: true, force: true })
-    }
-  })
   const target = selectedTarget()
   const result = spawnSync(process.execPath, [path.join(ROOT, 'packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs'), ROOT,
     '--out-root', dir, '--tools', path.join(target, 'release/crabpad-tools.exe')], {
     cwd: ROOT, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: scratchBase, TMP: scratchBase, CRABPAD_TEST_TMP: scratchBase },
     timeout: 120000,
   })
+  const createdScratch = fs.readdirSync(scratchBase).filter(name => name.startsWith('naive-css-') && !existingScratch.has(name))
+  sharedExtract = { dir, scratchBase, createdScratch, result }
+})
+after(() => {
+  for (const name of sharedExtract?.createdScratch || []) fs.rmSync(path.join(sharedExtract.scratchBase, name), { recursive: true, force: true })
+})
+
+test('naive extractor: present Rust CSS parser and explicit output root regenerate the follower contract', () => {
+  assert.ok(sharedExtract, 'shared extract must have run before its consumer')
+  const { dir, scratchBase, createdScratch, result } = sharedExtract
   assert.ifError(result.error)
   assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`)
-  const createdScratch = fs.readdirSync(scratchBase).filter(name => name.startsWith('naive-css-') && !existingScratch.has(name))
   assert.equal(createdScratch.length, 1, 'extractor creates exactly one Rust CSS scratch directory')
   const scratchDir = path.join(scratchBase, createdScratch[0])
   assert.equal(path.dirname(scratchDir), scratchBase, 'Rust CSS intermediate files stay under selected target/tmp')
@@ -94,13 +102,8 @@ test('naive extractor: present Rust CSS parser and explicit output root regenera
 })
 
 test('naive extractor: global preflight comes from the installed upstream style module', () => {
-  const dir = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'naive-global-contract-'))
-  const target = selectedTarget()
-  const scratchBase = testTempRoot(ROOT)
-  const result = spawnSync(process.execPath, [path.join(ROOT, 'packages/crabpad-sdk/crabpad/tools/vue-nativec/extract-naive.mjs'), ROOT,
-    '--out-root', dir, '--tools', path.join(target, 'release/crabpad-tools.exe')], {
-    cwd: ROOT, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: scratchBase, TMP: scratchBase, CRABPAD_TEST_TMP: scratchBase }, timeout: 120000,
-  })
+  assert.ok(sharedExtract, 'shared extract must have run before its consumer')
+  const { dir, result } = sharedExtract
   assert.ifError(result.error)
   assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`)
   const report = JSON.parse(fs.readFileSync(path.join(dir, 'target/native-naive.json'), 'utf8'))

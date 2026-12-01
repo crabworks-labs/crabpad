@@ -9,6 +9,8 @@ const { assertOverlaysMatrix } = require('../helpers/native-matrix.cjs')
 const esbuild = require('../../../../ui/node_modules/esbuild')
 const plugins = require('../helpers/native-ui-compiler.cjs')
 const { runGpuSync } = require('../helpers/gpu-process.cjs')
+// Offscreen overlay matrices are proven concurrency-safe (see gpu-process.cjs); no lock.
+const runExample = (command, args, options) => runGpuSync(command, args, options, { lock: false })
 const root = path.resolve(__dirname, '../../../..')
 
 test('real Modal and Slider Vue author renders stacking, focus, document dragging and keys across themes and DPI', async t => {
@@ -55,7 +57,7 @@ test('real Modal and Slider Vue author renders stacking, focus, document draggin
   const exe = path.join(target, 'release/examples', 'overlays' + extension)
   const drag = fs.mkdtempSync(path.join(tmp, 'overlays-e2e-'))
   for (const file of ['overlays.cjs', 'author.tbl']) fs.copyFileSync(path.join(out, file), path.join(drag, file), fs.constants.COPYFILE_EXCL)
-  const dragged = runGpuSync(exe, [path.basename(drag), '--slider-drag'], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024 })
+  const dragged = runExample(exe, [path.basename(drag), '--slider-drag'], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024 })
   fs.writeFileSync(path.join(drag, 'run.log'), `${dragged.stdout || ''}${dragged.stderr || ''}`)
   t.diagnostic(`Slider continuous drag evidence=${drag}`)
   assert.ifError(dragged.error)
@@ -63,7 +65,7 @@ test('real Modal and Slider Vue author renders stacking, focus, document draggin
   const dragRows = Array.from({ length: 6 }, (_, index) => `slider-drag-native: PASS case=${index} dark=${index >= 3} dpi=${[1, 1.5, 2][index % 3]} continuous/value/handle/tooltip/owner/GPU/release`)
   dragRows.push(`slider-drag-native: PASS cases=${dragRows.length}`)
   assert.deepEqual(dragged.stdout.split(/\r?\n/).filter(line => line.startsWith('slider-drag-native:')), dragRows)
-  const run = runGpuSync(exe, [path.basename(out)], { cwd: root, env, encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 })
+  const run = runExample(exe, [path.basename(out)], { cwd: root, env, encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 })
   fs.writeFileSync(path.join(out, 'run.log'), `${run.stdout || ''}${run.stderr || ''}`)
   assert.ifError(run.error)
   assert.equal(run.status, 0, run.stderr || run.stdout)
@@ -74,7 +76,7 @@ test('real Modal and Slider Vue author renders stacking, focus, document draggin
   ]) {
     const negative = fs.mkdtempSync(path.join(tmp, 'overlays-e2e-'))
     for (const file of ['overlays.cjs', 'author.tbl']) fs.copyFileSync(path.join(out, file), path.join(negative, file), fs.constants.COPYFILE_EXCL)
-    const rejected = runGpuSync(exe, [path.basename(negative), control], { cwd: root, env, encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024 })
+    const rejected = runExample(exe, [path.basename(negative), control], { cwd: root, env, encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024 })
     fs.writeFileSync(path.join(negative, 'run.log'), `${rejected.stdout || ''}${rejected.stderr || ''}`)
     assert.ifError(rejected.error)
     assert.notEqual(rejected.status, 0, `${control} must invalidate the overlays matrix`)

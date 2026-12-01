@@ -5,7 +5,6 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const STATUS = 'INVENTORY_NOT_DISTRIBUTION_CLEARANCE'
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
-const samePath = value => process.platform === 'win32' ? value.toLowerCase() : value
 const MAX_TEXT = 1024 * 1024
 const MAX_TOTAL = 32 * 1024 * 1024
 const MAX_PACKAGES = 768
@@ -16,19 +15,13 @@ const CAVEATS = [
   'SPDX OR/AND expressions are preserved; no alternative is selected by this tool.',
 ]
 
+// Leaf-only check (mainstream packaging): the file itself must exist; ancestors are the user's
+// filesystem and are followed as laid out. Linked entries inside a snapshot are refused by list().
 function plain(file, missing = false) {
   file = path.resolve(file)
-  let current = path.parse(file).root
-  for (const part of file.slice(current.length).split(path.sep).filter(Boolean)) {
-    current = path.join(current, part)
-    let stat
-    try { stat = fs.lstatSync(current) } catch (error) {
-      if (missing && error.code === 'ENOENT') return
-      throw error
-    }
-    if (stat.isSymbolicLink() || samePath(fs.realpathSync(current)) !== samePath(current)) {
-      throw new Error(`Linked license material path: ${current}`)
-    }
+  try { return fs.statSync(file) } catch (error) {
+    if (missing && error.code === 'ENOENT') return
+    throw error
   }
 }
 function bytes(file, limit = MAX_TEXT) {

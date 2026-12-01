@@ -56,7 +56,7 @@ test('routine verification contains only functional/structural gates; visuals ar
   assert.match(source, /人工验收：.*人工|人工验收：.*不执行截图/)
 })
 
-test('Node suite is called through the single two-worker runner and receipts stay auditable', () => {
+test('Node suite is called through the single runner with the configured worker count and receipts stay auditable', () => {
   const step = steps.find(candidate => candidate.name.startsWith('Node tests'))
   assert.ok(step)
   assert.equal(step.file, process.execPath)
@@ -64,12 +64,17 @@ test('Node suite is called through the single two-worker runner and receipts sta
   const sharedRunner = path.join(ROOT, 'packages/crabpad-sdk/testing/test-runner.cjs')
   assert.match(fs.readFileSync(step.args[0], 'utf8'), /\.\.\/\.\.\/testing\/test-runner\.cjs/)
   const runner = fs.readFileSync(sharedRunner, 'utf8')
-  assert.equal(require(sharedRunner).MAX_WORKERS, 2)
-  assert.match(runner, /--test-concurrency=\$\{MAX_WORKERS\}/)
+  const runnerModule = require(sharedRunner)
+  assert.equal(runnerModule.resolveWorkers({}), 2, 'no policy: the historical two workers')
+  assert.equal(runnerModule.resolveWorkers({ CRABPAD_TEST_WORKERS: '4' }), 4)
+  assert.throws(() => runnerModule.resolveWorkers({ CRABPAD_TEST_WORKERS: '0' }), /1 to 16/)
+  assert.deepEqual(runnerModule.orderTests(['a', 'b', 'c', 'd'], { a: 10, b: 300, c: 100 }), ['b', 'c', 'd', 'a'], 'longest known first, unknown files at the median')
+  assert.match(runner, /--test-concurrency=\$\{workers\}/)
+  assert.match(runner, /CRABPAD_NODE_TEST_ORDER/, 'the build feeds the previous durations for scheduling')
   assert.match(runner, /node-file-receipts/)
   assert.match(runner, /CRABPAD_TEST_TMP/)
   assert.match(runner, /4096|MIN_FREE_MEMORY_MB/)
-  assert.match(runner, /RUST_TEST_THREADS:\s*'2'/, 'Node verification must not force any nested Rust tests to one thread')
+  assert.match(runner, /RUST_TEST_THREADS:\s*sourceEnv\.RUST_TEST_THREADS \|\| '2'/, 'Node verification must not force any nested Rust tests to one thread')
 })
 
 test('Node receipt gate accepts a complete same-process, same-run green result', t => {

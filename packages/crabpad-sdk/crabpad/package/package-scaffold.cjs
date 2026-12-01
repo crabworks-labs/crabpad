@@ -55,20 +55,17 @@ function inside(base, file) {
   const rel = path.relative(base, file)
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
 }
+// Leaf-only path check (mainstream packaging): the path must exist and be an ordinary entry;
+// ancestors are the user's filesystem and are followed as laid out. Linked entries inside the
+// packaged tree are refused by listFiles, and entry names by the inventory code.
 function plainPath(file, allowMissing = false) {
-  const root = path.parse(file).root
-  let current = root
-  const parts = file.slice(root.length).split(path.sep).filter(Boolean)
-  for (let i = 0; i <= parts.length; i++) {
-    if (i) current = path.join(current, parts[i - 1])
-    let stat
-    try { stat = fs.lstatSync(current) } catch (error) {
-      if (allowMissing && error.code === 'ENOENT') return
-      throw new Error(`Missing required asset path ${current}: ${error.message}`)
-    }
-    if (stat.isSymbolicLink()) throw new Error(`Link/junction is not allowed: ${current}`)
-    if (i < parts.length && !stat.isDirectory()) throw new Error(`Required parent is not a directory: ${current}`)
+  let stat
+  try { stat = fs.statSync(file) } catch (error) {
+    if (allowMissing && error.code === 'ENOENT') return
+    throw new Error(`Missing required asset path ${file}: ${error.message}`)
   }
+  if (!stat.isFile() && !stat.isDirectory()) throw new Error(`Unsupported asset path type: ${file}`)
+  return stat
 }
 function readFile(file) {
   plainPath(file)

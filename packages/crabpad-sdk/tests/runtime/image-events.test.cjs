@@ -1,5 +1,5 @@
 const { testTempRoot } = require('../helpers/project-temp.cjs')
-const test = require('node:test')
+const { test, before: beforeAll, after: afterAll } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -12,18 +12,31 @@ const plugins = require('../helpers/native-ui-compiler.cjs')
 const root = path.resolve(__dirname, '../../../..')
 const { createScaffold } = require('../../export/create-scaffold.cjs')
 
-function offscreenProject(t) {
+// One real createScaffold per file (≈10 s: cargo metadata plus a 36 MB copy that is read back
+// and compared byte for byte). The three offscreen cases share only that starter; each one
+// builds its own generation through the project's own cli.cjs and reads target/current.txt only
+// after its own build. The unsettled case runs first because it asserts on the bare starter that
+// nothing has been published and exactly one generation directory exists.
+let starter
+beforeAll(t => {
   fs.mkdirSync(testTempRoot(root), { recursive: true })
   const out = fs.mkdtempSync(path.join(testTempRoot(root), 'image-offscreen-'))
   const project = path.join(out, 'author')
   createScaffold(project)
-  const { entryFile } = loadProjectConfig(project)
+  starter = { out, project, entryFile: loadProjectConfig(project).entryFile }
+  t.diagnostic(`Offscreen image starter=${project}`)
+})
+afterAll(() => { if (starter) fs.rmSync(starter.out, { recursive: true, force: true }) })
+
+function offscreenProject(t) {
+  const out = fs.mkdtempSync(path.join(starter.out, 'case-'))
+  const { project, entryFile } = starter
   t.diagnostic(`Offscreen image evidence=${out}`)
   const env = { ...process.env, CRABPAD_NODE_MODULES: path.join(root, 'ui/node_modules') }
   const invoke = (label, exe, args) => {
     const run = args.includes('--shot') ? runGpuSync : spawnSync
     const result = run(exe, args, {
-      cwd: out, env, encoding: 'utf8', timeout: 120000, windowsHide: true,
+      cwd: starter.out, env, encoding: 'utf8', timeout: 120000, windowsHide: true,
     })
     fs.writeFileSync(path.join(out, `${label}.log`), `${result.stdout || ''}${result.stderr || ''}`)
     fs.writeFileSync(path.join(out, `${label}.json`), JSON.stringify({ status: result.status, error: result.error?.message }))
@@ -38,6 +51,26 @@ function offscreenProject(t) {
     build: label => invoke(label, process.execPath, [path.join(project, 'native/cli.cjs'), 'build']),
   }
 }
+
+test('offscreen images reject unbounded callback-created sources for check and shot', t => {
+  const f = offscreenProject(t)
+  fs.writeFileSync(f.entryFile, `<script setup>
+import { ref, computed } from 'vue'
+const revision = ref(0)
+const source = computed(() => 'data:image/svg+xml,' + encodeURIComponent('<svg width="12" height="8"><rect id="frame-' + revision.value + '" width="12" height="8" fill="blue"/></svg>'))
+</script><template><img :src="source" @load="revision++"/></template>`)
+  const built = f.build('build')
+  assert.notEqual(built.status, 0, 'check must not claim PASS while each load creates another pending image')
+  assert.match(`${built.stdout}${built.stderr}`, /image callbacks did not settle after 8 decode rounds/)
+  assert.equal(fs.existsSync(path.join(f.project, 'target/current.txt')), false, 'unsettled images cannot publish an author generation')
+  const generations = fs.readdirSync(path.join(f.project, 'target/build'))
+  assert.equal(generations.length, 1)
+  const png = path.join(f.out, 'unsettled.png')
+  const shot = f.invoke('shot', path.join(f.project, 'native/crabpad-native.exe'), ['--root', path.join(f.project, 'target/build', generations[0]), '--shot', png])
+  assert.notEqual(shot.status, 0)
+  assert.match(`${shot.stdout}${shot.stderr}`, /image callbacks did not settle after 8 decode rounds/)
+  assert.equal(fs.existsSync(png), false, 'failed settlement cannot leave a successful-looking PNG')
+})
 
 test('offscreen images finish error fallback and callback-created load before presenting', t => {
   const f = offscreenProject(t)
@@ -64,26 +97,6 @@ const loaded = event => {
     const index = (y * image.w + x) * image.ch
     assert.deepEqual([...image.px.subarray(index, index + 3)], [32, 160, 96], `${label}: callback-created images must settle before shot PASS`)
   }
-})
-
-test('offscreen images reject unbounded callback-created sources for check and shot', t => {
-  const f = offscreenProject(t)
-  fs.writeFileSync(f.entryFile, `<script setup>
-import { ref, computed } from 'vue'
-const revision = ref(0)
-const source = computed(() => 'data:image/svg+xml,' + encodeURIComponent('<svg width="12" height="8"><rect id="frame-' + revision.value + '" width="12" height="8" fill="blue"/></svg>'))
-</script><template><img :src="source" @load="revision++"/></template>`)
-  const built = f.build('build')
-  assert.notEqual(built.status, 0, 'check must not claim PASS while each load creates another pending image')
-  assert.match(`${built.stdout}${built.stderr}`, /image callbacks did not settle after 8 decode rounds/)
-  assert.equal(fs.existsSync(path.join(f.project, 'target/current.txt')), false, 'unsettled images cannot publish an author generation')
-  const generations = fs.readdirSync(path.join(f.project, 'target/build'))
-  assert.equal(generations.length, 1)
-  const png = path.join(f.out, 'unsettled.png')
-  const shot = f.invoke('shot', path.join(f.project, 'native/crabpad-native.exe'), ['--root', path.join(f.project, 'target/build', generations[0]), '--shot', png])
-  assert.notEqual(shot.status, 0)
-  assert.match(`${shot.stdout}${shot.stderr}`, /image callbacks did not settle after 8 decode rounds/)
-  assert.equal(fs.existsSync(png), false, 'failed settlement cannot leave a successful-looking PNG')
 })
 
 test('JPEG orientation reaches ordinary Vue load metadata and the offscreen image', t => {

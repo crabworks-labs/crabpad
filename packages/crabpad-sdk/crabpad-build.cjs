@@ -9,16 +9,19 @@ const testState = require('./crabpad/lib/sdk-test-state.cjs')
 
 const ROOT = path.resolve(__dirname, '../..')
 const HMR_EXE_ENV = 'CRABPAD_WORKSPACE_HMR_EXE'
-const RUST_TEST_ARGS = Object.freeze(['test', '--offline', '--locked', '--release', '--workspace', '--all-targets',
-  '--message-format=json-render-diagnostics', '--', '--test-threads=2'])
+// Concurrency comes from the build policy (crabpad.config.cjs). The receipt records the exact
+// command, so a thread-count change reruns that stage instead of being covered by an old receipt.
+const rustTestArgs = threads => Object.freeze(['test', '--offline', '--locked', '--release', '--workspace', '--all-targets',
+  '--message-format=json-render-diagnostics', '--', `--test-threads=${threads}`])
 // A test receipt only skips the stage whose exact command it recorded.
-const TEST_COMMANDS = Object.freeze({
-  'rust-workspace-tests': Object.freeze(['cargo', ...RUST_TEST_ARGS]),
+const testCommands = threads => Object.freeze({
+  'rust-workspace-tests': Object.freeze(['cargo', ...rustTestArgs(threads)]),
   'sdk-node-tests': Object.freeze(['node', 'crabpad/check/test.cjs', 'sdk']),
 })
 const TEST_STAGES = Object.freeze({ 'rust-workspace-tests': '3 Rust workspace tests', 'sdk-node-tests': '5 SDK Node tests' })
 
-function prepareEnvironment(paths, { minFreeMemoryMb = MIN_FREE_MEMORY_MB, sourceEnvironment = process.env } = {}) {
+function prepareEnvironment(paths, { minFreeMemoryMb = MIN_FREE_MEMORY_MB, cargoJobs = 2, rustTestThreads = 2, nodeTestWorkers = 2,
+  sourceEnvironment = process.env } = {}) {
   const tmp = path.join(paths.target, 'tmp')
   const inherited = Object.fromEntries(Object.entries(sourceEnvironment).filter(([key]) => key.toUpperCase() !== HMR_EXE_ENV))
   const rustflags = inherited.RUSTFLAGS || ''
@@ -39,8 +42,9 @@ function prepareEnvironment(paths, { minFreeMemoryMb = MIN_FREE_MEMORY_MB, sourc
     RUSTFLAGS: strictRustflags,
     CARGO_ENCODED_RUSTFLAGS: strictEncodedRustflags,
     CARGO_TARGET_DIR: paths.target,
-    CARGO_BUILD_JOBS: '2',
-    RUST_TEST_THREADS: '2',
+    CARGO_BUILD_JOBS: String(cargoJobs),
+    RUST_TEST_THREADS: String(rustTestThreads),
+    CRABPAD_TEST_WORKERS: String(nodeTestWorkers),
     CRABPAD_MIN_FREE_MEMORY_MB: String(minFreeMemoryMb),
     CRABPAD_TEST_TMP: tmp,
     TEMP: tmp,
@@ -48,12 +52,12 @@ function prepareEnvironment(paths, { minFreeMemoryMb = MIN_FREE_MEMORY_MB, sourc
   }
 }
 
-async function runWorkspaceTests(target, runner) {
+async function runWorkspaceTests(target, runner, threads = 2) {
   const artifacts = []
   const totals = { binaries: 0, passed: 0, failed: 0, ignored: 0 }
   const manifest = path.join(ROOT, 'backend', 'crates', 'crabpad-runtime', 'Cargo.toml')
   const deps = path.join(target, 'release', 'deps')
-  await runner.run(TEST_STAGES['rust-workspace-tests'], 'cargo', [...RUST_TEST_ARGS], {
+  await runner.run(TEST_STAGES['rust-workspace-tests'], 'cargo', [...rustTestArgs(threads)], {
     // libtest prints one summary line per test binary on stdout; those lines
     // become the receipt counts, so a run that produced none is not evidence.
     onStdoutLine(line) {
@@ -126,12 +130,15 @@ const node = (name, script, ...args) => ({ name, command: process.execPath, args
 // Test stages run unless the on-disk receipt covers this exact source identity,
 // toolchain and command set; only a passing stage writes one. When the receipt
 // covers everything and the published artifact is still valid, nothing runs.
-async function runSdkBuild(paths, runner, { force = false, root = ROOT } = {}) {
+async function runSdkBuild(paths, runner, { force = false, root = ROOT, rustTestThreads = 2, nodeTestWorkers = 2 } = {}) {
   const { target } = paths
   const identity = sourceIdentity(root)
-  const current = testState.describe({ identity, toolchain: testState.toolchain(), commands: TEST_COMMANDS })
+  const commands = testCommands(rustTestThreads)
+  const current = testState.describe({ identity, toolchain: testState.toolchain(), commands })
   const stateFile = testState.stateFile(root)
   let state = force ? null : testState.load(root)
+  // The previous passing run's per-file durations drive longest-first scheduling of the Node stage.
+  const previousDurations = state?.families?.['sdk-node-tests']?.durations
   const verdict = testState.covers(state, current)
   if (verdict.ok && !force) {
     let artifact = null
@@ -159,7 +166,7 @@ async function runSdkBuild(paths, runner, { force = false, root = ROOT } = {}) {
       return null
     }
     const result = await run()
-    testState.save(root, testState.record(state, family, { command: TEST_COMMANDS[family], ...result }))
+    testState.save(root, testState.record(state, family, { command: commands[family], ...result }))
     console.log(`SDK test state recorded: ${family} -> ${stateFile}`)
     return result
   }
@@ -177,12 +184,18 @@ async function runSdkBuild(paths, runner, { force = false, root = ROOT } = {}) {
     node('4 Seal bundle manifest', 'crabpad/build/seal-bundles.cjs'),
     () => testStage('sdk-node-tests', async () => {
       const journal = path.join(target, 'verify', 'sdk-node-test-files.jsonl')
+      const order = path.join(target, 'verify', 'node-test-order.json')
+      if (previousDurations && typeof previousDurations === 'object' && !Array.isArray(previousDurations)) {
+        fs.mkdirSync(path.dirname(order), { recursive: true })
+        fs.writeFileSync(order, JSON.stringify(previousDurations))
+      }
       await runner.run(TEST_STAGES['sdk-node-tests'], process.execPath, [sdkScript('crabpad/check/test.cjs'), 'sdk'], { env: {
         [HMR_EXE_ENV]: hmrExe, CRABPAD_NODE_TEST_JOURNAL: journal,
+        ...(previousDurations && typeof previousDurations === 'object' && !Array.isArray(previousDurations) ? { CRABPAD_NODE_TEST_ORDER: order } : {}),
       } })
       const summary = testState.nodeJournalSummary(journal)
       if (!summary || summary.counts.failed !== 0) throw new Error('SDK Node tests exited 0 without a passing runner summary; no test state recorded')
-      return { failed: 0, passed: summary.counts.passed, files: summary.files, run: summary.run, journal: summary.sha256 }
+      return { failed: 0, passed: summary.counts.passed, files: summary.files, run: summary.run, journal: summary.sha256, durations: summary.durations }
     }),
     async () => {
       seed = path.join(target, 'tmp', 'sdk-export')
@@ -224,7 +237,10 @@ function runBuild(options, paths, runner) {
     } }),
     node('5 Package application folder and zip', 'crabpad/package/package-app.cjs', ...outputArgs),
   ]
-  if (options.installer) steps.push(node('6 Build Inno Setup installer', 'crabpad/package/build-installer-vline.cjs', ...outputArgs))
+  if (options.installer !== false) steps.push(node('6 Build Inno Setup installer', 'crabpad/package/build-installer-vline.cjs', ...outputArgs))
+  steps.push(node('7 Publish release deliverables', 'crabpad/package/publish-release.cjs', ...outputArgs,
+    ...(options.installer === false ? ['--no-installer'] : [])))
+  if (options.probe) steps.push(node('8 Verify installer by silent install', 'crabpad/package/verify-installer-vline.cjs', ...outputArgs))
   return runBuildPipeline(steps, runner)
 }
 
@@ -240,4 +256,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { prepareEnvironment, clearTarget, assertGeneratedTableMatches, verifyStyleTables, runWorkspaceTests, runSdkBuild, runBuild, TEST_COMMANDS, TEST_STAGES, RUST_TEST_ARGS }
+module.exports = { prepareEnvironment, clearTarget, assertGeneratedTableMatches, verifyStyleTables, runWorkspaceTests, runSdkBuild, runBuild, testCommands, TEST_STAGES, rustTestArgs }

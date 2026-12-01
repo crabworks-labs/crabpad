@@ -12,7 +12,7 @@ CrabPad and generated projects use the shared Vue compiler, Node test runner,
 process budget, and asset tree copy. `build/build-pipeline.cjs` runs the stages
 supplied by each project and stops at a failed stage. `crabpad-build.cjs` holds
 the CrabPad project profile, including Cargo workspace checks, bundle sealing,
-ZIP, and the optional installer. Generated
+ZIP, the default Inno Setup installer and the release/ publish step. Generated
 projects use the bundled native runtime and the same pipeline to run tests,
 build, and assemble a standalone candidate.
 

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { cargoTestTarget } = require('../helpers/cargo-target.cjs')
+const { cargoTestTarget, selectedTarget } = require('../helpers/cargo-target.cjs')
 const { nativeVuePlugin, naiveEsmPlugin, NATIVE_VUE, CSSR_NATIVE, NAIVE_ES_DIR } = require('../helpers/native-ui-compiler.cjs')
 const esbuild = require(path.join(__dirname, '../../../../ui/node_modules/esbuild'))
 
@@ -115,13 +115,11 @@ test('real QuickJS host executes message deadlines and subtree cleanup from the 
   for (const name of probes) assert.match(oracle.stdout, new RegExp(`${name} \\.\\.\\. ok`))
   assert.match(oracle.stdout, /test result: ok\. \d+ passed; 0 failed;/)
   const exe = path.join(target, 'release/examples', process.platform === 'win32' ? 'message-lifecycle.exe' : 'message-lifecycle')
-  const styleBuild = spawnSync('cargo', ['build', '--offline', '--locked', '--release', '-p', 'crabpad-stylec'], {
-    cwd: root, encoding: 'utf8', timeout: 600000, env,
-  })
-  fs.writeFileSync(path.join(out, 'stylec-build.log'), `${styleBuild.stdout || ''}${styleBuild.stderr || ''}`)
-  assert.ifError(styleBuild.error)
-  assert.equal(styleBuild.status, 0, styleBuild.stderr || styleBuild.stdout)
-  const compiler = path.join(target, 'release', process.platform === 'win32' ? 'crabpad-stylec.exe' : 'crabpad-stylec')
+  // 在场 stylec 成品由 sdk:build 预编并落在所选 target/release（与源码身份绑定的 SDK 测试收据保证），不在用例里重编；缺件必须点名。
+  const compiler = path.join(selectedTarget(), 'release', process.platform === 'win32' ? 'crabpad-stylec.exe' : 'crabpad-stylec')
+  assert.ok(fs.existsSync(compiler) && fs.statSync(compiler).isFile(), `在场 crabpad-stylec 成品缺失：${compiler}（先跑 npm run sdk:build）`)
+  const compilerStat = fs.statSync(compiler)
+  fs.writeFileSync(path.join(out, 'stylec-product.txt'), `${compiler}\n${compilerStat.mtime.toISOString()} ${compilerStat.size} bytes\n`)
   const compiled = spawnSync(compiler, [path.join(root, 'packages/crabpad-sdk/tests/fixtures/message-lifecycle.css'), path.join(out, 'author.tbl')], {
     cwd: root, encoding: 'utf8', timeout: 30000, env,
   })

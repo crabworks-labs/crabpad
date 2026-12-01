@@ -182,7 +182,9 @@ function removeLink(link) {
   } else fs.unlinkSync(link)
 }
 for (const side of ['source', 'output']) {
-  test(`scaffold package: ${side} directory links are rejected`, () => withFixture(({ packageScaffold }, f) => {
+  // Mainstream path policy: a linked source directory is dereferenced (its real files are copied)
+  // and a linked output parent is written through; only linked leaves/entries inside a tree are refused.
+  test(`scaffold package: ${side} directory links are followed (dereferenced copies)`, () => withFixture(({ packageScaffold }, f) => {
     const real = path.join(f.root, 'real')
     fs.mkdirSync(real)
     const link = side === 'source' ? path.join(f.root, 'assets/fonts') : path.join(f.root, 'target/linked')
@@ -192,8 +194,9 @@ for (const side of ['source', 'output']) {
     }
     fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir')
     try {
-      assert.throws(() => packageScaffold({ ...f, outDir: side === 'output' ? path.join(link, 'candidate') : f.outDir }), /link|junction/i)
-      assert.equal(f.calls.length, 0)
+      const outDir = side === 'output' ? path.join(link, 'candidate') : f.outDir
+      packageScaffold({ ...f, outDir })
+      assert.ok(fs.existsSync(path.join(outDir, 'crabpad-scaffold', 'crabpad.exe')), 'the candidate landed through the link')
     } finally { removeLink(link) }
   }))
 }

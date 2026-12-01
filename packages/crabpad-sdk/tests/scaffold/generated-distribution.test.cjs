@@ -1,5 +1,5 @@
 const { testTempRoot } = require('../helpers/project-temp.cjs')
-const test = require('node:test')
+const { test, before: beforeAll, after: afterAll } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -211,10 +211,32 @@ test('Cargo v1 capture remains byte-identical to the frozen reader contract', t 
 })
 
 const generatedFixture = require('./helpers/generated-material-fixture.cjs')
-function withGenerated(t) {
+const { writeInputs } = require('./helpers/generated-material-inputs.cjs')
+// One captured generated-material fixture per file (create + capture ≈ 3.3 s, almost all of it
+// per-segment path validation). Tests share its snapshot read-only; `f.snapshot` always points at
+// that shared capture. A test that has to write into the fixture's repo inputs (authorInputs,
+// the tiny creator/build tools rooted in the repo) asks for `{ repo: true }` and receives a
+// private root holding every declared input byte (writeInputs), so appended bytes, replaced
+// lock/manifest files and conflict mutations never reach the shared fixture. The one test whose
+// subject is deleting the fixture root asks for `{ owned: true }` and captures its own.
+let G, Gbase
+beforeAll(() => {
+  fs.mkdirSync(testTempRoot(root), { recursive: true })
+  Gbase = fs.mkdtempSync(path.join(testTempRoot(root), 'generated-distribution-shared-'))
+  G = generatedFixture.createGeneratedMaterialFixture(path.join(Gbase, 'fixture'))
+  G.snapshot = G.capture()
+})
+afterAll(() => { if (Gbase) fs.rmSync(Gbase, { recursive: true, force: true }) })
+function withGenerated(t, { repo = false, owned = false } = {}) {
   const f = distributionFixture(t)
-  f.generated = generatedFixture.createGeneratedMaterialFixture(path.join(f.directory, 'shared-fixture'))
-  f.snapshot = f.generated.capture()
+  if (owned) {
+    f.generated = generatedFixture.createGeneratedMaterialFixture(path.join(f.directory, 'owned-fixture'))
+    f.generated.snapshot = f.generated.capture()
+  } else if (repo) {
+    const { root, roots } = writeInputs(G, fs.mkdtempSync(path.join(f.directory, 'repo-inputs-')))
+    f.generated = { ...G, root, args: { ...G.args, roots } }
+  } else f.generated = G
+  f.snapshot = f.generated.snapshot
   f.generatedDirectory = f.generated.directory
   f.componentBytes = f.generated.args.componentBytes
   fs.writeFileSync(path.join(f.source, 'components.tbl'), f.componentBytes)
@@ -305,7 +327,7 @@ test('generated-only distribution v2 binds all four contributors and two complet
 })
 
 test('actual npm inputs merge with four generated identities independent of unrelated lock content and manifest dependencies', t => {
-  const f = withGenerated(t), actual = authorInputs(f, true)
+  const f = withGenerated(t, { repo: true }), actual = authorInputs(f, true)
   const inventory = materials.writeDistribution({ ...f, javascript: actual.javascript })
   const npm = inventory.packages.filter(pkg => pkg.ecosystem === 'npm')
   assert.equal(npm.length, 5)
@@ -319,7 +341,7 @@ test('actual npm inputs merge with four generated identities independent of unre
 })
 
 for (const kind of ['archive identity', 'manifest identity', 'consumed input', 'complete original']) test('same generated npm package rejects conflicting ' + kind, t => {
-  const f = withGenerated(t), actual = authorInputs(f)
+  const f = withGenerated(t, { repo: true }), actual = authorInputs(f)
   if (kind === 'archive identity') {
     const lock = JSON.parse(fs.readFileSync(actual.lockfile, 'utf8'))
     lock.packages['node_modules/naive-ui'].resolved = 'https://example.invalid/replaced-same-version.tgz'
@@ -363,7 +385,7 @@ test('changed component body with unchanged header and refreshed resource manife
 })
 
 test('portable v2 candidate carries exact auxiliary closure and verifies without source development directories', t => {
-  const f = withGenerated(t), actual = authorInputs(f, true)
+  const f = withGenerated(t, { owned: true }), actual = authorInputs(f, true)
   const originalAssets = runtimeResources(f)
   materials.writeDistribution({ ...f, javascript: actual.javascript })
   const { packageStandalone, verifyStandaloneCandidate } = require('../../project/scaffold-package.cjs')
@@ -395,7 +417,7 @@ test('distribution writer cannot finalize using stale supplied component bytes a
 })
 
 function creatorDataFixture(t) {
-  const f = withGenerated(t), repo = f.generated.args.roots.repo
+  const f = withGenerated(t, { repo: true }), repo = f.generated.args.roots.repo
   const names = ['packages/crabpad-sdk/templates/vue/package.json', 'packages/crabpad-sdk/export/framework-capabilities.json', 'packages/crabpad-sdk/export/css-capabilities.json',
     'packages/crabpad-sdk/testing/test-runner.cjs', 'packages/crabpad-sdk/testing/node-test-gate.cjs', 'packages/crabpad-sdk/testing/node-file-receipts.cjs',
     'packages/crabpad-sdk/project/scaffold-project.cjs', 'packages/crabpad-sdk/project/scaffold-package.cjs', 'packages/crabpad-sdk/project/scaffold-dev.cjs', 'packages/crabpad-sdk/project/scaffold-watch.cjs',
@@ -418,7 +440,7 @@ function creatorDataFixture(t) {
     output: path.join(f.directory, 'tiny starter') }
 }
 function buildDataFixture(t) {
-  const f = withGenerated(t), repo = f.generated.args.roots.repo
+  const f = withGenerated(t, { repo: true }), repo = f.generated.args.roots.repo
   const config = { entry: 'src/components/crabpad.js', title: 'Fixture App', width: 720, height: 480,
     colorScheme: 'dark', reducedMotion: 'reduce' }
   const files = { 'crabpad.config.cjs': `module.exports = ${JSON.stringify(config)}\n`,

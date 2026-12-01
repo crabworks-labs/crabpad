@@ -8,6 +8,8 @@ const { cargoTestTarget } = require('../helpers/cargo-target.cjs')
 const esbuild = require('../../../../ui/node_modules/esbuild')
 const plugins = require('../helpers/native-ui-compiler.cjs')
 const { runGpuSync } = require('../helpers/gpu-process.cjs')
+// Offscreen notification matrices are proven concurrency-safe (see gpu-process.cjs); no lock.
+const runExample = (command, args, options) => runGpuSync(command, args, options, { lock: false })
 const root = path.resolve(__dirname, '../../../..')
 
 test('real notification Vue author renders through QuickJS and GPU across placements themes and DPI', async t => {
@@ -52,7 +54,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   assert.ifError(compiled.error)
   assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout)
   const exe = path.join(target, 'release/examples', 'notification' + extension)
-  const run = runGpuSync(exe, [path.basename(out)], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 16 * 1024 * 1024 })
+  const run = runExample(exe, [path.basename(out)], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 16 * 1024 * 1024 })
   fs.writeFileSync(path.join(out, 'run.log'), `${run.stdout || ''}${run.stderr || ''}`)
   assert.ifError(run.error)
   assert.equal(run.status, 0, run.stderr || run.stdout)
@@ -68,7 +70,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   ]) {
     const negative = fs.mkdtempSync(path.join(tmp, 'notification-e2e-'))
     for (const file of ['notification.cjs', 'author.tbl']) fs.copyFileSync(path.join(out, file), path.join(negative, file), fs.constants.COPYFILE_EXCL)
-    const rejected = runGpuSync(exe, [path.basename(negative), control], { cwd: root, env, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024 })
+    const rejected = runExample(exe, [path.basename(negative), control], { cwd: root, env, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024 })
     fs.writeFileSync(path.join(negative, 'run.log'), `${rejected.stdout || ''}${rejected.stderr || ''}`)
     assert.ifError(rejected.error)
     assert.notEqual(rejected.status, 0, `${control} must invalidate the actual GPU/motion matrix`)
@@ -77,7 +79,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   }
   const scrollable = fs.mkdtempSync(path.join(tmp, 'notification-e2e-'))
   for (const file of ['notification.cjs', 'author.tbl']) fs.copyFileSync(path.join(out, file), path.join(scrollable, file), fs.constants.COPYFILE_EXCL)
-  const scrolled = runGpuSync(exe, [path.basename(scrollable), '--scrollable'], { cwd: root, env, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024 })
+  const scrolled = runExample(exe, [path.basename(scrollable), '--scrollable'], { cwd: root, env, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024 })
   fs.writeFileSync(path.join(scrollable, 'run.log'), `${scrolled.stdout || ''}${scrolled.stderr || ''}`)
   assert.ifError(scrolled.error)
   assert.equal(scrolled.status, 0, scrolled.stderr || scrolled.stdout)
@@ -85,7 +87,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   t.diagnostic(`Notification scrollable evidence=${scrollable}`)
   const stack = fs.mkdtempSync(path.join(tmp, 'notification-e2e-'))
   for (const file of ['notification.cjs', 'author.tbl']) fs.copyFileSync(path.join(out, file), path.join(stack, file), fs.constants.COPYFILE_EXCL)
-  const stacked = runGpuSync(exe, [path.basename(stack), '--stack'], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 })
+  const stacked = runExample(exe, [path.basename(stack), '--stack'], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 })
   fs.writeFileSync(path.join(stack, 'run.log'), `${stacked.stdout || ''}${stacked.stderr || ''}`)
   assert.ifError(stacked.error)
   assert.equal(stacked.status, 0, stacked.stderr || stacked.stdout)
@@ -98,7 +100,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   t.diagnostic(`Notification default scrollable stack evidence=${stack}`)
   const overflow = fs.mkdtempSync(path.join(tmp, 'notification-e2e-'))
   for (const file of ['notification.cjs', 'author.tbl']) fs.copyFileSync(path.join(out, file), path.join(overflow, file), fs.constants.COPYFILE_EXCL)
-  const overflowed = runGpuSync(exe, [path.basename(overflow), '--overflow'], { cwd:root, env, encoding:'utf8', timeout:180000, maxBuffer:4 * 1024 * 1024 })
+  const overflowed = runExample(exe, [path.basename(overflow), '--overflow'], { cwd:root, env, encoding:'utf8', timeout:180000, maxBuffer:4 * 1024 * 1024 })
   fs.writeFileSync(path.join(overflow, 'run.log'), `${overflowed.stdout || ''}${overflowed.stderr || ''}`)
   assert.ifError(overflowed.error)
   assert.equal(overflowed.status, 0, overflowed.stderr || overflowed.stdout)
@@ -113,7 +115,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   ]) {
     const negative = fs.mkdtempSync(path.join(tmp, 'notification-e2e-'))
     for (const file of ['notification.cjs','author.tbl']) fs.copyFileSync(path.join(out,file),path.join(negative,file),fs.constants.COPYFILE_EXCL)
-    const rejected = runGpuSync(exe,[path.basename(negative),control],{ cwd:root,env,encoding:'utf8',timeout:60000,maxBuffer:4 * 1024 * 1024 })
+    const rejected = runExample(exe,[path.basename(negative),control],{ cwd:root,env,encoding:'utf8',timeout:60000,maxBuffer:4 * 1024 * 1024 })
     fs.writeFileSync(path.join(negative,'run.log'),`${rejected.stdout || ''}${rejected.stderr || ''}`)
     assert.ifError(rejected.error)
     assert.notEqual(rejected.status,0,`${control} must invalidate the same overflow consumer`)

@@ -21,33 +21,29 @@ function inside(file, root) {
   const rel = path.relative(root, file)
   return rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
 }
+// Mainstream resource handling (create-vite / npm extraction): only the leaf is checked. A file
+// must be an ordinary, unlinked file; a directory may be reached through a junction because
+// ancestors are the user's filesystem (junctioned target/ and symlinked caches are legitimate
+// layouts). Entry names are validated separately by the capture code.
 function plain(file, directory = false) {
   file = path.resolve(file)
-  const parent = path.dirname(file)
-  if (parent !== file) {
-    const stat = fs.lstatSync(parent)
-    if (stat.isSymbolicLink() || !stat.isDirectory()) fail(`Linked or non-directory path: ${parent}`)
-    plainParent(parent)
+  if (directory) {
+    const stat = fs.statSync(file)
+    if (!stat.isDirectory()) fail(`Required directory: ${file}`)
+    return stat
   }
   const stat = fs.lstatSync(file)
-  if (stat.isSymbolicLink() || (!directory && stat.nlink > 1)) fail(`Linked resource: ${file}`)
-  if (directory ? !stat.isDirectory() : !stat.isFile()) fail(`Required ${directory ? 'directory' : 'file'}: ${file}`)
+  if (stat.isSymbolicLink() || stat.nlink > 1) fail(`Linked resource: ${file}`)
+  if (!stat.isFile()) fail(`Required file: ${file}`)
   return stat
 }
-function plainParent(file) {
-  const parent = path.dirname(file)
-  if (parent === file) return
-  const stat = fs.lstatSync(parent)
-  if (stat.isSymbolicLink() || !stat.isDirectory()) fail(`Linked or non-directory path: ${parent}`)
-  plainParent(parent)
-}
+// Output locations are created under the user's layout; an existing component must be a directory
+// (a junction counts as one) and nothing above it is re-validated.
 function outputDirectory(file) {
   file = path.resolve(file)
-  const parent = path.dirname(file)
-  if (parent !== file) outputDirectory(parent)
   let stat
-  try { stat = fs.lstatSync(file) } catch (error) { if (error.code === 'ENOENT') return; throw error }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) fail(`Linked or non-directory output path: ${file}`)
+  try { stat = fs.statSync(file) } catch (error) { if (error.code === 'ENOENT') return; throw error }
+  if (!stat.isDirectory()) fail(`Non-directory output path: ${file}`)
 }
 function readBytes(file, max = 64 * 1024 * 1024) {
   let stat

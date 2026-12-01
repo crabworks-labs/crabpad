@@ -1,7 +1,7 @@
 'use strict'
 const { testTempRoot } = require('../helpers/project-temp.cjs')
 // Actual temporary files + public APIs, never generator/Cargo/installed data writes.
-const test = require('node:test')
+const { test, before, after } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -16,12 +16,20 @@ const { COMPANION, digest, fileRow } = shared
 const token = name => '$' + '{' + name + '}'
 const parse = b => JSON.parse(b.toString('utf8'))
 const clone = x => structuredClone(x)
-function create() {
-  const f = shared.createGeneratedMaterialFixture(BASE)
-  Object.assign(f.args.runEvidence.execution.settings, { TEMP: token('output') + '/.tmp/te', TMP: token('output') + '/.tmp/te', CRABPAD_OUT_ROOT: token('output') })
-  f.refreshIdentities()
-  return f
-}
+// One template per file: the review fixture (settings bound to the ${output} token) is built
+// and captured once in `before`; every case clones it (private bytes, private record, same
+// write/refresh/rehash/capture closures). `fresh` keeps the independent factory for the M3
+// cases, whose subject is the factory/write guard itself.
+let TEMPLATE, PROBE
+const fresh = () => shared.createGeneratedMaterialFixture(BASE)
+const create = () => shared.cloneGeneratedMaterialFixture(TEMPLATE, BASE)
+const captured = () => shared.cloneGeneratedMaterialFixture(TEMPLATE, BASE, { captured: true })
+const PROBE_SOURCE = "'use strict';const fs=require('node:fs'),m=require(process.argv[2]),q=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));const a=q.args;a.componentBytes=Buffer.from(a.componentBytes,'base64');a.runBytes={A:Buffer.from(a.runBytes.A,'base64'),B:Buffer.from(a.runBytes.B,'base64')};try{const r=q.mode==='capture'?m.captureGeneratedMaterials(a):m.readGeneratedMaterials(q.directory,a.componentBytes);console.log(JSON.stringify({ok:true,files:r.contents.size}));process.exitCode=0}catch(e){console.log(JSON.stringify({code:e.code,issues:e.issues,message:e.message}));process.exitCode=1}"
+before(() => {
+  TEMPLATE = shared.buildGeneratedMaterialTemplate({ executionSettings: { TEMP: token('output') + '/.tmp/te', TMP: token('output') + '/.tmp/te', CRABPAD_OUT_ROOT: token('output') } })
+  PROBE = path.join(TEMPLATE.base, 'review-probe.cjs'); fs.writeFileSync(PROBE, PROBE_SOURCE)
+})
+after(() => { for (const directory of [TEMPLATE?.base, BASE]) fs.rmSync(directory, { recursive: true, force: true }) })
 function attributed(thunk, code, subject) {
   let error
   try { thunk() } catch (e) { error = e }
@@ -73,18 +81,17 @@ function corpus(f) {
     componentBytes: Buffer.from(f.args.componentBytes), runBytes: { A: Buffer.from(f.args.runBytes.A), B: Buffer.from(f.args.runBytes.B) }, verifierBytes: fs.readFileSync(MODULE) }
 }
 function probe(f, mode) {
-  const request = path.join(f.root, 'review-request.json'), script = path.join(f.root, 'review-probe.cjs')
+  const request = path.join(f.root, 'review-request.json')
   fs.writeFileSync(request, JSON.stringify({ mode, directory: f.directory, args: { ...f.args, componentBytes: f.args.componentBytes.toString('base64'), runBytes: Object.fromEntries(['A', 'B'].map(k => [k, f.args.runBytes[k].toString('base64')])) } }))
-  fs.writeFileSync(script, "'use strict';const fs=require('node:fs'),m=require(process.argv[2]),q=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));const a=q.args;a.componentBytes=Buffer.from(a.componentBytes,'base64');a.runBytes={A:Buffer.from(a.runBytes.A,'base64'),B:Buffer.from(a.runBytes.B,'base64')};try{const r=q.mode==='capture'?m.captureGeneratedMaterials(a):m.readGeneratedMaterials(q.directory,a.componentBytes);console.log(JSON.stringify({ok:true,files:r.contents.size}));process.exitCode=0}catch(e){console.log(JSON.stringify({code:e.code,issues:e.issues,message:e.message}));process.exitCode=1}")
-  const result = cp.spawnSync(process.execPath, [script, MODULE, request], { encoding: 'utf8', windowsHide: true, timeout: 30000 })
+  const result = cp.spawnSync(process.execPath, [PROBE, MODULE, request], { encoding: 'utf8', windowsHide: true, timeout: 30000 })
   assert.equal(result.error, undefined, 'child process must really execute: ' + result.error); assert.equal(result.signal, null)
   assert.equal(result.status, 1, 'public child expected exit1 actual=' + result.status + ': ' + result.stdout + result.stderr)
   const body = parse(Buffer.from(result.stdout.trim()))
   assert.ok(body.issues?.some(x => x.code === body.code && x.expected !== x.actual), 'child must expose attributed failure: ' + result.stdout)
   return body
 }
+// `f` is a captured clone: the snapshot directory is already in place; capture is setup here.
 function publishTampered(f, mutate) {
-  f.capture()
   const r = f.args.runEvidence
   r.verification.state = 'REPRODUCED_DECLARED_INPUTS_VERIFIED'; r.verification.returnedSourceDisk = 'VERIFIED'
   mutate(r)
@@ -131,14 +138,14 @@ test('I1 unknown raw footer remains closed-schema rejected', () => {
   attributed(() => f.capture(), 'SCHEMA_UNSUPPORTED')
 })
 for (const reserved of [COMPANION, 'components.tbl', 'INCOMPLETE.txt']) test('I2/I4/M2 public source snapshot cannot declare reserved ' + reserved, () => {
-  const f = create(), input = f.inputs.find(x => x.id === 'native-glue'), old = input.snapshot.path, b = Buffer.from(f.files.get(old))
+  const f = captured(), input = f.inputs.find(x => x.id === 'native-glue'), old = input.snapshot.path, b = Buffer.from(f.files.get(old))
   publishTampered(f, () => { input.snapshot = fileRow(reserved, b); f.files.delete(old); if (reserved !== COMPANION) f.files.set(reserved, b) })
   fs.unlinkSync(path.join(f.directory, old))
   attributed(() => generated.readGeneratedMaterials(f.directory, f.args.componentBytes), reserved === 'INCOMPLETE.txt' ? 'SOURCE_VERIFICATION_PENDING' : 'PATH_INVALID')
   probe(f, 'read')
 })
 test('I4 undeclared pending marker rejects public reads with pending attribution', () => {
-  const f = create(); f.capture(); fs.writeFileSync(path.join(f.directory, 'INCOMPLETE.txt'), 'PENDING\n')
+  const f = captured(); fs.writeFileSync(path.join(f.directory, 'INCOMPLETE.txt'), 'PENDING\n')
   attributed(() => generated.readGeneratedMaterials(f.directory, f.args.componentBytes), 'SOURCE_VERIFICATION_PENDING')
   probe(f, 'read')
 })
@@ -234,15 +241,15 @@ test('M1 transport counts the companion: 4096 accepted, 4097 rejected before out
   const original = rowJSON(f, proofs[0])
   const raw = f.writeJSON('raw/empty-proof.json', { ...rowJSON(f, original.raw), results: [], checked: 0, matched: 0 })
   const emptyProof = { ...original, raw, files: [] }
-  const appendProof = i => proofs.push(f.writeJSON(`evidence/empty-${i}.json`, emptyProof))
   const count = 4096 - f.files.size - 1
   assert.ok(count > 0 && proofs.length + count + 1 <= 4096)
   // Empty proofs change the transport count, not the derivation's observed source rows.
-  for (let i = 0; i < count; i++) appendProof(i)
+  // One guarded directory pass for the whole batch (the writeJSON guard, paid per directory).
+  for (const row of f.writeManyJSON(Array.from({ length: count }, (_, i) => [`evidence/empty-${i}.json`, emptyProof]))) proofs.push(row)
   assert.equal(f.files.size + 1, 4096, 'accepted transport includes the companion')
   assert.equal(f.capture().contents.size, 4096, 'capture must accept the complete set at the limit')
 
-  appendProof(count)
+  proofs.push(f.writeJSON(`evidence/empty-${count}.json`, emptyProof))
   assert.equal(f.files.size, 4096, 'overflow only occurs once the companion is counted')
   const outDir = path.join(f.root, 'overflow-snapshot')
   attributed(() => generated.captureGeneratedMaterials({ ...f.args, outDir }), 'INPUT_TOO_LARGE', /material|files/)
@@ -255,13 +262,13 @@ function removeLink(link) {
   } else fs.unlinkSync(link)
 }
 test('M3 fixture rejects junction ancestors before mkdir/mkdtemp can write through them', () => {
-  const f = create(), destination = path.join(f.root, 'junction-target'), link = path.join(f.root, 'junction-base')
+  const f = fresh(), destination = path.join(f.root, 'junction-target'), link = path.join(f.root, 'junction-base')
   fs.mkdirSync(destination); fs.symlinkSync(destination, link, process.platform === 'win32' ? 'junction' : 'dir')
   try { assert.throws(() => shared.createGeneratedMaterialFixture(path.join(link, 'would-be-created')), /ordinary|unlinked|junction|symbolic|link/i); assert.deepEqual(fs.readdirSync(destination), []) }
   finally { removeLink(link) }
 })
 test('M3 fixture writeJSON rejects a linked ancestor before its write occurs', () => {
-  const f = create(), destination = path.join(f.root, 'write-target'), link = path.join(f.args.evidenceDirectory, 'linked-texts')
+  const f = fresh(), destination = path.join(f.root, 'write-target'), link = path.join(f.args.evidenceDirectory, 'linked-texts')
   fs.mkdirSync(destination); fs.symlinkSync(destination, link, process.platform === 'win32' ? 'junction' : 'dir')
   try { assert.throws(() => f.writeJSON('linked-texts/probe.json', { kind: 'negative' }), /ordinary|unlinked|junction|symbolic|link/i); assert.deepEqual(fs.readdirSync(destination), []) }
   finally { removeLink(link) }

@@ -119,6 +119,10 @@ function nodeJournalSummary(journal) {
     counts: last.counts,
     files: records.filter(record => record.kind === 'file-end' && record.status === 'PASS').length,
     sha256: fileDigest(journal),
+    // Per-file wall times feed longest-first scheduling of the next run.
+    durations: Object.fromEntries(records
+      .filter(record => record.kind === 'file-end' && typeof record.file === 'string' && Number.isFinite(record.durationMs))
+      .map(record => [record.file, Math.round(record.durationMs)])),
   }
 }
 

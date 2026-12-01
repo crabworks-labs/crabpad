@@ -2,6 +2,24 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布] - 2026-11-30
+
+### 发布成品收口到 target/release/ + 安装器默认生成
+
+- **成品布局**：`npm run release` 默认产出解压版 `target/release/crabpad-app-v<版本>.zip`（解压即用，含 `Data\portable.marker`）与安装器 `target/release/crabpad-app-v<版本>.exe`（Inno Setup 6，整包目录树减 `Data\` 作为载荷编进单个 Setup exe），附 `SHA256SUMS.txt`；解压树留在 `target/dist-app/crabpad-app-v<版本>/`，既是 ZIP 内容也是安装器载荷源。文件名单一来源 `packages/crabpad-sdk/crabpad/lib/release-names.cjs`，版本来自 `backend/Cargo.toml`。`--installer` 保留为幂等兼容，`--no-installer` 显式跳过安装器并在终态自曝 SKIPPED。
+- **首跑 RED → GREEN**（证据 `.tmp/test-evidence/2026-11-30-installer-release-r1/`）：① `.iss` 的 `SetupIconFile=..\assets\crabpad.ico` 是迁移前按 `tools/` 位置写的相对路径，ISCC 在 Updating icons 处报「系统找不到指定的路径」→ 图标改由脚本 `/DCrabpadIcon` 传绝对路径（手工编译回落上四级）；② 沙箱 `LOCALAPPDATA` 为空时 `findIscc()` 把已装的 Inno Setup 6.7.1 报成缺失 → 增加 `%USERPROFILE%\AppData\Local\Programs` 回退。GREEN：ISCC 165.7 s 编出 192.5 MB（68 载荷文件，排除 Data\ 2 件）。
+- **闸门**：`verifyInstallerPayload` 对照包目录树核对载荷清单（exe/三档 bundle/manifest/README/fonts/plugins/asr 必在）与体积下限（≥0.4×ZIP，自曝为启发式）；`publishRelease` 只搬运已验成品、按白名单清理 `release/` 内旧成品（含迁移前的 `CrabPad-VLine-*`/`crabpad-vline.zip`），移动后复核哈希再写 `SHA256SUMS.txt`；「ISCC 返回 0 但无 Setup / 只剩壳体积 / 陈旧 Setup 顶包 / 缺 bundle / 缺整个资产族」五种塌样有单测。
+- **静默安装探针（可选 `--installer-probe`，默认不开）**：静默装到 `<target>/tmp/`（子进程 TEMP/TMP 同指向该处）、逐文件 sha256 比对、静默卸载并确认卸载键消失；机器上已注册同 AppId 时拒绝运行。本沙箱对新 exe 做进程级写过滤（建开始菜单目录与写 HKCU 均 `错误 5`），Setup 按设计回滚并 exit 4；Setup 日志显示 68 个载荷文件全部成功安装后才在登记阶段被拒——属环境阻塞而非安装器缺陷，需在普通终端跑一次留证。
+- **测试**：新增 `tests/package/{build-installer-vline,publish-release,verify-installer-vline}.test.cjs`，更新 `build-paths`/`build-all`/`seal-bundles` 锁；定向 77/77。r1 的 8 条 RED 留样：6 条是 `clean-target` 夹具根无 `backend/Cargo.toml` 被 `buildPaths` 急切读版本打坏（改为惰性 getter），1 条抓到探针 `walk()` 读了 Dirent 不存在的 `.size`。
+
+### SDK 回归提速（用户拍板：worker/线程/缓存/证明形状四项）
+
+- **根因（上轮收据 95 文件 / 71.9 min CPU / 37.5 min 墙钟实测）**：①共享夹具 `generated-material-fixture.cjs` 每写一个文件从盘符根重走祖先（一次 create 12,765 次 fs 调用，波及 8 文件 ≈1,700 s）；②每例重建逐字节相同的夹具/脚手架/捕获；③`gpu-renderer` 锁包住整进程而进程内 ≈90% 是 CPU（饿等 ≈185 s）；④cargo 重复冷编（`runtime-source-package` 隔离冷编 505 s + `--test-threads=1` 串行 430 s，同一套 Rust 用例一轮跑两遍）；⑤2 worker 字母序调度，15.6 min 单文件霸住 42% 墙钟。
+- **策略层**：并发度未配置时按机器推算（`deriveConcurrency`：RAM/8 GiB → cargo jobs 与 Node worker、RAM/5 GiB → Rust 测试线程，四舍五入，上限逻辑核数−2 与硬上限；本机 22 核/31.5 GiB → 4/6/4，机器未知回落 2），`crabpad.config.cjs` 的 `build.{cargoJobs,rustTestThreads,nodeTestWorkers}` 显式配置时优先；runner 按上轮收据逐文件时长最长优先排程（`CRABPAD_NODE_TEST_ORDER`）；`--fresh-sdk` 改为保留 Cargo 缓存（`release/`、`tools-tests/`），只清 scratch。
+- **用例级（安静窗口实测，用例数与断言不变，均配塔样）**：generated-materials 547→159 s、review 480→291 s、followup 112→18 s、capture 104→5 s、starter-package 227→74 s、generated-distribution 155→55 s、license-materials 110→34 s、image-events 93→23 s、webref 107→77 s、styles 热态 4 s、message-lifecycle 116→114 s（36 例矩阵是真墙钟下限）；`runtime-source-package` 保留隔离冷编，运行改 `--list` 维持分母（89 块/879 用例）+ 只跑非 GPU 二进制（−≈535 s）；offscreen notification/overlays 经 3 对并发对照字节一致后不持 GPU 锁（两文件并发 123 s vs 串行 322 s）。生产侧 `noLinks` 记忆化（M1 根因）阻塞：真实捕获链脚本与 checkpoint 不在工作树，无法重新提升。
+- **正式实测（node 22，本机 22 核/31.5 GiB）**：`sdk:build` 12.4 min（原 ≈60：Rust 测试 1389 例 125–129 s @6 线程、Node 98 文件/1252 用例 600–660 s @4 worker 最长优先、release 构建命中缓存 1 s），两组收据写入；`npm run release` 136 s（验收 25 s、组包 17 s、ISCC 72–85 s 出 192.5 MB、publish <1 s），成品落 `target/release/`。`resource-lock.cjs` 修复 4 worker 下的 `.reclaim` 竞态（Windows 把「他人正打开」报成 EPERM，原只认 EEXIST）；`cargo-output-isolation` 探针的假 cargo 同步到 `--list`/metadata/JSON 工件/直接执行 exe 的新协议（14/14）。
+- **路径校验改主流脚手架模式**：`webref-browser-results`/`scaffold-package`/`package-scaffold`/`license-materials`/`incremental-evidence`/`build-paths`/`clean-target` 不再逐段重走祖先，只保留叶子/条目级检查与删除根/树内链接拒绝；junction 迁移 `target/` 等环境从「拒绝」变「跟随」。被物料记录钉住身份的三个校验器仍走旧口径（starter-package 的链接输出父目录因此仍被 `GENERATED_PATH_INVALID` 拒）。证据：`.tmp/test-evidence/2026-11-30-sdk-test-speed/`（analysis-*.md、impl-*.md、probe/、mainstream-paths-r*.txt）。
+
 ## [未发布] - 2026-11-29
 
 ### 构建与测试工具收敛

@@ -1,6 +1,7 @@
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
+const releaseNames = require('./release-names.cjs')
 const SDK_BUILD_TARGET = 'packages/target'
 const PROTECTED_SOURCE_DIRS = Object.freeze(['backend', 'ui', 'assets', 'docs', 'tools', 'templates', 'packages', 'tests', '.git', '.cargo', '.tmp'])
 
@@ -45,14 +46,23 @@ function buildPaths(repositoryRoot, outputDirectory, env, scope) {
     const input = path.join(target, name)
     if (inside(input, distribution)) throw new Error(`Package output overlaps build input ${name}: ${distribution}`)
   }
+  const productManifest = path.join(root, 'backend', 'Cargo.toml')
   return Object.freeze({
     root,
     target,
     bundles: path.join(target, 'bundles'),
     distribution,
-    package: path.join(distribution, 'crabpad-vline'),
+    // The application package folder carries the product version. It is resolved lazily because
+    // cleanup and verification callers pass fixture roots that have no backend/Cargo.toml and never
+    // package anything; the application scope fails loudly on first use when the manifest is gone.
+    get package() {
+      return path.join(distribution, releaseNames.packageName(releaseNames.productVersion(productManifest)))
+    },
     installer: path.join(target, 'installer'),
-    productManifest: path.join(root, 'backend', 'Cargo.toml'),
+    // Finished deliverables (portable zip + Setup exe + SHA256SUMS.txt) are moved here next to
+    // the staged executables by publish-release.cjs; package output itself never lives here.
+    deliverables: path.join(target, 'release'),
+    productManifest,
   })
 }
 
@@ -68,20 +78,10 @@ function resolveVerificationBuildPaths(repositoryRoot, env = process.env) {
   return buildPaths(repositoryRoot, '', env, 'verify')
 }
 
+// Refuses linked entries inside the tree (a deletion or publish must never follow them); the
+// tree's own ancestors are the user's filesystem and are followed as laid out.
 function assertPlainTree(directory) {
   const selected = path.resolve(directory)
-  const root = path.parse(selected).root
-  for (let current = selected; ; current = path.dirname(current)) {
-    let info
-    try { info = fs.lstatSync(current) } catch (error) {
-      if (error.code !== 'ENOENT') throw error
-      if (current === root) break
-      continue
-    }
-    if (info.isSymbolicLink()) throw new Error(`Build path contains a link/reparse point: ${current}`)
-    if (!info.isDirectory()) throw new Error(`Build path ancestor is not a directory: ${current}`)
-    if (current === root) break
-  }
   if (!fs.existsSync(selected)) return
   const visit = current => {
     const info = fs.lstatSync(current)

@@ -1,5 +1,5 @@
 'use strict'
-const test = require('node:test')
+const { test, before, after } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -7,10 +7,24 @@ const cp = require('node:child_process')
 const crypto = require('node:crypto')
 const generated = require('../../licenses/generated-materials.cjs')
 const fixture = require('./helpers/generated-material-fixture.cjs')
-const { createGeneratedMaterialFixture: create, COMPANION, digest, fileRow } = fixture
+const { COMPANION, digest, fileRow } = fixture
 const ROOT = path.resolve(__dirname, '../../../..')
 const MODULE = path.resolve(ROOT, 'packages/crabpad-sdk/licenses/generated-materials.cjs')
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const BASE = path.join(require('../helpers/project-temp.cjs').testTempRoot(ROOT), 'generated-material-fixtures')
+// One template per file: the fixture is built and captured once in `before`; every case
+// clones it (private bytes, private record, same write/refresh/rehash/capture closures).
+// `fresh` keeps the independent factory for cases whose subject is two separate builds.
+let TEMPLATE, PROBE
+const create = () => fixture.cloneGeneratedMaterialFixture(TEMPLATE, BASE)
+const captured = () => fixture.cloneGeneratedMaterialFixture(TEMPLATE, BASE, { captured: true })
+const fresh = () => fixture.createGeneratedMaterialFixture(BASE)
+const PROBE_SOURCE = "'use strict';const fs=require('node:fs');const m=require(process.argv[2]);const q=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));try{const b=Buffer.from(q.component,'base64');let r;if(q.mode==='capture'){const a=q.args;r=m.captureGeneratedMaterials({outDir:a.outDir,evidenceDirectory:a.evidenceDirectory,componentBytes:Buffer.from(a.component,'base64'),runBytes:{A:Buffer.from(a.A,'base64'),B:Buffer.from(a.B,'base64')},runEvidence:a.runEvidence,roots:a.roots})}else if(q.mode==='inspect'){r=m.inspectGeneratedMaterials(q.directory,b);if(r.issues.length){console.log(JSON.stringify({issues:r.issues}));process.exitCode=1;return}}else r=m.readGeneratedMaterials(q.directory,b);console.log(JSON.stringify({ok:true,files:r.contents.size}))}catch(e){console.log(JSON.stringify({code:e.code,issues:e.issues,message:e.message}));process.exitCode=1}"
+before(() => {
+  TEMPLATE = fixture.buildGeneratedMaterialTemplate()
+  PROBE = path.join(TEMPLATE.base, 'probe.cjs'); fs.writeFileSync(PROBE, PROBE_SOURCE)
+})
+after(() => { for (const directory of [TEMPLATE?.base, BASE]) fs.rmSync(directory, { recursive: true, force: true }) })
 function changeJSON(file, change) { const value = json(file); change(value); fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n'); return value }
 function attributed(thunk, code, subject = null) {
   let error; try { thunk() } catch (caught) { error = caught }
@@ -31,9 +45,7 @@ function blackBox(f, mode = 'read', modulePath = MODULE) {
   const q = { mode, directory: f.directory, component: f.args.componentBytes.toString('base64'), args: { ...f.args, componentBytes: undefined, runBytes: undefined,
     component: f.args.componentBytes.toString('base64'), A: f.args.runBytes.A.toString('base64'), B: f.args.runBytes.B.toString('base64') } }
   fs.writeFileSync(request, JSON.stringify(q))
-  const script = path.join(f.root, 'probe.cjs')
-  fs.writeFileSync(script, "'use strict';const fs=require('node:fs');const m=require(process.argv[2]);const q=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));try{const b=Buffer.from(q.component,'base64');let r;if(q.mode==='capture'){const a=q.args;r=m.captureGeneratedMaterials({outDir:a.outDir,evidenceDirectory:a.evidenceDirectory,componentBytes:Buffer.from(a.component,'base64'),runBytes:{A:Buffer.from(a.A,'base64'),B:Buffer.from(a.B,'base64')},runEvidence:a.runEvidence,roots:a.roots})}else if(q.mode==='inspect'){r=m.inspectGeneratedMaterials(q.directory,b);if(r.issues.length){console.log(JSON.stringify({issues:r.issues}));process.exitCode=1;return}}else r=m.readGeneratedMaterials(q.directory,b);console.log(JSON.stringify({ok:true,files:r.contents.size}))}catch(e){console.log(JSON.stringify({code:e.code,issues:e.issues,message:e.message}));process.exitCode=1}")
-  const r = cp.spawnSync(process.execPath, [script, modulePath, request], { encoding: 'utf8', windowsHide: true, timeout: 20000 })
+  const r = cp.spawnSync(process.execPath, [PROBE, modulePath, request], { encoding: 'utf8', windowsHide: true, timeout: 20000 })
   assert.equal(r.error, undefined, 'probe process error ' + r.error); assert.equal(r.signal, null)
   return { exitCode: r.status, value: JSON.parse(r.stdout.trim()), stderr: r.stderr }
 }
@@ -43,7 +55,6 @@ function portableFailure(f, code, subject) {
   assert.ok(probe.value.issues.some(row => row.code === code && row.subject === issue.subject && row.expected === issue.expected && row.actual === issue.actual), JSON.stringify(probe.value))
   return issue
 }
-function captured() { const f = create(); f.snapshot = f.capture(); return f }
 function updateCompanion(f, change) { return changeJSON(path.join(f.directory, COMPANION), change) }
 function replaceEvidence(f, which, change) {
   const row = which === 'trace' ? f.args.runEvidence.verification.trace : f.args.runEvidence.verification.sourceProofs[0]
@@ -73,7 +84,7 @@ test('GREEN relocation: missing dev sources remain explicitly BUILD_TIME_ONLY', 
   assert.deepEqual(generated.inspectGeneratedMaterials(to, f.args.componentBytes).issues, [])
 })
 test('GREEN canonical identity excludes raw dates and scratch paths but preserves effective argv order', () => {
-  const a = create(), b = create(); assert.equal(a.args.runEvidence.inputsSha256, b.args.runEvidence.inputsSha256)
+  const a = fresh(), b = fresh(); assert.equal(a.args.runEvidence.inputsSha256, b.args.runEvidence.inputsSha256)
   assert.equal(a.args.runEvidence.derivationSha256, b.args.runEvidence.derivationSha256)
   const r = structuredClone(a.args.runEvidence); r.inputs.reverse(); r.packages.reverse(); r.associations.reverse()
   assert.equal(fixture.inputIdentity(r), a.args.runEvidence.inputsSha256); r.execution.argv.reverse()
@@ -183,7 +194,7 @@ test('real short-circuit verifier mutation collapses the black-box checker', () 
   const bypass = blackBox(f, 'read', mutant); assert.equal(bypass.exitCode, 0); assert.equal(bypass.value.ok, true)
   const checker = path.join(f.root, 'bypass-checker.cjs')
   fs.writeFileSync(checker, "const cp=require('node:child_process');const r=cp.spawnSync(process.execPath,process.argv.slice(2),{encoding:'utf8'});const q=JSON.parse(r.stdout);if(r.status!==1||q.code!=='GENERATED_SOURCE_VERIFICATION_PENDING'){console.error(JSON.stringify({expectedExit:1,actualExit:r.status,expectedCode:'GENERATED_SOURCE_VERIFICATION_PENDING',actualCode:q.code||'NO_FAILURE'}));process.exitCode=1}")
-  const r = cp.spawnSync(process.execPath, [checker, path.join(f.root, 'probe.cjs'), mutant, path.join(f.root, 'probe-request.json')], { encoding: 'utf8', windowsHide: true, timeout: 20000 })
+  const r = cp.spawnSync(process.execPath, [checker, PROBE, mutant, path.join(f.root, 'probe-request.json')], { encoding: 'utf8', windowsHide: true, timeout: 20000 })
   assert.equal(r.status, 1); assert.match(r.stderr, /"actualExit":0/); assert.match(r.stderr, /NO_FAILURE/)
 })
 

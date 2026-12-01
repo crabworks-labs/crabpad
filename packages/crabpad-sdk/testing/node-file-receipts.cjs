@@ -1,4 +1,4 @@
-// Runner receipts are independent per test file, so up to two file workers
+// Runner receipts are independent per test file, so the configured number of file workers
 // may interleave safely. TAP and exit status still belong to Node.
 'use strict'
 const fs = require('node:fs')

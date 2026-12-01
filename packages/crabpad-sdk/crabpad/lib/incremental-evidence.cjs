@@ -3,13 +3,12 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
-const normalized = file => process.platform === 'win32' ? file.toLowerCase() : file
+// Leaf-only check: evidence must be an ordinary, unlinked file or directory; ancestors are the
+// user's filesystem and are followed as laid out.
 function plain(file) {
   file = path.resolve(file)
   const stat = fs.lstatSync(file)
-  if (stat.isSymbolicLink() || normalized(fs.realpathSync(file)) !== normalized(file)) {
-    throw new Error(`Linked evidence path: ${file}`)
-  }
+  if (stat.isSymbolicLink()) throw new Error(`Linked evidence path: ${file}`)
   if (!stat.isFile() && !stat.isDirectory()) throw new Error(`Unsupported evidence path: ${file}`)
   return stat
 }

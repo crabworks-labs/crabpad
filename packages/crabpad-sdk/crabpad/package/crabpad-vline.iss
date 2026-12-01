@@ -1,5 +1,5 @@
-﻿; CrabPad（V 线原生渲染 · 预览包）Inno Setup 6 安装脚本
-; 构建：packages\crabpad-sdk\crabpad\package\build-installer-vline.cjs（build-ui → cargo release → package-app → ISCC）
+; CrabPad（V 线原生渲染 · 预览包）Inno Setup 6 安装脚本
+; 构建：packages\crabpad-sdk\crabpad\package\build-installer-vline.cjs（npm run release：build-ui → seal → verify → package-app → ISCC → publish-release）
 ;
 ; 与老版（WebView2 架构）**共存**是有意设计：AppId / AppName / DefaultDirName 全部独立，
 ; 两套可以并排装着对比。数据根同样独立——无 marker 时落 `%APPDATA%\CrabPadVline`
@@ -8,8 +8,15 @@
 ; 安装包**不带** package-app 产出的 `Data\portable.marker`（见 [Files] Excludes）——
 ; 装到 Program Files 的包应当写用户目录，写 exe 同目录会撞上「程序目录不可写」。
 ;
-; 版本号单一来源 = Cargo.toml `version`，由构建脚本经 /DMyAppVersion 传入
+; 成品文件名统一由 packages\crabpad-sdk\crabpad\lib\release-names.cjs 决定（crabpad-app-v<版本>.exe；
+; 解压包同名 .zip），版本号单一来源 = Cargo.toml `version`，由构建脚本经 /DMyAppVersion 传入
 ; （老仓「三处手抄」的做法在这里没有必要：V 线 exe 资源里没有 VERSIONINFO 要同步）。
+;
+; 图标由构建脚本经 /DCrabpadIcon 传绝对路径；单独手工编译时回落到仓库根 assets\crabpad.ico
+; （相对本脚本目录上四级）。
+#ifndef CrabpadIcon
+  #define CrabpadIcon "..\..\..\..\assets\crabpad.ico"
+#endif
 
 [Setup]
 AppId={{9C4E7A31-2F6B-4D18-8A55-7E0B1D6C2F4A}
@@ -21,9 +28,9 @@ DefaultDirName={autopf}\CrabPadVline
 DefaultGroupName=CrabPad V-line
 UninstallDisplayIcon={app}\crabpad.exe
 UninstallDisplayName=CrabPad V-line（原生渲染预览）
-SetupIconFile=..\assets\crabpad.ico
+SetupIconFile={#CrabpadIcon}
 OutputDir={#InstallerDir}
-OutputBaseFilename=CrabPad-VLine-Setup-{#MyAppVersion}
+OutputBaseFilename=crabpad-app-v{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -40,8 +47,10 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加选项:"
 
 [Files]
-; 整包外置资产（§6.2 布局）：exe + 三档 bundle + assets.manifest.json + lang\ + fonts\
-; 排除 Data\（便携标记只属于解压即跑的测试包，安装版不随包带）
+; 整包外置资产作为载荷编进单个 Setup exe：exe + 三档 bundle + assets.manifest.json + README + fonts\ + plugins\ + asr\
+; 排除 Data\（便携标记只属于解压即跑的测试包，安装版不随包带，运行期写 %APPDATA%\CrabPadVline）。
+; 载荷清单由 build-installer-vline.cjs::verifyInstallerPayload 对照包目录树核对，
+; 静默安装逐文件比对由 verify-installer-vline.cjs 执行。
 Source: "{#PackageDir}\*"; DestDir: "{app}"; \
   Excludes: "Data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 

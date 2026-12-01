@@ -33,18 +33,32 @@ test('application rebuild clears the old outputs but preserves separate SDK work
   assert.equal(fs.readFileSync(sdkArtifact, 'utf8'), 'sdk artifact')
 })
 
-test('SDK rebuild clears its workspace and preserves the application, SDK source, and verified SDK', t => {
+test('SDK rebuild removes scratch but keeps Cargo caches, the application, SDK source, and verified SDK', t => {
   const { directory, target } = fixture(t)
   const sdkTarget = path.join(directory, 'packages/target')
-  const oldOutputs = ['release/crabpad.exe', 'tmp/sdk-export/old.js', 'verify/old.log']
+  const caches = ['release/crabpad.exe', 'release/deps/lib.rlib', 'tools-tests/runtime/release/example.exe', '.rustc_info.json', 'cachedir.tag']
+  const oldOutputs = ['tmp/sdk-export/old.js', 'verify/old.log', 'bundles/old.cjs', 'native-styles.json']
   const preserved = [path.join(target, 'dist-app/current.zip'),
     path.join(directory, 'packages/crabpad-sdk/package.json'),
     path.join(directory, 'packages/.artifacts/crabpad-sdk/sdk.manifest.json')]
-  for (const output of oldOutputs) put(path.join(sdkTarget, output))
+  for (const output of [...caches, ...oldOutputs]) put(path.join(sdkTarget, output))
   for (const output of preserved) put(output)
   resetTarget(directory, {}, 'sdk')
-  assert.equal(fs.existsSync(sdkTarget), false)
+  for (const output of caches) assert.equal(fs.readFileSync(path.join(sdkTarget, output), 'utf8'), 'owned fixture output', output)
+  for (const output of oldOutputs) assert.equal(fs.existsSync(path.join(sdkTarget, output)), false, output)
   for (const output of preserved) assert.equal(fs.readFileSync(output, 'utf8'), 'owned fixture output')
+})
+
+test('SDK rebuild refuses a linked Cargo cache entry before deleting anything', t => {
+  const { directory } = fixture(t)
+  const sdkTarget = path.join(directory, 'packages/target')
+  const real = path.join(directory, 'real')
+  fs.mkdirSync(real)
+  put(path.join(sdkTarget, 'tmp/old.txt'))
+  fs.symlinkSync(real, path.join(sdkTarget, 'release'), 'junction')
+  assert.throws(() => resetTarget(directory, {}, 'sdk'), /链接|link|reparse/i)
+  assert.equal(fs.existsSync(path.join(sdkTarget, 'tmp/old.txt')), true, 'nothing is removed before the kept entries are validated')
+  fs.rmdirSync(path.join(sdkTarget, 'release'))
 })
 
 test('application rebuild refuses protected inputs before removing any old output', t => {

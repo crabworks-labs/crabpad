@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict'
-// 默认保留最新产物与闸门输入；--all 清空编译产物。证据须先搬出选定 target。
+// 默认保留最新产物与闸门输入；--all 清空编译产物；--fresh-sdk 保留 Cargo 缓存（见 KEEP_SDK）。证据须先搬出选定 target。
 // 相对 CARGO_TARGET_DIR 相对仓库根，链接与源码目录在任何删除之前拒绝。
 const fs = require('node:fs')
 const path = require('node:path')
@@ -35,10 +35,10 @@ function inspectRemovableEntries(root, env, target, keep) {
     assertPlainTree(target)
     return null
   }
-  for (let current = target; ; current = path.dirname(current)) {
-    if (!ordinary(current).isDirectory()) throw new Error(`构建目录不是目录：${current}`)
-    if (path.dirname(current) === current) break
-  }
+  // The deletion root itself must be an ordinary directory (never a junction: removing it would
+  // drop the link, following it would delete the referenced tree); its ancestors are the user's
+  // filesystem and are not re-validated.
+  if (!ordinary(target).isDirectory()) throw new Error(`构建目录不是目录：${target}`)
   for (const key of ['CRABPAD_WEBREF_BROWSER_RESULTS', 'CRABPAD_LAYOUT_BROWSER_RESULTS']) {
     if (!env[key]) continue
     const file = path.resolve(root, env[key])
@@ -49,12 +49,29 @@ function inspectRemovableEntries(root, env, target, keep) {
   return selected
 }
 
+// A fresh SDK build keeps Cargo's caches so unchanged dependencies are not rebuilt from zero:
+// release/ holds the workspace build and dependency artifacts, tools-tests/ the Node-side test
+// compilation. Cargo's own fingerprints still rebuild any workspace crate whose sources changed.
+// Everything else under the target (bundles, tmp, verify, isolated test targets) is removed.
+const KEEP_SDK = Object.freeze(['release', 'tools-tests', '.rustc_info.json', 'cachedir.tag'])
+
 function resetTarget(root, env, scope) {
   const target = scope === 'sdk' ? resolveSdkBuildPaths(root, env).target : targetDirectory(root, env)
-  const selected = inspectRemovableEntries(root, env, target, new Set())
+  const keep = new Set(scope === 'sdk' ? KEEP_SDK.map(name => name.toLowerCase()) : [])
+  const selected = inspectRemovableEntries(root, env, target, keep)
   if (selected === null) return
-  fs.rmSync(target, { recursive: true })
-  console.log(`clean-target: ${target} 已清理 ${selected.length} 项`)
+  // Links and protected capture files in the removable set were rejected above; the kept
+  // caches must themselves be ordinary entries.
+  for (const name of keep.size ? fs.readdirSync(target) : []) {
+    if (keep.has(name.toLowerCase())) ordinary(path.join(target, name))
+  }
+  if (!keep.size) {
+    fs.rmSync(target, { recursive: true })
+    console.log(`clean-target: ${target} 已清理 ${selected.length} 项`)
+    return
+  }
+  for (const name of selected) fs.rmSync(path.join(target, name), { recursive: true, force: true })
+  console.log(`clean-target: ${target} 已清理 ${selected.length} 项，保留 Cargo 缓存 ${[...keep].join('/')}`)
 }
 
 function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = false) {
