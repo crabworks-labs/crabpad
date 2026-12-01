@@ -57,6 +57,19 @@ fn product_mouse_uses_presented_animation_geometry_for_chrome_and_overlay() {
 }
 
 #[test]
+fn product_outside_pointer_routes_physical_events_to_the_chrome_root() {
+    let source = "let seen=[];globalThis.VLINE={mount(){return ''},take(){return ''},outsidePointer(id,payload){seen.push([id,JSON.parse(payload)]);return 1},probe(){return JSON.stringify(seen)},drainActs(){return '[]'},diag(){return '{\\\"error\\\":\\\"\\\",\\\"warn\\\":\\\"\\\"}'},unmount(){return ''}}";
+    let mut app = AppShell::new(None).with_store(AppStore::in_memory());
+    let mut chrome = VlineApp::from_source(source, None, None);
+    chrome.tree_mut().replay(&crate::vline::parse_ops("c\x1f1\x1fROOT"));
+    app.chrome = Some(chrome);
+    app.mouse = [12.0, 24.0];
+    app.mouse_inside = false;
+    assert!(app.dispatch_outside_pointer("vline-outside-down"));
+    assert_eq!(app.chrome.as_ref().unwrap().call_str_ret("probe"), "[[1,{\"type\":\"vline-outside-down\",\"x\":12,\"y\":24}]]");
+}
+
+#[test]
 fn product_mouse_rejects_a_detached_or_disabled_live_target_in_a_retained_snapshot() {
     for remove in [false, true] {
         let source = "let clicks=[];globalThis.VLINE={mount(){return ''},take(){return ''},tap(id){clicks.push(id);return 1},probe(){return JSON.stringify(clicks)},drainActs(){return '[]'},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}";

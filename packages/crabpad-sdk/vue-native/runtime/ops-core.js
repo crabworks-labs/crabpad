@@ -277,7 +277,7 @@ export function createTransport(shell) {
  *
  * @param arg 形态 '{"type":"mousedown","x":123,"y":45}'；无参/畸形 = 按 click
  */
-export function createTap(shell) {
+export function createTap(shell, { physicalOutside = false } = {}) {
   const { HANDLERS, byId, errs } = shell
   return (id, arg) => {
     let ev = {}
@@ -295,6 +295,9 @@ export function createTap(shell) {
       button: Number(ev.button) || 0,
       buttons: Number(ev.buttons) || 0,
       detail: Number(ev.detail) || 0,
+      // The product's compatibility tap chain supplies control-local press
+      // events; the outside directive uses the physical edges instead.
+      __vlineTapPress: physicalOutside && (type === 'mousedown' || type === 'mouseup'),
       ctrlKey: !!ev.ctrl,
       shiftKey: !!ev.shift,
       altKey: !!ev.alt,

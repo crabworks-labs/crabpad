@@ -510,7 +510,8 @@ const VLINE = {
     shell.setRects(JSON.parse(json))
     return shell.join()
   },
-  tap: createTap(shell),
+  tap: createTap(shell, { physicalOutside: true }),
+  outsidePointer: createTap(shell),
   take: () => shell.take(),
   unmount() {
     try { app.unmount() } finally { timers.dispose() }

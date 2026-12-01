@@ -18,9 +18,14 @@
   "source": "https://www.modelscope.cn/models/iic/SenseVoiceSmall",
   "licenseFile": "licenses/SENSEVOICE_MODEL_LICENSE.txt",
   "provenance": {
-    "origin": "本地旧缓存 assets/asr/sherpa/model.int8.onnx（原 prepare-asr 下载产物）",
-    "upstreamHashVerified": false,
-    "note": "本目录 sha256 为本机实测值（2026-10-24），作为完整性基线；上游官方发布归档哈希未核对，发布前如需可追溯请以 ModelScope 官方包重取"
+    "origin": "本地旧缓存已逐字节对上 sherpa-onnx 官方 int8 发布归档中的模型和词表",
+    "upstreamHashVerified": true,
+    "upstreamArchive": {
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+      "size": 163002883,
+      "sha256": "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e"
+    },
+    "note": "仅证明现行 ONNX 与词表来自所列发布归档，不替代基础权重许可条款的适用性审查。"
   },
   "version": "2024.07.17-1"
 }

@@ -17,6 +17,7 @@ const esbuild = require(path.join(UI_ROOT, 'node_modules', 'esbuild'))
 // SFC 编译链 / naive ESM 解析 / 运行时闸门插件：与 build-webref.cjs（web 孪生
 // 参照）共用，住 packages/crabpad-sdk/build/ui-build-plugins.cjs（2026-10-31 原样迁出）
 const { NativeUiCompiler } = require('../../build/ui-build-plugins.cjs')
+const { BUNDLES: SHIPPED_BUNDLES } = require('../../licenses/bundle-license-inputs.cjs')
 const { NATIVE_VUE, CSSR_NATIVE, vueSfcPlugin, createVueSfcPlugin, naiveEsmPlugin, nativeVuePlugin, templateTsPlugin } =
   new NativeUiCompiler(path.join(UI_ROOT, 'node_modules'))
 
@@ -29,9 +30,12 @@ const OUT = path.join(BUNDLE_DIR, 'ui-bundle.cjs')
 // (package-app.cjs → writeDistribution) lists the npm packages these bundles really consumed.
 // It lands next to native-styles.json at the target root, not inside bundles/, whose file set is
 // sealed exactly.
-const PACKAGED_BUNDLES = new Set(['app-bundle.cjs', 'chrome-bundle.cjs', 'app-full-bundle.cjs'])
+const PACKAGED_BUNDLES = new Set(SHIPPED_BUNDLES)
 const METAFILE = path.join(path.dirname(BUNDLE_DIR), 'ui-metafile.json')
+const crypto = require('crypto')
+const hash = value => crypto.createHash('sha256').update(value).digest('hex')
 const METAFILE_INPUTS = {}
+const METAFILE_BUNDLE_HASHES = {}
 let packagedSeen = 0
 
 /**
@@ -117,7 +121,9 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
       }
       // 首部戳 buildId（esbuild minify 会吞注释，故在产物落盘后再拼）
       const body = fs.readFileSync(outfile, 'utf8')
-      fs.writeFileSync(outfile, `/*! crabpad-build-id: ${BUILD_ID} */\n${body}`)
+      const stamped = `/*! crabpad-build-id: ${BUILD_ID} */\n${body}`
+      fs.writeFileSync(outfile, stamped)
+      if (PACKAGED_BUNDLES.has(label)) METAFILE_BUNDLE_HASHES[label] = hash(stamped)
       const kb = (fs.statSync(outfile).size / 1024).toFixed(1)
       console.log(`${label} 就绪：${kb} KB → ${outfile}（runtime-core 无 runtime-dom）`)
     })
@@ -177,6 +183,7 @@ buildOnce(path.join(ROOT, 'ui', 'native', 'entries', 'ui.js'), OUT, 'ui-bundle.c
       console.error(`ui-metafile: expected the ${PACKAGED_BUNDLES.size} packaged bundles, saw ${packagedSeen}`)
       process.exit(1)
     }
-    fs.writeFileSync(METAFILE, JSON.stringify({ absWorkingDir: ROOT, inputs: METAFILE_INPUTS }, null, 1) + '\n')
+    fs.writeFileSync(METAFILE, JSON.stringify({ absWorkingDir: ROOT, buildId: BUILD_ID,
+      bundleSha256: METAFILE_BUNDLE_HASHES, inputs: METAFILE_INPUTS }, null, 1) + '\n')
     console.log(`ui-metafile.json: ${Object.keys(METAFILE_INPUTS).length} inputs → ${METAFILE}`)
   })

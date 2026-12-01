@@ -3,6 +3,7 @@ name = "crabpad"
 version = "0.1.0"
 edition = "2024"
 build = "build.rs"
+license = "Apache-2.0"
 
 # 产品只组合宿主与控制台入口；实现和依赖归各职责 crate。
 [features]

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "project": "CrabPad",
+  "rightsHolder": "swords",
+  "license": "Apache-2.0",
+  "scope": "current-crabpad-application-owned-materials",
+  "basis": "rights-holder-statement-in-conversation",
+  "decision": "approved",
+  "conversation": "zwork-session://32c2f790-b3de-4590-8163-356bf8588e0d",
+  "statement": "那就按当前 Apache-2.0 记录我的分发批准，继续把其余许可核验做完，能自动补齐的直接补齐。"
+}

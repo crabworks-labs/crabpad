@@ -19,6 +19,10 @@ function createNativeVuePlugin({ readSource = file => fs.readFileSync(file, 'utf
   return {
   name: 'native-vue-guard',
   setup(build) {
+    build.onResolve({ filter: /^vdirs(?:\/.*)?$/ }, args => {
+      if (args.path !== 'vdirs') return { errors: [{ text: `native bundles only support the vdirs root entry, got ${args.path}` }] }
+      return { path: path.join(__dirname, '../vue-native/runtime/overlay-directives.js') }
+    })
     build.onResolve({ filter: /^@vue\/runtime-dom($|\/)/ }, (args) => ({
       errors: [
         {

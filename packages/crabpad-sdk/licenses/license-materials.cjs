@@ -10,6 +10,10 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
+const { lockedChecksum, lockPackages, verifyArchiveMembers } = require('./cargo-source.cjs')
+const { APPROVAL_PATH, isProduct, ownerApproval, expressionReview } = require('./distribution-approval.cjs')
+const { captureAssets, verifyAssets } = require('./redistributed-assets.cjs')
+const { captureBundleInputs, verifyBundleInputs } = require('./bundle-license-inputs.cjs')
 const STATUS = 'INVENTORY_NOT_DISTRIBUTION_CLEARANCE'
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const MAX_TEXT = 1024 * 1024
@@ -139,10 +143,28 @@ function packageIdentity(pkg, ecosystem) {
       || typeof pkg.version !== 'string' || !pkg.version || pkg.version.length > 100
       || pkg.license !== null && typeof pkg.license !== 'string' || !Array.isArray(pkg.licenseFiles)
       || pkg.licenseFiles.length > 64) throw new Error('Invalid license package identity')
+  if (ecosystem === 'cargo' && pkg.sourceEvidence) {
+    const evidence = pkg.sourceEvidence, lock = evidence.lockDocument
+    if (typeof lock === 'string') {
+      if (ecosystem !== 'cargo' || !pkg.source?.startsWith('registry+')
+          || Object.keys(evidence).sort().join(',') !== 'archive,checksum,lockDocument,lockDocumentSha256'
+          || !/^[a-f0-9]{64}$/.test(evidence.checksum || '') || !/^[a-f0-9]{64}$/.test(evidence.lockDocumentSha256 || '')
+          || evidence.archive !== null && typeof evidence.archive !== 'string') throw new Error('Invalid Cargo registry source evidence')
+    } else if (ecosystem !== 'cargo' || !pkg.source?.startsWith('registry+')
+        || Object.keys(evidence).sort().join(',') !== 'checksum,lockDocument,observedArchiveSha256'
+        || !lock || Object.keys(lock).sort().join(',') !== 'path,sha256,size'
+        || !/^[a-f0-9]{64}$/.test(lock.sha256 || '') || lock.path !== `cargo/locks/${lock.sha256}.lock`
+        || !Number.isSafeInteger(lock.size) || lock.size <= 0 || lock.size > MAX_TEXT
+        || !/^[a-f0-9]{64}$/.test(evidence.checksum || '')
+        || evidence.observedArchiveSha256 !== null && evidence.observedArchiveSha256 !== evidence.checksum) {
+      throw new Error('Invalid Cargo registry source evidence')
+    }
+  }
   return { ecosystem, name: pkg.name, version: pkg.version, license: pkg.license,
     source: pkg.source || null, features: pkg.features || [], licenseFiles: [] }
 }
 function collect(packages, ecosystem, contents, observe = bytes) {
+  const locks = new Map()
   if (!Array.isArray(packages) || packages.length > MAX_PACKAGES) throw new Error('Invalid bounded license package inventory')
   const seen = new Set()
   return packages.map(pkg => {
@@ -152,11 +174,38 @@ function collect(packages, ecosystem, contents, observe = bytes) {
     seen.add(key)
     const manifest = pkg.manifest || path.join(pkg.directory, 'package.json')
     const manifestBytes = observe(manifest)
+    const archiveMembers = [{ member: 'Cargo.toml', value: manifestBytes }]
     result.manifestSha256 = hash(manifestBytes)
     if (ecosystem === 'npm') Object.assign(result, npmSource(pkg, manifestBytes, contents, observe))
+    if (ecosystem === 'cargo' && pkg.sourceEvidence) {
+      const { lockDocument, lockDocumentSha256, checksum } = pkg.sourceEvidence
+      if (!locks.has(lockDocument)) {
+        const lock = observe(lockDocument)
+        locks.set(lockDocument, { row: addMaterial(contents, `cargo/locks/${hash(lock)}.lock`, lock), packages: lockPackages(lock) })
+      }
+      const lock = locks.get(lockDocument)
+      if (!pkg.source?.startsWith('registry+') || lock.row.sha256 !== lockDocumentSha256 || lockedChecksum(lock.packages, pkg) !== checksum) {
+        conflict(pkg, 'exact Cargo.lock evidence', 'matching registry package and checksum', null)
+      }
+      result.sourceEvidence = { lockDocument: lock.row, checksum, observedArchiveSha256: null }
+    }
     for (const file of pkg.licenseFiles) {
       const value = observe(file.path)
       checked(value, { ...file, size: file.bytes })
+      if (ecosystem === 'cargo' && pkg.sourceEvidence) {
+        const relative = path.relative(path.dirname(manifest), file.path).split(path.sep).join('/')
+        if (relative && !relative.split('/').includes('..') && !path.isAbsolute(relative)) {
+          archiveMembers.push({ member: relative, value })
+        } else if (file.provenance !== 'exact-version supplemental original') {
+          throw new Error(`Cargo license outside package: ${pkg.name}@${pkg.version}/${relative}`)
+        }
+        if (file.installedPath && file.installedPath !== relative) {
+          if (!safeName(file.installedPath)) throw new Error(`Invalid installed Cargo license path: ${file.installedPath}`)
+          const installed = observe(path.join(path.dirname(manifest), file.installedPath))
+          if (hash(installed) !== file.installedSha256) throw new Error(`Installed Cargo license changed: ${pkg.name}@${pkg.version}/${file.installedPath}`)
+          archiveMembers.push({ member: file.installedPath, value: installed })
+        }
+      }
       const name = 'texts/' + hash(value) + '.txt'
       addMaterial(contents, name, value)
       result.licenseFiles.push({ path: name, size: value.length, sha256: hash(value),
@@ -165,6 +214,9 @@ function collect(packages, ecosystem, contents, observe = bytes) {
         ...(file.packageRevision ? { packageRevision: file.packageRevision } : {}),
         ...(file.installedPath ? { installedPath: file.installedPath, installedSha256: file.installedSha256 } : {}),
         ...(file.provenance ? { provenance: file.provenance } : {}) })
+    }
+    if (ecosystem === 'cargo' && pkg.sourceEvidence) {
+      result.sourceEvidence.observedArchiveSha256 = verifyArchiveMembers(pkg.sourceEvidence.archive, pkg, pkg.sourceEvidence.checksum, archiveMembers)
     }
     return result
   })
@@ -194,6 +246,32 @@ function list(directory, prefix = '', found = []) {
   return found.sort()
 }
 const DISTRIBUTION_KEYS = ['schemaVersion', 'kind', 'status', 'licensesComplete', 'buildId', 'runtimeSha256', 'packages', 'missing', 'files', 'caveats']
+const distributionCaveats = product => product ? [
+  ...CAVEATS.filter(line => !line.includes('rights-holder decision')),
+  'Non-bundle assets have a separate manifest. Pinned local bytes do not establish upstream model or static-font identity.',
+  'Notices for generated/vendored dependencies and obligations for models/assets still require review; this is not a redistribution decision.',
+] : CAVEATS
+function verifyCargoSources(pkg, result, locks, required) {
+  const evidence = pkg.sourceEvidence
+  if (!evidence) {
+    if (required && pkg.source?.startsWith('registry+')) conflict(pkg, 'registry lock evidence', 'exact registry lock entry', null)
+    return
+  }
+  if (Object.keys(pkg).sort().join(',') !== 'ecosystem,features,license,licenseFiles,manifestSha256,name,source,sourceEvidence,version') {
+    throw new Error(`Invalid Cargo package inventory fields: ${pkg.name}`)
+  }
+  const row = evidence.lockDocument
+  if (!pkg.source?.startsWith('registry+') || !row || row.path !== `cargo/locks/${row.sha256}.lock` || !result.has(row.path)) {
+    conflict(pkg, 'portable Cargo.lock evidence', 'listed lock document', row?.path)
+  }
+  const lock = result.get(row.path)
+  if (!locks.has(row.path)) locks.set(row.path, { row: record(row.path, lock), packages: lockPackages(lock) })
+  const actual = locks.get(row.path)
+  if (actual.row.sha256 !== row.sha256 || actual.row.size !== row.size || lockedChecksum(actual.packages, pkg) !== evidence.checksum
+      || evidence.observedArchiveSha256 !== null && evidence.observedArchiveSha256 !== evidence.checksum) {
+    conflict(pkg, 'portable registry checksum', 'matching selected lock entry and archive observation', evidence.checksum)
+  }
+}
 function schema(inventory, kind, runtimeBytes, buildId) {
   if (inventory?.schemaVersion !== 1 || inventory.status !== STATUS || inventory.licensesComplete !== false
       || inventory.kind !== kind || !Array.isArray(inventory.packages) || !inventory.packages.length || inventory.packages.length > MAX_PACKAGES
@@ -202,7 +280,10 @@ function schema(inventory, kind, runtimeBytes, buildId) {
   }
   if (inventory.runtimeSha256 !== hash(runtimeBytes)) throw new Error('License material runtime identity mismatch')
   if (kind === 'distribution') {
-    if (JSON.stringify(Object.keys(inventory).sort()) !== JSON.stringify([...DISTRIBUTION_KEYS].sort())) throw new Error('Distribution inventory must carry exactly the declared fields')
+    const product = isProduct(inventory.packages)
+    if (product && !inventory.ownerApproval) throw new Error('CrabPad owner approval evidence is required')
+    const keys = product ? [...DISTRIBUTION_KEYS, 'ownerApproval', 'expressionReview', 'bundleInputs', 'assetLicenses'] : DISTRIBUTION_KEYS
+    if (JSON.stringify(Object.keys(inventory).sort()) !== JSON.stringify([...keys].sort())) throw new Error('Distribution inventory must carry exactly the declared fields')
     if (inventory.buildId !== buildId) throw new Error('License material build generation mismatch')
   }
 }
@@ -227,19 +308,29 @@ function load(directory, runtimeBytes, kind, buildId, pending = false) {
   if (JSON.stringify(list(directory)) !== JSON.stringify([...result.keys(), ...(pending ? ['INCOMPLETE.txt'] : [])].sort())) {
     throw new Error('License material file set mismatch')
   }
-  const packages = new Set()
+  const packages = new Set(), locks = new Map()
+  const product = kind === 'distribution' && isProduct(inventory.packages)
   for (const pkg of inventory.packages) {
     packageIdentity(pkg, pkg.ecosystem)
     const key = `${pkg.ecosystem}\0${pkg.name}\0${pkg.version}`
     if (packages.has(key) || !/^[a-f0-9]{64}$/.test(pkg.manifestSha256)
         || kind === 'cargo' && pkg.ecosystem !== 'cargo') throw new Error('Invalid/duplicate license package identity')
     packages.add(key)
+    if (pkg.ecosystem === 'cargo') verifyCargoSources(pkg, result, locks, product)
     for (const file of pkg.licenseFiles) {
       if (!result.has(file.path)) throw new Error(`Missing license material: ${file.path}`)
       checked(result.get(file.path), file)
     }
   }
   if (kind === 'distribution') {
+    if (product) {
+      const approval = ownerApproval(result.get(APPROVAL_PATH), inventory.packages, buildId, inventory.runtimeSha256)
+      if (!encoded(approval).equals(encoded(inventory.ownerApproval))) throw new Error('CrabPad owner approval identity mismatch')
+      if (!Array.isArray(inventory.expressionReview) || !encoded(expressionReview(inventory.packages)).equals(encoded(inventory.expressionReview))) throw new Error('CrabPad SPDX expression review inventory mismatch')
+      if (!Array.isArray(inventory.caveats) || !encoded(distributionCaveats(true)).equals(encoded(inventory.caveats))) throw new Error('CrabPad clearance caveats mismatch')
+      verifyBundleInputs(inventory.bundleInputs, result, buildId)
+      verifyAssets(inventory.assetLicenses, result)
+    }
     if (!result.has('NOTICES.md')) throw new Error('Missing license distribution notices')
     for (const pkg of inventory.packages.filter(pkg => pkg.ecosystem === 'npm')) validateNpmSource(pkg, result)
   }
@@ -302,7 +393,7 @@ function captureCargo({ packages, runtime, directory }) {
 // One distribution inventory per build: the runtime's Cargo snapshot plus the npm packages the
 // bundle actually consumed, each with its original license texts. components.tbl is observed so
 // the write fails if the compiled component table changes underneath it.
-function writeDistribution({ source, buildId, runtime, cargoDirectory, javascript }) {
+function writeDistribution({ source, buildId, runtime, cargoDirectory, javascript, approval, assetLicenseIndex, bundleMetadata }) {
   if (typeof buildId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9+._-]{0,199}$/.test(buildId)) throw new Error('Invalid license material build ID')
   const observations = new Map()
   const observe = (file, limit = MAX_TEXT) => {
@@ -318,7 +409,7 @@ function writeDistribution({ source, buildId, runtime, cargoDirectory, javascrip
   const componentTable = path.join(source, 'components.tbl')
   if (fs.existsSync(componentTable)) observe(componentTable, 64 * MAX_TEXT)
   const cargo = load(cargoDirectory, runtimeBytes, 'cargo')
-  const contents = new Map([...cargo.contents].filter(([name]) => name.startsWith('texts/')))
+  const contents = new Map([...cargo.contents].filter(([name]) => name !== 'inventory.json'))
   const actual = collect(javascript, 'npm', contents, observe)
   const merged = new Map()
   const installations = new Map()
@@ -337,14 +428,37 @@ function writeDistribution({ source, buildId, runtime, cargoDirectory, javascrip
   const packages = [...cargo.inventory.packages, ...[...merged.values()].sort((a, b) => packageKey(a).localeCompare(packageKey(b)))]
   if (packages.length > MAX_PACKAGES) throw new Error('Invalid bounded license package inventory')
   const unresolved = missing(packages, true)
+  const product = isProduct(packages)
+  const approvalBytes = approval ? observe(approval) : null
+  const runtimeSha256 = hash(runtimeBytes)
+  const caveats = distributionCaveats(product)
+  let productEvidence = {}, assetGroups = []
+  if (product) {
+    const approved = ownerApproval(approvalBytes, packages, buildId, runtimeSha256)
+    contents.set(APPROVAL_PATH, approvalBytes)
+    if (!assetLicenseIndex || !bundleMetadata) throw new Error('CrabPad asset and esbuild license evidence is required')
+    const assetLicenses = captureAssets(source, assetLicenseIndex, contents)
+    assetGroups = verifyAssets(assetLicenses, contents)
+    const bundleInputs = captureBundleInputs(bundleMetadata, contents)
+    verifyBundleInputs(bundleInputs, contents, buildId, source)
+    productEvidence = { ownerApproval: approved, expressionReview: expressionReview(packages), bundleInputs, assetLicenses }
+  }
   const notices = [
     '# Third-party original license materials', '', STATUS, '',
     'This inventory does not grant a main-project license or certify redistribution. Missing inputs remain listed below.', '',
-    ...CAVEATS.map(value => '- ' + value), '', '## Dependency declarations', '',
+    ...(product ? ['## CrabPad application owner approval', '',
+      `swords approved distribution of CrabPad-owned application material under Apache-2.0. Evidence: ${APPROVAL_PATH} (SHA-256: ${productEvidence.ownerApproval.evidence.sha256}).`,
+      'This is a record of the owner statement, not a signature or a third-party grant.',
+      `Build: ${buildId}; runtime SHA-256: ${runtimeSha256}.`,
+      `Compound/legacy expressions pending review: ${productEvidence.expressionReview.length} (see inventory.json).`, ''] : []),
+    ...caveats.map(value => '- ' + value), '', '## Dependency declarations', '',
     ...packages.map(pkg => '- ' + pkg.ecosystem + ' ' + pkg.name + '@' + pkg.version + ': ' + (pkg.license || 'UNRESOLVED') + '; original texts: ' + (pkg.licenseFiles.map(file => file.path).join(', ') || 'MISSING')
       + (declared.has(packageKey(pkg)) ? '; role: declared input of components.tbl (not consumed by the bundle)' : '')),
     '', '## Compiled component data', '',
     '- components.tbl is a build output of the UI compile step; its inputs are the npm packages declared above (component library) and are not redistributed as source.',
+    ...(product ? ['', '## Other shipped assets', '',
+      ...assetGroups.map(group => `- ${group.id}: ${group.license}. ${group.evidence} Materials: ${group.materials.map(row => `asset-texts/${row.sha256}.txt`).join(', ')}.`),
+      '', `Asset identities and sources: ${productEvidence.assetLicenses.path}. Actual bundle input names: ${productEvidence.bundleInputs.path}.`] : []),
     '', '## Unresolved inputs', '', ...unresolved.map(pkg => '- ' + pkg.ecosystem + ' ' + pkg.name + '@' + pkg.version + ': ' + pkg.reason), '',
   ].join('\n')
   contents.set('NOTICES.md', Buffer.from(notices))
@@ -356,10 +470,14 @@ function writeDistribution({ source, buildId, runtime, cargoDirectory, javascrip
   }
   checkInputs()
   return write(path.join(source, 'third-party'), { schemaVersion: 1, kind: 'distribution', status: STATUS, licensesComplete: false,
-    buildId, runtimeSha256: hash(runtimeBytes), packages, missing: unresolved, caveats: CAVEATS }, contents, runtimeBytes, checkInputs)
+    buildId, runtimeSha256, packages, missing: unresolved, caveats, ...productEvidence }, contents, runtimeBytes, checkInputs)
 }
 function readDistribution(source, runtimeBytes, buildId) {
-  const { contents } = load(path.join(source, 'third-party'), runtimeBytes, 'distribution', buildId)
+  const { inventory, contents } = load(path.join(source, 'third-party'), runtimeBytes, 'distribution', buildId)
+  if (isProduct(inventory.packages)) {
+    verifyBundleInputs(inventory.bundleInputs, contents, buildId, source)
+    verifyAssets(inventory.assetLicenses, contents, source)
+  }
   return new Map([...contents].map(([name, value]) => ['third-party/' + name, value]))
 }
 

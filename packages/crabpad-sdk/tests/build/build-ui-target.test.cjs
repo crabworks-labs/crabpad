@@ -55,11 +55,13 @@ async function runBuilder(source, target, configuredEntry = 'crabpad.js') {
     require(request) {
       if (request === 'path') return path
       if (request === 'fs') return fileSystem
+      if (request === 'crypto') return require('node:crypto')
       if (request === '../../project/project-config.cjs') return {
         loadProjectConfig(root) { return { entryFile: path.resolve(root, configuredEntry) } },
       }
       if (request === path.join(ROOT, 'ui/node_modules/esbuild')) return esbuild
       if (request === '../../build/ui-build-plugins.cjs') return { NativeUiCompiler: function () { return compile } }
+      if (request === '../../licenses/bundle-license-inputs.cjs') return require(request)
       if (request === 'child_process') return { execSync(command, options) {
         trace.git.push({ command, options })
         return Buffer.from('1234abc\n')
@@ -104,6 +106,9 @@ function verifyRun(trace, directory, configuredEntry = 'crabpad.js') {
   // The license inventory metafile covers exactly the three bundles that ship in the application package.
   const metafile = JSON.parse(trace.writes[6].body)
   assert.equal(metafile.absWorkingDir, ROOT)
+  assert.equal(metafile.buildId, buildId)
+  assert.deepEqual(metafile.bundleSha256, Object.fromEntries(outputs.slice(1, 4).map(file => [path.basename(file),
+    require('node:crypto').createHash('sha256').update(trace.files.get(file)).digest('hex')])))
   const metaInputs = Object.keys(metafile.inputs)
   for (const entry of ['app.js', 'chrome.js']) assert.ok(metaInputs.includes(path.join(ROOT, 'ui/native/entries', entry)), entry)
   assert.ok(metaInputs.includes(path.join(ROOT, configuredEntry)), 'the application entry')

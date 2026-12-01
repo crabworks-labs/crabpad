@@ -22,7 +22,10 @@ function capabilitySnapshot(file, validate, label) {
   return bytes
 }
 
+const productLicenseInputs = new Set(['crabpad-distribution-approval.json', 'asset-license-sources.json', 'redistributed']
+  .map(name => path.join(ROOT, 'assets', 'licenses', name)))
 function copyTree(source, destination, snapshots, copied) {
+  if (productLicenseInputs.has(source)) return
   const stat = fs.lstatSync(source)
   if (stat.isSymbolicLink()) throw new Error(`Linked starter source: ${source}`)
   if (stat.isDirectory()) {

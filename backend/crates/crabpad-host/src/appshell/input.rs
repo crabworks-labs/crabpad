@@ -208,6 +208,38 @@ impl AppShell {
         changed
     }
 
+    /// Route native outside gestures without changing the compatibility tap chain.
+    /// A miss (including over the Rust editor) still reaches this layer's document.
+    pub(super) fn dispatch_outside_pointer(&mut self, event: &str) -> bool {
+        let [mx, my] = self.mouse;
+        let dpi = self.scale.dpi.max(0.25);
+        let (app, presented) = if let Some(overlay) = self.overlay.as_mut() {
+            let app = match overlay {
+                Overlay::Menu { app } | Overlay::Picker { app, .. } | Overlay::Dialog { app, .. } => app,
+            };
+            (app, self.overlay_hit_tree.as_ref().zip(self.overlay_layout.as_ref()))
+        } else {
+            let Some(chrome) = self.chrome.as_mut() else { return false };
+            (chrome, self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref()))
+        };
+        let target = if self.mouse_inside {
+            presented.and_then(|(tree, layout)| layout.hit_test_deep(tree, mx, my))
+                .filter(|&id| crate::input::PointerTracker::connected(app.tree(), id))
+        } else { None };
+        let Some(target) = target.or(app.tree().root) else { return false };
+        let payload = json!({ "type": event, "x": mx / dpi, "y": my / dpi }).to_string();
+        let fired = app.host().ctx.with(|ctx| {
+            let vline: rquickjs::Object = ctx.globals().get("VLINE").expect("VLINE");
+            let Ok(dispatch) = vline.get::<_, rquickjs::Function>("outsidePointer") else { return 0 };
+            dispatch.call::<_, i32>((target, payload)).expect("outside pointer dispatch")
+        });
+        if fired == 0 { return false; }
+        app.host().drain_jobs();
+        app.sync();
+        self.drain_acts();
+        true
+    }
+
     fn dispatch_hover_chain(&mut self, old: &[u32], new: &[u32]) {
         let events = hover_chain_events(old, new);
         if events.is_empty() {

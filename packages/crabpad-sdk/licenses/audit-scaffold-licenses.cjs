@@ -48,9 +48,10 @@ function npmSource(directory,manifestBytes,value,lockfile){
     manifestSha256:manifest.sha256,lockDocumentSha256:hash(lockBytes),lockEntrySha256:hash(selectedBytes),
     resolved:selected.resolved,integrity:selected.integrity,gitHead,sourceIdentitySha256}
 }
-function jsPackages(metafileFile,{root=path.dirname(path.resolve(metafileFile)),index,lockfile}={}){
-  plain(metafileFile)
-  const metafile=JSON.parse(fs.readFileSync(metafileFile,'utf8'))
+function jsPackages(input,{root,index,lockfile}={}){
+  if (typeof input === 'string') plain(input)
+  const metafile=typeof input === 'string' ? JSON.parse(fs.readFileSync(input,'utf8')) : input
+  root ??= typeof input === 'string' ? path.dirname(path.resolve(input)) : metafile.absWorkingDir
   if(!metafile.inputs||typeof metafile.inputs!=='object')throw new Error('Missing actual esbuild input inventory')
   const packages=new Map()
   for(const input of Object.keys(metafile.inputs)){

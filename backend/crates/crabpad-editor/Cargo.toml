@@ -3,6 +3,7 @@ name = "crabpad-editor"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "Apache-2.0"
 
 [dependencies]
 # K4 Monarch：线性引擎优先，lookaround 规则退回 fancy-regex。

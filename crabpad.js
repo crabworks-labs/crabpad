@@ -655,7 +655,8 @@ const VLINE = {
   imageState: shell.imageState,
   transitionEvent: shell.transitionEvent,
   animationEvent: shell.animationEvent,
-  tap: createTap(shell),
+  tap: createTap(shell, { physicalOutside: true }),
+  outsidePointer: createTap(shell),
   take() {
     return shell.take(() => {
       syncInputs()

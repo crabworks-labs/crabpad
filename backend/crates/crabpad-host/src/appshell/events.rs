@@ -199,10 +199,15 @@ impl ApplicationHandler<BgEvent> for AppShell {
             WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. }
                 if self.shot.is_some() => {}
             WindowEvent::CursorEntered { .. } => { self.mouse_inside = true; if self.refresh_hover() { self.request_redraw(); } }
-            WindowEvent::CursorLeft { .. } => { self.mouse_inside = false; if self.refresh_hover() { self.request_redraw(); } }
+            WindowEvent::CursorLeft { .. } => {
+                self.mouse_inside = false;
+                let changed = self.refresh_hover();
+                if self.dispatch_outside_pointer("vline-outside-move") || changed { self.request_redraw(); }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = [position.x as f32, position.y as f32];
                 let mut changed = self.refresh_hover();
+                changed |= self.dispatch_outside_pointer("vline-outside-move");
                 if self.range_drag.is_some() { changed |= self.range_drag_move(position.x as f32); }
                 else if self.dragging_selection { changed |= self.drag_selection_tick(); }
                 else if self.dragging_thumb {

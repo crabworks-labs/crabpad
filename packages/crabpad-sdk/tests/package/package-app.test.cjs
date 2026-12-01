@@ -6,11 +6,28 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { testTempRoot } = require('../helpers/project-temp.cjs')
-const { promotePackage, validateBundles } = require('../../crabpad/package/package-app.cjs')
+const { promotePackage, validateBundles, validateLicenseMetafile, PACKAGE_BUNDLES } = require('../../crabpad/package/package-app.cjs')
+const { cargoPackages } = require('../../export/cargo-licenses.cjs')
 
 const ROOT = require('../helpers/repository-root.cjs')
 const BUILD_ID = 'test-build+2026-11-30T00-00-00-000Z'
 const FILES = ['ui-bundle.cjs', 'app-bundle.cjs', 'chrome-bundle.cjs', 'app-full-bundle.cjs', 'vue-bundle.cjs', 'build-id.txt']
+test('application license inventory follows the shipped crabpad executable Cargo graph', () => {
+  const application = cargoPackages(ROOT, 'crabpad')
+  const starterRuntime = cargoPackages(ROOT)
+  const applicationNames = new Set(application.map(pkg => pkg.name))
+  const starterNames = new Set(starterRuntime.map(pkg => pkg.name))
+
+  for (const name of ['crabpad', 'crabpad-host', 'crabpad-tools', 'crabpad-meeting']) {
+    assert.ok(applicationNames.has(name), `application Cargo graph includes ${name}`)
+  }
+  for (const pkg of application.filter(pkg => pkg.source?.startsWith('registry+'))) {
+    assert.match(pkg.sourceEvidence?.checksum || '', /^[a-f0-9]{64}$/, `${pkg.name}@${pkg.version} must select its exact Cargo.lock checksum`)
+  }
+  assert.ok(!starterNames.has('crabpad'), 'SDK starter keeps its runtime-only Cargo graph')
+  assert.ok(!starterNames.has('crabpad-host'), 'SDK starter does not inherit the application host graph')
+})
+
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
 function bundleFixture(t) {
@@ -25,6 +42,17 @@ function bundleFixture(t) {
   fs.writeFileSync(path.join(directory, 'assets.manifest.json'), JSON.stringify({ buildId: BUILD_ID, assets }))
   return directory
 }
+
+test('application license inputs must match the build generation and bytes of all three shipped bundles', t => {
+  const directory = bundleFixture(t)
+  const bundleSha256 = Object.fromEntries(PACKAGE_BUNDLES.map(name => [name, digest(fs.readFileSync(path.join(directory, name)))]))
+  const metafile = { buildId: BUILD_ID, absWorkingDir: ROOT, bundleSha256, inputs: { 'actual-entry.js': { bytes: 5 } } }
+  const check = value => validateLicenseMetafile(Buffer.from(JSON.stringify(value)), directory, BUILD_ID)
+  assert.deepEqual(check(metafile).bundleSha256, bundleSha256)
+  assert.throws(() => check({ ...metafile, buildId: 'stale' }), /metafile.*generation/i)
+  assert.throws(() => check({ ...metafile, bundleSha256: { ...bundleSha256, 'app-bundle.cjs': 'a'.repeat(64) } }), /metafile.*app-bundle.cjs/i)
+  assert.throws(() => check({ ...metafile, inputs: {} }), /metafile.*inputs/i)
+})
 
 test('application packaging requires every sealed bundle from one generation', t => {
   assert.equal(validateBundles(bundleFixture(t)), BUILD_ID)
@@ -141,7 +169,13 @@ test('application package carries a build-time third-party license inventory', t
     version: '1.0.0', license: 'MIT', resolved: 'https://example.invalid/fixture/component-1.0.0.tgz',
     integrity: 'sha512-' + Buffer.alloc(64, 7).toString('base64') } } }))
   const metafile = path.join(base, 'ui-metafile.json')
-  fs.writeFileSync(metafile, JSON.stringify({ absWorkingDir: root, inputs: { 'ui/node_modules/@fixture/component/index.js': { bytes: 7 } } }))
+  const inventoryInputs = Object.fromEntries(PACKAGE_BUNDLES.map(name => {
+    const bytes = Buffer.from('fixture ' + name)
+    fs.writeFileSync(path.join(source, name), bytes)
+    return [name, digest(bytes)]
+  }))
+  fs.writeFileSync(metafile, JSON.stringify({ absWorkingDir: root, buildId: 'test-generation', bundleSha256: inventoryInputs,
+    inputs: { 'ui/node_modules/@fixture/component/index.js': { bytes: 7 } } }))
   const runtime = path.join(source, 'crabpad.exe')
   fs.writeFileSync(runtime, 'MZ fixture')
   const cargo = [{ name: 'TEST-ONLY fixture-runtime', version: '0.0.0', license: null, manifest: path.join(ROOT, 'Cargo.toml'), licenseFiles: [] }]

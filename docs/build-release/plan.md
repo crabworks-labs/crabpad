@@ -1,5 +1,9 @@
 # 构建与发布 — 实施状态
 
+## 第三方许可与当前分发状态
+
+详见 [CrabPad 分发许可核验](distribution-licenses.md)。CrabPad 自有应用的 Apache-2.0 分发批准已记录；第三方分发清单仍不是放行结论。
+
 ## 2026-11-29 构建 / 测试工具收敛（本批）
 
 - `npm run release` 通过 `packages/crabpad-sdk/crabpad/check/test.cjs` 调度 `ui/tests/` 和 `packages/crabpad-sdk/tests/` 的 Node 测试。Node worker、Cargo jobs 和 Rust 测试线程均为 2。构建保护线为系统至少有 4096 MiB 可用内存。

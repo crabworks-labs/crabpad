@@ -1,0 +1,312 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "id": "noto-sans-sc",
+      "license": "OFL-1.1",
+      "evidence": "The embedded names identify Noto Sans SC 2.004-H2, Adobe, OFL 1.1 and reserved name Source. The shipped OFL equals the pinned upstream text after CRLF normalization. The exact upstream static TTF files or transform are not confirmed.",
+      "files": [
+        {
+          "path": "fonts/NotoSansSC-Regular.ttf",
+          "size": 10560380,
+          "sha256": "ae82f4e2a55e1316a55bcc1d05e9555ce08d8bda07e893b486896b626fd852ff"
+        },
+        {
+          "path": "fonts/NotoSansSC-Bold.ttf",
+          "size": 10550116,
+          "sha256": "297c1dd08c6176525405620d8425213906a7759cc3fe2b8dfa22991163bead36"
+        }
+      ],
+      "materials": [
+        {
+          "path": "fonts/OFL.txt",
+          "size": 4481,
+          "sha256": "e35ffdebb2225b49814c31889cbb3ce69cb3509e6a9f431edaba5e1a6de8cd15",
+          "origin": "shipped",
+          "source": "https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/OFL.txt"
+        }
+      ]
+    },
+    {
+      "id": "sherpa-onnx-win-x64",
+      "license": "Apache-2.0",
+      "evidence": "The pinned sherpa v1.13.8 release archive SHA-256 a1253e665c4f236119c443c8932a8acfca32a546c78c05962d483c9a0eae21b7 contains the identical DLL. No license/notice members were found in that archive. Remaining bundled-code notice applicability is not certified.",
+      "files": [
+        {
+          "path": "asr/runtime/win-x64/v1.13.8/sherpa-onnx-c-api.dll",
+          "size": 3249664,
+          "sha256": "86c7807d12982aa31c5cae57c686f30df9e5d5db4309b314d1efd5c873a8333c"
+        }
+      ],
+      "materials": [
+        {
+          "path": "asr/runtime/win-x64/v1.13.8/LICENSE-sherpa-onnx.txt",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "shipped",
+          "source": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.8/LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "onnxruntime-win-x64",
+      "license": "MIT",
+      "evidence": "The two DLLs are identical to the pinned ONNX Runtime 1.28.2 MT Release archive members (archive SHA-256 cd7f757f7a38ce14238bc9198bee197a9430b42ec3ecadea3408dd2e832eb02e). The materials below are the exact LICENSE and ThirdPartyNotices.txt members of that archive.",
+      "files": [
+        {
+          "path": "asr/runtime/win-x64/v1.13.8/onnxruntime.dll",
+          "size": 17799168,
+          "sha256": "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25"
+        },
+        {
+          "path": "asr/runtime/win-x64/v1.13.8/onnxruntime_providers_shared.dll",
+          "size": 104960,
+          "sha256": "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d"
+        }
+      ],
+      "materials": [
+        {
+          "path": "redistributed/onnxruntime-1.28.2-LICENSE.txt",
+          "size": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+          "origin": "original",
+          "source": "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-win-x64-MT-Release-1.28.2.tar.bz2#LICENSE"
+        },
+        {
+          "path": "redistributed/onnxruntime-1.28.2-ThirdPartyNotices.txt",
+          "size": 331175,
+          "sha256": "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866",
+          "origin": "original",
+          "source": "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-win-x64-MT-Release-1.28.2.tar.bz2#ThirdPartyNotices.txt"
+        }
+      ]
+    },
+    {
+      "id": "silero-vad",
+      "license": "MIT",
+      "evidence": "The weights match the upstream release asset 271935959 size and SHA-256. The shipped license matches the fixed upstream revision.",
+      "files": [
+        {
+          "path": "asr/vad/silero-vad/silero_vad.onnx",
+          "size": 643854,
+          "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+        }
+      ],
+      "materials": [
+        {
+          "path": "asr/vad/silero-vad/VAD-LICENSE-NOTE.txt",
+          "size": 1075,
+          "sha256": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
+          "origin": "shipped",
+          "source": "https://raw.githubusercontent.com/snakers4/silero-vad/066409f3d9db45a30d21dfcbf9147826ffdd7052/LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "campplus-zh-en",
+      "license": "Apache-2.0 text present; weight provenance unresolved",
+      "evidence": "The local file differs from current release asset 766772457 (28,281,165 bytes, SHA-256 53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b). The producer version and graph fields differ; this is not just a one-byte insertion. License text is pinned independently.",
+      "files": [
+        {
+          "path": "asr/speaker/campplus-zh-en/campplus.onnx",
+          "size": 28281164,
+          "sha256": "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2"
+        }
+      ],
+      "materials": [
+        {
+          "path": "asr/speaker/campplus-zh-en/SPEAKER-LICENSE-NOTE.txt",
+          "size": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "origin": "shipped",
+          "source": "https://raw.githubusercontent.com/modelscope/3D-Speaker/065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "sensevoice-small",
+      "license": "FunASR Model License",
+      "evidence": "The model and tokens match the official sherpa-onnx 2024-07-17 int8 release archive members byte for byte (archive SHA-256 7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e). The archive LICENSE points to FunASR. Applicable base-model obligations are not certified.",
+      "files": [
+        {
+          "path": "asr/models/sensevoice-small/model.int8.onnx",
+          "size": 239233841,
+          "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+        },
+        {
+          "path": "asr/models/sensevoice-small/tokens.txt",
+          "size": 315894,
+          "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+        }
+      ],
+      "materials": [
+        {
+          "path": "asr/models/sensevoice-small/licenses/SENSEVOICE_MODEL_LICENSE.txt",
+          "size": 5306,
+          "sha256": "7dba975a2069691db4992b0592d70828b330d2f8a30a71450f4e152a554e84f8",
+          "origin": "shipped",
+          "source": "https://raw.githubusercontent.com/modelscope/FunASR/58830eca4012644aac0c3218c3ccc7d98f003fda/MODEL_LICENSE"
+        },
+        {
+          "path": "redistributed/sensevoice-int8-2024-07-17-LICENSE.txt",
+          "size": 71,
+          "sha256": "221c6df10b0931a5629adad671ea48fb7747e034c414b6d2bfa275bc3dd4ea17",
+          "origin": "original",
+          "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2#LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "marked-18-0-11",
+      "license": "MIT",
+      "evidence": "The vendored file is byte-identical to the npm 18.0.11 publication. The complete license includes the Markdown attribution.",
+      "files": [
+        {
+          "path": "plugins/crabpad-lang-markdown/vendor/marked/marked.umd.js",
+          "size": 44679,
+          "sha256": "69451c8541c9c1e7a4bf3ffc6f73c4d89633de92bfbe3e484dfe182ef8091f88"
+        }
+      ],
+      "materials": [
+        {
+          "path": "redistributed/marked-18.0.11-LICENSE.txt",
+          "size": 2942,
+          "sha256": "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c",
+          "origin": "original",
+          "source": "https://raw.githubusercontent.com/markedjs/marked/v18.0.11/LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "dompurify-3-4-14",
+      "license": "MPL-2.0 OR Apache-2.0",
+      "evidence": "The vendored file is byte-identical to the npm 3.4.14 publication. Both upstream texts are preserved; this inventory does not elect a branch.",
+      "files": [
+        {
+          "path": "plugins/crabpad-lang-markdown/vendor/dompurify/purify.min.js",
+          "size": 29204,
+          "sha256": "c2f26ea4fc0d88141c9aa430eb515ac86fce59418ceebd85fa475b87a8d6c3e6"
+        }
+      ],
+      "materials": [
+        {
+          "path": "redistributed/dompurify-3.4.14-LICENSE.txt",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "original",
+          "source": "https://raw.githubusercontent.com/cure53/DOMPurify/3.4.14/LICENSE"
+        },
+        {
+          "path": "redistributed/dompurify-3.4.14-LICENSE-MPL.txt",
+          "size": 16726,
+          "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+          "origin": "original",
+          "source": "https://raw.githubusercontent.com/cure53/DOMPurify/3.4.14/LICENSE-MPL"
+        }
+      ]
+    },
+    {
+      "id": "monaco-editor-0-56-0",
+      "license": "MIT plus npm ThirdPartyNotices",
+      "evidence": "The 16 extracted JSONs match the historical outputs of 040863c. All 16 historical inputs match the npm 0.56.0 release file integrity. The published notices are preserved verbatim; applicability of each notice to the extracted subset and embedded syntax tables is not certified.",
+      "files": [
+        {
+          "path": "plugins/crabpad-lang-config/lang/ini.monarch.json",
+          "size": 2369,
+          "sha256": "8fdb537551b1fe2dbf5a8e24d2d75b6f2d93a5169a43729800ef45512b29d1bd"
+        },
+        {
+          "path": "plugins/crabpad-lang-config/lang/yaml.monarch.json",
+          "size": 7703,
+          "sha256": "ecf46bf30baf653e8620690897b87a7156d276fbd65c07d7f96dd6be1ce35fca"
+        },
+        {
+          "path": "plugins/crabpad-lang-cpp/lang/cpp.monarch.json",
+          "size": 10591,
+          "sha256": "2bd2c9bea19bea2b2a1de55f6bb5526f8b9df1ceed895f01c05de3118b1366b8"
+        },
+        {
+          "path": "plugins/crabpad-lang-csharp/lang/csharp.monarch.json",
+          "size": 10037,
+          "sha256": "149291015b41efad159ba14b63bfae823899e0fe58abcf453cae75f4593162a0"
+        },
+        {
+          "path": "plugins/crabpad-lang-go/lang/go.monarch.json",
+          "size": 5996,
+          "sha256": "0e6b756d29cfdf66ce066ac19abac0860773b41bc8c963c738f41e0cbd54caf5"
+        },
+        {
+          "path": "plugins/crabpad-lang-java/lang/java.monarch.json",
+          "size": 6651,
+          "sha256": "2063d6f344f256e1b7e4d328cd926819803818e999f774c863650d73f0558b9c"
+        },
+        {
+          "path": "plugins/crabpad-lang-lua/lang/lua.monarch.json",
+          "size": 4768,
+          "sha256": "b47d4dbf8153f684943120e33cf26eadc11936ab095da9038ab252ed3386336a"
+        },
+        {
+          "path": "plugins/crabpad-lang-markdown/lang/markdown.monarch.json",
+          "size": 8602,
+          "sha256": "948f8ccc3852d72f102d60cb4d5b244ed54fe4bcb187d8288d36a16bca9cf7ff"
+        },
+        {
+          "path": "plugins/crabpad-lang-php/lang/php.monarch.json",
+          "size": 17483,
+          "sha256": "7368623fcc7ccec9fd463d7cf38fecb1b27cb5294fcead7f111cfb3416378185"
+        },
+        {
+          "path": "plugins/crabpad-lang-python/lang/python.monarch.json",
+          "size": 8214,
+          "sha256": "eb8cc2aa82b6ee6df85334e13c5c39b3d580c271557c57a7229b2e36bcbd1292"
+        },
+        {
+          "path": "plugins/crabpad-lang-rust/lang/rust.monarch.json",
+          "size": 8535,
+          "sha256": "5fbb73d0ff5d533e2f071acf5d798d50ba79ee66117223c97c5c9a34a4715c8e"
+        },
+        {
+          "path": "plugins/crabpad-lang-shell/lang/bat.monarch.json",
+          "size": 3840,
+          "sha256": "5cc8793cbd1cf469b553b9429791cd6361d18f95d99c17fe7249ad0f11372d7d"
+        },
+        {
+          "path": "plugins/crabpad-lang-shell/lang/powershell.monarch.json",
+          "size": 7254,
+          "sha256": "83549f3b31dbf1cde538f48361dd92de6c23edb91ce0fcb17fab52ea4cd29b7b"
+        },
+        {
+          "path": "plugins/crabpad-lang-shell/lang/shell.monarch.json",
+          "size": 6656,
+          "sha256": "6f03a9f5df28453fd3eab4a2dc7d110a30b069a6b47521686de20116f208301e"
+        },
+        {
+          "path": "plugins/crabpad-lang-sql/lang/sql.monarch.json",
+          "size": 18426,
+          "sha256": "41394442b262666686db5fdac58ed1a9cfd2ddcb299ebf1a399534e99888bd10"
+        },
+        {
+          "path": "plugins/crabpad-lang-xml/lang/xml.monarch.json",
+          "size": 4530,
+          "sha256": "f0ff3d6c300d1e7c4c543efe5da284eba19200e7e5d3e0f1fd9ec5511db87c85"
+        }
+      ],
+      "materials": [
+        {
+          "path": "redistributed/monaco-editor-0.56.0-LICENSE.txt",
+          "size": 1098,
+          "sha256": "33e4ff1a06ef62ba21788ea162564ee8165269a24a9ce6ef301837447eab0ac6",
+          "origin": "original",
+          "source": "https://unpkg.com/monaco-editor@0.56.0/LICENSE"
+        },
+        {
+          "path": "redistributed/monaco-editor-0.56.0-ThirdPartyNotices.txt",
+          "size": 63064,
+          "sha256": "790537262fc78a764e121e6b92b959bcd3f5c310b47d9d9b9e92e17fe0af5336",
+          "origin": "original",
+          "source": "https://unpkg.com/monaco-editor@0.56.0/ThirdPartyNotices.txt"
+        }
+      ]
+    }
+  ]
+}

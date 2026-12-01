@@ -9,11 +9,11 @@ const { productVersion, portableArchiveName } = require('../lib/release-names.cj
 const { copyAssetTree } = require('../../build/copy-assets.cjs')
 const { cargoPackages } = require('../../export/cargo-licenses.cjs')
 const { captureCargo, writeDistribution } = require('../../licenses/license-materials.cjs')
+const { BUNDLES: PACKAGE_BUNDLES } = require('../../licenses/bundle-license-inputs.cjs')
 const { jsPackages, declaredPackages } = require('../../licenses/audit-scaffold-licenses.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
 const BUNDLE_FILES = ['ui-bundle.cjs', 'app-bundle.cjs', 'chrome-bundle.cjs', 'app-full-bundle.cjs', 'vue-bundle.cjs']
-const PACKAGE_BUNDLES = ['app-full-bundle.cjs', 'chrome-bundle.cjs', 'app-bundle.cjs']
 // The embedded component tables are compiled from these npm packages (extract-naive.mjs).
 const COMPONENT_INPUTS = Object.freeze(['naive-ui', 'vueuc', 'css-render', '@css-render/plugin-bem'])
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
@@ -25,16 +25,42 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 function writeThirdParty({ source, buildId, runtime, cargoDirectory, metafile, root = ROOT, cargo, declaredInputs = COMPONENT_INPUTS }) {
   metafile = metafile || path.join(path.resolve(root, process.env.CARGO_TARGET_DIR || 'target'), 'ui-metafile.json')
   if (!fs.existsSync(metafile)) throw new Error(`UI bundle metafile is missing: ${metafile}; run build-ui.cjs first`)
+  const metadata = validateLicenseMetafile(fs.readFileSync(metafile), source, buildId)
+  if (path.relative(root, metadata.absWorkingDir)) throw new Error('UI license metafile repository mismatch')
   const nodeModules = path.join(root, 'ui', 'node_modules')
   const lockfile = path.join(root, 'ui', 'package-lock.json')
   const index = path.join(root, 'assets', 'licenses', 'sources.json')
   const javascript = [
-    ...jsPackages(metafile, { root, lockfile, index }),
+    ...jsPackages(metadata, { root, lockfile, index }),
     ...(declaredInputs.length ? declaredPackages(declaredInputs, { root: nodeModules, index, lockfile,
       resolveFrom: name => require.resolve(name, { paths: [path.join(nodeModules, 'naive-ui')] }) }) : []),
   ]
-  captureCargo({ packages: cargo || cargoPackages(root), runtime, directory: cargoDirectory })
-  return writeDistribution({ source, buildId, runtime, cargoDirectory, javascript })
+  const applicationPackages = cargo || cargoPackages(root, 'crabpad')
+  captureCargo({ packages: applicationPackages, runtime, directory: cargoDirectory })
+  const application = applicationPackages.some(pkg => pkg.name === 'crabpad' && !pkg.source)
+  return writeDistribution({ source, buildId, runtime, cargoDirectory, javascript,
+    ...(application ? { approval: path.join(root, 'assets', 'licenses', 'crabpad-distribution-approval.json'),
+      assetLicenseIndex: path.join(root, 'assets', 'licenses', 'asset-license-sources.json'), bundleMetadata: metadata } : {}) })
+}
+
+function validateLicenseMetafile(bytes, bundleDir, buildId) {
+  let value
+  try { value = JSON.parse(bytes.toString('utf8')) } catch { throw new Error('UI license metafile is invalid JSON') }
+  if (!value || value.buildId !== buildId) throw new Error('UI license metafile generation mismatch')
+  const keys = Object.keys(value).sort()
+  if (JSON.stringify(keys) !== JSON.stringify(['absWorkingDir', 'buildId', 'bundleSha256', 'inputs'].sort())
+      || !path.isAbsolute(value.absWorkingDir) || !value.inputs || typeof value.inputs !== 'object' || !Object.keys(value.inputs).length
+      || !value.bundleSha256 || typeof value.bundleSha256 !== 'object') throw new Error('UI license metafile inputs/schema invalid')
+  if (JSON.stringify(Object.keys(value.bundleSha256).sort()) !== JSON.stringify([...PACKAGE_BUNDLES].sort())) {
+    throw new Error('UI license metafile packaged bundle set mismatch')
+  }
+  for (const name of PACKAGE_BUNDLES) {
+    if (!/^[a-f0-9]{64}$/.test(value.bundleSha256[name] || '')
+        || hash(fs.readFileSync(path.join(bundleDir, name))) !== value.bundleSha256[name]) {
+      throw new Error(`UI license metafile ${name} hash mismatch`)
+    }
+  }
+  return value
 }
 
 function validateBundles(bundleDir) {
@@ -314,4 +340,4 @@ if (require.main === module) {
   catch (error) { console.error(`package-app: ${error.message}`); process.exitCode = 1 }
 }
 
-module.exports = { parseArgs, copyTree, promotePackage, validateBundles, validatePlugins, packageApp, PACKAGE_BUNDLES, writeThirdParty }
+module.exports = { parseArgs, copyTree, promotePackage, validateBundles, validateLicenseMetafile, PACKAGE_BUNDLES, validatePlugins, packageApp, writeThirdParty }

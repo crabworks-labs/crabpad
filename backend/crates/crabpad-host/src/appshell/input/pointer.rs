@@ -91,6 +91,7 @@ impl AppShell {
         }
         match state {
             ElementState::Pressed => {
+                self.dispatch_outside_pointer("vline-outside-down");
                 let inside_context_menu = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref()).is_some_and(|(tree, layout)| {
                     tree.find_by_class("ctx-menu").is_some_and(|menu| layout.hit_test_deep(tree, mx, my)
                         .is_some_and(|hit| hover_path(tree, hit).contains(&menu)))
@@ -285,6 +286,7 @@ impl AppShell {
                 }
             }
             ElementState::Released => {
+                if self.dispatch_outside_pointer("vline-outside-up") { self.request_redraw(); }
                 self.range_drag_finish();
                 self.dragging_selection = false;
                 self.dragging_thumb = false;
