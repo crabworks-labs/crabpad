@@ -269,6 +269,31 @@ fn bridge_format_text_req_all_formats_and_guards() {
 }
 
 #[test]
+fn license_notices_read_the_bundled_inventory_or_report_its_absence() {
+    use super::super::bridge::license_notices_reply;
+    let dir = std::env::temp_dir().join(format!("crabpad-br-license-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("third-party")).unwrap();
+    // No inventory next to the executable: ok=false with an attributable reason, never a fake text.
+    let missing = license_notices_reply(Some(&dir));
+    assert_eq!(missing["t"], "licenseNoticesResult");
+    assert_eq!(missing["ok"], false);
+    assert!(missing["error"].as_str().unwrap().contains("NOTICES.md"));
+    assert!(missing["text"].is_null());
+    assert_eq!(license_notices_reply(None)["ok"], false);
+    // An empty inventory is a packaging accident, not a pass.
+    std::fs::write(dir.join("third-party").join("NOTICES.md"), "  \n").unwrap();
+    assert_eq!(license_notices_reply(Some(&dir))["ok"], false);
+    // The real inventory text is passed through verbatim.
+    let text = "# Third-party original license materials\n\n- npm naive-ui@2.45.3: MIT\n";
+    std::fs::write(dir.join("third-party").join("NOTICES.md"), text).unwrap();
+    let present = license_notices_reply(Some(&dir));
+    assert_eq!(present["ok"], true);
+    assert_eq!(present["text"].as_str().unwrap(), text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bridge_mem_run_diff_cache_portable_plugin_contracts() {
     let dir = std::env::temp_dir().join(format!("crabpad-br-a20-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -285,6 +310,17 @@ fn bridge_mem_run_diff_cache_portable_plugin_contracts() {
     assert_eq!(v["t"], "memReleaseResult");
     assert_eq!(v["ok"], true);
     assert_eq!(v["releasedProc"], 1);
+    // 第三方许可：桥命令永远回包；是否携带清单由 exe 同级 third-party/NOTICES.md 决定。
+    let msgs = bridge_cmds(&mut app, r#"{"t":"licenseNotices"}"#);
+    assert_eq!(msgs.len(), 1);
+    let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();
+    assert_eq!(v["t"], "licenseNoticesResult");
+    assert!(v["ok"].is_boolean());
+    if v["ok"] == false {
+        assert!(v["error"].as_str().unwrap().contains("第三方许可清单"));
+    } else {
+        assert!(v["text"].as_str().unwrap().contains("Third-party original license materials"));
+    }
     assert!(bridge_cmds(&mut app, r#"{"t":"runCommand","command":"   "}"#).is_empty());
     let msgs = bridge_cmds(&mut app, r#"{"t":"runCommand","command":"Z:\\nonexistent_crabpad_bin_999.exe"}"#);
     let v: serde_json::Value = serde_json::from_str(&msgs[0]).unwrap();

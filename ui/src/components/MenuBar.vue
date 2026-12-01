@@ -71,7 +71,7 @@ interface MenuDef {
   entries: MenuEntry[]
 }
 
-const emit = defineEmits<{ openSettings: []; openAbout: []; print: []; openMeeting: [] }>()
+const emit = defineEmits<{ openSettings: []; openAbout: []; openLicenses: []; print: []; openMeeting: [] }>()
 
 const docs = useDocuments()
 
@@ -440,6 +440,7 @@ const menus = computed<MenuDef[]>(() => [
     label: t('menu.help'),
     entries: [
       { kind: 'item', label: t('menu.about'), action: () => emit('openAbout') },
+      { kind: 'item', label: t('menu.licenses'), action: () => emit('openLicenses') },
     ],
   },
 ])

@@ -123,3 +123,38 @@ test('application packaging reports committed outputs when previous-output clean
   assert.equal(fs.readFileSync(path.join(backupOutput, 'crabpad.exe'), 'utf8'), 'old package')
   assert.equal(fs.existsSync(`${f.archive}.previous-${process.pid}`), false)
 })
+
+test('application package carries a build-time third-party license inventory', t => {
+  const { writeThirdParty } = require('../../crabpad/package/package-app.cjs')
+  const { readDistribution } = require('../../licenses/license-materials.cjs')
+  const base = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'third-party-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const root = path.join(base, 'repo'), source = path.join(base, 'package'), cargoDirectory = path.join(base, 'cargo')
+  fs.mkdirSync(source)
+  fs.mkdirSync(path.join(root, 'ui/node_modules/@fixture/component'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'ui/node_modules/@fixture/component/package.json'), JSON.stringify({ name: '@fixture/component', version: '1.0.0', license: 'MIT' }))
+  fs.writeFileSync(path.join(root, 'ui/node_modules/@fixture/component/LICENSE'), 'TEST-ONLY fixture license text\n')
+  fs.writeFileSync(path.join(root, 'ui/node_modules/@fixture/component/index.js'), 'void 0')
+  // The lockfile gives the consumed package a selected identity; without it the inventory would
+  // honestly list the package as unresolved (source:null).
+  fs.writeFileSync(path.join(root, 'ui/package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@fixture/component': {
+    version: '1.0.0', license: 'MIT', resolved: 'https://example.invalid/fixture/component-1.0.0.tgz',
+    integrity: 'sha512-' + Buffer.alloc(64, 7).toString('base64') } } }))
+  const metafile = path.join(base, 'ui-metafile.json')
+  fs.writeFileSync(metafile, JSON.stringify({ absWorkingDir: root, inputs: { 'ui/node_modules/@fixture/component/index.js': { bytes: 7 } } }))
+  const runtime = path.join(source, 'crabpad.exe')
+  fs.writeFileSync(runtime, 'MZ fixture')
+  const cargo = [{ name: 'TEST-ONLY fixture-runtime', version: '0.0.0', license: null, manifest: path.join(ROOT, 'Cargo.toml'), licenseFiles: [] }]
+  const call = (overrides = {}) => writeThirdParty({ source, buildId: 'test-generation', runtime, cargoDirectory, metafile, root, cargo, declaredInputs: [], ...overrides })
+  // RED sample: without the bundle metafile there is no honest npm inventory, so packaging must stop.
+  assert.throws(() => call({ metafile: path.join(base, 'missing.json') }), /metafile is missing/)
+  const inventory = call()
+  assert.equal(inventory.schemaVersion, 1)
+  assert.equal(inventory.kind, 'distribution')
+  assert.equal(inventory.licensesComplete, false, 'an inventory is not redistribution clearance')
+  const consumed = inventory.packages.find(pkg => pkg.ecosystem === 'npm' && pkg.name === '@fixture/component')
+  assert.ok(consumed && consumed.licenseFiles.length === 1, 'the consumed npm package carries its original text')
+  assert.deepEqual(inventory.missing.map(pkg => pkg.name), ['TEST-ONLY fixture-runtime'], 'a runtime without a license expression stays listed as unresolved')
+  for (const name of ['inventory.json', 'NOTICES.md']) assert.ok(fs.existsSync(path.join(source, 'third-party', name)), name)
+  assert.ok(readDistribution(source, fs.readFileSync(runtime), 'test-generation').has('third-party/NOTICES.md'))
+})

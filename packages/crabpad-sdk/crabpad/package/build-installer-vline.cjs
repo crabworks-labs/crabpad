@@ -12,7 +12,9 @@ const ROOT = path.resolve(__dirname, '../../../..')
 // Heuristic floor for "did the payload really get embedded": a Setup that lost its payload is a
 // few MB, while the same tree compressed by ISCC stays in the portable zip's ballpark.
 const SETUP_SIZE_FLOOR = 0.4
-const REQUIRED_PAYLOAD = Object.freeze(['crabpad.exe', ...PACKAGE_BUNDLES, 'assets.manifest.json', 'README.md'])
+const REQUIRED_PAYLOAD = Object.freeze(['crabpad.exe', ...PACKAGE_BUNDLES, 'assets.manifest.json', 'README.md',
+  // The application package ships its third-party license inventory (inventory + originals + NOTICES).
+  'third-party/inventory.json', 'third-party/NOTICES.md'])
 const PAYLOAD_FAMILIES = Object.freeze([
   ['fonts/', /\.ttf$|\.otf$/i, 'font files'],
   ['plugins/', /plugin\.json$/i, 'plugin manifests'],

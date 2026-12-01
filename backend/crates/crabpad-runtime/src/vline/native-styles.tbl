@@ -1,5 +1,5 @@
 # native-styles.tbl — 由 crabpad-tools styles（原 tools/vue-nativec/compile-styles.mjs）生成，请勿手改
-# 源: ui/src/styles.css, ui/src/components/MeetingCreateDialog.vue#style0, ui/src/components/MeetingHome.vue#style0, ui/src/components/MeetingMode.vue#style0, ui/src/components/ParticipantAddDialog.vue#style0, ui/src/components/ParticipantManagerDialog.vue#style0, ui/src/meeting/MeetingSettingsDialog.vue#style0, ui/src/meeting/NotesPane.vue#style0, ui/src/meeting/TranscriptStream.vue#style0, ui/src/scaffold/App.vue#style0, ui/src/scaffold/LayoutFixture.vue#style0
+# 源: ui/src/styles.css, ui/src/components/LicensesDialog.vue#style0, ui/src/components/MeetingCreateDialog.vue#style0, ui/src/components/MeetingHome.vue#style0, ui/src/components/MeetingMode.vue#style0, ui/src/components/ParticipantAddDialog.vue#style0, ui/src/components/ParticipantManagerDialog.vue#style0, ui/src/meeting/MeetingSettingsDialog.vue#style0, ui/src/meeting/NotesPane.vue#style0, ui/src/meeting/TranscriptStream.vue#style0, ui/src/scaffold/App.vue#style0, ui/src/scaffold/LayoutFixture.vue#style0
 # 行: specificity \t chain \t prop \t value \t ...
 # chain 段: comb,tag,id,classes,pseudos,pseudoElements,attrs（comb: ""|d|c|a|s）；段间 |
 # 值可能是 var(--x) / calc() / clamp()：消费方须先按主题解 :root 变量再求值
@@ -493,6 +493,12 @@
 2000	,,,n-base-select-menu,,,|d,,,n-base-select-option--pending,,,	background-color	var(--n-option-color-pending)
 2000	,,,n-base-select-menu,,,|d,,,n-base-select-option--selected,,,	background-color	var(--n-option-color-active)
 3000	,,,n-base-select-menu,,,|d,,,n-base-select-option--selected n-base-select-option--pending,,,	background-color	var(--n-option-color-active-pending)
+1000	,,,modal-licenses,,,	width	640px
+1000	,,,licenses-intro,,,	color	var(--text2)	font-size	var(--fs-s)	margin-bottom	8px
+1000	,,,licenses-text,,,	max-height	420px	overflow-y	auto	border	1px solid var(--border)	border-radius	6px	padding	8px 10px
+1000	,,,licenses-line,,,	font-size	var(--fs-s)	line-height	1.5	color	var(--text)	white-space	pre-wrap
+1000	,,,licenses-status,,,	color	var(--text2)	font-size	var(--fs-s)	padding	8px 0
+1000	,,,licenses-error,,,	color	#c0392b
 1000	,,,mcd-mask,,,	position	absolute	inset	0	z-index	60	display	flex	align-items	flex-start	justify-content	center	padding-top	var(--dialog-top)	background	rgba(0,0,0,.34)
 1000	,,,mcd-dialog,,,	width	640px	max-width	calc(100vw - 48px)	max-height	calc(100vh - var(--dialog-top) - 20px)	display	flex	flex-direction	column	border	1px solid var(--border)	border-radius	12px	background	var(--surface)	box-shadow	var(--shadow-modal,0 16px 48px rgba(0,0,0,.28))	color	var(--text)	overflow	hidden
 1000	,,,mcd-head,,,	padding	16px 20px 12px	border-bottom	1px solid var(--border)	background	var(--chrome)	display	flex	align-items	center

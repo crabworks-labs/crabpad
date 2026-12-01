@@ -463,6 +463,10 @@ impl AppShell {
                 let (released, failed) = crate::mem::release_working_sets();
                 BridgeOutcome::Reply(serde_json::json!({ "t": "memReleaseResult", "ok": true, "releasedProc": released, "failedProc": failed }).to_string())
             }
+            "licenseNotices" => {
+                let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                BridgeOutcome::Reply(license_notices_reply(app_dir.as_deref()).to_string())
+            }
             "cacheInfo" => {
                 let udf_path = self.store.cache_udf_path();
                 let active_dir = self.store.active_udf();
@@ -679,5 +683,24 @@ impl AppShell {
             }
             _ => BridgeOutcome::Silent,
         }
+    }
+}
+
+/// 第三方许可清单回包：读取 exe 同级 `third-party/NOTICES.md`（`npm run release` 在打包时从依赖图
+/// 生成，帮助菜单「第三方许可」展示）。随包未携带或读取失败时 ok=false 带 error——对话框如实提示，
+/// 不伪造内容；开发态（裸 exe）因此恒为 ok=false，属仓库事实而非故障。
+pub(super) fn license_notices_reply(app_dir: Option<&std::path::Path>) -> serde_json::Value {
+    let Some(dir) = app_dir else {
+        return serde_json::json!({ "t": "licenseNoticesResult", "ok": false, "error": "无法定位程序目录" });
+    };
+    let file = dir.join("third-party").join("NOTICES.md");
+    match std::fs::read_to_string(&file) {
+        Ok(text) if text.trim().is_empty() => serde_json::json!({
+            "t": "licenseNoticesResult", "ok": false, "error": format!("第三方许可清单为空：{}", file.display()),
+        }),
+        Ok(text) => serde_json::json!({ "t": "licenseNoticesResult", "ok": true, "text": text }),
+        Err(e) => serde_json::json!({
+            "t": "licenseNoticesResult", "ok": false, "error": format!("未携带第三方许可清单（{}）：{e}", file.display()),
+        }),
     }
 }

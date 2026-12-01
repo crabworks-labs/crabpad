@@ -18,6 +18,7 @@ import EditorHost from './components/EditorHost.vue'
 import FindPanel from './components/FindPanel.vue'
 import MenuBar from './components/MenuBar.vue'
 import AboutDialog from './components/AboutDialog.vue'
+import LicensesDialog from './components/LicensesDialog.vue'
 import MeetingMode from './components/MeetingMode.vue'
 import MessageBox from './components/MessageBox.vue'
 import PreviewPane from './components/PreviewPane.vue'
@@ -572,7 +573,7 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <header class="titlebar">
       <span class="title">CrabPad</span>
-      <MenuBar @open-settings="ui.openSettings()" @open-about="ui.openAbout()" @open-meeting="ui.openMeetingMode()" @print="printCurrent()" />
+      <MenuBar @open-settings="ui.openSettings()" @open-about="ui.openAbout()" @open-licenses="ui.openLicenses()" @open-meeting="ui.openMeetingMode()" @print="printCurrent()" />
       <div class="drag-region" @mousedown="onDragStart"></div>
       <div class="window-controls">
         <button :title="t('win.min')" @click="sendWindowMin()">
@@ -635,6 +636,7 @@ onBeforeUnmount(() => {
 
     <SettingsDialog v-if="ui.settingsOpen" />
     <AboutDialog v-if="ui.aboutOpen" />
+    <LicensesDialog v-if="ui.licensesOpen" />
     <RunDialog v-if="ui.runDialogVisible" />
     <WorkspaceAliasDialog v-if="ui.workspaceAliasOpen" />
     <!-- P4 编辑器右键菜单（fixed 定位随 ui.contextMenu；接管编辑器内置英文菜单） -->

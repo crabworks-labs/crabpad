@@ -7,11 +7,35 @@ const { spawnSync } = require('node:child_process')
 const { resolveApplicationBuildPaths, assertPlainTree } = require('../lib/build-paths.cjs')
 const { productVersion, portableArchiveName } = require('../lib/release-names.cjs')
 const { copyAssetTree } = require('../../build/copy-assets.cjs')
+const { cargoPackages } = require('../../export/cargo-licenses.cjs')
+const { captureCargo, writeDistribution } = require('../../licenses/license-materials.cjs')
+const { jsPackages, declaredPackages } = require('../../licenses/audit-scaffold-licenses.cjs')
 
 const ROOT = path.resolve(__dirname, '../../../..')
 const BUNDLE_FILES = ['ui-bundle.cjs', 'app-bundle.cjs', 'chrome-bundle.cjs', 'app-full-bundle.cjs', 'vue-bundle.cjs']
 const PACKAGE_BUNDLES = ['app-full-bundle.cjs', 'chrome-bundle.cjs', 'app-bundle.cjs']
+// The embedded component tables are compiled from these npm packages (extract-naive.mjs).
+const COMPONENT_INPUTS = Object.freeze(['naive-ui', 'vueuc', 'css-render', '@css-render/plugin-bem'])
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
+
+// Mainstream license inventory for the application package: the Cargo graph of the shipped
+// executable plus the npm packages the shipped bundles really consumed (esbuild metafile from
+// build-ui.cjs) and the component library the embedded tables come from. Written before the
+// asset manifest so third-party/ is covered by it like every other packaged file.
+function writeThirdParty({ source, buildId, runtime, cargoDirectory, metafile, root = ROOT, cargo, declaredInputs = COMPONENT_INPUTS }) {
+  metafile = metafile || path.join(path.resolve(root, process.env.CARGO_TARGET_DIR || 'target'), 'ui-metafile.json')
+  if (!fs.existsSync(metafile)) throw new Error(`UI bundle metafile is missing: ${metafile}; run build-ui.cjs first`)
+  const nodeModules = path.join(root, 'ui', 'node_modules')
+  const lockfile = path.join(root, 'ui', 'package-lock.json')
+  const index = path.join(root, 'assets', 'licenses', 'sources.json')
+  const javascript = [
+    ...jsPackages(metafile, { root, lockfile, index }),
+    ...(declaredInputs.length ? declaredPackages(declaredInputs, { root: nodeModules, index, lockfile,
+      resolveFrom: name => require.resolve(name, { paths: [path.join(nodeModules, 'naive-ui')] }) }) : []),
+  ]
+  captureCargo({ packages: cargo || cargoPackages(root), runtime, directory: cargoDirectory })
+  return writeDistribution({ source, buildId, runtime, cargoDirectory, javascript })
+}
 
 function validateBundles(bundleDir) {
   assertPlainTree(bundleDir)
@@ -229,6 +253,9 @@ function packageApp(options = {}) {
     const readmeTemplate = path.join(__dirname, 'templates', 'package-README.md')
     if (!fs.existsSync(readmeTemplate)) throw new Error(`Package README template is missing: ${readmeTemplate}`)
     fs.copyFileSync(readmeTemplate, path.join(stagedOutput, 'README.md'))
+    const thirdParty = writeThirdParty({ source: stagedOutput, buildId, runtime: path.join(stagedOutput, 'crabpad.exe'),
+      cargoDirectory: path.join(stagingRoot, 'cargo-licenses') })
+    console.log(`third-party: ${thirdParty.packages.length} packages (${thirdParty.packages.filter(pkg => pkg.ecosystem === 'npm').length} npm), unresolved=${thirdParty.missing.length}`)
 
     const generatedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
     run(path.join(stagedOutput, 'crabpad.exe'), ['--write-manifest', stagedOutput, '--build-id', buildId, '--generated-at', generatedAt], env)
@@ -287,4 +314,4 @@ if (require.main === module) {
   catch (error) { console.error(`package-app: ${error.message}`); process.exitCode = 1 }
 }
 
-module.exports = { parseArgs, copyTree, promotePackage, validateBundles, validatePlugins, packageApp, PACKAGE_BUNDLES }
+module.exports = { parseArgs, copyTree, promotePackage, validateBundles, validatePlugins, packageApp, PACKAGE_BUNDLES, writeThirdParty }

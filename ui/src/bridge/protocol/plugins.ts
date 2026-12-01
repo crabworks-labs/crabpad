@@ -10,6 +10,8 @@ import { isObject } from './shared'
 export interface MemInfoMessage { t: 'memInfo' }
 /** 修剪工作集释放内存（主进程 + webhost 子进程；宿主回 memReleaseResult） */
 export interface MemReleaseMessage { t: 'memRelease' }
+/** 第三方许可清单查询（宿主读取 exe 同级 third-party/NOTICES.md；回 licenseNoticesResult） */
+export interface LicenseNoticesMessage { t: 'licenseNotices' }
 
 
 /** 查询插件列表（P-A；宿主扫描 data_root\plugins\，回 pluginListResult） */
@@ -43,7 +45,7 @@ export interface PluginUninstallResultMessage { t: 'pluginUninstallResult'; ok: 
 
 export type PluginsClientMessage =
   | PluginListMessage | PluginSetEnabledMessage | PluginUninstallMessage
-  | MemInfoMessage | MemReleaseMessage
+  | MemInfoMessage | MemReleaseMessage | LicenseNoticesMessage
 
 /* ---------- Host → Client ---------- */
 
@@ -67,14 +69,21 @@ export interface MemReleaseResultMessage {
   failedProc: number
   error?: string
 }
+/** 第三方许可清单回包：ok 时 text 为随包 NOTICES.md 原文；随包未携带或读取失败时 ok=false 带 error */
+export interface LicenseNoticesResultMessage {
+  t: 'licenseNoticesResult'
+  ok: boolean
+  text?: string
+  error?: string
+}
 
 export type PluginsHostMessage =
   | PluginListResultMessage | PluginSetEnabledResultMessage | PluginUninstallResultMessage
-  | MemInfoResultMessage | MemReleaseResultMessage
+  | MemInfoResultMessage | MemReleaseResultMessage | LicenseNoticesResultMessage
 
 export const PLUGINS_HOST_TYPES: readonly string[] = [
   'pluginListResult', 'pluginSetEnabledResult', 'pluginUninstallResult',
-  'memInfoResult', 'memReleaseResult',
+  'memInfoResult', 'memReleaseResult', 'licenseNoticesResult',
 ]
 
 /** 插件/内存域宿主消息解析（字段校验失败返回 null） */
@@ -106,6 +115,11 @@ export function parsePluginsHostMessage(o: Record<string, unknown>): PluginsHost
             failedProc: o.failedProc,
             error: o.error,
           }
+        : null
+    case 'licenseNoticesResult':
+      return typeof o.ok === 'boolean' && (o.text === undefined || typeof o.text === 'string')
+        && (o.error === undefined || typeof o.error === 'string')
+        ? { t: 'licenseNoticesResult', ok: o.ok, text: o.text, error: o.error }
         : null
     case 'pluginListResult': {
       if (!Array.isArray(o.plugins) || (o.pluginsDir !== null && typeof o.pluginsDir !== 'string')) {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::{fail, read_lenient, walk_files, Repo};
 
 const EXPECT_OLD: usize = 75;
-const EXPECT_NEW: usize = 80;
+const EXPECT_NEW: usize = 81;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {

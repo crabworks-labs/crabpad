@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { resolveSdkBuildPaths, resolveApplicationBuildPaths, assertPlainTree } = require('../lib/build-paths.cjs')
 const ROOT = path.resolve(__dirname, '../../../..')
-const KEEP = ['release', 'bundles', 'webref', 'layoutref', 'native-styles.json', '.rustc_info.json', 'cachedir.tag']
+const KEEP = ['release', 'bundles', 'webref', 'layoutref', 'native-styles.json', 'ui-metafile.json', '.rustc_info.json', 'cachedir.tag']
 const CAPTURE_NAMES = new Set(['capture-manifest.json', 'browser-results.json', 'layout-results.json', 'crabpad-check-handoff.json'])
 
 function inside(root, file) {

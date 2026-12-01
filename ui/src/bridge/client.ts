@@ -310,6 +310,11 @@ export function sendMemRelease(): void {
   send({ t: 'memRelease' })
 }
 
+/** 第三方许可清单查询（宿主回 licenseNoticesResult） */
+export function sendLicenseNotices(): void {
+  send({ t: 'licenseNotices' })
+}
+
 /* ---------- 会议纪要（M1） ---------- */
 
 export function sendMeetingCreateDraft(project: string, title: string, participants: import('./protocol').Participant[]): void {

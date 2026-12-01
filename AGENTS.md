@@ -35,7 +35,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 > 旧 WebView2 代码留在 **`release/webview2`**，不要拷回工作树。需老权威面时可用
 > `git show e19fb49:src/bridge.rs` 导出到仓库外归档，再用
 > `crabpad-tools.exe coverage-reach <归档目录|文件>` / `CRABPAD_OLD_BRIDGE` 校验。
-> **当前派发面 80 条，旧架构分母 75 条**；当前缺少旧源时必须明示未校验，不得把降级统计
+> **当前派发面 81 条，旧架构分母 75 条**；当前缺少旧源时必须明示未校验，不得把降级统计
 > 当作「75/75 已对账」。后端重组没有新增或改名桥命令。
 
 ## 硬性约定（违反即返工）
@@ -46,7 +46,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
    提取，不构成以后新增外部依赖或平台 feature 的授权。**禁**引入 wry/webview 类封装库。
 3. **未经确认不重构模块边界与桥命令表**。当前派发在
    `backend/crates/crabpad-host/src/appshell/bridge.rs`，协议镜像在 `ui/src/bridge/protocol/`；
-   新增/改名必须同批改两端并跑 `coverage-bridge`。当前源有 80 条，老侧 75 条是历史分母，
+   新增/改名必须同批改两端并跑 `coverage-bridge`。当前源有 81 条（2026-12-01 增 `licenseNotices`：帮助菜单「第三方许可」读随包 `third-party/NOTICES.md`），老侧 75 条是历史分母，
    缺老源不能自证对账。资源路径拒绝 `..`，本地资源读取不认外网 host。
 4. **前端只展示，业务在 Rust**：业务规则/IO/持久化放各自独立业务 crate；host 负责
    产品接线、交互和后台调度，JS 只留展示、编排与纯 UI 状态。耗时命令后台执行并回投递，
@@ -378,7 +378,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   及 `backend/crates/crabpad-runtime/src/render/image.rs` 为当前权威。早期外部 SVG/动图/EXIF/
   object-fit/error 等缺口已被后续有界实现取代，不能拿旧结论判断当前版本；也不能把独立
   runtime 的合同自动算成产品活窗或 `PreviewPane` 完成。两个产品桩仍不在本次实现范围。
-- **桥口径**：当前 host 分派 80 条，旧架构 75 条逐项是历史台账；后端重组不改协议。
+- **桥口径**：当前 host 分派 81 条（含 `licenseNotices`），旧架构 75 条逐项是历史台账；后端重组不改协议。
   会议迁移实现在 `backend/crates/crabpad-meeting/src/migration.rs`，宿主接线在
   `backend/crates/crabpad-host/src/appshell/meeting_host/storage.rs`。
 - **自动迁移接线**：改会议存储根 ⇒ 宿主自动发起整根迁移（不再依赖用户点重试）。

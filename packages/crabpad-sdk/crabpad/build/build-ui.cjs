@@ -25,6 +25,14 @@ const { NATIVE_VUE, CSSR_NATIVE, vueSfcPlugin, createVueSfcPlugin, naiveEsmPlugi
 const BUNDLE_DIR = path.join(path.resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target'), 'bundles')
 fs.mkdirSync(BUNDLE_DIR, { recursive: true })
 const OUT = path.join(BUNDLE_DIR, 'ui-bundle.cjs')
+// esbuild metafile of the bundles that ship in the application package: the license inventory
+// (package-app.cjs → writeDistribution) lists the npm packages these bundles really consumed.
+// It lands next to native-styles.json at the target root, not inside bundles/, whose file set is
+// sealed exactly.
+const PACKAGED_BUNDLES = new Set(['app-bundle.cjs', 'chrome-bundle.cjs', 'app-full-bundle.cjs'])
+const METAFILE = path.join(path.dirname(BUNDLE_DIR), 'ui-metafile.json')
+const METAFILE_INPUTS = {}
+let packagedSeen = 0
 
 /**
  * 构建标识（热修 §6.4）：git 短 sha + UTC 时间戳。写进每个 bundle 的首部注释，
@@ -88,6 +96,7 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
       logLevel: 'info',
     })
     .then((result) => {
+      if (PACKAGED_BUNDLES.has(label)) { packagedSeen += 1; Object.assign(METAFILE_INPUTS, result.metafile.inputs) }
       const inputs = Object.keys(result.metafile.inputs)
       const runtimeDom = inputs.filter((p) => p.includes('@vue/runtime-dom'))
       if (runtimeDom.length) {
@@ -164,4 +173,10 @@ buildOnce(path.join(ROOT, 'ui', 'native', 'entries', 'ui.js'), OUT, 'ui-bundle.c
     // 供 package-app.cjs 填 assets.manifest.json 的 buildId（单一来源）
     fs.writeFileSync(path.join(BUNDLE_DIR, 'build-id.txt'), `${BUILD_ID}\n`)
     console.log(`build-id.txt: ${BUILD_ID}`)
+    if (packagedSeen !== PACKAGED_BUNDLES.size) {
+      console.error(`ui-metafile: expected the ${PACKAGED_BUNDLES.size} packaged bundles, saw ${packagedSeen}`)
+      process.exit(1)
+    }
+    fs.writeFileSync(METAFILE, JSON.stringify({ absWorkingDir: ROOT, inputs: METAFILE_INPUTS }, null, 1) + '\n')
+    console.log(`ui-metafile.json: ${Object.keys(METAFILE_INPUTS).length} inputs → ${METAFILE}`)
   })

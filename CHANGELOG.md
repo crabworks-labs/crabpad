@@ -4,6 +4,11 @@
 
 ## [未发布] - 2026-12-01
 
+### 产品包携带第三方许可证清单，帮助菜单可查看
+
+- **产品包 `third-party/`**：`build-ui.cjs` 把三档随包 bundle 的 esbuild metafile 合并为 `<target>/ui-metafile.json`；`package-app.cjs::writeThirdParty` 在写 assets.manifest 前用 `captureCargo`（Cargo 包表）+ `writeDistribution`（bundle 实际消费的 npm 包 + 组件表声明输入 naive-ui/vueuc/css-render/@css-render/plugin-bem，lockfile 身份与许可原文）生成 `third-party/`（inventory.json、texts/、NOTICES.md），随 zip 与安装器分发；安装器载荷闸门把 `third-party/inventory.json` 与 `NOTICES.md` 列为必需（缺件 RED 留样）。产品包此前编入 naive-ui 却无任何许可声明，这是合规缺口。
+- **app 内可查看（主流惯例）**：新增桥命令 `licenseNotices` → `licenseNoticesResult{ok,text|error}`（host `license_notices_reply` 读 exe 同级 `third-party/NOTICES.md`；开发态/裸 exe 如实 ok=false），帮助菜单新增「第三方许可」打开 `LicensesDialog.vue`（逐行展示，缺件时显示提示不伪造）。协议镜像 `plugins.ts`、`client.ts::sendLicenseNotices`、ui store `licensesOpen/openLicenses`、i18n zh/en 同批；派发面 80→81（`coverage.rs EXPECT_NEW`、台账 §0 新增一行）。
+
 ### 退役「生成物料」证明链，许可证清单改为构建时从依赖图生成
 
 - **决策（用户拍板）**：与主流脚手架/SBOM 做法对齐——保留并前置「第三方许可证清单 + 许可原文 + NOTICES」，退役比主流严得多的「验货程序自指指纹 + A/B 逐字节复现」证明层；它因校验器指纹被钉死而无法演进，且从未完成分发许可审核。

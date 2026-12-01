@@ -313,7 +313,10 @@ function writeDistribution({ source, buildId, runtime, cargoDirectory, javascrip
     return value
   }
   const runtimeBytes = observe(runtime, 64 * MAX_TEXT)
-  observe(path.join(source, 'components.tbl'), 64 * MAX_TEXT)
+  // Candidates that ship a compiled component table bind its bytes; the product package embeds
+  // its tables in the executable and has no such file.
+  const componentTable = path.join(source, 'components.tbl')
+  if (fs.existsSync(componentTable)) observe(componentTable, 64 * MAX_TEXT)
   const cargo = load(cargoDirectory, runtimeBytes, 'cargo')
   const contents = new Map([...cargo.contents].filter(([name]) => name.startsWith('texts/')))
   const actual = collect(javascript, 'npm', contents, observe)

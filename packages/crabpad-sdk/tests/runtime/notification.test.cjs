@@ -54,7 +54,9 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   assert.ifError(compiled.error)
   assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout)
   const exe = path.join(target, 'release/examples', 'notification' + extension)
-  const run = runExample(exe, [path.basename(out)], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 16 * 1024 * 1024 })
+  // 300 s: the offscreen matrices no longer hold the gpu-renderer lock, so under four workers
+  // they share the GPU with other files; the overlays file already budgets its main run the same way.
+  const run = runExample(exe, [path.basename(out)], { cwd: root, env, encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 })
   fs.writeFileSync(path.join(out, 'run.log'), `${run.stdout || ''}${run.stderr || ''}`)
   assert.ifError(run.error)
   assert.equal(run.status, 0, run.stderr || run.stdout)
@@ -87,7 +89,7 @@ test('real notification Vue author renders through QuickJS and GPU across placem
   t.diagnostic(`Notification scrollable evidence=${scrollable}`)
   const stack = fs.mkdtempSync(path.join(tmp, 'notification-e2e-'))
   for (const file of ['notification.cjs', 'author.tbl']) fs.copyFileSync(path.join(out, file), path.join(stack, file), fs.constants.COPYFILE_EXCL)
-  const stacked = runExample(exe, [path.basename(stack), '--stack'], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 })
+  const stacked = runExample(exe, [path.basename(stack), '--stack'], { cwd: root, env, encoding: 'utf8', timeout: 300000, maxBuffer: 4 * 1024 * 1024 })
   fs.writeFileSync(path.join(stack, 'run.log'), `${stacked.stdout || ''}${stacked.stderr || ''}`)
   assert.ifError(stacked.error)
   assert.equal(stacked.status, 0, stacked.stderr || stacked.stdout)

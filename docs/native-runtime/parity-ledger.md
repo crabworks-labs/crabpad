@@ -5,8 +5,8 @@
 > `backend/crates/crabpad-tools/src/coverage.rs` 和 `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py`。
 > 根 `Cargo.toml` 是 virtual workspace，版本来自 `backend/Cargo.toml`。
 >
-> **当前派发面 80 条，旧架构逐项分母 75 条**。目录重组未新增/改名协议；旧侧缺失时工具
-> 显式降级「未校验」，当前 80 条统计不能当作完成旧 75 条的对账。活跃架构与验收状态见
+> **当前派发面 81 条，旧架构逐项分母 75 条**。目录重组未新增/改名协议；旧侧缺失时工具
+> 显式降级「未校验」，当前 81 条统计不能当作完成旧 75 条的对账。活跃架构与验收状态见
 > `backend/README.md`、`docs/build-release/plan.md`；最终计数来自本轮证据而非历史基线。
 >
 > 本文件 2026-11-19 迁移自历史 parity 台账。§0 更新为当前可运行入口；**§1 之后的采样值、
@@ -21,7 +21,7 @@
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 当前分派 / 旧架构分母 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-bridge` | **当前真实函数有 80 条分派**；旧侧 75 条仅在实际提供归档时计算交集。缺旧源输出未校验，不能当作 75/75 对账；A.24 的历史 75/75 留在 §1/A.x |
+| 当前分派 / 旧架构分母 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-bridge` | **当前真实函数有 81 条分派**；旧侧 75 条仅在实际提供归档时计算交集。缺旧源输出未校验，不能当作 75/75 对账；A.24 的历史 75/75 留在 §1/A.x |
 | 已实现命令的 UI 可达性 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-reach [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点的事件/API 面未接 / 被大文件标签门控；原记「调用点在桩文件」的依据已于 2026-10-23 作废）（A.35 起原 `coverage-reach.py` 并入宿主工具壳，三态口径不变） |
 | 台账逐条覆盖 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe ledger-complete [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 老架构 75 条命令在台账中逐一出现（原 `check-ledger-complete.py`，A.35 并入工具壳；A.35 起与 `coverage-reach` 同一三级入口，此前只认 argv——设了环境变量而它仍打「已归档到仓库外」= 同族两个工具对同一指向各说一套） |
 | 样式 class 覆盖 | `backend/crates/crabpad-tools/src/styles.rs` + `backend/crates/crabpad-runtime/src/vline/cssrules.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-sheet`（先跑 `styles` 生成 `target/native-styles.json`） | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**；A.35 起原 `vue-nativec/coverage-sheet.py` 并入宿主工具壳） |
@@ -72,6 +72,7 @@
 | `runCommand` | A.20：`appio::run_command_detached`（手写 `CreateProcessW` + `DETACHED_PROCESS`，零新增 feature）→ `runCommandResult{ok}` 或 `{ok:false,error}`；空命令静默（老 parse 层拒绝） |
 | `memInfo` | A.20：`mem::sample_self()`（PSAPI `GetProcessMemoryInfo`）→ `memInfoResult{hostWS,hostPriv,webWS:0,webPriv:0,webProcCount:0}`（新架构零 WebView2 子进程，web* 恒 0） |
 | `memRelease` | A.20：`mem::release_working_sets()`（`EmptyWorkingSet(GetCurrentProcess())`）→ `memReleaseResult{ok,releasedProc,failedProc}` |
+| `licenseNotices` | 2026-12-01：`license_notices_reply(exe 同级)` 读 `third-party/NOTICES.md`（`npm run release` 打包时从依赖图生成）→ `licenseNoticesResult{ok,text｜error}`；随包未携带（开发态/裸 exe）如实 ok=false；帮助菜单「第三方许可」（`LicensesDialog.vue`）展示 |
 | `cacheInfo` | A.20：读 `cache.udfPath` + `active_udf()` + `is_portable()`；目录体积后台统计（`dir_size_capped` 5 万文件上限，超限 `-1`）→ `cacheInfoResult{udfPath,sizeBytes,portable,restartNeeded}` |
 | `cacheSetUdf` | A.20：拒便携模式 + 绝对路径校验 + `probe_writable` 探测 → 写 `cache.udfPath` → `cacheSetDone{restartNeeded:true}` / `{restartNeeded:false,error}` |
 | `cacheBrowse` | A.20：`appio::open_dir_dialog("选择缓存目录")` → `cachePicked{path: string|null}` |

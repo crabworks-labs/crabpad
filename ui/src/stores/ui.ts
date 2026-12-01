@@ -48,6 +48,8 @@ export const useUi = defineStore('ui', {
     workspaceAliasOpen: false,
     /** 关于对话框可见性（帮助菜单「关于 CrabPad」） */
     aboutOpen: false,
+    /** 第三方许可对话框可见性（帮助菜单「第三方许可」） */
+    licensesOpen: false,
     /** 会议模式全屏工作台可见性（工具菜单「会议纪要…」；最小化防丢：隐藏期间
      * 宿主管线自治继续，状态栏内置项可回到工作台） */
     meetingModeVisible: false,
@@ -134,6 +136,10 @@ export const useUi = defineStore('ui', {
     /** 帮助菜单「关于 CrabPad」 */
     openAbout(): void {
       this.aboutOpen = true
+    },
+    /** 帮助菜单「第三方许可」 */
+    openLicenses(): void {
+      this.licensesOpen = true
     },
     /** 工具菜单「会议纪要…」：进入会议模式（本地 ASR 子进程随模式拉起；
      * 最小化状态复位） */

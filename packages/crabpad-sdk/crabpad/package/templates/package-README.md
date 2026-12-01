@@ -113,6 +113,8 @@ UI 交互（换窗/查找面板入口待 EditorHost 桩替换）、i18n 全量�
 - `plugins\`               系统插件树（16 个内置语言插件：清单/脚本/Monarch 资源）
 - `fonts\`                 随包 Noto Sans SC（OFL，系统无 CJK 时兜底）
 - `Data\`                  便携数据根（settings/session/backup）
+- `third-party\\`            第三方许可证清单：inventory.json（Cargo 包表 + bundle 实际消费的 npm 包 + 组件表声明输入）、
+                          许可原文 texts/、NOTICES.md；帮助菜单「第三方许可」可直接查看。清单不是再分发放行，未解析项如实列出。
 
 许可：本包代码随主仓许可；Noto Sans SC 见 fonts\OFL.txt（OFL）。
 本地语音转写（内嵌 sherpa-onnx × SenseVoice）随包：许可见 asruntime\…\LICENSE 与

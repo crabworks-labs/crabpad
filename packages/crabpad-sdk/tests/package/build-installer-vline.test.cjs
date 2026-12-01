@@ -37,7 +37,7 @@ function payloadFixture(t) {
     fs.writeFileSync(path.join(pkg, relative), bytes)
   }
   for (const relative of ['crabpad.exe', 'app-full-bundle.cjs', 'chrome-bundle.cjs', 'app-bundle.cjs', 'assets.manifest.json', 'README.md',
-    'fonts/NotoSansSC-Regular.ttf', 'plugins/crabpad-lang-rust/plugin.json', 'asr/models/sensevoice-small/model.int8.onnx',
+    'third-party/inventory.json', 'third-party/NOTICES.md', 'third-party/texts/a.txt', 'fonts/NotoSansSC-Regular.ttf', 'plugins/crabpad-lang-rust/plugin.json', 'asr/models/sensevoice-small/model.int8.onnx',
     'Data/portable.marker', 'Data/session.json']) write(relative, Buffer.alloc(1024, 1))
   const zip = path.join(root, 'crabpad-app-v0.1.0.zip')
   const setup = path.join(root, 'crabpad-app-v0.1.0.exe')
@@ -49,7 +49,7 @@ function payloadFixture(t) {
 test('installer payload gate: the package tree minus Data\\ is the expected payload', t => {
   const f = payloadFixture(t)
   const result = verifyInstallerPayload(f.pkg, f.setup, f.zip)
-  assert.equal(result.files, 9)
+  assert.equal(result.files, 12)
   assert.equal(result.excluded, 2, 'Data\\ is never embedded: the installed copy writes to %APPDATA%')
   assert.equal(result.zipSize, 10 * MiB)
   assert.equal(SETUP_SIZE_FLOOR, 0.4)
@@ -59,6 +59,9 @@ test('installer payload gate collapses when a required package file is absent', 
   const f = payloadFixture(t)
   fs.rmSync(path.join(f.pkg, 'chrome-bundle.cjs'))
   assert.throws(() => verifyInstallerPayload(f.pkg, f.setup, f.zip), /missing required package files: chrome-bundle\.cjs/)
+  // The license inventory is part of the shipped package: a Setup without NOTICES is not deliverable.
+  fs.rmSync(path.join(f.pkg, 'third-party/NOTICES.md'))
+  assert.throws(() => verifyInstallerPayload(f.pkg, f.setup, f.zip), /third-party\/NOTICES\.md/)
 })
 
 test('installer payload gate collapses when a whole asset family is empty', t => {
@@ -94,8 +97,9 @@ function buildFixture(t) {
   fs.mkdirSync(path.join(pkg, 'fonts'), { recursive: true })
   fs.mkdirSync(path.join(pkg, 'plugins', 'p'), { recursive: true })
   fs.mkdirSync(path.join(pkg, 'asr'), { recursive: true })
+  fs.mkdirSync(path.join(pkg, 'third-party'), { recursive: true })
   for (const relative of ['crabpad.exe', 'app-full-bundle.cjs', 'chrome-bundle.cjs', 'app-bundle.cjs', 'assets.manifest.json', 'README.md',
-    'fonts/f.ttf', 'plugins/p/plugin.json', 'asr/model.onnx']) fs.writeFileSync(path.join(pkg, relative), Buffer.alloc(1024, 1))
+    'third-party/inventory.json', 'third-party/NOTICES.md', 'fonts/f.ttf', 'plugins/p/plugin.json', 'asr/model.onnx']) fs.writeFileSync(path.join(pkg, relative), Buffer.alloc(1024, 1))
   fs.writeFileSync(path.join(distribution, 'crabpad-app-v0.1.0.zip'), Buffer.alloc(10 * MiB, 0))
   fs.mkdirSync(installer)
   return { scratch, distribution, pkg, installer, setup: path.join(installer, 'crabpad-app-v0.1.0.exe'), outDir: distribution }
