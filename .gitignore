@@ -17,7 +17,7 @@ ui/*.log
 # 根 .superpowers/ 已删除；批次证据落 .tmp/test-evidence/（下方 .tmp 规则覆盖）
 *.exe
 .zcode/
-
+.zwork
 # ui 冒烟沙箱（smoke-*.mjs 便携沙箱落盘点）
 /ui/target/
 
