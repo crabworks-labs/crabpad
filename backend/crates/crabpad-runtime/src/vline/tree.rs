@@ -78,8 +78,8 @@ impl StyleState {
                 let classes: Vec<&str> = node.prop("class").unwrap_or("").split_whitespace().collect();
                 let mut key = Tree::css_key(node, &classes, false, theme);
                 self.decorate(&mut key, tree, *id);
-                key.attrs.push(format!("__nth-child={}", index + 1));
-                key.attrs.push(format!("__nth-last-child={}", ids.len() - index));
+                key.nth_child = (index + 1) as u32;
+                key.nth_last_child = (ids.len() - index) as u32;
                 key
             }).collect::<Vec<_>>().into();
             for (index, id) in ids.iter().enumerate() { self.sibling_keys.insert(*id, (keys.clone(), index)); }
@@ -87,22 +87,27 @@ impl StyleState {
     }
 
     fn decorate(&self, key: &mut crate::vline::cssrules::Key, tree: &Tree, id: u32) {
+        use crate::vline::cssrules::PseudoFlags;
         let Some(node) = tree.get(id) else { return; };
-        if self.hover_chain.contains(&id) { key.attrs.push(":hover".into()); }
-        if self.active_chain.contains(&id) { key.attrs.push(":active".into()); }
-        if self.focus_self == Some(id) { key.attrs.push(":focus".into()); }
-        if self.focus_chain.contains(&id) { key.attrs.push(":focus-within".into()); }
-        if node.prop("disabled").is_some_and(|value| value != "false") { key.attrs.push(":disabled".into()); }
-        else { key.attrs.push(":enabled".into()); }
+        if self.hover_chain.contains(&id) { key.pseudos.insert(PseudoFlags::HOVER); }
+        if self.active_chain.contains(&id) { key.pseudos.insert(PseudoFlags::ACTIVE); }
+        if self.focus_self == Some(id) { key.pseudos.insert(PseudoFlags::FOCUS); }
+        if self.focus_chain.contains(&id) { key.pseudos.insert(PseudoFlags::FOCUS_WITHIN); }
+        if node.prop("disabled").is_some_and(|value| value != "false") { key.pseudos.insert(PseudoFlags::DISABLED); }
+        else { key.pseudos.insert(PseudoFlags::ENABLED); }
         if node.prop("checked").is_some_and(|value| value != "false")
-            || node.tag == "option" && node.prop("selected").is_some_and(|value| value != "false") { key.attrs.push(":checked".into()); }
+            || node.tag == "option" && node.prop("selected").is_some_and(|value| value != "false") {
+            key.pseudos.insert(PseudoFlags::CHECKED);
+        }
         let first = self.first_children.contains(&id);
         let last = self.last_children.contains(&id);
-        if first { key.attrs.push(":first-child".into()); }
-        if last { key.attrs.push(":last-child".into()); }
-        if first && last { key.attrs.push(":only-child".into()); }
+        if first { key.pseudos.insert(PseudoFlags::FIRST_CHILD); }
+        if last { key.pseudos.insert(PseudoFlags::LAST_CHILD); }
+        if first && last { key.pseudos.insert(PseudoFlags::ONLY_CHILD); }
         if node.text.is_empty() && node.children.iter().all(|child| tree.get(*child).is_none_or(|child|
-            child.kind == Kind::Comment || child.kind == Kind::Text && child.text.is_empty())) { key.attrs.push(":empty".into()); }
+            child.kind == Kind::Comment || child.kind == Kind::Text && child.text.is_empty())) {
+            key.pseudos.insert(PseudoFlags::EMPTY);
+        }
     }
 
     fn from_pointer(tree: &Tree, pointer: PointerState) -> Self {
@@ -333,6 +338,8 @@ pub struct Tree {
     pub nodes: Vec<Option<Node>>,
     /// 树根（挂 mount 容器的节点 id——容器本身也是树的一部分，id 通常 = 1）
     pub root: Option<u32>,
+    /// 每次回放变更 op 时单调递增，供帧级样式/布局/绘制缓存做 O(1) 脏检查。
+    revision: u64,
     /// `remove` 摘下的子树 id（含根本身），批末由 `sweep_detached` 按可达性回收。
     pending_sweep: Vec<u32>,
     /// 程序性聚焦请求（`el.focus()` → `q` op）。宿主下一帧取走并设为表单焦点；
@@ -343,7 +350,7 @@ pub struct Tree {
 impl Default for Tree {
     fn default() -> Self {
         let (styles, images) = (crate::vline::cssrules::StyleSet::default(), crate::render::image::ImageContext::default());
-        Self { styles, images, nodes: Vec::new(), root: None, pending_sweep: Vec::new(), pending_focus: None }
+        Self { styles, images, nodes: Vec::new(), root: None, revision: 0, pending_sweep: Vec::new(), pending_focus: None }
     }
 }
 
@@ -423,7 +430,16 @@ impl Tree {
     }
 
     pub fn with_resources(styles: crate::vline::cssrules::StyleSet, images: crate::render::image::ImageContext) -> Self {
-        Self { styles, images, nodes: Vec::new(), root: None, pending_sweep: Vec::new(), pending_focus: None }
+        Self { styles, images, nodes: Vec::new(), root: None, revision: 0, pending_sweep: Vec::new(), pending_focus: None }
+    }
+
+    /// 树内容版本号（每次 `apply` 非空变更或显式 `bump_revision` 递增）。
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     #[cfg(any(feature = "product-compat", test))]
@@ -466,6 +482,7 @@ impl Tree {
 
     /// 回放一条 op（解析后的形态；顺序语义对齐 JS nodeOps 调用序）
     pub fn apply(&mut self, op: &Op) {
+        self.revision = self.revision.wrapping_add(1);
         match op {
             Op::Create { id, tag } => {
                 if *id == 0 {
@@ -649,8 +666,8 @@ impl Tree {
         // A.3：老架构真实样式表（编译期规则表）的主题变量——三座主题各解一次
         let mut vars = std::collections::HashMap::new();
         let mut media_root=crate::vline::cssrules::Key::root(Self::theme_name(theme));
-        if self.styles.dark {media_root.attrs.push("__media-dark".into());}
-        if self.styles.reduced_motion {media_root.attrs.push("__media-reduced-motion".into());}
+        if self.styles.dark { media_root.pseudos.insert(crate::vline::cssrules::PseudoFlags::MEDIA_DARK); }
+        if self.styles.reduced_motion { media_root.pseudos.insert(crate::vline::cssrules::PseudoFlags::MEDIA_REDUCED_MOTION); }
         for sheet in [&self.styles.ua, &self.styles.components, &self.styles.author, &self.styles.theme] {
             vars.extend(sheet.theme_vars_at(&media_root,Some(vp)));
         }
@@ -687,8 +704,8 @@ impl Tree {
         let mut keyframes = super::animation::KeyframeSet::default();
         let vp=crate::vline::cssrules::Viewport {w:width.max(1.0),h:height.max(1.0)};
         let mut media_root=crate::vline::cssrules::Key::root(Self::theme_name(theme));
-        if self.styles.dark { media_root.attrs.push("__media-dark".into()); }
-        if self.styles.reduced_motion { media_root.attrs.push("__media-reduced-motion".into()); }
+        if self.styles.dark { media_root.pseudos.insert(crate::vline::cssrules::PseudoFlags::MEDIA_DARK); }
+        if self.styles.reduced_motion { media_root.pseudos.insert(crate::vline::cssrules::PseudoFlags::MEDIA_REDUCED_MOTION); }
         for sheet in [&self.styles.ua, &self.styles.components, &self.styles.author, &self.styles.theme] {
             sheet.collect_keyframes_at(&mut keyframes,Some(vp),std::slice::from_ref(&media_root));
         }
@@ -743,20 +760,23 @@ impl Tree {
         let mut cur_path = path.to_vec();
         cur_path.push(Self::css_key(node, &classes, is_root, theme));
         if is_root {
-            if self.styles.dark || theme==crate::vline::sheet::ThemeKind::Dark { cur_path.last_mut().unwrap().attrs.push("__media-dark".into()); }
-            if self.styles.reduced_motion { cur_path.last_mut().unwrap().attrs.push("__media-reduced-motion".into()); }
+            if self.styles.dark || theme==crate::vline::sheet::ThemeKind::Dark {
+                cur_path.last_mut().unwrap().pseudos.insert(crate::vline::cssrules::PseudoFlags::MEDIA_DARK);
+            }
+            if self.styles.reduced_motion {
+                cur_path.last_mut().unwrap().pseudos.insert(crate::vline::cssrules::PseudoFlags::MEDIA_REDUCED_MOTION);
+            }
         }
         // 运行期状态标记：hover/active 命中各自目标及祖先链，focus-within 同理。
-        // 状态标记放进 attrs 而非新字段——匹配键已有该通道（`:root` 同款）。
         if let Some(key) = cur_path.last_mut() {
             state.decorate(key, self, id);
             if let Some((keys, index)) = state.sibling_keys.get(&id) {
                 key.siblings = Some((keys.clone(), *index));
-                key.attrs.push(format!("__nth-child={}", index + 1));
-                key.attrs.push(format!("__nth-last-child={}", keys.len() - index));
+                key.nth_child = (*index + 1) as u32;
+                key.nth_last_child = (keys.len() - *index) as u32;
             } else if is_root {
-                key.attrs.push("__nth-child=1".into());
-                key.attrs.push("__nth-last-child=1".into());
+                key.nth_child = 1;
+                key.nth_last_child = 1;
             }
         }
         let mut applied = 0usize;
@@ -1137,6 +1157,9 @@ fn css_key(
         tag: if is_root { "body".to_string() } else { node.tag.clone() },
         id: node.prop("id").unwrap_or("").to_string(),
         classes: classes.iter().map(|c| c.to_string()).collect(),
+        pseudos: crate::vline::cssrules::PseudoFlags::default(),
+        nth_child: 0,
+        nth_last_child: 0,
         attrs: Vec::new(),
         siblings: None,
     };
@@ -1160,7 +1183,7 @@ fn css_key(
         }
     }
     if is_root {
-        k.attrs.push(":root".to_string());
+        k.pseudos.insert(crate::vline::cssrules::PseudoFlags::ROOT);
         if !matches!(theme, crate::vline::sheet::ThemeKind::Light) {
             k.attrs.push(format!("data-theme=\"{}\"", Tree::theme_name(theme)));
         }

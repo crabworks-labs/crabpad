@@ -19,6 +19,8 @@ pub struct VlineApp<H = VlineHost> {
     transitions: RefCell<super::animation::TransitionTimeline>,
     animations: RefCell<super::animation::AnimationTimeline>,
     mounted: Cell<bool>,
+    /// 上一次成功送达 JS `setRects` 的几何快照（完全一致时可直接跳过跨 QuickJS 边界调用）。
+    last_rects_payload: Option<String>,
 }
 
 impl VlineApp<VlineHost> {
@@ -46,7 +48,7 @@ impl<H: HostAccess> VlineApp<H> {
         let raw = host.runtime().take();
         let count = tree.replay(&parse_ops(&raw));
         log_ops("mount", &raw, count);
-        Self { tree, host, image_replies: HashMap::new(), transitions: RefCell::new(Default::default()), animations: RefCell::new(Default::default()), mounted: Cell::new(true) }
+        Self { tree, host, image_replies: HashMap::new(), transitions: RefCell::new(Default::default()), animations: RefCell::new(Default::default()), mounted: Cell::new(true), last_rects_payload: None }
     }
 
     pub fn host(&self) -> &H { &self.host }
@@ -108,6 +110,7 @@ impl<H: HostAccess> VlineApp<H> {
     pub fn sync(&mut self) -> usize {
         let raw = self.host.runtime().take();
         let count = self.tree.replay(&parse_ops(&raw));
+        if count > 0 { self.last_rects_payload = None; }
         log_ops("sync", &raw, count);
         count + self.sync_images()
     }
@@ -192,13 +195,19 @@ impl<H: HostAccess> VlineApp<H> {
 
     /// Extends existing geometry feedback with authoritative motion; no new
     /// bridge channel and no authored style values are synthesized in JavaScript.
+    ///
+    /// 直接拼装 JSON 字符串，避免原先 `rects_json_at` → `serde_json::from_str::<Value>` →
+    /// `serde_json::to_string` 的整树二次序列化/反序列化开销。
     pub fn frame_rects_json_at(&self, tree: &Tree, layout: &super::VLayout,
         width: f32, height: f32, dpi: f32, now: Option<std::time::Instant>) -> String {
-        let raw = layout.rects_json_at(width, height, dpi);
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) else { return raw };
+        use std::fmt::Write as _;
+        let mut raw = layout.rects_json_at(width, height, dpi);
+        if !raw.ends_with('}') { return raw; }
+        raw.pop();
+        raw.push_str(",\"frames\":{");
         let scale = if dpi.is_finite() && dpi > 0.0 { dpi } else { 1.0 };
         let (transitions, animations) = (self.transitions.borrow(), self.animations.borrow());
-        let mut frames = serde_json::Map::new();
+        let mut first = true;
         for &id in layout.rects.keys() {
             let Some(node) = tree.get(id).filter(|node| node.prop("__nativeFrameObserver") == Some("true")) else { continue };
             let transition = now.map(|time| transitions.motion_info(id, time)).unwrap_or_default();
@@ -206,19 +215,34 @@ impl<H: HostAccess> VlineApp<H> {
             let rect = layout.flow_rect(tree, id).unwrap_or(layout.rects[&id]);
             let transform = node.style.transform.as_ref().and_then(|transform| transform.resolve([rect.w, rect.h])).unwrap_or_default();
             let matrix = layout.transform(id).0;
-            frames.insert(id.to_string(), serde_json::json!({
+            if let Ok(entry) = serde_json::to_string(&serde_json::json!({
                 "transitions": transition, "animations": animation,
                 "box": [rect.x / scale, rect.y / scale, rect.w / scale, rect.h / scale],
                 "transform": [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4] / scale, matrix[5] / scale],
                 "ownTransform": [transform.0[0], transform.0[1], transform.0[2], transform.0[3], transform.0[4] / scale, transform.0[5] / scale],
-            }));
+            })) {
+                if !first { raw.push(','); }
+                first = false;
+                let _ = write!(&mut raw, "\"{id}\":{entry}");
+            }
         }
-        value["frames"] = serde_json::Value::Object(frames);
-        serde_json::to_string(&value).unwrap_or(raw)
+        raw.push_str("}}");
+        raw
     }
 
     pub fn has_set_rects(&self) -> bool { self.host.runtime().has_fn("setRects") }
-    pub fn set_rects(&mut self, json: &str) -> usize { self.call_str("setRects", json) }
+    pub fn set_rects(&mut self, json: &str) -> usize {
+        if self.last_rects_payload.as_deref() == Some(json) {
+            return 0;
+        }
+        let ops = self.call_str("setRects", json);
+        if ops == 0 {
+            self.last_rects_payload = Some(json.to_string());
+        } else {
+            self.last_rects_payload = None;
+        }
+        ops
+    }
     pub fn has_pump_timers(&self) -> bool { self.host.runtime().has_fn("pumpTimers") }
     pub fn pump_timers(&mut self) -> usize { self.call_void("pumpTimers") }
     pub fn timer_wait_ms(&self) -> String { self.host.runtime().call_str_ret("timerWaitMs", "") }

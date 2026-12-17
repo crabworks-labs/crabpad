@@ -88,11 +88,12 @@ impl VLayout {
     ) -> Option<Self> {
         let root = tree.root?;
 
-        // 1. 创建全部 taffy 节点（递归 dfs，map id → NodeId）
+        // 1. 创建全部 taffy 节点（递归 dfs，map id → NodeId，并顺手收集后处理 pass 候选）
         let mut taffy = TaffyTree::<MeasureContext>::new();
         let mut tmap: HashMap<u32, NodeId> = HashMap::new();
         let mut text_map = HashMap::new();
-        create_nodes(&mut taffy, tree, root, &mut tmap, &mut text_map)?;
+        let mut hints = LayoutPassHints::default();
+        create_nodes(&mut taffy, tree, root, &mut tmap, &mut text_map, &mut hints)?;
 
         // 2. 设置父子关系（必须先有所有节点）
         set_children(&mut taffy, tree, root, &tmap, &text_map)?;
@@ -112,15 +113,9 @@ impl VLayout {
             }
         };
         let t_root = tmap[&root];
-        compute_layout(&mut taffy, tree, t_root, (viewport_w, viewport_h), font_ref)?;
-        resolve_containing_blocks(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-        resolve_calc_insets(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-        resolve_shrink_to_fit_widths(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-        resolve_calc_insets(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-        resolve_block_percentage_padding(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-        // Width/padding reflow can change an auto-height fixed box after its bottom
-        // inset was translated into a parent-relative top. Reanchor the final box.
-        resolve_containing_blocks(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
+        let mut measure_cache = MeasureCache::default();
+        compute_layout(&mut taffy, tree, t_root, (viewport_w, viewport_h), font_ref, &mut measure_cache)?;
+        run_layout_post_passes(&mut taffy, tree, &tmap, &hints, t_root, (viewport_w, viewport_h), font_ref, &mut measure_cache)?;
 
         // 4. 收集绝对 rects（DFS，父绝对 + 父 padding + taffy location）
         let mut rects = HashMap::new();
@@ -130,14 +125,9 @@ impl VLayout {
         // 单元格之间没有「同列等宽」约束。先按首遍实测 + `<col>` 声明算出列宽，
         // 再回填到单元格重算一遍（naive 的表头/表体是两张独立 `<table>`，
         // 不回填就会各按内容宽度错开）。无表格或列宽已一致时跳过第二遍。
-        if apply_table_layout(&mut taffy, tree, root, &tmap, &rects) {
-            compute_layout(&mut taffy, tree, t_root, (viewport_w, viewport_h), font_ref)?;
-            resolve_containing_blocks(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-            resolve_calc_insets(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-            resolve_shrink_to_fit_widths(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-            resolve_calc_insets(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-            resolve_block_percentage_padding(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
-            resolve_containing_blocks(&mut taffy, tree, &tmap, t_root, (viewport_w, viewport_h), font_ref)?;
+        if !hints.tables.is_empty() && apply_table_layout(&mut taffy, tree, &hints.tables, &tmap, &rects) {
+            compute_layout(&mut taffy, tree, t_root, (viewport_w, viewport_h), font_ref, &mut measure_cache)?;
+            run_layout_post_passes(&mut taffy, tree, &tmap, &hints, t_root, (viewport_w, viewport_h), font_ref, &mut measure_cache)?;
             rects.clear();
             collect_rects(&taffy, tree, root, t_root, &tmap, [0.0; 2], [0.0; 2], &mut rects);
         }
@@ -207,15 +197,19 @@ impl VLayout {
             normal_text_widths,
             layout_sizes,
             scroll_states: HashMap::new(),
-            has_sticky: tree.nodes.iter().flatten().any(|node| node.style.position == Some(PositionKind::Sticky)),
+            has_sticky: hints.has_sticky,
             sticky_shifts: HashMap::new(),
             cursors,
             viewport: (viewport_w, viewport_h),
             frame_ctx,
             transforms: HashMap::new(),
         };
-        layout.resolve_sticky(tree);
-        layout.resolve_transforms(tree);
+        if layout.has_sticky {
+            layout.resolve_sticky(tree);
+        }
+        if hints.has_transform {
+            layout.resolve_transforms(tree);
+        }
         Some(layout)
     }
 
@@ -839,6 +833,36 @@ struct MeasureContext {
     anonymous_text: bool,
 }
 
+/// 单次布局构建期内的文本度量缓存，消除多遍后处理（含 shrink-to-fit / calc / 表格重排）
+/// 对同一 `(node_id, anonymous_text, width_bits)` 的重复 `cosmic_text` 塑形。
+#[derive(Default)]
+struct MeasureCache {
+    entries: HashMap<(u32, bool, u32), Size<f32>>,
+}
+
+impl MeasureCache {
+    #[inline]
+    fn key(id: u32, anonymous_text: bool, width: Option<f32>) -> (u32, bool, u32) {
+        let w_bits = match width {
+            Some(w) if w.is_finite() => w.to_bits(),
+            _ => u32::MAX,
+        };
+        (id, anonymous_text, w_bits)
+    }
+
+    #[inline]
+    fn get(&self, id: u32, anonymous_text: bool, width: Option<f32>) -> Option<Size<f32>> {
+        self.entries.get(&Self::key(id, anonymous_text, width)).copied()
+    }
+
+    #[inline]
+    fn insert(&mut self, id: u32, anonymous_text: bool, width: Option<f32>, size: Size<f32>) {
+        if self.entries.len() < 8192 {
+            self.entries.insert(Self::key(id, anonymous_text, width), size);
+        }
+    }
+}
+
 /// 跑一遍 taffy 布局。抽成函数是因为表格要算两遍（先量、再按列宽回填重算）。
 fn compute_layout(
     taffy: &mut TaffyTree<MeasureContext>,
@@ -846,16 +870,17 @@ fn compute_layout(
     t_root: NodeId,
     viewport: (f32, f32),
     font_ref: &mut FontSystem,
+    cache: &mut MeasureCache,
 ) -> Option<()> {
     compute_layout_in_space(taffy, tree, t_root, Size {
         width: AvailableSpace::Definite(viewport.0),
         height: AvailableSpace::Definite(viewport.1),
-    }, font_ref)
+    }, font_ref, cache)
 }
 
 fn compute_layout_in_space(
     taffy: &mut TaffyTree<MeasureContext>, tree: &Tree, root: NodeId,
-    available: Size<AvailableSpace>, font_ref: &mut FontSystem,
+    available: Size<AvailableSpace>, font_ref: &mut FontSystem, cache: &mut MeasureCache,
 ) -> Option<()> {
     taffy
         .compute_layout_with_measure(
@@ -865,6 +890,13 @@ fn compute_layout_in_space(
                 taffy::compute_leaf_layout(input, tstyle, |_, _| 0.0, |known, available| {
                     let Some(context) = context.as_deref().copied() else { return Size::ZERO };
                     let id = context.id;
+                    let width = known.width.or_else(|| match available.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        _ => None,
+                    });
+                    if let Some(cached) = cache.get(id, context.anonymous_text, width) {
+                        return cached;
+                    }
                     let Some(node) = tree.get(id) else { return Size::ZERO };
                     // M3.2：select 按**最长选项**量宽（浏览器同观感——宽度不随
                     // 选中项变化），绘制文本仍是选中项标签（node.text）。
@@ -893,29 +925,31 @@ fn compute_layout_in_space(
                         } else {
                             0.0
                         };
-                        return if node.tag == "input" {
-                            Some(Size { width: 0.0, height: line })
+                        let measured = if node.tag == "input" {
+                            Size { width: 0.0, height: line }
                         } else if node.tag == "textarea" {
-                            Some(Size { width: 0.0, height: line * rows })
+                            Size { width: 0.0, height: line * rows }
                         } else {
-                            None
-                        }
-                        .unwrap_or(Size::ZERO);
+                            Size::ZERO
+                        };
+                        cache.insert(id, context.anonymous_text, width, measured);
+                        return measured;
                     }
-                    let width = known.width.or_else(|| match available.width {
-                        AvailableSpace::Definite(w) => Some(w),
-                        _ => None,
-                    });
                     if let Some(buffer) = crate::vline::paint::static_text_buffer(tree, id, font_ref, width) {
-                        if buffer.lines.iter().all(|line| line.text().is_empty()) { return Size::ZERO; }
-                        let (mut max_width, mut height) = (0.0_f32, 0.0_f32);
-                        for run in buffer.layout_runs() {
-                            max_width = max_width.max(run.line_w);
-                            height = height.max(run.line_top + run.line_height);
-                        }
-                        // Keep the existing intrinsic width rounding. The buffer always
-                        // contains full normalized text, irrespective of text-overflow.
-                        return Size { width: max_width.ceil() + 1.0, height };
+                        let measured = if buffer.lines.iter().all(|line| line.text().is_empty()) {
+                            Size::ZERO
+                        } else {
+                            let (mut max_width, mut height) = (0.0_f32, 0.0_f32);
+                            for run in buffer.layout_runs() {
+                                max_width = max_width.max(run.line_w);
+                                height = height.max(run.line_top + run.line_height);
+                            }
+                            // Keep the existing intrinsic width rounding. The buffer always
+                            // contains full normalized text, irrespective of text-overflow.
+                            Size { width: max_width.ceil() + 1.0, height }
+                        };
+                        cache.insert(id, context.anonymous_text, width, measured);
+                        return measured;
                     }
                     let mut buffer = Buffer::new(&mut *font_ref, Metrics::new(size, line));
                     buffer.set_size(width.filter(|w| *w > 0.0), None);
@@ -935,8 +969,10 @@ fn compute_layout_in_space(
                     // select 的 ▾ 画在 padding 之内（paint.rs 同源），这里把箭头宽度
                     // 预留进量宽，否则最长选项标签会顶到箭头底下。
                     let arrow = if node.tag == "select" { size * 0.9 } else { 0.0 };
-                    let width = if context.anonymous_text { max_width } else { max_width.ceil() + 1.0 };
-                    Size { width: width + arrow, height: rows.max(1) as f32 * line }
+                    let width_out = if context.anonymous_text { max_width } else { max_width.ceil() + 1.0 };
+                    let measured = Size { width: width_out + arrow, height: rows.max(1) as f32 * line };
+                    cache.insert(id, context.anonymous_text, width, measured);
+                    measured
                 })
             },
         )
@@ -963,18 +999,13 @@ fn compute_layout_in_space(
 fn apply_table_layout(
     taffy: &mut TaffyTree<MeasureContext>,
     tree: &Tree,
-    root: u32,
+    tables: &[u32],
     tmap: &HashMap<u32, NodeId>,
     rects: &HashMap<u32, AbsRect>,
 ) -> bool {
     let mut changed = false;
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        let Some(node) = tree.get(id) else { continue };
-        if node.tag.eq_ignore_ascii_case("table") {
-            changed |= apply_one_table(taffy, tree, id, tmap, rects);
-        }
-        stack.extend(node.children.iter().copied());
+    for &id in tables {
+        changed |= apply_one_table(taffy, tree, id, tmap, rects);
     }
     changed
 }
@@ -1228,12 +1259,62 @@ fn collect_col_specs(tree: &Tree, table_id: u32) -> Vec<Option<style::Dim>> {
     out
 }
 
+/// 建树期顺手收集的布局后处理候选与特性标志，避免每帧 6~7 遍无条件全表扫描 `HashMap`。
+#[derive(Default)]
+struct LayoutPassHints {
+    abs_or_fixed: Vec<(u32, NodeId)>,
+    calc_or_math: Vec<(u32, NodeId)>,
+    shrink_to_fit: Vec<(u32, NodeId)>,
+    pct_padding: Vec<(u32, NodeId)>,
+    tables: Vec<u32>,
+    has_sticky: bool,
+    has_transform: bool,
+}
+
+fn run_layout_post_passes(
+    taffy: &mut TaffyTree<MeasureContext>,
+    tree: &Tree,
+    tmap: &HashMap<u32, NodeId>,
+    hints: &LayoutPassHints,
+    t_root: NodeId,
+    viewport: (f32, f32),
+    font_ref: &mut FontSystem,
+    cache: &mut MeasureCache,
+) -> Option<()> {
+    if !hints.abs_or_fixed.is_empty() {
+        resolve_containing_blocks(taffy, tree, tmap, &hints.abs_or_fixed, t_root, viewport, font_ref, cache)?;
+    }
+    if !hints.calc_or_math.is_empty() {
+        resolve_calc_insets(taffy, tree, tmap, &hints.calc_or_math, t_root, viewport, font_ref, cache)?;
+    }
+    let shrink_ran = if !hints.shrink_to_fit.is_empty() {
+        resolve_shrink_to_fit_widths(taffy, tree, tmap, hints, t_root, viewport, font_ref, cache)?
+    } else {
+        false
+    };
+    if shrink_ran && !hints.calc_or_math.is_empty() {
+        resolve_calc_insets(taffy, tree, tmap, &hints.calc_or_math, t_root, viewport, font_ref, cache)?;
+    }
+    let pad_ran = if !hints.pct_padding.is_empty() {
+        resolve_block_percentage_padding(taffy, tree, &hints.pct_padding, t_root, viewport, font_ref, cache)?
+    } else {
+        false
+    };
+    // Width/padding reflow can change an auto-height fixed box after its bottom
+    // inset was translated into a parent-relative top. Reanchor the final box.
+    if !hints.abs_or_fixed.is_empty() && (shrink_ran || pad_ran || !hints.calc_or_math.is_empty()) {
+        resolve_containing_blocks(taffy, tree, tmap, &hints.abs_or_fixed, t_root, viewport, font_ref, cache)?;
+    }
+    Some(())
+}
+
 fn create_nodes(
     taffy: &mut TaffyTree<MeasureContext>,
     tree: &Tree,
     id: u32,
     map: &mut HashMap<u32, NodeId>,
     text_map: &mut HashMap<u32, NodeId>,
+    hints: &mut LayoutPassHints,
 ) -> Option<NodeId> {
     if !shown(tree, id) {
         return None;
@@ -1256,6 +1337,38 @@ fn create_nodes(
         && matches!(style.display, taffy::Display::Flex | taffy::Display::Grid);
     let tid = taffy.new_leaf_with_context(style, MeasureContext { id, anonymous_text: false }).ok()?;
     map.insert(id, tid);
+
+    let ns = &node.style;
+    if matches!(ns.position, Some(PositionKind::Absolute) | Some(PositionKind::Fixed)) {
+        hints.abs_or_fixed.push((id, tid));
+        if ns.position == Some(PositionKind::Absolute)
+            && matches!(ns.width, None | Some(style::Dim::Auto))
+            && (matches!(ns.inset[1], None | Some(style::Dim::Auto))
+                || matches!(ns.inset[3], None | Some(style::Dim::Auto)))
+        {
+            hints.shrink_to_fit.push((id, tid));
+        }
+    } else if ns.position == Some(PositionKind::Sticky) {
+        hints.has_sticky = true;
+    }
+    if ns.inset_calc.iter().any(Option::is_some)
+        || ns.size_calc.iter().any(Option::is_some)
+        || ns.size_math.iter().any(Option::is_some)
+    {
+        hints.calc_or_math.push((id, tid));
+    }
+    if !matches!(ns.position, Some(PositionKind::Absolute) | Some(PositionKind::Fixed))
+        && (0..4).any(|edge| matches!(ns.padding_value(edge), style::Dim::Percent(_)))
+    {
+        hints.pct_padding.push((id, tid));
+    }
+    if ns.transform.is_some() {
+        hints.has_transform = true;
+    }
+    if node.tag.eq_ignore_ascii_case("table") {
+        hints.tables.push(id);
+    }
+
     if anonymous_text {
         let text = taffy.new_leaf_with_context(taffy::Style::default(),
             MeasureContext { id, anonymous_text: true }).ok()?;
@@ -1267,7 +1380,7 @@ fn create_nodes(
         return Some(tid);
     }
     for &c in &node.children {
-        create_nodes(taffy, tree, c, map, text_map);
+        create_nodes(taffy, tree, c, map, text_map, hints);
     }
     Some(tid)
 }
@@ -1299,24 +1412,18 @@ fn set_children(
 /// 用隔离副本测量两端内禀宽，真实树仍保留子项 basis（定宽 flex 等分不受影响）。
 fn resolve_shrink_to_fit_widths(
     taffy: &mut TaffyTree<MeasureContext>, tree: &Tree, map: &HashMap<u32, NodeId>,
-    root: NodeId, viewport: (f32, f32), font: &mut FontSystem,
-) -> Option<()> {
+    hints: &LayoutPassHints, root: NodeId, viewport: (f32, f32), font: &mut FontSystem,
+    cache: &mut MeasureCache,
+) -> Option<bool> {
     let mut pending = Vec::new();
-    for (&id, &tid) in map {
-        let style = &tree.get(id)?.style;
-        if style.position != Some(PositionKind::Absolute)
-            || !matches!(style.width, None | Some(style::Dim::Auto))
-            || (!matches!(style.inset[1], None | Some(style::Dim::Auto))
-                && !matches!(style.inset[3], None | Some(style::Dim::Auto))) {
-            continue;
-        }
+    for &(id, tid) in &hints.shrink_to_fit {
         let Some(parent) = taffy.parent(tid) else { continue };
         let mut depth = 0;
         let mut ancestor = Some(parent);
         while let Some(p) = ancestor { depth += 1; ancestor = taffy.parent(p); }
         pending.push((depth, id, tid));
     }
-    if pending.is_empty() { return Some(()); }
+    if pending.is_empty() { return Some(false); }
     // 内禀探针始终从作者宽度出发，不读取此前回填的 used width；只克隆一次，
     // 避免每个浮层两次全树复制。真实树上的 basis/overflow 不作任何改写。
     let mut intrinsic_tree = taffy.clone();
@@ -1362,7 +1469,7 @@ fn resolve_shrink_to_fit_widths(
             let available = if index == 0 { AvailableSpace::MinContent } else { AvailableSpace::MaxContent };
             compute_layout_in_space(&mut intrinsic_tree, tree, tid, Size {
                 width: available, height: AvailableSpace::Definite(viewport.1),
-            }, font)?;
+            }, font, cache)?;
             intrinsic[index] = intrinsic_tree.unrounded_layout(tid).size.width;
         }
         intrinsic_tree.set_style(tid, saved).ok()?;
@@ -1375,26 +1482,25 @@ fn resolve_shrink_to_fit_widths(
         let mut st = taffy.style(tid).ok()?.clone();
         st.size.width = Dimension::length((want - adjustment).max(0.0));
         taffy.set_style(tid, st).ok()?;
-        compute_layout(taffy, tree, root, viewport, font)?;
+        compute_layout(taffy, tree, root, viewport, font, cache)?;
         // 上一层 auto 宽度改变后，先兑现依赖它的 calc 拉伸，再处理更深层浮层。
-        resolve_calc_insets(taffy, tree, map, root, viewport, font)?;
+        if !hints.calc_or_math.is_empty() {
+            resolve_calc_insets(taffy, tree, map, &hints.calc_or_math, root, viewport, font, cache)?;
+        }
     }
-    Some(())
+    Some(true)
 }
 
 /// Taffy 0.14 block 子项预计算 content-box 尺寸时，四边百分比 padding
 /// 错按 Size 的两轴解析（上下取父高度）。CSS 四边都取包含块宽；在库边界
 /// 按深度把这类值定成长度，再让 Taffy 自己重算尺寸与子项位置。
 fn resolve_block_percentage_padding(
-    taffy: &mut TaffyTree<MeasureContext>, tree: &Tree, map: &HashMap<u32, NodeId>,
+    taffy: &mut TaffyTree<MeasureContext>, tree: &Tree, candidates: &[(u32, NodeId)],
     root: NodeId, viewport: (f32, f32), font: &mut FontSystem,
-) -> Option<()> {
+    cache: &mut MeasureCache,
+) -> Option<bool> {
     let mut pending = Vec::new();
-    for (&id, &tid) in map {
-        let node = tree.get(id)?;
-        if !(0..4).any(|edge| matches!(node.style.padding_value(edge), style::Dim::Percent(_))) {
-            continue;
-        }
+    for &(id, tid) in candidates {
         let Some(parent) = taffy.parent(tid) else { continue };
         if taffy.style(parent).ok()?.display != taffy::Display::Block
             || taffy.style(tid).ok()?.position == taffy::Position::Absolute {
@@ -1405,7 +1511,9 @@ fn resolve_block_percentage_padding(
         while let Some(p) = ancestor { depth += 1; ancestor = taffy.parent(p); }
         pending.push((depth, id, tid, parent));
     }
+    if pending.is_empty() { return Some(false); }
     pending.sort_by_key(|&(depth, id, _, _)| (depth, id));
+    let mut any_changed = false;
     for (_, id, tid, parent) in pending {
         let parent_layout = taffy.unrounded_layout(parent);
         let width = (parent_layout.size.width - parent_layout.border.left - parent_layout.border.right
@@ -1421,11 +1529,12 @@ fn resolve_block_percentage_padding(
             }
         }
         if changed {
+            any_changed = true;
             taffy.set_style(tid, st).ok()?;
-            compute_layout(taffy, tree, root, viewport, font)?;
+            compute_layout(taffy, tree, root, viewport, font, cache)?;
         }
     }
-    Some(())
+    Some(any_changed)
 }
 
 /// CSS 包含块修正（批准计划 §4「absolute 包含块跨 static 祖先、fixed 与视口」）。
@@ -1441,16 +1550,17 @@ fn resolve_containing_blocks(
     taffy: &mut TaffyTree<MeasureContext>,
     tree: &Tree,
     map: &HashMap<u32, NodeId>,
+    candidates: &[(u32, NodeId)],
     t_root: NodeId,
     viewport: (f32, f32),
     font: &mut FontSystem,
+    cache: &mut MeasureCache,
 ) -> Option<()> {
     // 每个待修正节点：CSS 期望盒 = f(包含块盒, 声明)。深度分组：父先修正，
     // 子在修正后的盒上继续。
     let mut pending = Vec::new();
-    for (&id, &tid) in map {
+    for &(id, tid) in candidates {
         let Some(node) = tree.get(id) else { continue };
-        if !matches!(node.style.position, Some(PositionKind::Absolute) | Some(PositionKind::Fixed)) { continue; }
         let is_fixed = node.style.position == Some(PositionKind::Fixed);
         // 包含块（引擎 id）：fixed 只认 transform 祖先；absolute 认定位或
         // transform 祖先。都不满足 → ICB（视口）。
@@ -1561,7 +1671,7 @@ fn resolve_containing_blocks(
             }
             if st != previous { changed = true; taffy.set_style(tid, st).ok()?; }
         }
-        if changed { compute_layout(taffy, tree, t_root, viewport, font)?; }
+        if changed { compute_layout(taffy, tree, t_root, viewport, font, cache)?; }
         start = end;
     }
     Some(())
@@ -1584,19 +1694,20 @@ fn resolve_calc_insets(
     taffy: &mut TaffyTree<MeasureContext>,
     tree: &Tree,
     map: &HashMap<u32, NodeId>,
+    candidates: &[(u32, NodeId)],
     t_root: NodeId,
     viewport: (f32, f32),
     font: &mut FontSystem,
-) -> Option<()> {    let mut pending = Vec::new();
-    for (&id, &tid) in map {
-        let node = tree.get(id)?;
-        if node.style.inset_calc.iter().chain(node.style.size_calc.iter()).all(Option::is_none)
-            && node.style.size_math.iter().all(Option::is_none) { continue; }
+    cache: &mut MeasureCache,
+) -> Option<()> {
+    let mut pending = Vec::with_capacity(candidates.len());
+    for &(id, tid) in candidates {
         let mut depth = 0;
         let mut parent = taffy.parent(tid);
         while let Some(p) = parent { depth += 1; parent = taffy.parent(p); }
         pending.push((depth, id, tid));
     }
+    if pending.is_empty() { return Some(()); }
     pending.sort_by_key(|&(depth, id, _)| (depth, id));
     let mut start = 0;
     while start < pending.len() {
@@ -1655,7 +1766,7 @@ fn resolve_calc_insets(
             if st != previous { taffy.set_style(tid, st).ok()?; }
             end += 1;
         }
-        if changed { compute_layout(taffy, tree, t_root, viewport, font)?; }
+        if changed { compute_layout(taffy, tree, t_root, viewport, font, cache)?; }
         start = end;
     }
     Some(())
@@ -2173,18 +2284,20 @@ mod tests {
         let mut taffy = TaffyTree::<MeasureContext>::new();
         let mut map = HashMap::new();
         let mut text_map = HashMap::new();
-        create_nodes(&mut taffy, &tree, 1, &mut map, &mut text_map).unwrap();
+        let mut hints = LayoutPassHints::default();
+        create_nodes(&mut taffy, &tree, 1, &mut map, &mut text_map, &mut hints).unwrap();
         set_children(&mut taffy, &tree, 1, &map, &text_map).unwrap();
         let root = map[&1];
         let mut font = FontSystem::new_with_locale_and_db("en-US".into(), Default::default());
-        compute_layout(&mut taffy, &tree, root, (400.0, 300.0), &mut font).unwrap();
-        resolve_containing_blocks(&mut taffy, &tree, &map, root, (400.0, 300.0), &mut font).unwrap();
-        resolve_calc_insets(&mut taffy, &tree, &map, root, (400.0, 300.0), &mut font).unwrap();
-        compute_layout(&mut taffy, &tree, root, (400.0, 300.0), &mut font).unwrap();
+        let mut cache = MeasureCache::default();
+        compute_layout(&mut taffy, &tree, root, (400.0, 300.0), &mut font, &mut cache).unwrap();
+        resolve_containing_blocks(&mut taffy, &tree, &map, &hints.abs_or_fixed, root, (400.0, 300.0), &mut font, &mut cache).unwrap();
+        resolve_calc_insets(&mut taffy, &tree, &map, &hints.calc_or_math, root, (400.0, 300.0), &mut font, &mut cache).unwrap();
+        compute_layout(&mut taffy, &tree, root, (400.0, 300.0), &mut font, &mut cache).unwrap();
         let final_fixed = *taffy.unrounded_layout(map[&3]);
         let final_math = *taffy.unrounded_layout(map[&4]);
-        resolve_containing_blocks(&mut taffy, &tree, &map, root, (400.0, 300.0), &mut font).unwrap();
-        resolve_calc_insets(&mut taffy, &tree, &map, root, (400.0, 300.0), &mut font).unwrap();
+        resolve_containing_blocks(&mut taffy, &tree, &map, &hints.abs_or_fixed, root, (400.0, 300.0), &mut font, &mut cache).unwrap();
+        resolve_calc_insets(&mut taffy, &tree, &map, &hints.calc_or_math, root, (400.0, 300.0), &mut font, &mut cache).unwrap();
         for id in [1, 2, 3, 4] {
             assert!(!taffy.dirty(map[&id]).unwrap(), "settled correction must retain cache for id={id}; no-value-change writes cannot invalidate its ancestors");
         }

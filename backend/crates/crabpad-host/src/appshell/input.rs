@@ -63,6 +63,10 @@ impl LogSelection {
         tree.get(body).filter(|node| has_class(node, "log-rows"))?.prop("data-log-text-revision")?.parse().ok()
     }
 
+    pub(super) fn cache_key(&self) -> (u32, u64, (u32, usize), (u32, usize)) {
+        (self.body, self.revision, (self.anchor.id, self.anchor.byte), (self.head.id, self.head.byte))
+    }
+
     pub(super) fn is_current(&self, tree: &Tree) -> bool {
         Self::revision(tree, self.body) == Some(self.revision) && crate::input::PointerTracker::connected(tree, self.body)
     }
@@ -325,7 +329,7 @@ impl AppShell {
         if overlay {
             crate::vline::tree::PointerState { hover: self.hover_overlay, focus: None, active: None }
         } else {
-            crate::vline::tree::PointerState { hover: self.hover, focus: self.focus, active: None }
+            crate::vline::tree::PointerState { hover: self.hover, focus: self.focus, active: self.active_target }
         }
     }
 

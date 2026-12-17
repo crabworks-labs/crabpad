@@ -370,22 +370,28 @@ impl Renderer {
     }
 
     /// 离屏路径（--bench / --shot 回读）：同一套管线，Rgba8Unorm 目标。
+    /// 进程内复用同一个 `Instance` / `Adapter`，避免多线程并行创建/销毁 Vulkan ICD 实例时
+    /// 在 Windows 驱动层偶发 `adapter: NotFound`，同时省去重复物理设备枚举开销。
     pub fn new_offscreen(width: u32, height: u32) -> Self {
-        let instance = wgpu::Instance::new(InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            flags: wgpu::InstanceFlags::default(),
-            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options: wgpu::BackendOptions::default(),
-            display: None,
+        static OFFSCREEN_ADAPTER: std::sync::OnceLock<(wgpu::Instance, wgpu::Adapter)> = std::sync::OnceLock::new();
+        let (_, adapter) = OFFSCREEN_ADAPTER.get_or_init(|| {
+            let instance = wgpu::Instance::new(InstanceDescriptor {
+                backends: wgpu::Backends::all(),
+                flags: wgpu::InstanceFlags::default(),
+                memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                backend_options: wgpu::BackendOptions::default(),
+                display: None,
+            });
+            let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            }))
+            .expect("adapter");
+            (instance, adapter)
         });
-        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
-        .expect("adapter");
-        let (device, queue) = Self::device(&adapter);
+        let (device, queue) = Self::device(adapter);
         let mut r = Self::build(device, queue, TextureFormat::Rgba8Unorm);
         r.config.width = width.max(1);
         r.config.height = height.max(1);

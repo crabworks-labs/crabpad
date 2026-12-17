@@ -9,6 +9,66 @@ pub use keyboard::{KeyboardInput, key_name, key_code, key_location};
 pub use focus::{focusable, tab_order, tab_index, text_control, checkable, radio_group};
 pub use pointer::{PointerTracker, PointerKind, PointerEvent};
 
+/// 双宿主（`crabpad-host` 与 `crabpad-native`）共享的输入与焦点会话状态机。
+/// 统一托管表单焦点、IME 组合态、`:active` 按下目标与节点卸载/不可见时的清理，
+/// 消除双宿主各写一份校验与状态同步逻辑的漂移。
+#[derive(Clone, Debug, Default)]
+pub struct InputSession {
+    pub focus: Option<u32>,
+    pub active: Option<u32>,
+    pub form: Option<FocusedInput>,
+}
+
+impl InputSession {
+    pub fn pointer_state(&self, hover: Option<u32>) -> crate::vline::tree::PointerState {
+        crate::vline::tree::PointerState {
+            hover,
+            focus: self.focus,
+            active: self.active,
+        }
+    }
+
+    pub fn set_active(&mut self, target: Option<u32>) -> bool {
+        if self.active == target { return false; }
+        self.active = target;
+        true
+    }
+
+    pub fn clear_active(&mut self) -> bool {
+        self.set_active(None)
+    }
+
+    /// 帧前同步：若当前表单节点已从树上卸载则清空焦点；若受控 `__inputValue` 变化则同步文本。
+    pub fn sync_form_with_tree(&mut self, tree: &crate::vline::Tree) {
+        let Some(id) = self.form.as_ref().map(|f| f.id) else { return };
+        match tree.get(id).map(|n| n.prop("__inputValue").unwrap_or("").to_string()) {
+            None => {
+                self.form = None;
+                self.focus = None;
+            }
+            Some(v) => {
+                if let Some(f) = self.form.as_mut() {
+                    if f.input.text() != v {
+                        f.input = TextInput::new(v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 布局后校验：若表单节点不再连通或已不可见（无 layout rect），立即清理焦点与表单态。
+    pub fn validate_layout(&mut self, tree: &crate::vline::Tree, layout: &crate::vline::VLayout) -> bool {
+        let valid = self.form.as_ref().is_some_and(|form| {
+            PointerTracker::connected(tree, form.id) && layout.rects.contains_key(&form.id)
+        });
+        if self.form.is_some() && !valid {
+            self.form = None;
+            self.focus = None;
+        }
+        valid
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FocusedInput { pub id: u32, pub input: TextInput }
 

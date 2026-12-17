@@ -205,8 +205,62 @@ pub fn paint_with_form_traced(
         &mut out,
         form,
     );
-    coalesce_rounded_scopes(&mut out,trace);
+    coalesce_rounded_scopes(&mut out,trace.as_deref_mut());
+    fold_single_quad_opacity(&mut out, trace);
     out
+}
+
+/// 合成遮罩快路径折叠：对顶层（无外层嵌套 opacity 组）且「`PushOpacity(a)` 仅包裹单个 `Quad(idx)`
+/// 后立即 `PopOpacity`」的无重叠叶子节点，直接将透明度乘入 `QuadInstance` 的 alpha，
+/// 消除一次离屏 RenderPass 切换与中间纹理分配。
+fn fold_single_quad_opacity(out: &mut Painted, trace: Option<&mut PaintRanges>) {
+    if out.order.len() < 3 || !out.order.iter().any(|op| matches!(op, PaintOp::PushOpacity(_))) {
+        return;
+    }
+    let cut = out.raised_from.min(out.order.len());
+    let mut keep = vec![true; out.order.len()];
+    let mut folded = false;
+    let mut opacity_depth = 0usize;
+    let mut i = 0;
+    while i < out.order.len() {
+        if opacity_depth == 0 && i + 2 < out.order.len() {
+            if let (PaintOp::PushOpacity(alpha), PaintOp::Quad(qi), PaintOp::PopOpacity) =
+                (out.order[i], out.order[i + 1], out.order[i + 2])
+            {
+                // 不跨越 raised_from 分界，且该 quad 仅被此处引用一次
+                let same_side = (i < cut) == (i + 2 < cut);
+                if same_side && out.quads.get(qi).is_some()
+                    && out.order.iter().filter(|op| matches!(op, PaintOp::Quad(k) if *k == qi)).count() == 1
+                {
+                    let q = &mut out.quads[qi];
+                    q.color[3] *= alpha;
+                    keep[i] = false;
+                    keep[i + 2] = false;
+                    folded = true;
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        match out.order[i] {
+            PaintOp::PushOpacity(_) => opacity_depth += 1,
+            PaintOp::PopOpacity => opacity_depth = opacity_depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    if !folded { return; }
+    let mut offsets = Vec::with_capacity(keep.len() + 1);
+    offsets.push(0);
+    for k in &keep { offsets.push(offsets.last().unwrap() + usize::from(*k)); }
+    out.order = out.order.iter().zip(keep).filter_map(|(op, k)| k.then_some(*op)).collect();
+    out.raised_from = offsets[cut];
+    if let Some(trace) = trace {
+        for (_, start, end) in trace.iter_mut() {
+            *start = offsets[(*start).min(offsets.len() - 1)];
+            *end = offsets[(*end).min(offsets.len() - 1)];
+        }
+    }
 }
 
 fn coalesce_rounded_scopes(out:&mut Painted,trace:Option<&mut PaintRanges>) {
@@ -3208,5 +3262,21 @@ mod tests {
             })
             .expect("浮层保留图像 op");
         assert_eq!(floats.images[fi].src, "float.png");
+    }
+
+    #[test]
+    fn single_quad_opacity_group_folds_into_quad_alpha() {
+        let mut tree = Tree::new();
+        tree.replay(&parse_ops(concat!(
+            "c\x1f1\x1fROOT\x1ey\x1f1\x1fwidth\x1f100px\x1ey\x1f1\x1fheight\x1f100px\x1e",
+            "c\x1f2\x1fdiv\x1ei\x1f2\x1f1\x1f-\x1ey\x1f2\x1fwidth\x1f40px\x1ey\x1f2\x1fheight\x1f20px\x1e",
+            "y\x1f2\x1fbackground\x1f#ff0000\x1ey\x1f2\x1fopacity\x1f0.5"
+        )));
+        let layout = VLayout::build(&tree, 100.0, 100.0).unwrap();
+        let painted = paint(&tree, &layout, &mut FontSystem::new());
+        assert!(!painted.order.iter().any(|op| matches!(op, PaintOp::PushOpacity(_) | PaintOp::PopOpacity)),
+            "single leaf quad opacity should fold without offscreen pass");
+        assert!(painted.quads.iter().any(|q| (q.color[0] - 1.0).abs() < 1e-4 && (q.color[3] - 0.5).abs() < 1e-4),
+            "quad alpha should carry folded opacity 0.5");
     }
 }

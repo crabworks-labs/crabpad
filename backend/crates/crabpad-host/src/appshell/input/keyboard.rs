@@ -133,7 +133,10 @@ impl AppShell {
 
     pub(in crate::appshell) fn on_window_focus_changed(&mut self, focused: bool) {
         self.window_focused = focused;
-        if !focused { self.dismiss_context_menu(); }
+        if !focused {
+            self.active_target = None;
+            self.dismiss_context_menu();
+        }
         self.request_redraw();
     }
 

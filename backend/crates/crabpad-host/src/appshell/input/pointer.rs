@@ -257,8 +257,10 @@ impl AppShell {
                             let ops = tap_presented_press(chrome, &tree, hit, deep, mx, my);
                             if diag_click_on() { diag_click_log(&format!("tap_press ops={ops:?} runtime_diag={}", chrome.diag())); }
                             chrome.sync();
+                            let active = deep.filter(|&id| crate::input::PointerTracker::connected(chrome.tree(), id));
                             self.drain_acts();
                             if diag_click_on() { diag_click_log("chrome tap+sync done"); }
+                            self.active_target = active;
                             self.set_editor_focus(false);
                             self.request_redraw();
                             return;
@@ -335,6 +337,7 @@ impl AppShell {
                 }
             }
             ElementState::Released => {
+                if self.active_target.take().is_some() { self.request_redraw(); }
                 if self.dispatch_outside_pointer("vline-outside-up") { self.request_redraw(); }
                 self.range_drag_finish();
                 if self.drag_log_selection() { self.request_redraw(); }

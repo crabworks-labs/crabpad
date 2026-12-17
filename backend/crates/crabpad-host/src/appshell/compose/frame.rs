@@ -41,6 +41,8 @@ impl AppShell {
 
     pub(in crate::appshell) fn compose_at(&mut self, sync_decode: bool, now: Option<Instant>) {
         if self.shot.is_none() && !self.animation_visible { return; }
+        let diag_frame_env = std::env::var("CRABPAD_DIAG_FRAME").ok().as_deref() == Some("1");
+        let frame_t0 = diag_frame_env.then(Instant::now);
         let live_frames = now.is_some();
         if live_frames {
             if let Some(c) = self.chrome.as_mut() {
@@ -79,7 +81,7 @@ impl AppShell {
         let frame_text = self.theme_var_rgb("--text");
         let frame_surface = self.theme_var_rgb("--surface");
         let AppShell {
-            window, renderer, font, swash, chrome, chrome_layout, chrome_hit_tree, overlay, overlay_layout,
+            window, renderer, font, swash, chrome, chrome_layout, chrome_hit_tree, chrome_cache, overlay, overlay_layout,
             overlay_hit_tree, chrome_scroll, chrome_scroll_x, chrome_scroll_ranges, overlay_scroll,
             overlay_scroll_x, overlay_scroll_ranges, tabs, active, scale, timer_tx, diag_stacking, hover,
             shot, form, focus, preedit, preedit_cursor, log_selection, ..
@@ -98,66 +100,124 @@ impl AppShell {
         }
         let dpi = scale.dpi.max(0.25);
         let (lw, lh) = (w as f32 / dpi, h as f32 / dpi);
-        let (mut tree, layout) = match settle_component_frame(chrome, font, theme, (lw, lh), dpi, &cvars, chrome_pointer, now, chrome_scroll_x, chrome_scroll, chrome_scroll_ranges) {
-            Ok(frame) => frame,
-            Err(error) => {
-                eprintln!("compose chrome: {error}");
-                *chrome_layout = None; *chrome_hit_tree = None;
-                renderer.set_draw_order(Vec::new());
-                renderer.draw_to_surface();
-                return;
+        let mut settle_timing = SettleTiming::default();
+        let diag_on = *diag_stacking && shot.is_none();
+        let can_use_cache = !diag_on
+            && shot.is_none()
+            && !chrome.frame_pending()
+            && chrome.css_deadline().is_none()
+            && chrome_layout.is_some()
+            && chrome_hit_tree.is_some();
+        let form_cache_key = form_snapshot.as_ref().zip(form_selection.as_ref()).map(|((id, text, caret), (_, sel, _))| {
+            (*id, text.clone(), *caret, *sel, form_caret_on, preedit_text.clone(), form_preedit_caret)
+        });
+        let log_cache_key = log_selection.as_ref().map(|s| s.cache_key());
+        let cache_key = ChromeFrameKey::build(
+            chrome, theme, (w, h), dpi, &cvars, chrome_pointer,
+            chrome_scroll_x, chrome_scroll, form_cache_key, log_cache_key,
+        );
+        let cache_hit = can_use_cache
+            && chrome_cache.as_ref().is_some_and(|c| c.key == cache_key)
+            && chrome.sync_images() == 0;
+        let mut paint_ranges: Option<crate::vline::paint::PaintRanges> = None;
+        let mut chrome_raised_from = 0usize;
+        let paint_t0 = diag_frame_env.then(Instant::now);
+        let (chrome_base_owned, chrome_floats_owned, editor, node_count);
+        if cache_hit {
+            let cached = chrome_cache.as_ref().unwrap();
+            chrome_base_owned = None;
+            chrome_floats_owned = None;
+            editor = cached.editor;
+            node_count = cached.node_count;
+        } else {
+            let (mut tree, layout) = match settle_component_frame_timed(
+                chrome, font, theme, (lw, lh), dpi, &cvars, chrome_pointer, now,
+                chrome_scroll_x, chrome_scroll, chrome_scroll_ranges,
+                diag_frame_env.then_some(&mut settle_timing),
+            ) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    eprintln!("compose chrome: {error}");
+                    *chrome_layout = None; *chrome_hit_tree = None; *chrome_cache = None;
+                    renderer.set_draw_order(Vec::new());
+                    renderer.draw_to_surface();
+                    return;
+                }
+            };
+            let form_valid = form.as_ref().is_some_and(|form| crate::input::PointerTracker::connected(chrome.tree(), form.id)
+                && layout.rects.contains_key(&form.id));
+            if form.is_some() && !form_valid {
+                *form = None; *focus = None; preedit.clear(); *preedit_cursor = None;
             }
-        };
-        let form_valid = form.as_ref().is_some_and(|form| crate::input::PointerTracker::connected(chrome.tree(), form.id)
-            && layout.rects.contains_key(&form.id));
-        if form.is_some() && !form_valid {
-            *form = None; *focus = None; preedit.clear(); *preedit_cursor = None;
-        }
-        let form_snapshot = form_snapshot.filter(|_| form_valid);
-        let form_selection = form_selection.filter(|_| form_valid);
-        let form_preedit_caret = form_preedit_caret.filter(|_| form_valid);
-        let preedit_text = if form_valid { preedit_text } else { String::new() };
-        if let Some((id, (start, end), affinity)) = form_selection {
-            if let Some(node) = tree.nodes.get_mut(id as usize).and_then(Option::as_mut) {
-                node.props.insert("__selectionStart".into(), Some(start.to_string()));
-                node.props.insert("__selectionEnd".into(), Some(end.to_string()));
-                node.props.insert("__caretAffinity".into(), Some(if affinity == cosmic_text::Affinity::Before { "before" } else { "after" }.into()));
-                if let Some(caret) = form_preedit_caret { node.props.insert("__preeditCaret".into(), Some(caret.to_string())); }
-            }
-        }
-        if let Some(form) = form.as_mut() {
-            let value = form.presentation(&preedit_text, form_preedit_caret);
-            if let Some(mut geometry) = form.geometry(&tree, &layout, font, &value) {
-                form.input.reveal(&mut geometry, &value);
-                if let Some(node) = tree.nodes.get_mut(form.id as usize).and_then(Option::as_mut) {
-                    node.props.insert("__inputScrollX".into(), Some(geometry.scroll()[0].to_string()));
-                    node.props.insert("__inputScrollY".into(), Some(geometry.scroll()[1].to_string()));
+            let form_snapshot = form_snapshot.filter(|_| form_valid);
+            let form_selection = form_selection.filter(|_| form_valid);
+            let form_preedit_caret = form_preedit_caret.filter(|_| form_valid);
+            let preedit_text = if form_valid { preedit_text } else { String::new() };
+            if let Some((id, (start, end), affinity)) = form_selection {
+                if let Some(node) = tree.nodes.get_mut(id as usize).and_then(Option::as_mut) {
+                    node.props.insert("__selectionStart".into(), Some(start.to_string()));
+                    node.props.insert("__selectionEnd".into(), Some(end.to_string()));
+                    node.props.insert("__caretAffinity".into(), Some(if affinity == cosmic_text::Affinity::Before { "before" } else { "after" }.into()));
+                    if let Some(caret) = form_preedit_caret { node.props.insert("__preeditCaret".into(), Some(caret.to_string())); }
                 }
             }
+            if let Some(form) = form.as_mut() {
+                let value = form.presentation(&preedit_text, form_preedit_caret);
+                if let Some(mut geometry) = form.geometry(&tree, &layout, font, &value) {
+                    form.input.reveal(&mut geometry, &value);
+                    if let Some(node) = tree.nodes.get_mut(form.id as usize).and_then(Option::as_mut) {
+                        node.props.insert("__inputScrollX".into(), Some(geometry.scroll()[0].to_string()));
+                        node.props.insert("__inputScrollY".into(), Some(geometry.scroll()[1].to_string()));
+                    }
+                }
+            }
+            if let Some(selection) = log_selection {
+                if selection.is_current(&tree) { selection.present(&mut tree); }
+                else { *log_selection = None; }
+            }
+            *chrome_layout = Some(layout.clone());
+            let form_paint = form_snapshot.as_ref().map(|(id, text, caret)| crate::vline::paint::FormPaint {
+                id: *id, text, caret: *caret,
+                preedit: if preedit_text.is_empty() { "" } else { preedit_text.as_str() }, caret_on: form_caret_on,
+            });
+            let chrome_painted = if diag_on {
+                let mut ranges: crate::vline::paint::PaintRanges = Vec::new();
+                let p = crate::vline::paint::paint_with_form_traced(&tree, &layout, font, form_paint.as_ref(), Some(&mut ranges));
+                paint_ranges = Some(ranges);
+                p
+            } else {
+                crate::vline::paint::paint_with_form(&tree, &layout, font, form_paint.as_ref())
+            };
+            node_count = tree.nodes.iter().flatten().count();
+            editor = editor_rect_from(&tree, &layout, w, h);
+            *chrome_hit_tree = Some(tree);
+            chrome_raised_from = chrome_painted.raised_from;
+            let (base, floats) = chrome_painted.split_raised();
+            if !diag_on && shot.is_none() && !chrome.frame_pending() && chrome.css_deadline().is_none() {
+                let post_form_key = form_snapshot.as_ref().zip(form_selection.as_ref()).map(|((id, text, caret), (_, sel, _))| {
+                    (*id, text.clone(), *caret, *sel, form_caret_on, preedit_text.clone(), form_preedit_caret)
+                });
+                let post_log_key = log_selection.as_ref().map(|s| s.cache_key());
+                let post_key = ChromeFrameKey::build(
+                    chrome, theme, (w, h), dpi, &cvars, chrome_pointer,
+                    chrome_scroll_x, chrome_scroll, post_form_key, post_log_key,
+                );
+                *chrome_cache = Some(ChromeFrameCache { key: post_key, base, floats, editor, node_count });
+                chrome_base_owned = None;
+                chrome_floats_owned = None;
+            } else {
+                *chrome_cache = None;
+                chrome_base_owned = Some(base);
+                chrome_floats_owned = Some(floats);
+            }
         }
-        if let Some(selection) = log_selection {
-            if selection.is_current(&tree) { selection.present(&mut tree); }
-            else { *log_selection = None; }
-        }
-        *chrome_layout = Some(layout.clone());
-        let form_paint = form_snapshot.as_ref().map(|(id, text, caret)| crate::vline::paint::FormPaint {
-            id: *id, text, caret: *caret,
-            preedit: if preedit_text.is_empty() { "" } else { preedit_text.as_str() }, caret_on: form_caret_on,
-        });
-        let mut paint_ranges: Option<crate::vline::paint::PaintRanges> = None;
-        let diag_on = *diag_stacking && shot.is_none();
-        let chrome_painted = if diag_on {
-            let mut ranges: crate::vline::paint::PaintRanges = Vec::new();
-            let p = crate::vline::paint::paint_with_form_traced(&tree, &layout, font, form_paint.as_ref(), Some(&mut ranges));
-            paint_ranges = Some(ranges);
-            p
-        } else {
-            crate::vline::paint::paint_with_form(&tree, &layout, font, form_paint.as_ref())
+        let (chrome_base, chrome_floats) = match (&chrome_base_owned, &chrome_floats_owned) {
+            (Some(b), Some(f)) => (b, f),
+            _ => {
+                let cached = chrome_cache.as_ref().unwrap();
+                (&cached.base, &cached.floats)
+            }
         };
-        let editor = editor_rect_from(&tree, &layout, w, h);
-        *chrome_hit_tree = Some(tree);
-        let chrome_raised_from = chrome_painted.raised_from;
-        let (chrome_base, chrome_floats) = chrome_painted.split_raised();
         let mut overlay_painted: Option<Painted> = None;
         if let Some(ov) = overlay {
             let app = match ov { Overlay::Menu { app } => app, Overlay::Picker { app, .. } => app, Overlay::Dialog { app, .. } => app };
@@ -177,10 +237,10 @@ impl AppShell {
             tab.surface.blink_on = caret_on;
             plan = Some(tab.surface.plan_frame(font, vp, tab.scroll_y));
         }
-        let diag_hud = paint_ranges.as_ref().and_then(|ranges| diag_stacking_hud(
-            chrome_hit_tree.as_ref(), &layout, ranges, chrome_raised_from, *hover, w as f32, dpi));
+        let diag_hud = paint_ranges.as_ref().and_then(|ranges| chrome_layout.as_ref().and_then(|layout| diag_stacking_hud(
+            chrome_hit_tree.as_ref(), layout, ranges, chrome_raised_from, *hover, w as f32, dpi)));
         let (mut bg, shadows, specs, imgs, mut order) = compose_layers(
-            &chrome_base, &chrome_floats, plan.as_ref(), overlay_painted.as_ref(), editor, diag_hud.as_ref());
+            chrome_base, chrome_floats, plan.as_ref(), overlay_painted.as_ref(), editor, diag_hud.as_ref());
         let maximized = window.as_ref().is_some_and(|w| w.is_maximized());
         if !maximized {
             let t = dpi.max(1.0).round();
@@ -195,6 +255,8 @@ impl AppShell {
             if sync_decode { crate::render::image::load_sync_all(&reqs); }
             else if let Some(loader) = &self.img_loader { loader.submit(&reqs); }
         }
+        let upload_t0 = diag_frame_env.then(Instant::now);
+        let paint_ms = paint_t0.map(|t0| t0.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0);
         scene.set_background(&bg);
         scene.set_shadows(&shadows);
         scene.set_lines(&renderer.queue, font, swash, &mut renderer.atlas, &specs);
@@ -225,5 +287,14 @@ impl AppShell {
         renderer.set_draw_order(order);
         renderer.upload(&mut scene);
         renderer.draw_to_surface();
+        if let Some(t0) = frame_t0 {
+            let upload_ms = upload_t0.map(|u| u.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0);
+            let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "[frame-diag] styleMs={:.3} layoutMs={:.3} feedbackMs={:.3} paintMs={:.3} uploadMs={:.3} totalMs={:.3} rounds={} callbackOps={} nodes={} dpi={dpi} viewport={w}x{h} cacheHit={cache_hit}",
+                settle_timing.style_ms, settle_timing.layout_ms, settle_timing.feedback_ms,
+                paint_ms, upload_ms, total_ms, settle_timing.rounds, settle_timing.callback_ops, node_count,
+            );
+        }
     }
 }

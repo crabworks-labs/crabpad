@@ -25,13 +25,50 @@ use std::sync::Arc;
 
 use super::style::Style;
 
+/// 热路径伪类与媒体标志位掩码（替代每帧全树分配 `":hover"` / `"__nth-child=N"` 等字符串）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PseudoFlags(pub u16);
+
+impl PseudoFlags {
+    pub const ROOT: u16 = 1 << 0;
+    pub const HOVER: u16 = 1 << 1;
+    pub const ACTIVE: u16 = 1 << 2;
+    pub const FOCUS: u16 = 1 << 3;
+    pub const FOCUS_WITHIN: u16 = 1 << 4;
+    pub const DISABLED: u16 = 1 << 5;
+    pub const ENABLED: u16 = 1 << 6;
+    pub const CHECKED: u16 = 1 << 7;
+    pub const FIRST_CHILD: u16 = 1 << 8;
+    pub const LAST_CHILD: u16 = 1 << 9;
+    pub const ONLY_CHILD: u16 = 1 << 10;
+    pub const EMPTY: u16 = 1 << 11;
+    pub const MEDIA_DARK: u16 = 1 << 12;
+    pub const MEDIA_REDUCED_MOTION: u16 = 1 << 13;
+
+    #[inline]
+    pub fn insert(&mut self, bit: u16) {
+        self.0 |= bit;
+    }
+
+    #[inline]
+    pub fn contains(self, bit: u16) -> bool {
+        (self.0 & bit) != 0
+    }
+}
+
 /// 节点匹配键：选择器可静态判定的部分
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Key {
     pub tag: String,
     pub id: String,
     pub classes: Vec<String>,
-    /// 属性选择器命中用；根节点应含 `":root"` 标记（供 `:root` 伪类判定）
+    /// 热路径伪类与根媒体状态位掩码
+    pub pseudos: PseudoFlags,
+    /// 1-based 元素兄弟序号（0 表示未知/未设置）
+    pub nth_child: u32,
+    /// 1-based 倒序元素兄弟序号（0 表示未知/未设置）
+    pub nth_last_child: u32,
+    /// 属性选择器命中用（同时向后兼容调用方手工塞入 `":hover"` 等标记的单测）
     pub attrs: Vec<String>,
     /// Shared element sibling keys from the current tree snapshot; text/comment
     /// anchors are excluded. Entries do not point back to the shared list.
@@ -44,6 +81,9 @@ impl Key {
             tag: tag.to_string(),
             id: String::new(),
             classes: classes.iter().map(|c| c.to_string()).collect(),
+            pseudos: PseudoFlags::default(),
+            nth_child: 0,
+            nth_last_child: 0,
             attrs: Vec::new(),
             siblings: None,
         }
@@ -51,14 +91,21 @@ impl Key {
 
     /// 文档根（`:root` 与主题属性挂在这里）
     pub fn root(theme: &str) -> Self {
-        let mut attrs = vec![":root".to_string()];
+        let mut attrs = Vec::new();
         if theme != "light" {
             attrs.push(format!("data-theme='{theme}'"));
+        }
+        let mut pseudos = PseudoFlags(PseudoFlags::ROOT);
+        if theme == "dark" {
+            pseudos.insert(PseudoFlags::MEDIA_DARK);
         }
         Self {
             tag: "html".to_string(),
             id: String::new(),
             classes: Vec::new(),
+            pseudos,
+            nth_child: 0,
+            nth_last_child: 0,
             attrs,
             siblings: None,
         }
@@ -139,10 +186,13 @@ impl MediaCondition {
 }
 
 fn media_matches(conditions:&[Option<MediaCondition>],vp:Option<Viewport>,path:&[Key]) -> bool {
+    if conditions.is_empty() { return true; }
     let root=path.first();
-    let dark=root.is_some_and(|key|key.attrs.iter().any(|attr|attr=="__media-dark"
-        || attr.starts_with("data-theme=") && attr.contains("dark")));
-    let reduced_motion=root.is_some_and(|key|key.attrs.iter().any(|attr|attr=="__media-reduced-motion"));
+    let dark=root.is_some_and(|key| key.pseudos.contains(PseudoFlags::MEDIA_DARK)
+        || key.attrs.iter().any(|attr| attr=="__media-dark"
+            || attr.starts_with("data-theme=") && attr.contains("dark")));
+    let reduced_motion=root.is_some_and(|key| key.pseudos.contains(PseudoFlags::MEDIA_REDUCED_MOTION)
+        || key.attrs.iter().any(|attr| attr=="__media-reduced-motion"));
     conditions.iter().all(|condition|condition.as_ref().is_some_and(|condition|condition.matches(vp,dark,reduced_motion)))
 }
 
@@ -653,6 +703,20 @@ fn apply_sheets_path_inner(
     style: &mut Style,
     vp: Option<Viewport>,
 ) -> usize {
+    /// 静态声明快路径判定：不含 `var(` / `calc(` / `clamp(` / `min(` / `max(` 且不以 `vw`/`vh` 结尾。
+    /// 命中时可直接按 `&str` 喂给 `Style::apply`，零堆分配、零二次扫描。
+    #[inline]
+    fn is_static_css_value(value: &str) -> bool {
+        let trimmed = value.trim();
+        !trimmed.ends_with("vw")
+            && !trimmed.ends_with("vh")
+            && !trimmed.contains("var(")
+            && !trimmed.contains("calc(")
+            && !trimmed.contains("clamp(")
+            && !trimmed.contains("min(")
+            && !trimmed.contains("max(")
+    }
+
     let mut applied = 0;
     let rules=matching_rules(sheets,path,false,vp);
     for important in [false,true] {
@@ -660,6 +724,11 @@ fn apply_sheets_path_inner(
             for (prop, value) in &rule.decls {
                 let (prop,priority)=declaration(prop);
                 if priority!=important || prop.starts_with("--") { continue; }
+                if is_static_css_value(value) {
+                    style.apply(prop, value.trim());
+                    applied += 1;
+                    continue;
+                }
                 let axis = vp.and_then(|_| size_axis(prop));
                 if let Some(v) = resolve_value_vp(vars, value, vp, axis) {
                     style.apply(prop, &v);
@@ -866,18 +935,43 @@ fn go(chain: &[Compound], ci: usize, path: &[Key], pi: usize, key: &Key,
 /// 匹配键上表达。Tree 也按元素兄弟位置注入 first/last/only-child；其余
 /// 未接线的伪类（`:checked`/`:has`…）不匹配。
 fn pseudo_matches(p: &str, k: &Key) -> bool {
-    if p == ":root" {
-        return k.attrs.iter().any(|a| a == ":root");
+    let flag = match p {
+        ":root" => Some(PseudoFlags::ROOT),
+        ":hover" => Some(PseudoFlags::HOVER),
+        ":active" => Some(PseudoFlags::ACTIVE),
+        ":focus" => Some(PseudoFlags::FOCUS),
+        ":focus-within" => Some(PseudoFlags::FOCUS_WITHIN),
+        ":disabled" => Some(PseudoFlags::DISABLED),
+        ":enabled" => Some(PseudoFlags::ENABLED),
+        ":checked" => Some(PseudoFlags::CHECKED),
+        ":empty" => Some(PseudoFlags::EMPTY),
+        ":first-child" => Some(PseudoFlags::FIRST_CHILD),
+        ":last-child" => Some(PseudoFlags::LAST_CHILD),
+        ":only-child" => Some(PseudoFlags::ONLY_CHILD),
+        _ => None,
+    };
+    if let Some(bit) = flag {
+        return k.pseudos.contains(bit) || (!k.attrs.is_empty() && k.attrs.iter().any(|a| a == p));
     }
-    if matches!(p, ":hover" | ":focus" | ":focus-within" | ":active" | ":disabled" | ":enabled" | ":checked"
-        | ":empty" | ":first-child" | ":last-child" | ":only-child") {
-        return k.attrs.iter().any(|a| a == p);
+    if let Some(expression) = p.strip_prefix(":nth-child(").and_then(|value| value.strip_suffix(')')) {
+        let index = if k.nth_child > 0 {
+            k.nth_child as i64
+        } else if let Some(n) = k.attrs.iter().find_map(|value| value.strip_prefix("__nth-child=")?.parse::<i64>().ok()) {
+            n
+        } else {
+            return false;
+        };
+        return nth_matches(expression, index);
     }
-    for (prefix, index_name) in [(":nth-child(", "__nth-child="), (":nth-last-child(", "__nth-last-child=")] {
-        if let Some(expression) = p.strip_prefix(prefix).and_then(|value| value.strip_suffix(')')) {
-            let Some(index) = k.attrs.iter().find_map(|value| value.strip_prefix(index_name)?.parse::<i64>().ok()) else { return false; };
-            return nth_matches(expression, index);
-        }
+    if let Some(expression) = p.strip_prefix(":nth-last-child(").and_then(|value| value.strip_suffix(')')) {
+        let index = if k.nth_last_child > 0 {
+            k.nth_last_child as i64
+        } else if let Some(n) = k.attrs.iter().find_map(|value| value.strip_prefix("__nth-last-child=")?.parse::<i64>().ok()) {
+            n
+        } else {
+            return false;
+        };
+        return nth_matches(expression, index);
     }
     for (prefix, negate) in [(":not(", true), (":is(", false), (":where(", false)] {
         if let Some(arg) = p.strip_prefix(prefix).and_then(|value| value.strip_suffix(')')) {
@@ -1871,5 +1965,23 @@ mod tests {
         let mut st = Style::default();
         let n = s.apply_path_filtered(&vars, &path, &mut st);
         assert!(n > 0, "titlebar 应命中样式（真表内存在 .app-shell .titlebar 类规则）");
+    }
+
+    #[test]
+    fn pseudo_flags_and_nth_fields_match_without_string_attrs() {
+        let s = StyleSheet::parse(concat!(
+            "1000\t,,,item,:hover :nth-child(2n),\tcolor\t#00ff00\n",
+            "1000\t,,,item,:active :nth-last-child(1),\twidth\t42px\n",
+        ));
+        let mut key = Key::new("div", &["item"]);
+        key.pseudos.insert(PseudoFlags::HOVER);
+        key.pseudos.insert(PseudoFlags::ACTIVE);
+        key.nth_child = 2;
+        key.nth_last_child = 1;
+        assert!(key.attrs.is_empty(), "热路径伪类与 nth 序号不再向 attrs 分配字符串");
+        let mut st = Style::default();
+        s.apply_path(&HashMap::new(), &[key], &mut st);
+        assert_eq!(st.color, Some([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(st.width, Some(Dim::Px(42.0)));
     }
 }
