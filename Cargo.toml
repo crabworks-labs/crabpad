@@ -7,3 +7,13 @@ resolver = "3"
 # Keep developer debug info for the Rust workspace and skip it for this dependency.
 [profile.dev.package.rquickjs-sys]
 debug = 0
+
+# Release 模式下关闭 debug info / 启用 strip 可显著减小产物与链接期内存峰值；
+# 工作区三方依赖保持 opt-level = 3（与正式产物一致），避免额外重编。
+[profile.release]
+debug = 0
+strip = "debuginfo"
+
+# 统一工作区 lints，使开发态与 SDK 正式构建的警告约束同源，不再靠额外 RUSTFLAGS 分叉指纹。
+[workspace.lints.rust]
+warnings = "deny"

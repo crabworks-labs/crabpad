@@ -15,3 +15,6 @@ similar = { version = "3.2.0", default-features = false, features = ["text", "st
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[lints]
+workspace = true

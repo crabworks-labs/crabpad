@@ -45,3 +45,6 @@ winit = "0.30.13"
 
 [dev-dependencies]
 png = "0.18.1"
+
+[lints]
+workspace = true

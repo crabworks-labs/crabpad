@@ -71,14 +71,14 @@ function sourceVerification({ failed = false, drift = false, unreadable = false,
   const requireFile = createRequire(file)
   const selected = path.join(testTempRoot(root), 'selected-cargo-contract')
   const selectedTmp = path.join(selected, 'tmp')
-  const detached = path.join(selectedTmp, 'source-package-target')
+  const detached = path.join(selected, 'tools-tests', 'source-package')
   const work = path.join(selectedTmp, 'runtime-source-package-controlled', 'workspace')
   const sourcePath = path.join(work, 'crates/crabpad-runtime/src/lib.rs')
   // The detached run now enumerates (--list), classifies (metadata + source scan), inventories
   // (JSON compiler-artifacts) and then executes the non-GPU test executables directly. Six
   // binaries with sixty listed tests each sit above every denominator gate; `short` keeps one.
   const binaries = Array.from({ length: short ? 1 : 6 }, (_, index) => `crabpad_runtime-fixture${index}.exe`)
-  const executable = name => path.join(detached, 'release/deps', name)
+  const executable = name => path.join(detached, 'debug/deps', name)
   let compiled = false
   const fakeFs = {
     ...fs,

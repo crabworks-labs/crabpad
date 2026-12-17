@@ -16,3 +16,6 @@ crabpad-tools = { path = "crates/crabpad-tools" }
 
 [dev-dependencies]
 crabpad-editor = { path = "crates/crabpad-editor" }
+
+[lints]
+workspace = true

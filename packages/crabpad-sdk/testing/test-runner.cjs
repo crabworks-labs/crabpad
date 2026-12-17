@@ -63,6 +63,19 @@ function loadOrder(file) {
   return parsed
 }
 
+// When multiple Node test workers run in parallel, files that spawn Cargo/rustc must not multiply
+// outer CARGO_BUILD_JOBS × workers into a RAM spike. Cap nested Cargo build jobs per worker while
+// keeping single-worker runs and RUST_TEST_THREADS unchanged.
+function nestedCargoBudget(workers, sourceEnv = process.env) {
+  const outerJobs = Math.max(1, Number(sourceEnv.CARGO_BUILD_JOBS) || 2)
+  const rustTestThreads = sourceEnv.RUST_TEST_THREADS || '2'
+  if (workers <= 1) return { cargoJobs: String(outerJobs), rustTestThreads }
+  return {
+    cargoJobs: String(Math.max(1, Math.floor(outerJobs / workers))),
+    rustTestThreads,
+  }
+}
+
 async function runTests({ root, target, files, journal, sourceEnv = process.env, checkReceipts = false, unlimited = false }) {
   const tmp = path.join(target, 'tmp')
   fs.mkdirSync(tmp, { recursive: true })
@@ -71,10 +84,12 @@ async function runTests({ root, target, files, journal, sourceEnv = process.env,
   const timeoutMs = unlimited ? null : Math.min(requestedTimeout, DEFAULT_TIMEOUT_MS)
   const minimumFreeMb = Number(sourceEnv.CRABPAD_MIN_FREE_MEMORY_MB || MIN_FREE_MEMORY_MB)
   if (!Number.isSafeInteger(minimumFreeMb) || minimumFreeMb < 1024) throw new Error('CRABPAD_MIN_FREE_MEMORY_MB must be an integer of at least 1024')
+  const workers = resolveWorkers(sourceEnv)
+  const nested = nestedCargoBudget(workers, sourceEnv)
   const env = {
     ...sourceEnv,
     CARGO_TARGET_DIR: target,
-    CARGO_BUILD_JOBS: sourceEnv.CARGO_BUILD_JOBS || '2',
+    CARGO_BUILD_JOBS: nested.cargoJobs,
     RUST_TEST_THREADS: sourceEnv.RUST_TEST_THREADS || '2',
     CRABPAD_TEST_TMP: tmp,
     TEMP: tmp,
@@ -90,7 +105,6 @@ async function runTests({ root, target, files, journal, sourceEnv = process.env,
     process.stderr.write(`crabpad-test-memory: not started; free=${Math.round(freeBefore / 1048576)}MiB reserve=${minimumFreeMb}MiB\n`)
     return 125
   }
-  const workers = resolveWorkers(sourceEnv)
   const orderHint = sourceEnv.CRABPAD_NODE_TEST_ORDER
   const ordered = orderHint && fs.existsSync(orderHint) ? orderTests(files, loadOrder(orderHint)) : files
   const args = [`--max-old-space-size=${NODE_HEAP_MB}`, '--test', `--test-concurrency=${workers}`,
@@ -145,4 +159,4 @@ async function runProjectTests(root) {
   return runTests({ root, target, files, journal, sourceEnv, checkReceipts: true })
 }
 
-module.exports = { discoverTests, safeJournal, runTests, runProjectTests, DEFAULT_WORKERS, MAX_WORKERS, resolveWorkers, orderTests, loadOrder, NODE_HEAP_MB, MIN_FREE_MEMORY_MB, DEFAULT_TIMEOUT_MS }
+module.exports = { discoverTests, safeJournal, runTests, runProjectTests, nestedCargoBudget, DEFAULT_WORKERS, MAX_WORKERS, resolveWorkers, orderTests, loadOrder, NODE_HEAP_MB, MIN_FREE_MEMORY_MB, DEFAULT_TIMEOUT_MS }

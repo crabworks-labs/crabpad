@@ -55,8 +55,56 @@ function inspectRemovableEntries(root, env, target, keep) {
 // Everything else under the target (bundles, tmp, verify, isolated test targets) is removed.
 const KEEP_SDK = Object.freeze(['release', 'tools-tests', '.rustc_info.json', 'cachedir.tag'])
 
+const HASHED_ARTIFACT = /^(.+)-([0-9a-f]{16})\.(exe|rlib|rmeta|pdb|d|lib|dll)$/i
+
+// Cargo never deletes older content-hashed artifacts in deps/, so release/ and tools-tests/
+// accumulate gigabytes of stale .exe/.rlib generations across builds. Keep only the newest
+// generation per (stem, ext) inside each deps/ directory.
+function pruneStaleCargoArtifacts(target) {
+  if (!fs.existsSync(target)) return { removed: 0, freedBytes: 0 }
+  const depsDirs = [path.join(target, 'release', 'deps')]
+  const toolsTests = path.join(target, 'tools-tests')
+  if (fs.existsSync(toolsTests) && ordinary(toolsTests).isDirectory()) {
+    for (const entry of fs.readdirSync(toolsTests, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+      for (const profile of ['release', 'debug']) {
+        depsDirs.push(path.join(toolsTests, entry.name, profile, 'deps'))
+      }
+    }
+  }
+  let removed = 0
+  let freedBytes = 0
+  for (const dir of depsDirs) {
+    if (!fs.existsSync(dir)) continue
+    if (!ordinary(dir).isDirectory()) continue
+    const groups = new Map()
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue
+      const match = HASHED_ARTIFACT.exec(entry.name)
+      if (!match) continue
+      const full = path.join(dir, entry.name)
+      const stat = fs.lstatSync(full)
+      const key = `${match[1].toLowerCase()}.${match[3].toLowerCase()}`
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push({ full, mtimeMs: stat.mtimeMs, size: stat.size })
+    }
+    for (const items of groups.values()) {
+      if (items.length <= 1) continue
+      items.sort((a, b) => b.mtimeMs - a.mtimeMs || b.full.localeCompare(a.full))
+      for (const stale of items.slice(1)) {
+        try {
+          fs.rmSync(stale.full, { force: true })
+          removed += 1
+          freedBytes += stale.size
+        } catch {}
+      }
+    }
+  }
+  return { removed, freedBytes }
+}
+
 function resetTarget(root, env, scope) {
-  const target = scope === 'sdk' ? resolveSdkBuildPaths(root, env).target : targetDirectory(root, env)
+  const target = scope === 'sdk' || scope === 'sdk-all' ? resolveSdkBuildPaths(root, env).target : targetDirectory(root, env)
   const keep = new Set(scope === 'sdk' ? KEEP_SDK.map(name => name.toLowerCase()) : [])
   const selected = inspectRemovableEntries(root, env, target, keep)
   if (selected === null) return
@@ -71,7 +119,9 @@ function resetTarget(root, env, scope) {
     return
   }
   for (const name of selected) fs.rmSync(path.join(target, name), { recursive: true, force: true })
-  console.log(`clean-target: ${target} 已清理 ${selected.length} 项，保留 Cargo 缓存 ${[...keep].join('/')}`)
+  const pruned = pruneStaleCargoArtifacts(target)
+  const pruneNote = pruned.removed ? `，修剪旧哈希产物 ${pruned.removed} 个（${(pruned.freedBytes / 1048576).toFixed(1)} MB）` : ''
+  console.log(`clean-target: ${target} 已清理 ${selected.length} 项，保留 Cargo 缓存 ${[...keep].join('/')}${pruneNote}`)
 }
 
 function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = false) {
@@ -95,16 +145,16 @@ function cleanTarget(root = ROOT, env = process.env, all = false, checkOnly = fa
   if (errors) console.error(`clean-target: ${errors} 项删除失败；请关闭占用进程后重跑`)
   return { target, removed, errors }
 }
-module.exports = { cleanTarget, resetTarget, targetDirectory }
+module.exports = { cleanTarget, resetTarget, targetDirectory, pruneStaleCargoArtifacts }
 if (require.main === module) {
   try {
     const args = process.argv.slice(2)
     const [mode] = args
-    if (args.length > 1 || (args.length === 1 && !['--all', '--check-only', '--fresh-app', '--fresh-sdk'].includes(mode))) {
-      throw new Error('用法：node packages/crabpad-sdk/crabpad/build/clean-target.cjs [--all | --check-only | --fresh-app | --fresh-sdk]')
+    if (args.length > 1 || (args.length === 1 && !['--all', '--check-only', '--fresh-app', '--fresh-sdk', '--all-sdk'].includes(mode))) {
+      throw new Error('用法：node packages/crabpad-sdk/crabpad/build/clean-target.cjs [--all | --check-only | --fresh-app | --fresh-sdk | --all-sdk]')
     }
-    if (mode === '--fresh-app' || mode === '--fresh-sdk') {
-      resetTarget(ROOT, process.env, mode === '--fresh-app' ? 'app' : 'sdk')
+    if (mode === '--fresh-app' || mode === '--fresh-sdk' || mode === '--all-sdk') {
+      resetTarget(ROOT, process.env, mode === '--fresh-app' ? 'app' : mode === '--all-sdk' ? 'sdk-all' : 'sdk')
     } else {
       process.exitCode = cleanTarget(ROOT, process.env, mode === '--all', mode === '--check-only').errors ? 1 : 0
     }

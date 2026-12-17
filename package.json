@@ -8,6 +8,7 @@
     "test": "node packages/crabpad-sdk/crabpad/check/test.cjs",
     "release": "node packages/crabpad-sdk/cli/build-crabpad.cjs",
     "sdk:build": "node packages/crabpad-sdk/cli/build-crabpad.cjs --sdk",
+    "clean:sdk-cache": "node packages/crabpad-sdk/crabpad/build/clean-target.cjs --all-sdk",
     "bundle": "node packages/crabpad-sdk/crabpad/build/build-ui.cjs"
   }
 }

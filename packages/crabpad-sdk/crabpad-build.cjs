@@ -2,6 +2,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { assertPlainTree, resolveApplicationBuildPaths } = require('./crabpad/lib/build-paths.cjs')
+const { pruneStaleCargoArtifacts } = require('./crabpad/build/clean-target.cjs')
 const { createRunner, runBuildPipeline } = require('./build/build-pipeline.cjs')
 const { MIN_FREE_MEMORY_MB } = require('./build/process-budget.cjs')
 const { artifactDirectory, sourceIdentity, loadArtifact, stageProduct, publishArtifact } = require('./sdk-artifact.cjs')
@@ -127,6 +128,29 @@ async function verifyStyleTables(target, runner) {
 const sdkScript = name => path.join(__dirname, name)
 const node = (name, script, ...args) => ({ name, command: process.execPath, args: [sdkScript(script), ...args] })
 
+// After a verified SDK artifact is published, drop disposable tmp/ fixtures and prune stale
+// content-hashed artifacts in deps/. When a shared compiler cache (RUSTC_WRAPPER, e.g. sccache)
+// is active, also reclaim the multi-GB tools-tests/ sub-targets since dependencies reload from
+// the bounded global cache on the next rebuild.
+function cleanupSdkOutputs(target, env = process.env) {
+  const removed = []
+  const tmpDir = path.join(target, 'tmp')
+  if (fs.existsSync(tmpDir)) {
+    assertPlainTree(tmpDir)
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    removed.push('tmp')
+  }
+  const hasSharedCache = Boolean((env.RUSTC_WRAPPER || '').trim())
+  const toolsTests = path.join(target, 'tools-tests')
+  if (hasSharedCache && fs.existsSync(toolsTests)) {
+    assertPlainTree(toolsTests)
+    fs.rmSync(toolsTests, { recursive: true, force: true })
+    removed.push('tools-tests')
+  }
+  const pruned = pruneStaleCargoArtifacts(target)
+  return { removed, pruned, hasSharedCache }
+}
+
 // Test stages run unless the on-disk receipt covers this exact source identity,
 // toolchain and command set; only a passing stage writes one. When the receipt
 // covers everything and the published artifact is still valid, nothing runs.
@@ -208,6 +232,11 @@ async function runSdkBuild(paths, runner, { force = false, root = ROOT, rustTest
       console.log(`SDK verified: ${destination}`)
     },
     () => {
+      const cleaned = cleanupSdkOutputs(target)
+      const parts = []
+      if (cleaned.removed.length) parts.push(`removed ${cleaned.removed.join('/')}`)
+      if (cleaned.pruned.removed) parts.push(`pruned ${cleaned.pruned.removed} stale deps (${(cleaned.pruned.freedBytes / 1048576).toFixed(1)} MB)`)
+      if (parts.length) console.log(`SDK cache hygiene: ${parts.join('; ')}`)
       if (skipTests) console.log(`SDK tests skipped by ${stateFile} for unchanged inputs; use npm run sdk:build -- --force to rerun them.`)
       else console.log(`SDK test state written: ${stateFile} (identity ${identity.slice(0, 12)})`)
     },
@@ -256,4 +285,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { prepareEnvironment, clearTarget, assertGeneratedTableMatches, verifyStyleTables, runWorkspaceTests, runSdkBuild, runBuild, testCommands, TEST_STAGES, rustTestArgs }
+module.exports = { prepareEnvironment, clearTarget, cleanupSdkOutputs, assertGeneratedTableMatches, verifyStyleTables, runWorkspaceTests, runSdkBuild, runBuild, testCommands, TEST_STAGES, rustTestArgs }

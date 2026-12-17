@@ -72,6 +72,12 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
     `packages/crabpad-sdk/crabpad/tools/`，
     仓库根不保留 `tools/` 或 `tests/`；正式构建配置为根 `crabpad.config.cjs`，构建入口、能力清单、产品验收、脚手架与通用实现统一归入 `packages/crabpad-sdk/`，不在根目录保留转发入口。
     旧 `src/bridge.rs` / `src/webhost/` 属历史 WebView2，不是当前源码。
+11. **构建性能与内存红线（2026-12-17，已由 `packages/crabpad-sdk/tests/build/build-budget-guard.test.cjs` 锁住）**：
+    - **禁止在 `tests/` 顶层散放独立 Rust 集成测试 `.rs`**：Cargo 会为每个顶层 `.rs` 独立编译链接一份完整 `.exe`（曾导致 104 个 release 测试二进制）。新增集成测试一律挂进对应 crate 的合并套入口（如 `crabpad-runtime/tests/contracts/main.rs`、`crabpad-stylec/tests/contracts/main.rs`、`backend/tests/product/main.rs`）；仅允许被外部脚本显式 `--test <name>` 独立调用的契约入口保留为顶层单文件（当前为 `starter-hmr.rs`、`component-tree.rs`、`render-pipeline.rs`）。
+    - **禁止嵌套并发放大**：`node --test` 多 worker 运行期，`packages/crabpad-sdk/testing/test-runner.cjs` 通过 `nestedCargoBudget` 按 worker 数收缩透传给子进程的 `CARGO_BUILD_JOBS` 与 `RUST_TEST_THREADS`，防止 `workers × cargoJobs` 击穿 4096 MiB 内存闸。
+    - **禁止用 `lzma2/max` / `SolidCompression=yes` 强压高熵模型权重**：`packages/crabpad-sdk/crabpad/package/crabpad-vline.iss` 必须保持 `Compression=lzma2/fast`、`SolidCompression=no`，并对 `asr\*` 加 `nocompression`（`asr\` ~277 MB 几乎不可压缩，强压会吃满 1 GB+ 字典内存并拖慢 2 分钟以上）。
+    - **统一 workspace lints 与 release debug 剥离**：根 `Cargo.toml` 声明 `[workspace.lints.rust] warnings = "deny"` 与 `[profile.release] debug = 0 / strip = "debuginfo"`，所有工作区 crate 必须继承 `[lints] workspace = true`，使开发态与正式构建警告约束同源。
+    - **SDK 缓存自动瘦身与防膨胀**：`npm run sdk:build` 发布成功后通过 `cleanupSdkOutputs` 自动清理 `packages/target/tmp`，并通过 `pruneStaleCargoArtifacts` 修剪 `deps/` 中同一产物多代残留的历史哈希 `.exe/.rlib`（只留最新一代）；当本机启用了 `RUSTC_WRAPPER`（如 `sccache` 公共缓存）时同步回收 `packages/target/tools-tests`。随时可通过 `npm run clean:sdk-cache`（`clean-target.cjs --all-sdk`）安全清空 `packages/target` 而不影响 `packages/.artifacts/crabpad-sdk/`。
 
 ## 当前工程约定
 

@@ -31,8 +31,10 @@ UninstallDisplayName=CrabPad V-line（原生渲染预览）
 SetupIconFile={#CrabpadIcon}
 OutputDir={#InstallerDir}
 OutputBaseFilename=crabpad-app-v{#MyAppVersion}
-Compression=lzma2/max
-SolidCompression=yes
+; 高熵语音模型权重（asr\，~277 MB）几乎不可压缩：用 lzma2/fast + 非固实，并对 asr\ 关闭压缩，
+; 避免 ISCC 单进程字典吃满 1 GB+ 内存与 ~166s 耗时，同时保持其余程序/文本资产压缩率。
+Compression=lzma2/fast
+SolidCompression=no
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 ; 预览包：允许 per-user 安装（无管理员权限也能装），命令行可覆盖
@@ -52,7 +54,9 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 ; 载荷清单由 build-installer-vline.cjs::verifyInstallerPayload 对照包目录树核对，
 ; 静默安装逐文件比对由 verify-installer-vline.cjs 执行。
 Source: "{#PackageDir}\*"; DestDir: "{app}"; \
-  Excludes: "Data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+  Excludes: "Data\*,asr\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\asr\*"; DestDir: "{app}\asr"; \
+  Flags: ignoreversion recursesubdirs createallsubdirs nocompression
 
 [Icons]
 Name: "{group}\CrabPad V-line"; Filename: "{app}\crabpad.exe"; WorkingDir: "{app}"

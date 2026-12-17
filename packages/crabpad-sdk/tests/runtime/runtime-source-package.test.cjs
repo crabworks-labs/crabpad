@@ -73,7 +73,7 @@ function gpuTargetStems(metadata, work) {
       const kind = target.kind[0]
       const sources = kind === 'lib' ? walk(path.join(root, 'src')).filter(file => !inside(file, path.join(root, 'src', 'bin')))
         : kind === 'bin' ? walk(path.join(root, 'src'))
-          : kind === 'test' ? [target.src_path]
+          : kind === 'test' ? (path.basename(target.src_path) === 'main.rs' ? walk(path.dirname(target.src_path)) : [target.src_path])
             : kind === 'example' ? [target.src_path, ...walk(path.join(root, 'examples', path.basename(target.src_path, '.rs')))]
               : []
       if (kind === 'example' ? harnessGpu(sources) : usesGpu(sources)) stems.add(target.name.replace(/-/g, '_'))
@@ -111,9 +111,9 @@ test('shared crates own every explicit Rust module, embedded asset and Cargo tar
 test('detached Cargo output stays inside the selected target tmp directory', () => {
   const tmp = testTempRoot(ROOT)
   const parentTarget = path.resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target')
-  const target = path.join(tmp, 'source-package-target')
+  const target = path.join(parentTarget, 'tools-tests', 'source-package')
   assert.ok(target !== parentTarget && inside(target, parentTarget), `detached Cargo output escaped selected target: ${target}`)
-  assert.ok(inside(target, tmp), `detached Cargo output escaped target/tmp: ${target}`)
+  assert.ok(inside(target, path.join(parentTarget, 'tools-tests')), `detached Cargo output escaped target/tools-tests: ${target}`)
 })
 
 test('runtime, assets and style compiler compile and test after copying only their source packages', { timeout: 1900000 }, t => {
@@ -139,15 +139,18 @@ test('runtime, assets and style compiler compile and test after copying only the
     fonts.push({ path: name, size: after.length, sha256: crypto.createHash('sha256').update(after).digest('hex') })
   }
   fs.writeFileSync(path.join(out, 'test-fonts.json'), JSON.stringify(fonts, null, 2) + '\n', { flag: 'wx' })
-  fs.writeFileSync(path.join(work, 'Cargo.toml'), '[workspace]\nmembers = ["crates/crabpad-assets", "crates/crabpad-runtime", "crates/crabpad-stylec"]\nresolver = "3"\n')
+  fs.writeFileSync(path.join(work, 'Cargo.toml'), '[workspace]\nmembers = ["crates/crabpad-assets", "crates/crabpad-runtime", "crates/crabpad-stylec"]\nresolver = "3"\n\n[profile.dev]\ndebug = 0\n\n[workspace.lints.rust]\nwarnings = "deny"\n')
   assert.equal(fs.existsSync(path.join(work, 'src')), false)
   assert.equal(fs.existsSync(path.join(work, 'ui')), false)
   assert.equal(fs.existsSync(path.join(work, 'tools')), false)
   assert.equal(fs.existsSync(path.join(work, 'assets')), false, 'test fonts are explicit external inputs, not hidden repository assets')
   const parentTarget = path.resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target')
-  const target = path.join(tmp, 'source-package-target')
+  // 放在 selected target 的 tools-tests/source-package：与主 release 二进制完全隔离，
+  // 又能在 sdk:build 的 KEEP_SDK 中复用三方依赖缓存，且脱仓验证使用 dev profile（debug=0）
+  // 避免每次在临时目录对 200+ 三方 crate 做 opt-level=3 全量重优化。
+  const target = path.join(parentTarget, 'tools-tests', 'source-package')
   assert.ok(target !== parentTarget && inside(target, parentTarget), 'detached compilation must use a separate child target, not overwrite current release binaries')
-  assert.ok(inside(target, tmp), 'detached Cargo outputs must stay under the selected target tmp directory')
+  assert.ok(inside(target, path.join(parentTarget, 'tools-tests')), 'detached Cargo outputs must stay under the selected target tools-tests directory')
   const protectedFiles = ['crabpad.exe', 'crabpad-native.exe', 'crabpad-tools.exe', 'crabpad-stylec.exe']
     .map(name => path.join(parentTarget, 'release', name))
   const identities = () => Object.fromEntries(protectedFiles.map(file => {
@@ -159,7 +162,7 @@ test('runtime, assets and style compiler compile and test after copying only the
     cwd: work, encoding: 'utf8', timeout: 900000, maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, CARGO_TARGET_DIR: target, TEMP: tmp, TMP: tmp, CRABPAD_TEST_TMP: tmp, CRABPAD_TEST_FONT_DIR: fontDirectory },
   }
-  const compiled = spawnSync('cargo', ['test', '--offline', '--release', '--workspace', '--all-targets', '--no-run'], options)
+  const compiled = spawnSync('cargo', ['test', '--offline', '--workspace', '--all-targets', '--no-run'], options)
   fs.writeFileSync(path.join(out, 'compile.stdout.log'), compiled.stdout || '')
   fs.writeFileSync(path.join(out, 'compile.stderr.log'), compiled.stderr || '')
   const cargo = (args, log) => {
@@ -171,15 +174,15 @@ test('runtime, assets and style compiler compile and test after copying only the
   }
   // 运行阶段不持 gpu-renderer 锁，也不再经 cargo 按包选择（`-p` 会改变 feature 统一并重编依赖、换 exe 哈希）：
   // --all-targets --list 枚举分母，再直接执行枚举出的非 GPU 测试 exe（cwd=包根，线程数由 RUST_TEST_THREADS 决定）。
-  const enumerated = cargo(['test', '--offline', '--release', '--workspace', '--all-targets', '--', '--list'], 'list')
+  const enumerated = cargo(['test', '--offline', '--workspace', '--all-targets', '--', '--list'], 'list')
   const metadata = JSON.parse(cargo(['metadata', '--offline', '--format-version', '1', '--no-deps'], 'metadata').stdout || '{"packages":[]}')
-  const artifacts = cargo(['test', '--offline', '--release', '--workspace', '--all-targets', '--no-run', '--message-format=json'], 'artifacts')
+  const artifacts = cargo(['test', '--offline', '--workspace', '--all-targets', '--no-run', '--message-format=json'], 'artifacts')
   const gpu = gpuTargetStems(metadata, work)
   const executables = testExecutables(artifacts.stdout, metadata)
-  // 与 cargo 跑测试 exe 同款环境：cwd=包根、CARGO_MANIFEST_DIR、PATH 前置 release/deps 与 release。
+  // 与 cargo 跑测试 exe 同款环境：cwd=包根、CARGO_MANIFEST_DIR、PATH 前置 debug/deps 与 debug。
   const runEnv = {
     ...options.env,
-    PATH: `${path.join(target, 'release', 'deps')}${path.delimiter}${path.join(target, 'release')}${path.delimiter}${options.env.PATH || ''}`,
+    PATH: `${path.join(target, 'debug', 'deps')}${path.delimiter}${path.join(target, 'debug')}${path.delimiter}${options.env.PATH || ''}`,
   }
   const runs = []
   for (const executable of executables.filter(entry => !gpu.has(stem(entry.exe)))) {

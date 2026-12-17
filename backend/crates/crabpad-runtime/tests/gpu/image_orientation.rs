@@ -1,4 +1,4 @@
-#[path = "support/temp_dir.rs"]
+#[path = "../support/temp_dir.rs"]
 mod temp_dir;
 
 use crabpad_runtime::render::image::{self, Asset, Caps, Format, ImageContext, ImageLoader, CAPS};
@@ -7,7 +7,7 @@ use crabpad_runtime::render::{Renderer, Scene, ImageSpec, SceneDraw};
 use cosmic_text::{FontSystem, SwashCache};
 
 // Static 24x16 JPEG fixture: six 8x8 color cells, quality 100.
-const JPEG: &str = include_str!("fixtures/jpeg-orientation.base64");
+const JPEG: &str = include_str!("../fixtures/jpeg-orientation.base64");
 
 fn u16_at(bytes: &mut [u8], offset: usize, value: u16, little: bool) {
     bytes[offset..offset + 2].copy_from_slice(&if little { value.to_le_bytes() } else { value.to_be_bytes() });

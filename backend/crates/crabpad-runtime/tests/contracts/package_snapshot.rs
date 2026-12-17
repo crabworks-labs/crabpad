@@ -1,4 +1,4 @@
-#[path = "support/temp_dir.rs"]
+#[path = "../support/temp_dir.rs"]
 mod temp_dir;
 
 use crabpad_runtime::package::PackageSnapshot;

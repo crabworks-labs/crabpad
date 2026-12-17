@@ -1,4 +1,4 @@
-#[path = "support/paths.rs"]
+#[path = "../support/paths.rs"]
 mod paths;
 
 use cosmic_text::{FontSystem, SwashCache};

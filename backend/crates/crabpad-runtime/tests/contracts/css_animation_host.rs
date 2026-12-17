@@ -70,7 +70,7 @@ fn offscreen_resolution_and_unmount_do_not_reenter_animation_callbacks() {
 
 #[test]
 fn shipped_naive_keyframes_drive_ripple_and_loading_motion_and_stop_on_removal() {
-    let table = include_str!("../src/vline/native-naive.tbl");
+    let table = include_str!("../../src/vline/native-naive.tbl");
     let missing = table.lines().filter(|line| !line.starts_with('@')).collect::<Vec<_>>().join("\n");
     for (table, present) in [(missing.as_str(), false), (table, true)] {
         let mut app = VlineApp::from_source(r#"
