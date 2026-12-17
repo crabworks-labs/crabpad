@@ -82,7 +82,7 @@ impl AppShell {
             window, renderer, font, swash, chrome, chrome_layout, chrome_hit_tree, overlay, overlay_layout,
             overlay_hit_tree, chrome_scroll, chrome_scroll_x, chrome_scroll_ranges, overlay_scroll,
             overlay_scroll_x, overlay_scroll_ranges, tabs, active, scale, timer_tx, diag_stacking, hover,
-            shot, form, focus, preedit, preedit_cursor, ..
+            shot, form, focus, preedit, preedit_cursor, log_selection, ..
         } = self;
         let Some(renderer) = renderer else { return };
         let Some(font) = font else { return };
@@ -134,6 +134,10 @@ impl AppShell {
                     node.props.insert("__inputScrollY".into(), Some(geometry.scroll()[1].to_string()));
                 }
             }
+        }
+        if let Some(selection) = log_selection {
+            if selection.is_current(&tree) { selection.present(&mut tree); }
+            else { *log_selection = None; }
         }
         *chrome_layout = Some(layout.clone());
         let form_paint = form_snapshot.as_ref().map(|(id, text, caret)| crate::vline::paint::FormPaint {

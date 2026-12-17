@@ -53,7 +53,8 @@ test('capture rejects substituted unpacked manifest and license against an intac
   fs.writeFileSync(manifest, originalManifest)
   fs.writeFileSync(license, originalLicense)
   const archive = path.join(dir, 'audit.crate')
-  const packed = require('node:child_process').spawnSync('tar.exe', ['-czf', archive, '-C', dir, path.basename(packageRoot)])
+  const packed = require('node:child_process').spawnSync(process.platform === 'win32' ? 'tar.exe' : 'tar',
+    ['-czf', path.basename(archive), path.basename(packageRoot)], { cwd: dir })
   assert.equal(packed.status, 0, packed.stderr?.toString())
   const checksum = sha256(fs.readFileSync(archive))
   const lockDocument = path.join(dir, 'Cargo.lock')

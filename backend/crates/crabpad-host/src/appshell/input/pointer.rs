@@ -21,7 +21,54 @@ fn tap_presented_press(app: &mut VlineApp, presented: &Tree, owner: u32, deep: O
     Some(app.tap_batch(&events, x, y))
 }
 
+fn log_text_point(tree: &Tree, layout: &VLayout, font: &mut FontSystem, id: u32, point: [f32; 2]) -> Option<LogTextPoint> {
+    let node = tree.get(id)?;
+    if tree.used_user_select(id) == crate::vline::style::UserSelect::None { return None; }
+    if node.text.is_empty() { return Some(LogTextPoint { id, byte: 0 }); }
+    let [x, y] = layout.local_point(id, point)?;
+    let rect = layout.content_rect(id)?;
+    let geometry = crate::vline::paint::static_text_geometry(tree, layout, id, font)?;
+    let byte = geometry.hit(x, y.clamp(rect.y, (rect.y + rect.h - 0.01).max(rect.y))).min(node.text.len());
+    node.text.is_char_boundary(byte).then_some(LogTextPoint { id, byte })
+}
+
 impl AppShell {
+    fn start_log_selection(&mut self, point: [f32; 2]) -> bool {
+        let Some((tree, layout)) = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref()) else { return false; };
+        let Some(chrome) = self.chrome.as_mut() else { return false; };
+        let Some(hit) = layout.hit_test_deep(tree, point[0], point[1]) else { return false; };
+        let path = tree.ancestors_inclusive(hit);
+        let Some(body) = path.iter().copied().find(|&id| tree.get(id).is_some_and(|node| has_class(node, "log-rows"))) else { return false; };
+        let Some(id) = path.iter().copied().find(|&id| tree.get(id).is_some_and(|node| has_class(node, "log-text"))) else { return false; };
+        let Some(revision) = LogSelection::revision(tree, body) else { return false; };
+        if LogSelection::revision(chrome.tree(), body) != Some(revision) || !current_press_target(chrome.tree(), id) { return false; }
+        let Some(anchor) = self.font.as_mut().and_then(|font| log_text_point(tree, layout, font, id, point)) else { return false; };
+        self.log_selection = Some(LogSelection { body, revision, anchor, head: anchor, dragging: true });
+        chrome.tap(id, "mousedown", point[0], point[1]); // 同一事件暂停尾部跟踪。
+        self.drain_acts();
+        self.set_editor_focus(false);
+        self.request_redraw();
+        true
+    }
+
+    pub(in crate::appshell) fn drag_log_selection(&mut self) -> bool {
+        let Some(selection) = self.log_selection.as_mut().filter(|selection| selection.dragging) else { return false; };
+        let Some((tree, layout)) = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref()) else { return false; };
+        if !selection.is_current(tree) || !self.chrome.as_ref().is_some_and(|chrome| selection.is_current(chrome.tree())) {
+            self.log_selection = None;
+            return true;
+        }
+        let Some(port) = layout.visual_rect(selection.body).filter(|rect| rect.h > 0.0) else { return false; };
+        let y = self.mouse[1].clamp(port.y, (port.y + port.h - 0.01).max(port.y));
+        let Some(id) = log_text_rows(tree, selection.body).find_map(|(row, text)| {
+            layout.visual_rect(row).filter(|rect| y >= rect.y && y < rect.y + rect.h).map(|_| text)
+        }) else { return false; };
+        let Some(head) = self.font.as_mut().and_then(|font| log_text_point(tree, layout, font, id, [self.mouse[0], y])) else { return false; };
+        if selection.head == head { return false; }
+        selection.head = head;
+        true
+    }
+
     pub(in crate::appshell) fn on_mouse_button(&mut self, state: ElementState, button: MouseButton) {
         if button == MouseButton::Left { self.on_mouse(state); return; }
         if button != MouseButton::Right || state != ElementState::Released { return; }
@@ -91,6 +138,7 @@ impl AppShell {
         }
         match state {
             ElementState::Pressed => {
+                if self.log_selection.take().is_some() { self.request_redraw(); }
                 self.dispatch_outside_pointer("vline-outside-down");
                 let inside_context_menu = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref()).is_some_and(|(tree, layout)| {
                     tree.find_by_class("ctx-menu").is_some_and(|menu| layout.hit_test_deep(tree, mx, my)
@@ -139,6 +187,7 @@ impl AppShell {
                     }
                     self.close_overlay();
                 }
+                if !inside_context_menu && self.start_log_selection([mx, my]) { return; }
                 let mut picker_req: Option<(u32, (f32, f32, f32, f32))> = None;
                 if let Some(chrome) = self.chrome.as_mut() {
                     let (w, h) = self.renderer.as_ref().map(|r| r.size()).unwrap_or((0, 0));
@@ -288,6 +337,8 @@ impl AppShell {
             ElementState::Released => {
                 if self.dispatch_outside_pointer("vline-outside-up") { self.request_redraw(); }
                 self.range_drag_finish();
+                if self.drag_log_selection() { self.request_redraw(); }
+                if let Some(selection) = self.log_selection.as_mut() { selection.dragging = false; }
                 self.dragging_selection = false;
                 self.dragging_thumb = false;
                 self.thumb_geom = None;

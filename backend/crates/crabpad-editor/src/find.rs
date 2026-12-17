@@ -145,6 +145,33 @@ pub fn line_matches(conds: &[Condition], line: &str) -> bool {
     result == Some(true)
 }
 
+/// 日志联合查找只编译一次；普通规则复用条件引擎，正则走有界线性引擎。
+pub struct SearchPattern {
+    regex: Option<regex::Regex>,
+    conditions: Vec<Condition>,
+}
+
+impl SearchPattern {
+    pub fn new(text: &str, case_sensitive: bool, whole_word: bool, regular_expression: bool) -> Result<Self, String> {
+        if text.is_empty() || text.len() > 8192 { return Err("查找内容为空或超过 8192 字节".into()); }
+        if regular_expression {
+            let pattern = if whole_word { format!(r"\b(?:{text})\b") } else { text.to_owned() };
+            let regex = regex::RegexBuilder::new(&pattern).case_insensitive(!case_sensitive)
+                .size_limit(1024 * 1024).build().map_err(|e| format!("正则表达式无效：{e}"))?;
+            Ok(Self { regex: Some(regex), conditions: Vec::new() })
+        } else {
+            Ok(Self { regex: None, conditions: vec![Condition {
+                connector: None, rule: if whole_word { Rule::WholeWord } else { Rule::Contains },
+                text: text.to_owned(), case_sensitive,
+            }] })
+        }
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.regex.as_ref().map_or_else(|| line_matches(&self.conditions, text), |regex| regex.is_match(text))
+    }
+}
+
 /// 全文行级匹配：返回命中的 1-based 行号（升序）；条件为空/含空文本 = 无匹配
 pub fn match_lines(doc: &dyn EditorKernelDoc, conds: &[Condition]) -> Vec<usize> {
     if conds.is_empty() || conds.iter().any(|c| c.text.is_empty()) {

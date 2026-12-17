@@ -22,6 +22,7 @@ import LicensesDialog from './components/LicensesDialog.vue'
 import MeetingMode from './components/MeetingMode.vue'
 import MessageBox from './components/MessageBox.vue'
 import PreviewPane from './components/PreviewPane.vue'
+import LogViewer from './components/LogViewer.vue'
 import RunDialog from './components/RunDialog.vue'
 import SearchInFilesPanel from './components/SearchInFilesPanel.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
@@ -168,7 +169,8 @@ function restartMeetingTick(): void {
 function autosaveTick(): void {
   const payload = docs.toSessionPayload()
   sendSessionSave(payload.tabs, payload.active)
-  const dirtyTabs = payload.tabs.filter((t) => t.dirty && t.path !== null)
+  const dirtyTabs = payload.tabs.filter((t) => t.dirty && t.path !== null
+    && !(ui.logViewActive && ui.logPaths.includes(t.path)))
   if (dirtyTabs.length > 0) {
     sendBackupSave(dirtyTabs.map((t) => ({ path: t.path as string, text: t.text })))
   }
@@ -235,6 +237,15 @@ function openFile(): void {
 /** P3/P4：预览分屏条件 = 开关开启 && 当前标签有预览种类（Markdown/SVG；
  * 无预览标签下开关状态保留，切回即恢复分屏） */
 const previewOn = computed(() => ui.previewVisible && previewKind(docs.activeTab) !== null)
+const logOn = computed(() => previewOn.value && previewKind(docs.activeTab) === 'log')
+watch(logOn, active => {
+  ui.logViewActive = active
+  if (active) {
+    ui.findPanelVisible = false
+    ui.searchFilesVisible = false
+    ui.closeContextMenu()
+  }
+}, { flush: 'sync', immediate: true })
 // 预览不可用（切到非预览语言/关闭预览）时退出全屏，避免编辑器被隐藏后无出口
 watch(previewOn, (on) => {
   if (!on && ui.previewFullscreen) ui.exitPreviewFullscreen()
@@ -284,7 +295,7 @@ function onEditKeyCapture(ev: KeyboardEvent): void {
     return
   }
   const keys = settings.keys
-  const editable = docs.activeTab !== null && docs.activeTab.large !== true
+  const editable = docs.activeTab !== null && docs.activeTab.large !== true && !ui.logViewActive
   for (const row of EDIT_KEY_TABLE) {
     if (row.editableOnly && !editable) continue
     if (matchesBinding(keys[row.action], ev)) {
@@ -607,15 +618,16 @@ onBeforeUnmount(() => {
                 <FindPanel v-if="ui.findPanelVisible" />
               </Transition>
               <!-- P3 Task 6：大文件模式角标（只读窗口 + 「编辑此区域」入口；移至左下，避开查找浮层） -->
-              <div v-if="docs.activeTab?.large" class="large-mode-bar">
+              <div v-if="docs.activeTab?.large && !logOn" class="large-mode-bar">
                 <span>{{ t('main.large') }}</span>
                 <AppButton size="small" @click="docs.editLargeRegion()">{{ t('main.editRegion') }}</AppButton>
               </div>
-              <div class="editor-split" :class="{ 'preview-fullscreen': ui.previewFullscreen && previewOn }">
-                <EditorHost @ready="onEditorReady" />
-                <!-- P3：Markdown 预览分屏（editor-split 内左右各 flex:1，固定 50/50）；
-                     全屏态预览独占（编辑器 display:none，Esc/工具条/视图菜单退出） -->
-                <PreviewPane v-if="previewOn" />
+              <div class="editor-split" :class="{ 'preview-fullscreen': ui.previewFullscreen && previewOn && !logOn }">
+                <EditorHost :style="logOn ? { display: 'none' } : undefined" @ready="onEditorReady" />
+                <!-- 日志视图独占编辑区，但保留编辑器实例与原 rope，退出恢复原编辑状态。 -->
+                <LogViewer v-if="logOn" :key="docs.activeTab?.id" :path="docs.activeTab?.path ?? ''" />
+                <!-- Markdown/SVG 仍走原插件分屏预览，不消费日志窗口。 -->
+                <PreviewPane v-else-if="previewOn" />
               </div>
               <div v-if="docs.tabs.length === 0" class="main-area">
                 <span>{{ t('main.empty') }}</span>

@@ -1,0 +1,14 @@
+{
+  "id": "crabpad-lang-log",
+  "name": "日志查看与联合分析",
+  "nameKey": "plugin.name.log",
+  "version": "1.0.0",
+  "author": "CrabPad",
+  "description": ".log 与轮转切片的独立只读视图、多文件虚拟拼接、联合查找及尾部跟踪",
+  "engines": { "crabpad": "^1.0" },
+  "entry": "main.js",
+  "contributes": {
+    "previewers": [{ "language": ".log*", "label": "日志查看" }],
+    "fileIcons": [{ "extension": "log", "glyph": "fileText", "color": "#6d8086" }]
+  }
+}

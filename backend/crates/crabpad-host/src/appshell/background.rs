@@ -140,6 +140,36 @@ where
     }
 }
 
+impl AppShell {
+    pub(super) fn start_log_work(&mut self, payload: &serde_json::Value, search: bool) -> BridgeOutcome {
+        if let Some((_, cancel)) = self.log_task.take() { cancel.store(true, std::sync::atomic::Ordering::Release); }
+        if payload["log"]["action"] == "close" {
+            // 丢弃当前缓存句柄，不在 UI 线程等待在途 IO 的锁。
+            self.log_book = Arc::new(std::sync::Mutex::new(Default::default()));
+            return BridgeOutcome::Silent;
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.log_task = Some((payload["log"]["requestId"].as_u64().unwrap_or(0), cancel.clone()));
+        let book = self.log_book.clone();
+        let payload = payload.clone();
+        spawn_bg(if search { "log-search" } else { "log-window" }, move || {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) { return String::new(); }
+            let result = match book.lock() {
+                Ok(mut book) => if search {
+                    book.search(&payload, &appio::open_log_file, &cancel, &mut |reply| post_to_ui(reply.to_string()))
+                } else { book.window(&payload, &appio::open_log_file, &cancel) },
+                Err(_) => Err("日志索引锁已失效，请重新打开日志视图".into()),
+            };
+            if cancel.load(std::sync::atomic::Ordering::Acquire) { return String::new(); }
+            match result {
+                Ok(reply) => reply.to_string(),
+                Err(error) => crabpad_workspace::logs::error_reply(&payload, search, &error),
+            }
+        });
+        BridgeOutcome::Deferred
+    }
+}
+
 pub(super) fn drain_bg_outbox() -> Vec<String> {
     BG_OUTBOX.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
 }

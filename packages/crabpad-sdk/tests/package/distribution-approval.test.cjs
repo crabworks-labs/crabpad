@@ -26,7 +26,8 @@ test('product inventory records owner approval for this runtime and rejects stri
   fs.mkdirSync(archiveRoot)
   fs.copyFileSync(manifest, path.join(archiveRoot, 'Cargo.toml'))
   fs.copyFileSync(license, path.join(archiveRoot, 'LICENSE'))
-  const packed = require('node:child_process').spawnSync('tar.exe', ['-czf', archive, '-C', base, path.basename(archiveRoot)])
+  const packed = require('node:child_process').spawnSync(process.platform === 'win32' ? 'tar.exe' : 'tar',
+    ['-czf', path.basename(archive), path.basename(archiveRoot)], { cwd: base })
   assert.equal(packed.status, 0, packed.stderr?.toString())
   const checksum = digest(fs.readFileSync(archive))
   fs.writeFileSync(lockDocument, `version = 4\n\n[[package]]\nname = "registry-fixture"\nversion = "0.0.0"\nsource = "${registrySource}"\nchecksum = "${checksum}"\n`)

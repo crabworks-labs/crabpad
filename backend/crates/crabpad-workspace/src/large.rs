@@ -75,7 +75,7 @@ pub fn large_encoding(name: Option<&str>) -> Result<Enc, String> {
 }
 
 impl Enc {
-    fn decode(&self, b: &[u8]) -> String {
+    pub(crate) fn decode(&self, b: &[u8]) -> String {
         match self {
             Enc::Utf8 => String::from_utf8_lossy(b).into_owned(),
             Enc::Gbk => encoding_rs::GBK.decode(b).0.into_owned(),

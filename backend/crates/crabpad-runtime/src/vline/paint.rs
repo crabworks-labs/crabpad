@@ -1585,7 +1585,9 @@ pub(crate) fn static_text_wrap(tree: &Tree, id: u32) -> Option<Wrap> {
     };
     if !eligible { return None; }
     match node.style.white_space {
-        None | Some(WhiteSpaceKind::Normal | WhiteSpaceKind::PreWrap | WhiteSpaceKind::PreLine) => Some(Wrap::Word),
+        None | Some(WhiteSpaceKind::Normal | WhiteSpaceKind::PreWrap | WhiteSpaceKind::PreLine) => {
+            Some(if node.style.overflow_wrap_anywhere == Some(true) { Wrap::WordOrGlyph } else { Wrap::Word })
+        }
         Some(WhiteSpaceKind::NoWrap | WhiteSpaceKind::Pre) => Some(Wrap::None),
     }
 }

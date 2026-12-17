@@ -297,7 +297,7 @@ test('SDK build records test state once and skips test stages only behind a matc
   const paths = resolveSdkBuildPaths(root, {})
   const nativeTable = path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-styles.tbl')
   const naiveTable = path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-naive.tbl')
-  const fakeRunner = calls => ({
+  const fakeRunner = (calls, threads = 2) => ({
     check() { calls.push('check') },
     async run(name, file, args, io = {}) {
       calls.push(name)
@@ -315,6 +315,7 @@ test('SDK build records test state once and skips test stages only behind a matc
         fs.mkdirSync(path.dirname(generated), { recursive: true })
         fs.copyFileSync(naiveTable, generated)
       } else if (name === TEST_STAGES['rust-workspace-tests']) {
+        assert.deepEqual([file, ...args], testCommands(threads)['rust-workspace-tests'], '收据必须钉住实际运行的完整 Rust 测试命令')
         io.onStdoutLine('test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s')
         const executable = path.join(paths.target, 'release', 'deps', 'starter_hmr-fixture.exe')
         fs.mkdirSync(path.dirname(executable), { recursive: true })
@@ -382,4 +383,10 @@ test('SDK build records test state once and skips test stages only behind a matc
   assert.equal(await runSdkBuild(paths, fakeRunner(changed), { root }), true)
   assert.deepEqual(testStages(changed), both)
   assert.notEqual(testState.load(root).identity, before)
+
+  // A non-default policy must change both the actual command and its recorded receipt.
+  const policyChanged = []
+  assert.equal(await runSdkBuild(paths, fakeRunner(policyChanged, 6), { root, rustTestThreads: 6 }), true)
+  assert.deepEqual(testStages(policyChanged), both)
+  assert.deepEqual(testState.load(root).families['rust-workspace-tests'].command, testCommands(6)['rust-workspace-tests'])
 })

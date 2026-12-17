@@ -33,6 +33,7 @@ const commandDefs = new Map<string, { pluginId: string; def: PluginCommandContri
  *  manifest previewers 声明只提供 label，渲染函数必须由 main.js activate 动态注册；
  *  渲染可异步——装载预览库后返回） */
 const previewRenderers = new Map<string, (text: string) => HTMLElement | string | Promise<HTMLElement | string>>()
+const previewKinds = new Map<string, 'html' | 'log'>()
 /** 插件预览器声明（P-C：label 展示 + previewKind 门控依据；reactive 供 previewKind
  *  消费方响应式刷新） */
 const previewerDecls = reactive(new Map<string, { pluginId: string; label: string }>())
@@ -167,21 +168,33 @@ export function pluginThemeVars(id: string): Record<string, string> | null {
  * 匹配器语义：'.ext' 形态匹配已保存标签的扩展名；其余精确匹配语言 id。
  * 未注册渲染函数（只声明了 previewers 没调 ctx.preview.register）返回 null。
  */
+function previewMatches(matcher: string, tab: { path: string | null; languageId: string }): boolean {
+  const name = (tab.path ?? '').split(/[\\/]/).pop()?.toLowerCase() ?? ''
+  if (matcher === '.log*') {
+    return /\.log(?:\..+)?$/.test(name) && !/\.(?:gz|zip|bz2|xz|zst|7z)$/.test(name)
+  }
+  return matcher.startsWith('.') ? name.endsWith(matcher.toLowerCase()) : matcher === tab.languageId
+}
+
 export function pluginPreviewerFor(tab: { path: string | null; languageId: string }): ((text: string) => HTMLElement | string | Promise<HTMLElement | string>) | null {
-  const ext = tab.path !== null ? tab.path.slice(tab.path.lastIndexOf('.') + 1).toLowerCase() : ''
   for (const [matcher, render] of previewRenderers) {
-    if (matcher.startsWith('.')) {
-      if (ext !== '' && matcher.slice(1).toLowerCase() === ext) return render
-    } else if (matcher === tab.languageId) {
-      return render
-    }
+    if (previewMatches(matcher, tab)) return render
+  }
+  return null
+}
+
+/** 日志插件使用独立原生视图；没有启用/注册的插件不能激活该视图。 */
+export function pluginPreviewerKind(tab: { path: string | null; languageId: string }): 'html' | 'log' | null {
+  for (const matcher of previewRenderers.keys()) {
+    if (previewMatches(matcher, tab)) return previewKinds.get(matcher) ?? 'html'
   }
   return null
 }
 
 /** 预览器渲染函数注册（ctx.preview.register 落点；后写覆盖——渲染器天然一对一） */
-export function addPreviewRenderer(matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>): void {
+export function addPreviewRenderer(matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>, kind: 'html' | 'log' = 'html'): void {
   previewRenderers.set(matcher, render)
+  previewKinds.set(matcher, kind)
 }
 
 /** 状态栏插件项注册（ctx.ui.statusBarItem 落点；同 id 覆盖，跨插件 id 冲突忽略） */
@@ -251,6 +264,7 @@ export function clearPluginRegistry(): void {
   commandHandlers.clear()
   commandDefs.clear()
   previewRenderers.clear()
+  previewKinds.clear()
   previewerDecls.clear()
   pluginStatusItems.length = 0
 }

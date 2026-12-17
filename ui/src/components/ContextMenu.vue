@@ -34,7 +34,7 @@ const settings = useSettings()
 const root = ref<HTMLElement | null>(null)
 
 /** 可编辑普通标签（大文件只读/空标签无剪贴板操作） */
-const editable = computed(() => docs.activeTab !== null && docs.activeTab.large !== true)
+const editable = computed(() => docs.activeTab !== null && docs.activeTab.large !== true && !ui.logViewActive)
 
 /** 标签右键目标（tabId 重查；null = 目标标签已关闭，菜单条目全部禁用） */
 const ctxTab = computed(() => {

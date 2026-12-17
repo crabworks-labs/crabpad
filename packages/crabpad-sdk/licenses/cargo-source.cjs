@@ -79,7 +79,7 @@ function verifyArchiveMembers(archive, pkg, expected, members) {
     }
     // Read only the requested member from the same verified archive bytes. Nothing is extracted to disk.
     const read = spawnSync(process.platform === 'win32' ? 'tar.exe' : 'tar',
-      ['-xOf', '-', `${pkg.name}-${pkg.version}/${member}`],
+      ['-xzOf', '-', `${pkg.name}-${pkg.version}/${member}`],
       { input: packed, timeout: 30000, maxBuffer: 1024 * 1024 + 1, windowsHide: true })
     if (read.error || read.status !== 0 || !read.stdout.equals(value)) {
       throw new Error(`Cargo archive member mismatch: ${pkg.name}@${pkg.version}/${member}; ${read.error?.message || read.stderr?.toString('utf8').trim() || 'unpacked bytes differ'}`)

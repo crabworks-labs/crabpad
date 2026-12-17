@@ -177,7 +177,7 @@ async function runSdkBuild(paths, runner, { force = false, root = ROOT, rustTest
     { name: '2 Rust release workspace', command: 'cargo', args: ['build', '--offline', '--locked', '--release', '--workspace'] },
     () => verifyStyleTables(target, runner),
     () => testStage('rust-workspace-tests', async () => {
-      const { executable, ...totals } = await runWorkspaceTests(target, runner)
+      const { executable, ...totals } = await runWorkspaceTests(target, runner, rustTestThreads)
       hmrExe = executable
       return totals
     }),

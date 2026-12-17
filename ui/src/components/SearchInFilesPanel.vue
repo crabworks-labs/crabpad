@@ -257,6 +257,7 @@ function close(): void {
 }
 
 function handleMsg(msg: HostMessage): void {
+  if (msg.t === 'searchInFilesResult' && msg.log !== undefined) return
   switch (msg.t) {
     case 'searchInFilesResult':
       if (pendingSearch === null || msg.previewId !== pendingSearch) return

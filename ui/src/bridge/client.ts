@@ -5,6 +5,7 @@
 
 import { parseHostMessage, type ClientMessage, type EditorSettings, type FormatAction, type FormatKind, type HostMessage, type MeetingSearchMessage, type MeetingSearchMode, type SessionTabPayload } from './protocol'
 import type { Connector, Rule } from '../find/engine'
+import type { LogViewRequest } from './protocol'
 
 type HostMessageHandler = (msg: HostMessage) => void
 
@@ -140,6 +141,20 @@ export function sendClearBackups(): void {
 /** 大文件行窗口读取（P3 Task 6；宿主回 linesRead） */
 export function sendReadLines(path: string, encoding: string, startLine: number, count: number): void {
   send({ t: 'readLines', path, encoding, startLine, count })
+}
+
+/** 独立日志窗口及多文件搜索，使用现有命令的可选参数，不改命令表。 */
+export function sendLogWindow(log: LogViewRequest, startLine = 1, count = 500): void {
+  send({ t: 'readLines', path: log.paths[0] ?? '', encoding: 'UTF-8', startLine, count, log })
+}
+export function sendLogSearch(log: LogViewRequest, pattern: string, caseSensitive: boolean, wholeWord: boolean): void {
+  send({ t: 'searchInFiles', root: '', pattern, caseSensitive, wholeWord, filters: [], log })
+}
+export function sendLogPick(viewId: number, requestId: number): void {
+  send({ t: 'fileOpen', log: { viewId, requestId } })
+}
+export function sendLogCancel(requestId: number): void {
+  send({ t: 'searchCancel', scope: 'logs', previewId: requestId })
 }
 
 /** 大文件切片写回（P3 Task 6；宿主回 sliceSaved / fileIOError） */

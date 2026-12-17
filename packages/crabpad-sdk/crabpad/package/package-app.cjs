@@ -124,6 +124,16 @@ function run(file, args, env) {
   if (result.status !== 0) throw new Error(`${path.basename(file)} ${args.join(' ')} failed (exit=${result.status ?? result.signal ?? 'unknown'})`)
 }
 
+function createArchive(archive, stagingRoot, entry, env) {
+  const systemRoot = env.SystemRoot || env.WINDIR
+  if (process.platform !== 'win32' || !systemRoot || !path.isAbsolute(systemRoot)) throw new Error('Windows system tar is required for application ZIP packaging')
+  // Windows bsdtar supports ZIP; a Git Bash GNU tar on PATH does not.
+  const tar = path.join(systemRoot, 'System32', 'tar.exe')
+  run(tar, ['-a', '-c', '-f', archive, '-C', stagingRoot, entry], env)
+  if (!fs.existsSync(archive) || fs.statSync(archive).size === 0) throw new Error(`Package archive was not created: ${archive}`)
+  run(tar, ['-t', '-f', archive], env)
+}
+
 function copyTree(source, destination, shouldSkip) {
   return copyAssetTree(source, destination, { shouldSkip })
 }
@@ -286,9 +296,7 @@ function packageApp(options = {}) {
     const generatedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
     run(path.join(stagedOutput, 'crabpad.exe'), ['--write-manifest', stagedOutput, '--build-id', buildId, '--generated-at', generatedAt], env)
     const size = sumFiles(stagedOutput)
-    run('tar.exe', ['-a', '-c', '-f', stagedArchive, '-C', stagingRoot, path.basename(paths.package)], env)
-    if (!fs.existsSync(stagedArchive) || fs.statSync(stagedArchive).size === 0) throw new Error(`Package archive was not created: ${stagedArchive}`)
-    run('tar.exe', ['-t', '-f', stagedArchive], env)
+    createArchive(stagedArchive, stagingRoot, path.basename(paths.package), env)
     promotePackage(stagedOutput, stagedArchive, output, archive)
     committed = true
     try { fs.rmSync(stagingRoot, { recursive: true, force: false }) }
@@ -340,4 +348,4 @@ if (require.main === module) {
   catch (error) { console.error(`package-app: ${error.message}`); process.exitCode = 1 }
 }
 
-module.exports = { parseArgs, copyTree, promotePackage, validateBundles, validateLicenseMetafile, PACKAGE_BUNDLES, validatePlugins, packageApp, writeThirdParty }
+module.exports = { parseArgs, copyTree, createArchive, promotePackage, validateBundles, validateLicenseMetafile, PACKAGE_BUNDLES, validatePlugins, packageApp, writeThirdParty }

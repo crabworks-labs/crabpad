@@ -29,7 +29,7 @@ pub(super) fn outbound_file_opened(path: &str, text: &str, encoding: &str, forma
 
 pub(super) fn apply_lines_read(tabs: &mut [DocTab], msg: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(msg) else { return false };
-    if v["t"].as_str() != Some("linesRead") { return false; }
+    if v["t"].as_str() != Some("linesRead") || v.get("log").is_some() { return false; }
     let path = v["path"].as_str().unwrap_or("");
     let start = v["startLine"].as_u64().unwrap_or(1) as usize;
     let total = v["totalLines"].as_u64().unwrap_or(0) as usize;
@@ -170,6 +170,9 @@ impl AppShell {
     }
 
     pub(super) fn reinterpret_path(&mut self, path: &Path, encoding: &str) -> Result<(String, bool), String> {
+        if self.log_view_active() && self.tab_at_path(path) == Some(self.active) {
+            return Err("日志查看为只读，请返回编辑器后转换编码".into());
+        }
         if let Some(t) = self.tabs.iter().find(|t| t.path.as_deref() == Some(path)) {
             if t.large_total_lines.is_some() { return Err("大文件只读窗口模式不支持按编码重读".to_string()); }
         }
@@ -203,6 +206,9 @@ impl AppShell {
     /// 快捷键与桥共用一条保存路径。只在完整写入后提交标签身份与内核 URI。
     pub(super) fn save_document(&mut self, idx: Option<usize>, path: &Path, fallback: &str,
         encoding: &str, bom: Option<bool>, create: bool) -> std::io::Result<()> {
+        if self.log_view_active() && idx == Some(self.active) {
+            return Err(std::io::Error::other("日志查看为只读，请返回编辑器后保存，避免覆盖外部追加的日志"));
+        }
         if self.tab_at_path(path).is_some_and(|owner| Some(owner) != idx) {
             return Err(std::io::Error::other("目标文件已在另一个标签中打开"));
         }
@@ -244,6 +250,9 @@ impl AppShell {
         choose: impl FnOnce(Option<&Window>, &str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Option<PathBuf>, (PathBuf, String)> {
         let tab = self.tabs.get(self.active);
+        if self.log_view_active() {
+            return Err((tab.and_then(|t| t.path.clone()).unwrap_or_default(), "日志查看为只读，请返回编辑器后另存为".into()));
+        }
         if let Some(t) = tab {
             t.require_whole_document().map_err(|e| (t.path.clone().unwrap_or_default(), e.to_string()))?;
         }
@@ -299,6 +308,7 @@ impl AppShell {
     }
 
     pub(super) fn dispatch(&mut self, action: &str) {
+        if self.log_view_active() && (action.starts_with("edit.") || action.starts_with("editor.action.")) { return; }
         let result: Result<(), String> = match action {
             "file.new" => { self.new_tab(); Ok(()) }
             "file.open" => match appio::open_dialog() {
@@ -357,6 +367,12 @@ impl AppShell {
 
     pub(super) fn run_editor_action_with_clipboard(&mut self, action: &str,
         mut read: impl FnMut() -> Option<String>, mut write: impl FnMut(&str) -> bool) -> bool {
+        if self.log_view_active() {
+            if action != "editor.action.clipboardCopyAction" || self.form.is_some() || self.overlay.is_some() { return false; }
+            let selection = self.log_selection.as_ref().zip(self.chrome.as_ref())
+                .and_then(|(selection, chrome)| selection.text(chrome.tree()));
+            return selection.is_some_and(|text| !text.is_empty() && write(&text));
+        }
         let Some(t) = self.tabs.get_mut(self.active) else { return false };
         if t.large_total_lines.is_some() { return false; }
         match action {

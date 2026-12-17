@@ -2,10 +2,58 @@
 use super::*;
 
 impl AppShell {
+    pub(super) fn log_view_active(&self) -> bool {
+        self.chrome.as_ref().is_some_and(|chrome| chrome.tree().find_by_class("log-viewer").is_some())
+    }
+
     /// 表单、宿主浮层和 context menu 保留既有 Escape 优先级。其余 Escape 从
     /// 已挂载元素进 Vue capture/bubble；即便只 stopPropagation 也不能再派发一次。
-    pub(super) fn route_window_key(&mut self, state: ElementState, key: &Key, native: impl FnOnce(&mut Self)) {
+    pub(super) fn route_window_key(&mut self, state: ElementState, key: &Key, physical: &winit::keyboard::PhysicalKey, native: impl FnOnce(&mut Self)) {
+        self.route_window_key_with_clipboard(state, key, physical, native, appio::clipboard_get, appio::clipboard_set);
+    }
+
+    pub(super) fn route_window_key_with_clipboard(&mut self, state: ElementState, key: &Key,
+        physical: &winit::keyboard::PhysicalKey, native: impl FnOnce(&mut Self),
+        mut read: impl FnMut() -> Option<String>, mut write: impl FnMut(&str)) {
         if state != ElementState::Pressed { return; }
+        let escape = matches!(key, Key::Named(NamedKey::Escape));
+        let context_menu = self.chrome.as_ref().is_some_and(|chrome| chrome.tree().find_by_class("ctx-menu").is_some());
+        let chrome_unblocked = self.overlay.is_none() && !context_menu;
+        let log_view = self.log_view_active();
+        if log_view && chrome_unblocked {
+            if self.form.is_none() && escape && self.log_selection.take().is_some() {
+                self.request_redraw();
+                return;
+            }
+            if self.modifiers == ModifiersState::CONTROL && self.preedit.is_empty() {
+                if self.log_search_clipboard_key(physical, &mut read, &mut write) { return; }
+                if self.form.is_none() && matches!(physical, winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyC)) {
+                    self.run_editor_action_with_clipboard("editor.action.clipboardCopyAction", || None, |text| { write(text); true });
+                    return;
+                }
+            }
+        }
+        // 默认预览键交给 Vue 匹配设置，不让原生 Ctrl+V 吞掉它。
+        let preview = matches!(physical, winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyV))
+            && (self.modifiers.control_key() || self.modifiers.super_key())
+            && self.modifiers.shift_key() && !self.modifiers.alt_key();
+        if self.form.is_none() && (preview || log_view && (!escape || chrome_unblocked)) {
+            if let Some(chrome) = self.chrome.as_mut().filter(|_| !preview || chrome_unblocked) {
+                let tree = chrome.tree();
+                let target = self.focus.filter(|id| crate::input::PointerTracker::connected(tree, *id))
+                    .or_else(|| tree.find_by_class("log-viewer")).or(tree.root);
+                if let Some(id) = target {
+                    let name = browser_key_name(key);
+                    let payload = json!({"id":id, "key":name, "code":crate::input::key_code(physical),
+                        "ctrl":self.modifiers.control_key(), "shift":self.modifiers.shift_key(),
+                        "alt":self.modifiers.alt_key(), "meta":self.modifiers.super_key(), "composing":!self.preedit.is_empty()});
+                    chrome.call_str_ret_arg("key", &payload.to_string());
+                }
+            }
+            self.drain_acts();
+            self.request_redraw();
+            return;
+        }
         if matches!(key, Key::Named(NamedKey::Escape)) && self.overlay.is_none() && self.form.is_none() {
             if let Some(chrome) = self.chrome.as_mut() {
                 let tree = chrome.tree();
@@ -180,8 +228,10 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 self.preedit.clear(); self.preedit_cursor = None;
                 if self.form.is_some() {
                     if self.form_insert(&text) { self.commit_form_text(); }
-                } else if let Some(t) = self.tabs.get_mut(self.active) {
-                    t.surface.replace_selection(&text); t.dirty = true;
+                } else if !self.log_view_active() {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.surface.replace_selection(&text); t.dirty = true;
+                    }
                 }
                 self.sync_ime_area(); self.clamp_scroll_to_caret(); self.push_state(); self.request_redraw();
             }
@@ -191,7 +241,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 self.sync_ime_area(); self.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                self.route_window_key(event.state, &event.logical_key, |app| app.on_key(&event, el));
+                self.route_window_key(event.state, &event.logical_key, &event.physical_key, |app| app.on_key(&event, el));
             }
             WindowEvent::ModifiersChanged(m) => { self.modifiers = m.state(); }
             WindowEvent::Focused(f) => self.on_window_focus_changed(f),
@@ -209,6 +259,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 let mut changed = self.refresh_hover();
                 changed |= self.dispatch_outside_pointer("vline-outside-move");
                 if self.range_drag.is_some() { changed |= self.range_drag_move(position.x as f32); }
+                else if self.log_selection.as_ref().is_some_and(|selection| selection.dragging) { changed |= self.drag_log_selection(); }
                 else if self.dragging_selection { changed |= self.drag_selection_tick(); }
                 else if self.dragging_thumb {
                     if let (Some(geom), Some(rect)) = (self.thumb_geom, self.editor_rect()) {
@@ -224,11 +275,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
             }
             WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button),
             WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * 3.0,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / self.scale.line_h(),
-                };
-                if self.wheel_scroll(lines) { self.request_redraw(); }
+                if self.wheel_delta(delta) { self.request_redraw(); }
             }
             WindowEvent::Occluded(hidden) => {
                 let visible = self.animation_visibility.set_occluded(hidden);

@@ -12,17 +12,41 @@ struct Src {
     release_exe: PathBuf,
     pkg_dir: PathBuf,
     pkg_zip: PathBuf,
+    release_checksums: PathBuf,
+    zip_sha256: String,
 }
 
 impl Src {
-    fn of(repo: &Repo) -> Src {
-        let dist = repo.target.join("dist-app");
-        Src {
-            verify: repo.target.join("verify"),
-            release_exe: repo.target.join("release").join("crabpad.exe"),
-            pkg_dir: dist.join("crabpad-vline"),
-            pkg_zip: dist.join("crabpad-vline.zip"),
+    fn of(repo: &Repo) -> Result<Src, String> {
+        let release = repo.target.join("release");
+        let release_checksums = release.join("SHA256SUMS.txt");
+        let text = std::fs::read_to_string(&release_checksums)
+            .map_err(|error| format!("读取发布校验清单 {} 失败：{error}", release_checksums.display()))?;
+        let mut names = std::collections::HashSet::new();
+        let mut zip = None;
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            let (hash, name) = line.split_once("  ")
+                .ok_or_else(|| format!("发布校验清单条目无效：{line:?}"))?;
+            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
+                || !names.insert(name) {
+                return Err(format!("发布校验清单条目无效或重复：{name:?}"));
+            }
+            if let Some(package) = name.strip_suffix(".zip") {
+                if zip.is_some() { return Err("发布校验清单包含多个 ZIP，不能确定本轮目录包".into()); }
+                zip = Some((package, name, hash));
+            }
         }
+        let (package, name, hash) = zip.ok_or("发布校验清单缺少 ZIP 条目；请先完成正式发布")?;
+        Ok(Src {
+            verify: repo.target.join("verify"),
+            release_exe: release.join("crabpad.exe"),
+            pkg_dir: repo.target.join("dist-app").join(package),
+            pkg_zip: release.join(name),
+            zip_sha256: hash.to_ascii_lowercase(),
+            release_checksums,
+        })
     }
 }
 
@@ -33,9 +57,8 @@ pub fn archive(repo: &Repo, args: &[String]) -> i32 {
     if !label_safe(label) {
         return fail(format!("✗ 批次标签不可用 {label:?}——只许字母数字与 . _ -，且不得含路径分隔（防写到目录外）"));
     }
-    let src = Src::of(repo);
     let dest = repo.root.join(".tmp").join("test-evidence").join(label);
-    let verdict_path = src.verify.join("verdict.txt");
+    let verdict_path = repo.target.join("verify").join("verdict.txt");
     let verdict = match super::read_lenient(&verdict_path) {
         Ok(v) => v,
         Err(e) => {
@@ -49,7 +72,7 @@ pub fn archive(repo: &Repo, args: &[String]) -> i32 {
     if gates.is_empty() {
         return fail(format!("✗ 结论表里没有一行闸门结论（PASS/FAIL 前缀）：{}", verdict_path.display()));
     }
-    let log_dir = src.verify.join("logs");
+    let log_dir = repo.target.join("verify").join("logs");
     let logs = match walk_files(&log_dir) {
         Ok(v) => v,
         Err(e) => {
@@ -66,12 +89,16 @@ pub fn archive(repo: &Repo, args: &[String]) -> i32 {
             log_dir.display(), n = gates.len(), m = logs.len()
         ));
     }
+    let src = match Src::of(repo) {
+        Ok(src) => src,
+        Err(error) => return fail(format!("✗ {error}")),
+    };
     let mut missing_pkg: Vec<String> = Vec::new();
     for name in ["crabpad.exe", "assets.manifest.json"] {
         if !src.pkg_dir.join(name).is_file() { missing_pkg.push(name.to_string()); }
     }
     if !src.pkg_zip.is_file() {
-        missing_pkg.push("crabpad-vline.zip（在 dist-app 目录下，与 crabpad-vline\\ 同级）".to_string());
+        missing_pkg.push(format!("{}（发布 ZIP）", src.pkg_zip.display()));
     }
     if !missing_pkg.is_empty() {
         return fail(format!(
@@ -103,6 +130,9 @@ pub fn archive(repo: &Repo, args: &[String]) -> i32 {
         }
         copied += 1;
     }
+    if let Err(error) = copy_file(&src.release_checksums, &dest.join("release-SHA256SUMS.txt")) {
+        rows.push(format!("  ✗ 拷贝发布校验清单失败：{error}"));
+    } else { copied += 1; }
     let package = match package_rows(&src, &mut rows) {
         Ok(s) => s,
         Err(e) => {
@@ -175,6 +205,9 @@ fn package_rows(src: &Src, rows: &mut Vec<String>) -> Result<String, String> {
     let (rel_hex, rel_size) = sha256_file(&src.release_exe).map_err(|e| format!("读 release exe 失败：{e}"))?;
     let (exe_hex, exe_size) = sha256_file(&pkg_exe).map_err(|e| format!("读打包 exe 失败：{e}"))?;
     let (zip_hex, zip_size) = sha256_file(zip).map_err(|e| format!("读 zip 失败：{e}"))?;
+    if zip_hex != src.zip_sha256 {
+        rows.push(format!("  ✗ 发布 ZIP 与 SHA256SUMS 不一致：{} expected={} actual={zip_hex}", zip.display(), src.zip_sha256));
+    }
     let (man_hex, man_size) = sha256_file(&manifest).map_err(|e| format!("读资产清单失败：{e}"))?;
     let same = bytes_equal(&src.release_exe, &pkg_exe);
     match &same {
@@ -182,12 +215,15 @@ fn package_rows(src: &Src, rows: &mut Vec<String>) -> Result<String, String> {
         Ok(false) => rows.push("  ✗ 打包 exe 与 target/release/crabpad.exe 不相同——「验的是 A、发的是 B」".to_string()),
         Err(e) => rows.push(format!("  ✗ 逐字节比对失败：{e}")),
     }
+    let package_name = src.pkg_dir.file_name().unwrap_or_default().to_string_lossy();
+    let zip_name = zip.file_name().unwrap_or_default().to_string_lossy();
     Ok(format!(
         "crabpad.exe            sha256={rel_hex} size={rel_size}\n\
-         crabpad-vline/crabpad.exe sha256={exe_hex} size={exe_size} 与 release 逐字节相同={}\n\
-         crabpad-vline.zip      sha256={zip_hex} size={zip_size}\n\
+         {package_name}/crabpad.exe sha256={exe_hex} size={exe_size} 与 release 逐字节相同={}\n\
+         {zip_name}             sha256={zip_hex} size={zip_size}\n\
+         发布 ZIP 校验值         sha256={}\n\
          assets.manifest.json   sha256={man_hex} size={man_size}\n",
-        same.map(|b| if b { "true" } else { "false" }).unwrap_or("读失败")
+        same.map(|b| if b { "true" } else { "false" }).unwrap_or("读失败"), src.zip_sha256
     ))
 }
 
@@ -234,13 +270,17 @@ mod tests {
         }
     }
 
+    const PACKAGE: &str = "crabpad-app-v2.3.4-test+fixture";
+
     fn seeded(tag: &str) -> PathBuf {
         let root = scratch(tag);
         let verify = root.join("target").join("verify");
         let logs = verify.join("logs");
+        let release = root.join("target/release");
+        let package = root.join("target/dist-app").join(PACKAGE);
         std::fs::create_dir_all(&logs).unwrap();
-        std::fs::create_dir_all(root.join("target/release")).unwrap();
-        std::fs::create_dir_all(root.join("target").join("dist-app").join("crabpad-vline")).unwrap();
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
         std::fs::write(
             verify.join("verdict.txt"),
             "verify: repo=X exe=有 tools_exe=有\nPASS  check-bridge 桥通道  exit=0  0.4s\nPASS  check-app 整壳装载  exit=0  0.6s\nFAIL  shot-ui 组件场景表  exit=1  2.0s\n     | shot-ui: failed=[about]\n总计: 3 项 / 通过 2 / 失败 1\n",
@@ -248,10 +288,13 @@ mod tests {
         for n in 1..=3 {
             std::fs::write(logs.join(format!("{n}-step.txt")), format!("raw output {n}\n")).unwrap();
         }
-        std::fs::write(root.join("target/release/crabpad.exe"), b"IDENTICAL-BYTES").unwrap();
-        std::fs::write(root.join("target").join("dist-app").join("crabpad-vline").join("crabpad.exe"), b"IDENTICAL-BYTES").unwrap();
-        std::fs::write(root.join("target").join("dist-app").join("crabpad-vline").join("assets.manifest.json"), b"{\"files\":[]}").unwrap();
-        std::fs::write(root.join("target").join("dist-app").join("crabpad-vline.zip"), b"ZIP").unwrap();
+        std::fs::write(release.join("crabpad.exe"), b"IDENTICAL-BYTES").unwrap();
+        std::fs::write(package.join("crabpad.exe"), b"IDENTICAL-BYTES").unwrap();
+        std::fs::write(package.join("assets.manifest.json"), b"{\"files\":[]}").unwrap();
+        let zip = release.join(format!("{PACKAGE}.zip"));
+        std::fs::write(&zip, b"ZIP").unwrap();
+        let checksum = sha256_file(&zip).unwrap().0;
+        std::fs::write(release.join("SHA256SUMS.txt"), format!("# release fixture\n{checksum}  {PACKAGE}.zip\n")).unwrap();
         root
     }
 
@@ -268,11 +311,67 @@ mod tests {
         assert!(names.contains(&"package.txt".to_string()), "{names:?}");
         let pkg = std::fs::read_to_string(dest.join("package.txt")).unwrap();
         assert!(pkg.contains("逐字节相同=true"), "{pkg}");
+        assert!(pkg.contains(PACKAGE) && !pkg.contains("crabpad-vline"), "归档必须点名本轮版本化成品：{pkg}");
+        assert!(names.contains(&"release-SHA256SUMS.txt".to_string()), "发布清单必须随原始证据归档");
         let sums = std::fs::read_to_string(dest.join("checksums.txt")).unwrap();
         assert!(sums.contains("logs/1-step.txt"), "{sums}");
         assert!(names.contains(&"checksums.txt".to_string()), "{names:?}");
         assert!(!sums.contains("checksums.txt"), "{sums}");
         assert_eq!(sums.lines().count() + 1, names.len(), "{sums}\n{names:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_refuses_a_zip_changed_after_release_publication() {
+        let root = seeded("zip-drift");
+        std::fs::write(root.join("target/release").join(format!("{PACKAGE}.zip")), b"SIP").unwrap();
+        assert_eq!(archive(&repo_at(&root), &["zip-drift".into()]), 1, "发布 ZIP 与 SHA256SUMS 不一致必须失败，不能重新计算后当作通过");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_uses_the_published_name_even_when_legacy_copies_exist() {
+        let root = seeded("legacy-copies");
+        let legacy = root.join("target/dist-app/crabpad-vline");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("crabpad.exe"), b"STALE-EXE").unwrap();
+        std::fs::write(legacy.join("assets.manifest.json"), b"STALE-MANIFEST").unwrap();
+        std::fs::write(root.join("target/dist-app/crabpad-vline.zip"), b"STALE-ZIP").unwrap();
+        assert_eq!(archive(&repo_at(&root), &["published-name".into()]), 0);
+        let package = std::fs::read_to_string(root.join(".tmp/test-evidence/published-name/package.txt")).unwrap();
+        assert!(package.contains(PACKAGE) && !package.contains("crabpad-vline"), "{package}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_manifest_requires_one_plain_unique_zip() {
+        let root = seeded("release-manifest");
+        let repo = repo_at(&root);
+        let hash = "a".repeat(64);
+        for text in [String::new(), "malformed".into(), format!("{hash}  ../outside.zip\n"),
+            format!("{hash}  C:outside.zip\n"), format!("{hash}  one.zip\n{hash}  two.zip\n"),
+            format!("{hash}  same.zip\n{hash}  same.zip\n"), "invalid  one.zip\n".into(),
+            format!("{hash}  installer.exe\n")] {
+            std::fs::write(root.join("target/release/SHA256SUMS.txt"), &text).unwrap();
+            assert!(Src::of(&repo).is_err(), "无效发布清单不能选择一个看起来存在的旧 ZIP：{text:?}");
+            assert_eq!(archive(&repo, &["invalid-manifest".into()]), 1);
+            assert!(!root.join(".tmp/test-evidence/invalid-manifest").exists());
+        }
+        std::fs::remove_file(root.join("target/release/SHA256SUMS.txt")).unwrap();
+        assert!(Src::of(&repo).err().unwrap().contains("读取发布校验清单"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_reads_the_selected_target_instead_of_the_default() {
+        let root = seeded("selected-target");
+        let selected = root.join("selected-output");
+        std::fs::rename(root.join("target"), &selected).unwrap();
+        let mut repo = repo_at(&root);
+        repo.target = selected;
+        repo.bundles = repo.target.join("bundles");
+        assert_eq!(archive(&repo, &["selected-target".into()]), 0);
+        assert!(root.join(".tmp/test-evidence/selected-target/checksums.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -296,11 +395,12 @@ mod tests {
 
     #[test]
     fn archive_refuses_an_incomplete_package() {
-        for (i, gone) in ["crabpad.exe", "assets.manifest.json", "crabpad-vline.zip"].iter().enumerate() {
+        let zip = format!("{PACKAGE}.zip");
+        for (i, gone) in ["crabpad.exe", "assets.manifest.json", zip.as_str()].iter().enumerate() {
             let root = seeded(&format!("no-pkg-{i}"));
-            let in_dir = root.join("target").join("dist-app").join("crabpad-vline").join(gone);
-            std::fs::remove_file(if in_dir.exists() { in_dir } else { root.join("target").join("dist-app").join(gone) })
-                .unwrap_or_else(|e| panic!("缺 {gone} 这轮没能构造：{e}"));
+            let file = if i == 2 { root.join("target/release").join(gone) }
+                else { root.join("target/dist-app").join(PACKAGE).join(gone) };
+            std::fs::remove_file(file).unwrap_or_else(|e| panic!("缺 {gone} 这轮没能构造：{e}"));
             let repo = repo_at(&root);
             assert_eq!(archive(&repo, &["2026-10-23-批次15".to_string()]), 1, "缺 {gone} 必须拒");
             assert!(!root.join(".tmp").join("test-evidence").join("2026-10-23-批次15").exists(), "判据 ③ 必须在任何写入之前拒：缺 {gone} 却留了半份批次目录");
@@ -321,7 +421,7 @@ mod tests {
     #[test]
     fn archive_flags_a_package_that_differs_from_the_tested_binary() {
         let root = seeded("drift");
-        std::fs::write(root.join("target").join("dist-app").join("crabpad-vline").join("crabpad.exe"), b"OTHER-BYTES").unwrap();
+        std::fs::write(root.join("target/dist-app").join(PACKAGE).join("crabpad.exe"), b"OTHER-BYTES").unwrap();
         let repo = repo_at(&root);
         assert_eq!(archive(&repo, &["2026-10-23-批次15".to_string()]), 1);
         let _ = std::fs::remove_dir_all(&root);

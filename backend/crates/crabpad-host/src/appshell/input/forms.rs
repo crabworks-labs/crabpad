@@ -170,6 +170,35 @@ impl AppShell {
         r.trim() == "1"
     }
 
+    pub(in crate::appshell) fn log_search_clipboard_key(&mut self, physical: &winit::keyboard::PhysicalKey,
+        read: impl FnOnce() -> Option<String>, write: impl FnOnce(&str)) -> bool {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let Some(form) = self.form.as_mut() else { return false; };
+        if self.focus != Some(form.id) || !self.chrome.as_ref().is_some_and(|chrome| {
+            chrome.tree().get(form.id).is_some_and(|node| has_class(node, "log-search-input"))
+                && current_press_target(chrome.tree(), form.id)
+        }) { return false; }
+        match physical {
+            PhysicalKey::Code(KeyCode::KeyA) => {
+                form.input.select(0, form.input.text().len());
+                self.reset_form_blink();
+                self.request_redraw();
+            }
+            PhysicalKey::Code(KeyCode::KeyC) => {
+                let text = form.input.selected_text();
+                if !text.is_empty() { write(text); }
+            }
+            PhysicalKey::Code(KeyCode::KeyV) => {
+                if let Some(text) = read() {
+                    let text = text.replace(['\r', '\n'], "");
+                    if !text.is_empty() && form.input.insert(&text) { self.commit_form_text(); }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(in crate::appshell) fn on_form_key(&mut self, event: &winit::event::KeyEvent) {
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();

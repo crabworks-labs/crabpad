@@ -2,6 +2,7 @@
 
 pub mod directory;
 pub mod large;
+pub mod logs;
 pub mod workspace_find;
 
 pub use directory::{DirEntryInfo, list_dir, workspace_entries_reply};

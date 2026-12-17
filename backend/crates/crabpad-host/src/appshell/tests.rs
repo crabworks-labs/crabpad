@@ -4,6 +4,7 @@ mod animation;
 mod audio;
 mod documents;
 mod layers;
+mod logs;
 mod meeting;
 mod migration;
 mod native_model;

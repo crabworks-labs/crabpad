@@ -5,11 +5,12 @@
  */
 
 import type { DocTab } from './stores/documents'
-import { pluginPreviewerFor } from './plugins/registry'
+import { pluginPreviewerKind } from './plugins/registry'
 
-export type PreviewKind = 'plugin'
+export type PreviewKind = 'plugin' | 'log'
 
 export function previewKind(tab: DocTab | null): PreviewKind | null {
   if (tab === null) return null
-  return pluginPreviewerFor({ path: tab.path, languageId: tab.model.getLanguageId() }) !== null ? 'plugin' : null
+  const kind = pluginPreviewerKind({ path: tab.path, languageId: tab.model.getLanguageId() })
+  return kind === 'log' ? 'log' : kind === 'html' ? 'plugin' : null
 }

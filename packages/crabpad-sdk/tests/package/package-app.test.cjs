@@ -6,7 +6,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const { testTempRoot } = require('../helpers/project-temp.cjs')
-const { promotePackage, validateBundles, validateLicenseMetafile, PACKAGE_BUNDLES } = require('../../crabpad/package/package-app.cjs')
+const { createArchive, promotePackage, validateBundles, validateLicenseMetafile, PACKAGE_BUNDLES } = require('../../crabpad/package/package-app.cjs')
 const { cargoPackages } = require('../../export/cargo-licenses.cjs')
 
 const ROOT = require('../helpers/repository-root.cjs')
@@ -81,6 +81,29 @@ test('application packaging rejects mixed bundle generations', t => {
   entry.sha256 = digest(bytes)
   fs.writeFileSync(manifestFile, JSON.stringify(manifest))
   assert.throws(() => validateBundles(directory), /Mixed bundle generation/)
+})
+
+test('application ZIP uses the Windows system archiver even when PATH shadows tar.exe', t => {
+  if (process.platform !== 'win32') { t.skip('Windows application archive'); return }
+  const base = fs.mkdtempSync(path.join(testTempRoot(ROOT), 'package-zip-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const shadow = path.join(base, 'tar.exe')
+  const compiled = spawnSync('rustc', ['--crate-name', 'tar_shadow', '--edition=2024', '-o', shadow, '-'], {
+    input: 'fn main() { eprintln!("SHADOW_TAR_SELECTED"); std::process::exit(87); }', encoding: 'utf8', timeout: 30000, windowsHide: true,
+  })
+  assert.ifError(compiled.error)
+  assert.equal(compiled.status, 0, compiled.stderr)
+  const entry = '日志包 with spaces', directory = path.join(base, entry), archive = path.join(base, '应用包.zip')
+  fs.mkdirSync(directory)
+  fs.writeFileSync(path.join(directory, '日志.txt'), '真实 ZIP 内容\n')
+  const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH'
+  const env = { ...process.env, [pathKey]: `${base}${path.delimiter}${process.env[pathKey] || ''}` }
+  createArchive(archive, base, entry, env)
+  assert.equal(fs.readFileSync(archive).subarray(0, 4).toString('hex'), '504b0304', '成品必须是真 ZIP，不能是改后缀的 tar')
+  const systemTar = path.join(process.env.SystemRoot || process.env.WINDIR, 'System32', 'tar.exe')
+  const extracted = spawnSync(systemTar, ['-xOf', archive, `${entry}/日志.txt`], { windowsHide: true })
+  assert.equal(extracted.status, 0, extracted.stderr?.toString())
+  assert.equal(extracted.stdout.toString('utf8'), '真实 ZIP 内容\n')
 })
 
 function promotionFixture(t) {

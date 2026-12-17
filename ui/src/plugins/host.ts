@@ -163,8 +163,8 @@ function makeContext(pluginId: string, rootUrl: string): PluginContext {
       },
     },
     preview: {
-      register: (matcher: string, render: (text: string) => HTMLElement | string): void => {
-        addPreviewRenderer(matcher, render)
+      register: (matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>, options?: { kind?: 'html' | 'log' }): void => {
+        addPreviewRenderer(matcher, render, options?.kind)
       },
     },
     ui: {

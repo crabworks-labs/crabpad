@@ -106,7 +106,7 @@ export type FormatAction = 'format' | 'minify' | 'escape' | 'unescape'
 /* ---------- Client → Host ---------- */
 
 /** 无 path = 宿主弹系统打开对话框 */
-export interface FileOpenMessage { t: 'fileOpen'; path?: string }
+export interface FileOpenMessage { t: 'fileOpen'; path?: string; log?: Pick<LogViewRequest, 'viewId' | 'requestId'> }
 /** encoding 省略 = UTF-8 无 BOM；force = 原路径文件丢失确认后重建（宿主对未带 force
  * 且文件不存在的保存回 fileSaveMissing，不写盘）；bom 显式决定是否写 BOM
  * （省略 = 旧语义：显式编码视为保留打开时 BOM 现状） */
@@ -141,6 +141,7 @@ export interface ReadLinesMessage {
   encoding: string
   startLine: number
   count: number
+  log?: LogViewRequest
 }
 /** 大文件切片写回（P3 Task 6）：替换原文件 [startLine, endLine]（1-based 闭区间）；
  * 宿主回 sliceSaved / fileIOError(op="slice") */
@@ -164,7 +165,7 @@ export interface SearchFileMessage {
   conditions: { connector: Connector | null; rule: Rule; text: string; caseSensitive: boolean }[]
 }
 /** 取消在途查找；省略 scope 时取消大文件查找，inFiles 时按 previewId 取消跨文件扫描。 */
-export interface SearchCancelMessage { t: 'searchCancel'; scope?: 'inFiles'; previewId?: number }
+export interface SearchCancelMessage { t: 'searchCancel'; scope?: 'inFiles' | 'logs'; previewId?: number }
 /** 命中行提取（查找面板「导出命中行」）：条件语义同 searchFile；宿主后台流式复扫，
  * 收集命中行全文（行数 10000 + 字符 800 万双上限截断）→ searchExtractResult 回包 */
 export interface SearchFileExtractMessage {
@@ -207,6 +208,7 @@ export interface SearchInFilesMessage {
   caseSensitive: boolean
   wholeWord: boolean
   filters: string[]
+  log?: LogViewRequest
 }
 /** 跨文件替换（P4；载荷语义同 searchInFiles + replacement；宿主回 replaceInFilesResult） */
 export interface ReplaceInFilesMessage {
@@ -303,6 +305,71 @@ export interface FileLargeMessage {
   format: string
   bom: boolean
 }
+/** 独立日志视图复用现有命令；坐标属于虚拟拼接，不得写入编辑器 model。 */
+export interface LogSourceInfo {
+  path: string
+  encoding: string
+  totalLines: number
+  startLine: number
+  modifiedMs: number
+  version?: number
+  error?: string
+}
+export interface LogRow {
+  path: string
+  line: number
+  globalLine: number
+  text: string
+  truncated: boolean
+}
+export interface LogViewReply {
+  viewId: number
+  requestId: number
+  sources: LogSourceInfo[]
+  rows: LogRow[]
+  done: boolean
+  error?: string
+  truncated?: boolean
+  resetPaths?: string[]
+  anchorLine?: number
+}
+export interface LogViewRequest {
+  viewId: number
+  requestId: number
+  paths: string[]
+  action?: 'window' | 'tail' | 'discover' | 'close'
+  order?: 'selected' | 'name' | 'modified'
+  anchor?: { path: string; line: number; offset?: number }
+  regularExpression?: boolean
+  after?: { path: string; totalLines: number; version?: number }[]
+}
+
+function isLogViewReply(raw: unknown): raw is LogViewReply {
+  if (typeof raw !== 'object' || raw === null) return false
+  const o = raw as Record<string, unknown>
+  const positive = (v: unknown): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+  const nonnegative = (v: unknown): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+  const textError = (v: unknown): boolean => v === undefined || typeof v === 'string'
+  return positive(o.viewId) && positive(o.requestId) && typeof o.done === 'boolean' && textError(o.error)
+    && (o.truncated === undefined || typeof o.truncated === 'boolean')
+    && (o.anchorLine === undefined || positive(o.anchorLine))
+    && (o.resetPaths === undefined || Array.isArray(o.resetPaths) && o.resetPaths.length <= 128
+      && o.resetPaths.every((path: unknown) => typeof path === 'string' && path !== ''))
+    && Array.isArray(o.sources) && o.sources.length <= 128 && o.sources.every((v: unknown) => {
+      if (typeof v !== 'object' || v === null) return false
+      const s = v as Record<string, unknown>
+      return typeof s.path === 'string' && typeof s.encoding === 'string' && nonnegative(s.totalLines)
+        && positive(s.startLine) && nonnegative(s.modifiedMs) && textError(s.error)
+        && (s.version === undefined || positive(s.version))
+    })
+    && Array.isArray(o.rows) && o.rows.length <= 10000 && o.rows.every((v: unknown) => {
+      if (typeof v !== 'object' || v === null) return false
+      const r = v as Record<string, unknown>
+      return typeof r.path === 'string' && positive(r.line) && positive(r.globalLine)
+        && typeof r.text === 'string' && typeof r.truncated === 'boolean'
+    })
+}
+
 /** 行窗口回包（P3 Task 6）：startLine/count 为实际服务值；totalLines 供占位范围计算 */
 export interface LinesReadMessage {
   t: 'linesRead'
@@ -311,6 +378,7 @@ export interface LinesReadMessage {
   count: number
   totalLines: number
   text: string
+  log?: LogViewReply
 }
 /** 流式查找进度（P4 后台化，2026-09-21 进度条重做）：scannedLines = 已扫行数；
  * hits = 累计命中数；scannedBytes/totalBytes = 已扫字节/文件总字节（旧宿主缺省容忍，
@@ -388,6 +456,7 @@ export interface SearchInFilesResultMessage {
   scanned: number
   skipped: number
   error?: string
+  log?: LogViewReply
 }
 /** 跨文件替换结果（P4）：errors = 逐文件失败信息（部分成功语义） */
 export interface ReplaceInFilesResultMessage {
@@ -543,7 +612,7 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
     case 'linesRead':
       return typeof o.path === 'string' && typeof o.startLine === 'number'
         && typeof o.count === 'number' && typeof o.totalLines === 'number'
-        && typeof o.text === 'string'
+        && typeof o.text === 'string' && (o.log === undefined || isLogViewReply(o.log))
         ? {
             t: 'linesRead',
             path: o.path,
@@ -551,6 +620,7 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
             count: o.count,
             totalLines: o.totalLines,
             text: o.text,
+            ...(o.log === undefined ? {} : { log: o.log as LogViewReply }),
           }
         : null
     case 'searchProgress': {
@@ -628,6 +698,7 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
         : null
     case 'searchInFilesResult':
       return Array.isArray(o.results) && typeof o.truncated === 'boolean'
+        && (o.log === undefined || isLogViewReply(o.log))
         && (o.previewId === undefined || (typeof o.previewId === 'number' && Number.isSafeInteger(o.previewId) && o.previewId > 0))
         && typeof o.scanned === 'number' && typeof o.skipped === 'number'
         && o.results.every((r) => typeof r === 'object' && r !== null
@@ -646,6 +717,7 @@ export function parseEditorHostMessage(o: Record<string, unknown>): EditorHostMe
             scanned: o.scanned,
             skipped: o.skipped,
             error: o.error,
+            ...(o.log === undefined ? {} : { log: o.log as LogViewReply }),
           }
         : null
     case 'replaceInFilesResult':

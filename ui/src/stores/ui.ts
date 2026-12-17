@@ -23,6 +23,10 @@ export const useUi = defineStore('ui', {
     findFocusTick: 0,
     /** Markdown 预览开关（仅当前标签为 Markdown 时生效——分屏条件在 App.vue） */
     previewVisible: false,
+    /** 日志组只保存 UI 选择顺序；内容、文件状态与行索引均在 Rust。 */
+    logPaths: [] as string[],
+    logViewActive: false,
+    logSearchFocusTick: 0,
     /** 编辑器 → 预览滚动同步载荷：行序比值（可视首行/总行数，0-1）+ 递增序号
      * （同值不触发 watch）。EditorHost RAF 节流写入；PreviewPane 按块级锚点映射
      * 消费（旧「像素比例」方案在两端高度分布差异大时乒乓拉扯致滚动卡顿，已废弃） */
@@ -83,15 +87,18 @@ export const useUi = defineStore('ui', {
     },
     /** Ctrl+F：开 ↔ 关切换（焦点在面板内时由调用方改走 focusFindPanel） */
     toggleFindPanel(): void {
+      if (this.logViewActive) { this.logSearchFocusTick++; return }
       this.findPanelVisible = !this.findPanelVisible
     },
     /** 菜单「查找」/面板已开时唤起：确保可见并请求聚焦首条件输入 */
     openFindPanel(): void {
+      if (this.logViewActive) { this.logSearchFocusTick++; return }
       this.findPanelVisible = true
       this.findFocusTick += 1
     },
     /** 焦点已在面板内再按 Ctrl+F：仅聚焦首条件输入，不关闭 */
     focusFindPanel(): void {
+      if (this.logViewActive) { this.logSearchFocusTick++; return }
       this.findFocusTick += 1
     },
     /** 视图菜单「Markdown 预览」/ Ctrl+Shift+V：开 ↔ 关（App.vue 据此分屏） */
@@ -114,10 +121,12 @@ export const useUi = defineStore('ui', {
     },
     /** P4 跨文件查找面板：开 ↔ 关 */
     toggleSearchFiles(): void {
+      if (this.logViewActive) { this.logSearchFocusTick++; return }
       this.searchFilesVisible = !this.searchFilesVisible
     },
     /** P4 编辑菜单/快捷键唤起跨文件查找：确保可见并聚焦输入 */
     openSearchFiles(): void {
+      if (this.logViewActive) { this.logSearchFocusTick++; return }
       this.searchFilesVisible = true
       this.searchFilesFocusTick += 1
     },

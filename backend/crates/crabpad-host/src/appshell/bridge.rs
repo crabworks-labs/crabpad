@@ -73,6 +73,16 @@ impl AppShell {
                 BridgeOutcome::Replies(out)
             }
             "fileOpen" => {
+                if v.get("log").is_some() {
+                    return match appio::open_log_dialog(self.window.as_deref()) {
+                        Ok(paths) => BridgeOutcome::Reply(json!({"t":"linesRead", "path":"", "startLine":1,
+                            "count":0, "totalLines":0, "text":"", "log":{"viewId":v["log"]["viewId"],
+                                "requestId":v["log"]["requestId"], "sources":paths.iter().map(|path| json!({
+                                    "path":path, "encoding":"UTF-8", "totalLines":0, "startLine":1, "modifiedMs":0,
+                                })).collect::<Vec<_>>(), "rows":[], "done":true}}).to_string()),
+                        Err(error) => BridgeOutcome::Reply(crabpad_workspace::logs::error_reply(&v, false, &error)),
+                    };
+                }
                 let path = v["path"].as_str().filter(|s| !s.is_empty());
                 match path {
                     Some(p) => {
@@ -250,6 +260,7 @@ impl AppShell {
                 BridgeOutcome::Reply(serde_json::json!({ "t": "pluginListResult", "plugins": plugins, "pluginsDir": plugins_dir }).to_string())
             }
             "searchInFiles" => {
+                if v.get("log").is_some() { return self.start_log_work(&v, true); }
                 let payload = v.clone();
                 let generation = crate::workspace_find::reserve_search_generation();
                 let cancel = start_search_in_files(payload["previewId"].as_u64());
@@ -263,7 +274,12 @@ impl AppShell {
                 BridgeOutcome::Deferred
             }
             "searchCancel" => {
-                if v["scope"].as_str() == Some("inFiles") {
+                if v["scope"].as_str() == Some("logs") {
+                    if let Some((id, cancel)) = &self.log_task
+                        && v["previewId"].as_u64().is_none_or(|requested| requested == *id) {
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                } else if v["scope"].as_str() == Some("inFiles") {
                     cancel_search_in_files(v["previewId"].as_u64());
                     if std::env::var("CRABPAD_DIAG_BRIDGE").is_ok() {
                         println!("diag-bridge: searchCancel scope=inFiles previewId={}", v["previewId"]);
@@ -287,6 +303,7 @@ impl AppShell {
                 BridgeOutcome::Deferred
             }
             "readLines" => {
+                if v.get("log").is_some() { return self.start_log_work(&v, false); }
                 let path = v["path"].as_str().unwrap_or("").to_string();
                 let encoding = v["encoding"].as_str().map(|s| s.to_string());
                 let start = v["startLine"].as_u64().unwrap_or(1);

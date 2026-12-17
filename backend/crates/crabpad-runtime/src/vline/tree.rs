@@ -1016,6 +1016,7 @@ impl Tree {
             style.visibility = style.visibility.or(parent.visibility);
             style.text_align = style.text_align.or(parent.text_align);
             style.white_space = style.white_space.or(parent.white_space);
+            style.overflow_wrap_anywhere = style.overflow_wrap_anywhere.or(parent.overflow_wrap_anywhere);
             style.letter_spacing = style.letter_spacing.or(parent.letter_spacing);
             style.fill = style.fill.or(parent.fill);
             style.stroke = style.stroke.or(parent.stroke);

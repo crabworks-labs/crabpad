@@ -692,6 +692,7 @@ pub struct Style {
     pub cursor: Option<CursorKind>,
     pub box_shadow: Vec<BoxShadow>,
     pub white_space: Option<WhiteSpaceKind>,
+    pub overflow_wrap_anywhere: Option<bool>,
     pub text_overflow: Option<TextOverflowKind>,
     pub background: Option<[f32; 4]>,
     pub border_color: Option<[f32; 4]>,
@@ -1179,7 +1180,7 @@ impl Style {
             | "display" | "visibility" | "position" | "top" | "right" | "bottom" | "left"
             | "inset" | "z-index" | "transform" | "transform-origin"
             | "overflow" | "overflow-x" | "overflow-y" | "pointer-events" | "cursor" | "user-select" | "-webkit-user-select"
-            | "white-space" | "text-overflow" | "box-shadow" | "background" | "background-color"
+            | "white-space" | "overflow-wrap" | "text-overflow" | "box-shadow" | "background" | "background-color"
             | "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
             | "border-color" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color"
             | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width"
@@ -1219,6 +1220,15 @@ impl Style {
             };
             self.user_select = Some(selection);
             self.user_select_inherit = v.eq_ignore_ascii_case("inherit");
+            return true;
+        }
+        if nk == "overflow-wrap" {
+            self.overflow_wrap_anywhere = match v.to_ascii_lowercase().as_str() {
+                "anywhere" => Some(true),
+                "normal" | "initial" => Some(false),
+                "inherit" | "unset" => None,
+                _ => return false,
+            };
             return true;
         }
         if nk == "transition" || nk.starts_with("transition-") { return self.transition.apply(&nk, v); }

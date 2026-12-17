@@ -93,7 +93,7 @@ export interface PluginContext {
     openFile(path: string): void
   }
   /** P-C：预览器渲染函数注册（matcher = 语言 id 或 .ext 形态；渲染可异步——装载库后返回） */
-  preview: { register(matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>): void }
+  preview: { register(matcher: string, render: (text: string) => HTMLElement | string | Promise<HTMLElement | string>, options?: { kind?: 'html' | 'log' }): void }
   /** P-C：状态栏插件项（同 id 覆盖） */
   ui: { statusBarItem(item: { id: string; text: string; tooltip?: string; onClick?: () => void }): void }
   host: {

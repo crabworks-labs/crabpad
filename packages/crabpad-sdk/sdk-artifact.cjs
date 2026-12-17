@@ -10,9 +10,9 @@ const PRODUCT_FILES = Object.freeze(['crabpad.exe', 'crabpad-tools.exe'])
 const INPUTS = [
   'Cargo.toml', 'Cargo.lock', '.cargo', 'backend',
   'assets/crabpad.rc', 'assets/crabpad.ico', 'assets/icons', 'assets/fonts', 'assets/licenses',
-  'ui/package-lock.json', 'ui/src/components/native/index.ts', 'ui/src/scaffold/LayoutFixture.vue',
-  // The Rust workspace tests read these menu contracts at runtime.
-  'ui/src/components/MenuBar.vue', 'ui/src/i18n.ts',
+  // The Rust workspace tests compile and load the real product UI at runtime.
+  'crabpad.js', 'ui/package.json', 'ui/package-lock.json', 'ui/native', 'ui/src',
+  'packages/crabpad-sdk/tests/crabpad/helpers/log-view-bundle.cjs',
   // Rust embeds the plugin grammars. Include the plugin tree to cover new inputs.
   'ui/public/plugins', 'packages/crabpad-sdk',
 ]

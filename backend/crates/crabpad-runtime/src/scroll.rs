@@ -47,6 +47,16 @@ impl ScrollState {
         self.ranges_x = layout.apply_scroll_x(tree, &mut self.x);
     }
 
+    pub fn nudge(offsets: &mut std::collections::HashMap<u32, f32>, id: u32,
+        range: crate::vline::layout::ScrollRange, amount: f32) -> bool {
+        if !amount.is_finite() || amount == 0.0 { return false; }
+        let before = offsets.get(&id).copied().unwrap_or(0.0);
+        let after = (before + amount).clamp(0.0, (range.content_h - range.client_h).max(0.0));
+        if before == after { return false; }
+        offsets.insert(id, after);
+        true
+    }
+
     pub fn wheel(&mut self, tree: &crate::vline::Tree, id: Option<u32>, delta: (f32, f32)) -> bool {
         let mut changed = false;
         for (amount, offsets, ranges) in [(delta.0, &mut self.x, &self.ranges_x), (delta.1, &mut self.y, &self.ranges_y)] {
@@ -54,10 +64,8 @@ impl ScrollState {
             let mut node = id;
             for _ in 0..tree.nodes.len() {
                 let Some(id) = node else { break; };
-                if let Some(range) = ranges.get(&id) {
-                    let before = *offsets.get(&id).unwrap_or(&0.0);
-                    let after = (before + amount).clamp(0.0, (range.content_h - range.client_h).max(0.0));
-                    if before != after { offsets.insert(id, after); changed = true; break; }
+                if let Some(&range) = ranges.get(&id) {
+                    if Self::nudge(offsets, id, range, amount) { changed = true; break; }
                 }
                 node = tree.get(id).and_then(|node| node.parent);
             }

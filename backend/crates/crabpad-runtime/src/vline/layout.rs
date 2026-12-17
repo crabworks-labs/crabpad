@@ -615,6 +615,12 @@ impl VLayout {
         s
     }
 
+    pub fn horizontal_scroll_range(&self, id: u32) -> Option<ScrollRange> {
+        let client_w = self.content_rect(id)?.w;
+        let content_w = self.scroll_states.get(&id)?[2];
+        Some(ScrollRange { client_h: client_w, content_h: content_w })
+    }
+
     /// 首个可点击节点的矩形（冒烟断言用）
     pub fn first_clickable_rect(&self, tree: &Tree) -> Option<AbsRect> {
         let id = tree.first_clickable()?;

@@ -37,6 +37,7 @@ import { removeDuplicateLines, removeEmptyLines, sortAscending, sortDescending, 
 import { resolveRestoredActiveIndex } from './sessionFocus'
 import { canAddBom, canRemoveBom } from './bomRules'
 import { canConvert, canReinterpret } from './encRules'
+import { useUi } from './ui'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 
@@ -424,6 +425,7 @@ export const useDocuments = defineStore('documents', {
      * 被 clamp 到 model 末行 → 视口恒落窗口底部守卫区 → pending 解锁后
      * 立即再换窗 → 连环换窗狂奔（「一直在滚动/一半屏幕空白/跳不到命中行」） */
     handleLinesRead(msg: LinesReadMessage): void {
+      if (msg.log !== undefined) return // 独立日志窗口不修改普通标签或大文件编辑窗口
       const tab = this.tabs.find((t) => t.path === msg.path && t.large)
       if (tab === undefined || tab.largeState === undefined) {
         console.info(`[doc:linesRead] 丢弃：无匹配大文件标签 path=${msg.path}`)
@@ -759,6 +761,7 @@ export const useDocuments = defineStore('documents', {
     /** Ctrl+S / 工具栏保存：当前内容 + 原编码写回；未保存标签转另存为；
      * 切片标签走 writeSlice 原子写回原文件区间（P3 Task 6） */
     saveActive(): void {
+      if (useUi().logViewActive) return
       const tab = this.activeTab
       if (!tab) return
       if (tab.sliceOf !== undefined && tab.sliceOf !== null) {
@@ -785,6 +788,7 @@ export const useDocuments = defineStore('documents', {
     /** BOM 标志切换（状态栏菜单）：仅改内存标志 + 置脏，随下次保存落盘（IDEA 语义，
      * 不直接写盘、不进 undo 栈）；不可用态（GBK/大文件/切片）静默拒绝 */
     setBom(target: boolean): void {
+      if (useUi().logViewActive) return
       const tab = this.activeTab
       if (!tab) return
       if (target ? !canAddBom(tab) : !canRemoveBom(tab)) return
@@ -795,6 +799,7 @@ export const useDocuments = defineStore('documents', {
     /** 编码转换「以指定编码重读」（状态栏/右键编码菜单）：宿主按目标编码重读字节重新解释
      * （乱码修复入口）。脏标签先确认（重读丢弃未保存编辑）；成功回包经 applyReopened 落标签 */
     async reinterpretAs(target: string): Promise<void> {
+      if (useUi().logViewActive) return
       const tab = this.activeTab
       if (!tab || !canReinterpret(tab, target)) return
       if (tab.dirty) {
@@ -804,6 +809,7 @@ export const useDocuments = defineStore('documents', {
         })
         if (!go) return
       }
+      if (useUi().logViewActive) return
       sendFileReinterpret(tab.path as string, target)
     },
 
@@ -822,6 +828,7 @@ export const useDocuments = defineStore('documents', {
     /** 编码转换「转为指定编码」（保存时生效）：仅改内存保存编码 + 置脏（IDEA 语义，
      * 不重解释内容、不直接写盘）；不可用态（同编码/大文件/切片）静默拒绝 */
     convertEncoding(target: string): void {
+      if (useUi().logViewActive) return
       const tab = this.activeTab
       if (!tab || !canConvert(tab, target)) return
       tab.encoding = target
@@ -830,6 +837,7 @@ export const useDocuments = defineStore('documents', {
 
     /** 另存为：fileSaved 回包携带新路径后由 handleFileSaved 替换 */
     saveAsActive(): void {
+      if (useUi().logViewActive) return
       const tab = this.activeTab
       if (!tab) return
       this.saveAsModel = tab.model
@@ -893,7 +901,7 @@ export const useDocuments = defineStore('documents', {
      * 插件命令；无格式化器提示不支持 */
     formatUnified(): void {
       const tab = this.activeTab
-      if (!tab || tab.large === true || formattingModel !== null) return
+      if (!tab || tab.large === true || useUi().logViewActive || formattingModel !== null) return
       const editor = this.editor
       if (editor === null || editor.getModel() !== tab.model) return
       const model = tab.model
@@ -922,7 +930,7 @@ export const useDocuments = defineStore('documents', {
      *  handler 异常/超时弹窗不崩溃 */
     async formatViaPlugin(commandId: string, sel: EditorSelection | null): Promise<void> {
       const tab = this.activeTab
-      if (!tab || tab.large === true || formattingModel !== null) return
+      if (!tab || tab.large === true || useUi().logViewActive || formattingModel !== null) return
       const editor = this.editor
       if (editor === null || editor.getModel() !== tab.model) return
       const model = tab.model
@@ -941,6 +949,7 @@ export const useDocuments = defineStore('documents', {
         const ret = await executePluginCommand(commandId, { text, selection: range !== undefined })
         if (typeof ret !== 'string') return // handler 未返回文本 = 不动文档
         if (!this.tabs.some((x) => x.model === model)) return // 标签已关闭，丢弃
+        if (useUi().logViewActive && this.activeTab?.model === model) return
         if (ret === text) return // 无变化
         if (range !== undefined) {
           if (range.from > model.getValueLength() || range.to > model.getValueLength()) return // 在途期间内容被删
@@ -1016,7 +1025,7 @@ export const useDocuments = defineStore('documents', {
     applyLineTransform(kind: 'sortAsc' | 'sortDesc' | 'dedup' | 'rmEmpty'): void {
       const editor = this.editor
       const tab = this.activeTab
-      if (editor === null || tab === null || tab.large === true) return
+      if (editor === null || tab === null || tab.large === true || useUi().logViewActive) return
       const model = editor.getModel()
       if (model === null) return
       const sel = editor.getSelection()
@@ -1055,7 +1064,7 @@ export const useDocuments = defineStore('documents', {
     transposeLines(): void {
       const editor = this.editor
       const tab = this.activeTab
-      if (editor === null || tab === null || tab.large === true) return
+      if (editor === null || tab === null || tab.large === true || useUi().logViewActive) return
       const model = editor.getModel()
       const sel = editor.getSelection()
       if (model === null || sel === null) return
@@ -1085,7 +1094,7 @@ export const useDocuments = defineStore('documents', {
      * 大文件只读标签禁用；动作不存在静默忽略（语言无块注释支持等） */
     runEditorAction(actionId: string): void {
       const editor = this.editor
-      if (editor === null || this.activeTab?.large === true) return
+      if (editor === null || this.activeTab?.large === true || useUi().logViewActive) return
       void editor.getAction(actionId)?.run()
     },
   },

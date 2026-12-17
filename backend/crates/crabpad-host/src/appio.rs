@@ -70,6 +70,49 @@ pub fn open_wav_dialog() -> Option<std::path::PathBuf> {
     file_dialog_filtered(None, false, None, "WAV 录音（16kHz 单声道 PCM）\0*.wav\0所有文件\0*.*\0").ok().flatten()
 }
 
+/// 日志读取的文件身份由平台层提供，轮转换文件不能误认成原文件追加。
+pub fn open_log_file(path: &std::path::Path) -> Result<(std::fs::File, String), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let file = std::fs::File::open(path).map_err(|e| format!("无法打开日志：{e}"))?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(format!("无法读取日志文件身份：{}", std::io::Error::last_os_error()));
+    }
+    Ok((file, format!("{}:{}:{}", info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow)))
+}
+
+/// 一次选择多个本地/已挂载日志，取消返回空集合；不打开或改写编辑器标签。
+pub fn open_log_dialog(owner: Option<&winit::window::Window>) -> Result<Vec<std::path::PathBuf>, String> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::Controls::Dialogs::{CommDlgExtendedError, GetOpenFileNameW, OPENFILENAMEW,
+        OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST};
+    let mut buf = vec![0u16; 32 * 1024];
+    let filter = to_wide("日志及轮转切片\0*.log;*.log.*\0所有文件\0*.*\0");
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    if let Some(owner) = owner {
+        let handle = owner.window_handle().map_err(|e| e.to_string())?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return Err("文件选择需要 Win32 窗口".into()) };
+        ofn.hwndOwner = handle.hwnd.get() as _;
+    }
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        let code = unsafe { CommDlgExtendedError() };
+        return if code == 0 { Ok(Vec::new()) } else { Err(format!("日志选择失败（0x{code:04x}）")) };
+    }
+    let parts = buf.split(|c| *c == 0).take_while(|p| !p.is_empty())
+        .map(std::ffi::OsString::from_wide).collect::<Vec<_>>();
+    if parts.is_empty() { return Err("日志选择未返回文件名".into()); }
+    if parts.len() == 1 { return Ok(vec![std::path::PathBuf::from(&parts[0])]); }
+    if parts.len() > 129 { return Err("一次最多选择 128 个日志文件".into()); }
+    let directory = std::path::PathBuf::from(&parts[0]);
+    Ok(parts[1..].iter().map(|name| directory.join(name)).collect())
+}
+
 fn file_dialog_filtered(
     owner: Option<&winit::window::Window>,
     save: bool,

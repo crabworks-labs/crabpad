@@ -139,7 +139,7 @@ function hint(action: KeyAction): string | undefined {
 /** 需要可编辑普通标签（P4：行操作/编辑动作禁用条件统一） */
 const noEditable = computed(() => {
   const t = docs.activeTab
-  return t === null || t.large === true
+  return t === null || t.large === true || ui.logViewActive
 })
 
 /** 编辑器内置编辑动作包装（大小写/注释/行移动） */
@@ -182,14 +182,14 @@ const menus = computed<MenuDef[]>(() => [
         kind: 'item',
         label: t('menu.save'),
         shortcut: hint('save'),
-        disabled: !docs.activeTab,
+        disabled: !docs.activeTab || ui.logViewActive,
         action: () => docs.saveActive(),
       },
       {
         kind: 'item',
         label: t('menu.saveAs'),
         shortcut: hint('saveAs'),
-        disabled: !docs.activeTab,
+        disabled: !docs.activeTab || ui.logViewActive,
         action: () => docs.saveAsActive(),
       },
       { kind: 'sep' },

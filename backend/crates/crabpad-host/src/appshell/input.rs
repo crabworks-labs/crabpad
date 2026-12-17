@@ -30,6 +30,77 @@ fn range_sample_at(drag: &RangeDrag, x: f32) -> f64 {
     drag.min + (drag.max - drag.min) * fraction as f64
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LogTextPoint {
+    id: u32,
+    byte: usize,
+}
+
+/// 选区只属于当前渲染窗口；回包换窗时即使复用了行节点，也不能继续复制旧选区。
+pub(super) struct LogSelection {
+    body: u32,
+    revision: u64,
+    anchor: LogTextPoint,
+    head: LogTextPoint,
+    pub(super) dragging: bool,
+}
+
+fn has_class(node: &crate::vline::tree::Node, class: &str) -> bool {
+    node.prop("class").is_some_and(|classes| classes.split_ascii_whitespace().any(|c| c == class))
+}
+
+fn log_text_rows(tree: &Tree, body: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+    tree.get(body).into_iter().flat_map(|body| body.children.iter().copied()).filter_map(move |row| {
+        let row_node = tree.get(row).filter(|node| has_class(node, "log-row"))?;
+        let content = row_node.children.iter().find_map(|&id| tree.get(id).filter(|node| has_class(node, "log-content")))?;
+        let text = content.children.iter().copied().find(|&id| tree.get(id).is_some_and(|node| has_class(node, "log-text")))?;
+        Some((row, text))
+    })
+}
+
+impl LogSelection {
+    fn revision(tree: &Tree, body: u32) -> Option<u64> {
+        tree.get(body).filter(|node| has_class(node, "log-rows"))?.prop("data-log-text-revision")?.parse().ok()
+    }
+
+    pub(super) fn is_current(&self, tree: &Tree) -> bool {
+        Self::revision(tree, self.body) == Some(self.revision) && crate::input::PointerTracker::connected(tree, self.body)
+    }
+
+    fn ranges(&self, tree: &Tree) -> Option<Vec<(u32, std::ops::Range<usize>)>> {
+        if self.anchor == self.head || !self.is_current(tree) { return None; }
+        let rows: Vec<_> = log_text_rows(tree, self.body).map(|(_, id)| id).collect();
+        let mut from = (rows.iter().position(|&id| id == self.anchor.id)?, self.anchor.byte);
+        let mut to = (rows.iter().position(|&id| id == self.head.id)?, self.head.byte);
+        if from > to { std::mem::swap(&mut from, &mut to); }
+        rows[from.0..=to.0].iter().enumerate().map(|(index, &id)| {
+            let text = &tree.get(id)?.text;
+            let start = if index == 0 { from.1 } else { 0 };
+            let end = if index == to.0 - from.0 { to.1 } else { text.len() };
+            text.get(start..end).map(|_| (id, start..end))
+        }).collect()
+    }
+
+    pub(super) fn text(&self, tree: &Tree) -> Option<String> {
+        let mut text = String::new();
+        for (index, (id, range)) in self.ranges(tree)?.into_iter().enumerate() {
+            if index != 0 { text.push('\n'); }
+            text.push_str(tree.get(id)?.text.get(range)?);
+        }
+        Some(text)
+    }
+
+    pub(super) fn present(&self, tree: &mut Tree) {
+        let Some(ranges) = self.ranges(tree) else { return };
+        for (id, range) in ranges.into_iter().filter(|(_, range)| !range.is_empty()) {
+            if let Some(node) = tree.nodes.get_mut(id as usize).and_then(Option::as_mut) {
+                node.props.insert("__documentSelectionStart".into(), Some(range.start.to_string()));
+                node.props.insert("__documentSelectionEnd".into(), Some(range.end.to_string()));
+            }
+        }
+    }
+}
+
 pub(super) fn browser_key_name(key: &Key) -> String {
     crate::input::key_name(key)
 }
@@ -268,6 +339,29 @@ impl AppShell {
     pub(super) fn content_height(&self) -> f32 {
         let lines = self.tabs.get(self.active).map(|t| t.surface.line_count()).unwrap_or(0) as f32;
         lines * self.scale.line_h() + 2.0 * self.scale.pad()
+    }
+
+    pub(super) fn wheel_delta(&mut self, delta: MouseScrollDelta) -> bool {
+        let unit = self.scale.line_h();
+        let (x, y) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (x * 3.0, y * 3.0),
+            MouseScrollDelta::PixelDelta(p) => (p.x as f32 / unit, p.y as f32 / unit),
+        };
+        let shift = self.modifiers.shift_key() && x == 0.0 && y != 0.0;
+        if self.overlay.is_none() && (x != 0.0 || shift) {
+            let range = self.chrome_hit_tree.as_ref().zip(self.chrome_layout.as_ref()).and_then(|(tree, layout)| {
+                let id = tree.find_by_class("log-rows")?;
+                let hit = layout.hit_test_deep(tree, self.mouse[0], self.mouse[1])?;
+                tree.ancestors_inclusive(hit).contains(&id).then(|| (id, layout.horizontal_scroll_range(id)))
+            });
+            if let Some((id, range)) = range {
+                let moved = range.is_some_and(|range| crabpad_runtime::scroll::ScrollState::nudge(
+                    &mut self.chrome_scroll_x, id, range, -if shift { y * unit } else { x * unit }));
+                return if shift || y == 0.0 { self.dismiss_context_menu() || moved }
+                    else { self.wheel_scroll(y) || moved };
+            }
+        }
+        self.wheel_scroll(y)
     }
 
     /// 接层命中即消费，滚轮不穿透模态遮罩。
