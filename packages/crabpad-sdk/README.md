@@ -26,7 +26,7 @@ Application releases have a ten-minute deadline and run the application tests.
 From outside the CrabPad repository, with Node 22.20 or compatible newer Node:
 
 ```text
-node <sdk-directory>/cli/crabpad-sdk.cjs init <new-app-directory>
+node <sdk-directory>/cli/crabpad-sdk.cjs init <new-app-directory> [--template blank|desktop-shell]
 cd <new-app-directory>
 npm install
 npm run dev
@@ -35,14 +35,23 @@ npm run package
 ```
 
 Inside the new app, the exported `crabpad-sdk` CLI also accepts `dev`, `test`, `build`,
-`run`, and `package`. Both command styles use the same project implementation.
+`run`, `package`, and `bundle` (generates Windows Inno Setup `.iss`, macOS `.app`, and Linux AppDir
+distribution bundles from a verified standalone candidate). Both command styles use the same project implementation.
 SDK repository suites live in `packages/crabpad-sdk/tests/`. The export includes the shared runner and template project tests.
 
 The starter reads `crabpad.config.cjs`. Its `entry` may point to any regular project-local
 `.vue` single-file component or `.js` module that default-exports a Vue component; the
-starter uses `src/crabpad.vue`. Each build writes the existing `native.config.json` format
-into the generated runtime package. Existing projects without `crabpad.config.cjs` continue
-to use their root `native.config.json` as the build configuration.
+starter uses `src/crabpad.vue`. Window, app, capability, and bundle metadata may be declared via
+structured `window` (`title`, `width`, `height`, `minWidth`, `minHeight`, `maxWidth`, `maxHeight`,
+`resizable`, `decorations`, `maximized`, `alwaysOnTop`, `visible`, `center`, `icon`), `app`
+(`identifier`, `name`, `version`), `capabilities` (least-privilege allowlist: `window`, `windows`,
+`clipboard`, `store`, `dialog`, `shell`, `app`, `events`, `invoke:<scope|command|*>`), and `bundle`
+(`binaryName`, `publisher`, `copyright`, `targets`) sections; legacy top-level `title`/`width`/`height`
+remain supported. At runtime, authors can use `globalThis.crabpad.{invoke,window,windows,events,clipboard,store,dialog,shell,app}`
+or import from `crabpad-sdk/window`, `crabpad-sdk/host`, and optional frameless shell components
+(`AppTitleBar`, `AppMenuBar`) from `crabpad-sdk/shell`. Each build writes the existing
+`native.config.json` format into the generated runtime package. Existing projects without
+`crabpad.config.cjs` continue to use their root `native.config.json` as the build configuration.
 
 Put named `node:test` cases in `tests/**/*.test.{cjs,mjs,js}`. Packaging requires a
 complete, unskipped test run before building; reports are retained under `target/verify/`.

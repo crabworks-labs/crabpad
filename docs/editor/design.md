@@ -5,7 +5,7 @@
 - **文档模型**：`RopeDoc`、事务 `RopeTxn`、导航、行差分与大窗口调度。实现分别在本 crate 的 `doc.rs`、`txn.rs`、`nav.rs`、`diff.rs`、`window_sched.rs`。
 - **内核桥**：`bridge.rs::KernelBridge` 对接 `ui/native/components/editor-shim.js` 的 `ITextModel` 代理。文本权威在 Rust；宿主编辑表面与桥共享同一份事务文档，不复制第二个模型。
 - **语法**：`monarch/` 中的编译器与 lexer；产品语言资源来自 `ui/public/plugins/<id>/lang/*.monarch.json`。独立内核测试使用自己的测试输入，真实插件资源另由产品集成测试核对。
-- **查找**：`find.rs` 保留全文/正则/大小写规则。K0 数据类型与黄金差分算法在 `k0.rs`，控制台编排在 `backend/crates/crabpad-tools/src/k0.rs`；`backend/src/bin/k0.rs` 只转发参数与退出码。
+- **查找**：`find.rs` 保留全文/正则/大小写规则。黄金差分数据类型与算法在 `golden.rs`，控制台编排在 `backend/crates/crabpad-tools/src/golden.rs`（`crabpad-tools editor-golden` 子命令）。
 
 编辑内核不依赖窗口、wgpu、winit、QuickJS 或产品 crate。宿主的绘制/键盘接线在 `backend/crates/crabpad-host/src/surface.rs` 与 `appshell/documents.rs`。
 

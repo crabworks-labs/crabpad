@@ -14,11 +14,10 @@ backend/
   Cargo.toml / build.rs              crabpad 产品组合包与 Windows 图标资源
   src/main.rs                       GUI 入口 → crabpad_host::entry::run
   src/bin/crabpad-tools.rs           工具入口 → crabpad_tools::main
-  src/bin/k0.rs                      K0 入口 → crabpad_tools::k0::main
   crates/
     crabpad-assets                  清单与 SHA-256；无窗口或 JS 依赖
     crabpad-text                    编码/BOM、文件读写、格式化与文件格式元数据
-    crabpad-editor                  RopeDoc/事务/导航/查找/diff/Monarch/内核桥/K0 算法
+    crabpad-editor                  RopeDoc/事务/导航/查找/diff/Monarch/内核桥/黄金差分算法
     crabpad-workspace               目录枚举、大文件切片、跨文件查找替换
     crabpad-store                   设置、会话、备份、恢复、数据根与缓存持久化
     crabpad-plugins                 清单、语言注册、插件资产与卸载策略
@@ -26,7 +25,7 @@ backend/
     crabpad-runtime                 通用 QuickJS/V 线布局绘制/输入与独立运行器
     crabpad-stylec                  CSS 解析与原生规则表编码
     crabpad-host                    产品窗口、平台服务、编辑表面与业务接线
-    crabpad-tools                   装载预检、覆盖率、资源对账、归档与 K0 CLI
+    crabpad-tools                   装载预检、覆盖率、资源对账、归档与黄金差分 CLI
 ui/                                 Vue 组件、协议、插件真源、原生 JS 适配与 tests/ 测试目录
 packages/crabpad-sdk/               SDK 通用构建/测试/脚手架实现与 CrabPad 项目配置
 assets/                             字体、图标、许可材料与 ASR 资产

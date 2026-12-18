@@ -23,4 +23,4 @@
 
 - 单测：`cargo test --offline --locked --release --workspace --lib`（所有职责 crates）；bins/integration/examples 另按全部 targets 验证，不拿裸产品 `--lib` 充当全仓。
 - 截图：`node packages/crabpad-sdk/crabpad/check/verify.cjs` 三套 `--shot*`（帧表与行为在 `backend/crates/crabpad-host/src/appshell/shotreg.rs` 及其子模块）。
-- K0 黄金差分：`target/release/k0.exe`。
+- 黄金差分：`target/release/crabpad-tools.exe editor-golden`。

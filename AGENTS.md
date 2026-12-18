@@ -16,8 +16,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
   `backend/src/` 只保留 Cargo 要求的薄入口，不复制业务或主壳实现。职责表见下文和
   `backend/README.md`。
 - 窗口外壳：winit；渲染：wgpu Vulkan + cosmic-text + Taffy；JS：rquickjs + Vue 3。
-  产品接线在 `backend/crates/crabpad-host/`，共享绘制在 `backend/crates/crabpad-runtime/`，
-  CSS 编译在 `backend/crates/crabpad-stylec/`，业务分属七个独立 crates。
+  **一套底座（2026-12-18 统一）**：CrabPad 产品（`backend/crates/crabpad-host/`）与独立 SDK（`crabpad-native`）共用 `backend/crates/crabpad-runtime/` 的跨平台桌面底座（`platform` 对话框/消息框/剪贴板/外链、`window` 配置/命令执行器/状态快照、`host_api` + `capabilities`），根 `crabpad.js` 挂载同款 `globalThis.crabpad.*` 运行时 API 并保留 81 条产品桥命令向后兼容；CSS 编译在 `backend/crates/crabpad-stylec/`，业务分属七个独立 crates。
 - bundle 装载在 `backend/crates/crabpad-host/src/appshell/resources.rs`：
   `bundle_candidates`（`CRABPAD_BUNDLE_DIR` → exe 同级 → 所选 target/bundles）→
   `resolve_bundle`。第一份存在的候选当场校验，坏副本不得回落到旧候选；缺件通过
@@ -83,7 +82,7 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 
 - 根 `Cargo.toml` = virtual workspace，members 为 `backend` 与 `backend/crates/*`，
   default-members 为产品 `backend`；产品名/版本来自 `backend/Cargo.toml`。
-  根 `target/release/` 只放 staged 的 `crabpad.exe`、`crabpad-tools.exe` 与成品 `crabpad-app-v<版本>.zip`、`crabpad-app-v<版本>.exe`、`SHA256SUMS.txt`（k0 / crabpad-native / crabpad-stylec 在 `packages/target/release/`，由 SDK 构建产出，不随应用 target 装载）。
+  根 `target/release/` 只放 staged 的 `crabpad.exe`、`crabpad-tools.exe` 与成品 `crabpad-app-v<版本>.zip`、`crabpad-app-v<版本>.exe`、`SHA256SUMS.txt`（crabpad-native / crabpad-stylec 在 `packages/target/release/`，由 SDK 构建产出，不随应用 target 装载）。
   裸 `cargo test --lib` 不覆盖整个工作区，完整验证必须显式 `--workspace`。
 - `ui/` 保留**组件与协议真源**（`ui/src/**`，含协议镜像 `ui/src/bridge/protocol/`）与插件资源
   （`ui/public/plugins/`）；Vite 开发壳（`index.html`/`vite.config.ts`/`src/main.ts`/`logo.svg`）
@@ -421,18 +420,18 @@ CrabPad 是一个 **Rust 原生宿主 + wgpu 自绘 + QuickJS 中的 Vue 3 运�
 |---|---|
 | `Cargo.toml` / `Cargo.lock` / `.cargo/` | virtual workspace、唯一依赖锁与构建配置 |
 | `backend/Cargo.toml` / `backend/build.rs` | 产品包名称/版本、Windows 图标资源编译；不内嵌全量 UI |
-| `backend/src/` | main/lib 和 bin 薄入口；GUI 进 host::entry，tools/K0 CLI 进 tools crate |
+| `backend/src/` | main/lib 和 bin 薄入口；GUI 进 host::entry，工具 CLI 进 tools crate |
 | `backend/crates/crabpad-assets/src/` | 清单与零依赖 SHA-256；runtime/meeting/tools 共用一份 |
 | `backend/crates/crabpad-text/src/` | 编码/BOM/读写、格式化、五值文件格式名 |
-| `backend/crates/crabpad-editor/src/` | Rope/事务/find/diff/Monarch/内核桥、K0 数据与算法 |
+| `backend/crates/crabpad-editor/src/` | Rope/事务/find/diff/Monarch/内核桥、黄金差分数据与算法 |
 | `backend/crates/crabpad-workspace/src/` | 目录、大文件切片/图片服务、跨文件查找替换 |
 | `backend/crates/crabpad-store/src/lib.rs` | 设置/会话/备份/缓存与既有数据根策略 |
 | `backend/crates/crabpad-plugins/src/` | registry 和 id/内置/卸载 policy；不依赖 store/host |
 | `backend/crates/crabpad-meeting/src/` | 模型/状态/时间/存储/设置/搜索/迁移、asr/、llm.rs |
-| `backend/crates/crabpad-runtime/src/` | 通用 vline/render/input/IME/runner；PNG 在 render/shot.rs，examples/tests 由本 crate 持有 |
+| `backend/crates/crabpad-runtime/src/` | 通用 vline/render/input/IME/runner 与跨平台桌面底座（`platform`/`window`/`host_api`/`capabilities`）；PNG 在 render/shot.rs，examples/tests 由本 crate 持有 |
 | `backend/crates/crabpad-stylec/src/` | 共享 CSS 解析/表编码，独立编译器壳与 tools styles 复用 |
 | `backend/crates/crabpad-host/src/` | 产品 appio/appicon/mem/surface/vline 接线、entry/ 模式与 appshell/ 唯一状态/事件/桥/后台/绘制/截图 |
-| `backend/crates/crabpad-tools/src/` | 真 QuickJS 装载、coverage/ledger、styles、资源/ASR、归档、stacking、K0 CLI |
+| `backend/crates/crabpad-tools/src/` | 真 QuickJS 装载、coverage/ledger、styles、资源/ASR、归档、stacking、黄金差分 CLI |
 | `packages/crabpad-sdk/crabpad/tools/` | ASR、生成、检查和 Vue 原生编译工具；不放测试目录 |
 | `crabpad.config.cjs` | 仓库应用入口与正式构建保护参数，由 SDK 构建入口读取 |
 | `crabpad.js` / `ui/native/` / `ui/src/` | 五档 JS 真源、renderer/host shims、Vue 组件、协议镜像、styles.css |
@@ -462,13 +461,13 @@ runtime → assets；workspace → editor/text；meeting → assets。业务无 
 | 布局 / 命中 / 测绘同源 | `backend/crates/crabpad-runtime/src/vline/layout.rs`：ScrollRange / apply_scroll / hit_test_deep；`backend/crates/crabpad-runtime/src/vline/paint.rs`：attrs_of；host input.rs 负责滚轮归属 |
 | 图像 / 场景 | `backend/crates/crabpad-runtime/src/render/image.rs`：ImageStore / ImageAtlas / load_sync_all（活窗禁用）；`backend/crates/crabpad-runtime/src/render/scene.rs`：set_images 必须在 set_lines 后 |
 | 编辑权威 / 内核桥 | `backend/crates/crabpad-editor/src/doc.rs` / `txn.rs` / `bridge.rs` / `monarch/`；同一 SharedDoc，不复制 rope |
-| 平台差异 | `backend/crates/crabpad-host/src/appio.rs`：primary_work_area / place_in_work_area / fatal_message_box；同 crate mem.rs |
+| 平台差异与 SDK 底座 | `backend/crates/crabpad-runtime/src/{platform,window,host_api,capabilities}.rs`（通用底座）；`backend/crates/crabpad-host/src/appio.rs`：primary_work_area / place_in_work_area 及委托调用；同 crate mem.rs |
 | 随包清单 / 哈希 / 候选 | `backend/crates/crabpad-assets/src/asset_manifest.rs` / `sha256.rs`；`backend/crates/crabpad-host/src/appshell/resources.rs`：bundle_candidates / resolve_bundle / fatal_asset |
 | 安装器 / 成品发布 | `packages/crabpad-sdk/crabpad/package/build-installer-vline.cjs`：findIscc / verifyInstallerPayload / buildInstaller；同目录 `crabpad-vline.iss`、`publish-release.cjs`：publishRelease、`verify-installer-vline.cjs`：installerProbe；文件名单一来源 `crabpad/lib/release-names.cjs` |
 | 并发 / 排程 / 清理策略 | `packages/crabpad-sdk/cli/build-crabpad.cjs`：deriveConcurrency / resolveBuildPolicy（未配置则按 RAM/核数推算）；`packages/crabpad-sdk/testing/test-runner.cjs`：resolveWorkers / orderTests；`packages/crabpad-sdk/crabpad-build.cjs`：rustTestArgs / testCommands；`crabpad/build/clean-target.cjs`：KEEP_SDK（保留 Cargo 缓存） |
 | 插件注册 / policy / 真资源测试 | `backend/crates/crabpad-plugins/src/registry.rs`：load_at / list_payload / read_asset；同 crate policy.rs；`backend/tests/plugins.rs`；host resources.rs 注入根，不反向依赖 store |
 | 截图 / PNG | `backend/crates/crabpad-host/src/appshell/shotreg.rs` 与 shotreg/：ShotState / shot_step / 子判据；`backend/crates/crabpad-runtime/src/render/shot.rs`：write |
-| 闸门 / K0 CLI | `backend/crates/crabpad-tools/src/`：check / coverage / styles / evidence / k0；`backend/src/bin/` 只转 args 和 exit |
+| 闸门 / 工具 CLI | `backend/crates/crabpad-tools/src/`：check / coverage / styles / evidence / golden（`editor-golden`）；`backend/src/bin/` 只转 args 和 exit |
 | 第三方许可证清单 | `packages/crabpad-sdk/licenses/license-materials.cjs`：captureCargo / writeDistribution / readDistribution（构建时从 Cargo 包表与 esbuild metafile 生成 `third-party/`）；`licenses/audit-scaffold-licenses.cjs`：jsPackages；`export/cargo-licenses.cjs`：cargoPackages |
 | 闸门编排 | 根 `crabpad.config.cjs` / `packages/crabpad-sdk/cli/build-crabpad.cjs` / `packages/crabpad-sdk/crabpad/check/verify.cjs` / `packages/crabpad-sdk/crabpad/check/test.cjs`；`packages/crabpad-sdk/tests/build/verify-gates.test.cjs` 证明判据区分力 |
 

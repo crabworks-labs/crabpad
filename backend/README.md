@@ -6,7 +6,7 @@
 
 - `backend/Cargo.toml`：`crabpad` 产品包，正常依赖只有 host/tools；editor 仅为真实插件集成测试的 dev-dependency。
 - `backend/src/main.rs`：Windows GUI subsystem 与 `crabpad_host::entry::run`。
-- `backend/src/bin/crabpad-tools.rs`、`backend/src/bin/k0.rs`：参数转发、真实退出码；工具与 K0 CLI 编排在 tools crate。
+- `backend/src/bin/crabpad-tools.rs`：参数转发、真实退出码；工具与 `editor-golden` CLI 编排在 tools crate。
 - `backend/src/lib.rs`：兼容组合导出，不复制实现。Cargo 必需入口不为了“src 零文件”再加空包装。
 
 ```text
@@ -29,14 +29,14 @@ host 不依赖 tools 或 product；runtime 不依赖产品业务。真实 Cargo 
 | 清单与 SHA-256 | `backend/crates/crabpad-assets/src/{asset_manifest,sha256}.rs` |
 | 编码/BOM/格式化/格式名 | `backend/crates/crabpad-text/src/{codec,format,file}.rs` |
 | 文档/事务/导航/查找/diff/Monarch | `backend/crates/crabpad-editor/src/` |
-| 编辑器桥、K0 数据与算法 | `backend/crates/crabpad-editor/src/{bridge,k0,op}.rs` |
+| 编辑器桥、黄金差分数据与算法 | `backend/crates/crabpad-editor/src/{bridge,golden,op}.rs` |
 | 目录、大文件、跨文件服务 | `backend/crates/crabpad-workspace/src/{directory,large,workspace_find}.rs` |
 | 设置/会话/备份/缓存/数据根 | `backend/crates/crabpad-store/src/lib.rs` |
 | 插件注册与卸载策略 | `backend/crates/crabpad-plugins/src/{registry,policy}.rs`；宿主注入根与 enabled 查询 |
 | 会议模型/状态/时间/存储/迁移 | `backend/crates/crabpad-meeting/src/`；ASR 在 `asr/`，LLM 在 `llm.rs` |
-| 通用布局/绘制/输入/运行器 | `backend/crates/crabpad-runtime/src/`，详见本 crate README |
+| 通用布局/绘制/输入/运行器与桌面底座 | `backend/crates/crabpad-runtime/src/`（含 `platform`/`window`/`host_api`/`capabilities`），详见本 crate README |
 | CSS 编译器 | `backend/crates/crabpad-stylec/src/` |
-| 产品平台服务/编辑表面 | `backend/crates/crabpad-host/src/{appio,appicon,mem,surface}.rs` |
+| 产品平台服务/编辑表面 | `backend/crates/crabpad-host/src/{appio,appicon,mem,surface}.rs`（`fatal_message_box`/`save_dialog`/`open_dir_dialog`/剪贴板统一委托给 `crabpad-runtime::platform`） |
 | 产品旗标、诊断与模式入口 | `backend/crates/crabpad-host/src/entry/` |
 | 唯一 AppShell 状态与启动 | `backend/crates/crabpad-host/src/appshell/mod.rs` |
 | 入站白名单与 pump 顺序 | `backend/crates/crabpad-host/src/appshell/bridge.rs` |
@@ -47,7 +47,7 @@ host 不依赖 tools 或 product；runtime 不依赖产品业务。真实 Cargo 
 | 截图帧表与行为/像素 | `backend/crates/crabpad-host/src/appshell/shotreg.rs` 及 `shotreg/` 子模块 |
 | PNG 出图/采样 | `backend/crates/crabpad-runtime/src/render/shot.rs`，宿主复用，无第二套算法 |
 | 产品 V 线服务注入 | `backend/crates/crabpad-host/src/vline/host.rs` |
-| 装载/覆盖率/资源/归档/K0 CLI | `backend/crates/crabpad-tools/src/` |
+| 装载/覆盖率/资源/归档/黄金差分 CLI | `backend/crates/crabpad-tools/src/` |
 
 `AppShell`、后台队列、ASR controller、迁移 busy 位与文本权威各只有一份。`pump_bridge` 保持 chrome 早退 → 全部设置回复 → 自动迁移 → 后台投递；pending 和迁移结果并集语义不变。
 
