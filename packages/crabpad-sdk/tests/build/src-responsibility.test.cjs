@@ -53,11 +53,11 @@ function moved(file, original) {
   return fs.readFileSync(target, 'utf8')
 }
 
-test('K0 is owned and compiled by the independent editor crate', () => {
+test('editor golden diff harness is owned and compiled by the independent editor crate', () => {
   noDependency(metadata(), 'crabpad-editor', new Set(['crabpad', 'crabpad-host', 'crabpad-runtime']))
-  const source = moved('crabpad-editor/src/k0.rs', 'k0.rs')
+  const source = moved('crabpad-editor/src/golden.rs', 'golden.rs')
   assert.match(source, /pub fn diff_expect\(/)
-  assert.match(fs.readFileSync(path.join(crates, 'crabpad-editor/src/lib.rs'), 'utf8'), /^pub mod k0;/m)
+  assert.match(fs.readFileSync(path.join(crates, 'crabpad-editor/src/lib.rs'), 'utf8'), /^pub mod golden;/m)
 })
 
 test('PNG screenshot output is owned by rendering without a product dependency', () => {
@@ -76,13 +76,37 @@ test('product host owns the editor/plugin adapter while the runtime stays indepe
   moved('crabpad-host/src/appshell/mod.rs', 'appshell.rs')
 })
 
+test('product host reuses SDK runtime desktop base instead of duplicating Win32 dialogs or window control', () => {
+  const appio = fs.readFileSync(path.join(crates, 'crabpad-host/src/appio.rs'), 'utf8')
+  assert.match(appio, /crabpad_runtime::platform::message_box/, 'fatal_message_box must delegate to crabpad-runtime::platform')
+  assert.match(appio, /crabpad_runtime::platform::save_file/, 'save_dialog must delegate to crabpad-runtime::platform')
+  assert.match(appio, /crabpad_runtime::platform::open_folder/, 'open_dir_dialog must delegate to crabpad-runtime::platform')
+  assert.doesNotMatch(appio, /\b(?:MessageBoxW|GetSaveFileNameW|SHBrowseForFolderW)\b/,
+    'crabpad-host/src/appio.rs must not duplicate Win32 dialogs owned by crabpad-runtime::platform')
+
+  const events = fs.readFileSync(path.join(crates, 'crabpad-host/src/appshell/events.rs'), 'utf8')
+  assert.match(events, /crabpad_runtime::window::create_configured_window/, 'appshell window creation must use SDK WindowConfig')
+  assert.match(events, /crabpad_runtime::window::execute_window_command/, 'appshell window commands must delegate to SDK executor')
+  assert.match(events, /crabpad_runtime::host_api::dispatch_host_request/, 'appshell must dispatch SDK host_api RPC requests')
+
+  const bridge = fs.readFileSync(path.join(crates, 'crabpad-host/src/appshell/bridge.rs'), 'utf8')
+  assert.match(bridge, /execute_sdk_window_command\(&crabpad_runtime::window::WindowCommand::Minimize\)/)
+  assert.match(bridge, /execute_sdk_window_command\(&crabpad_runtime::window::WindowCommand::ToggleMaximize\)/)
+  assert.match(bridge, /execute_sdk_window_command\(&crabpad_runtime::window::WindowCommand::StartDragging\)/)
+
+  const entry = fs.readFileSync(path.join(root, 'crabpad.js'), 'utf8')
+  assert.match(entry, /createWindowApi/)
+  assert.match(entry, /createHostApi/)
+  assert.match(entry, /globalThis\.crabpad\s*=/)
+})
+
 test('tool implementations have their own crate and product source contains only entry wrappers', () => {
   noDependency(metadata(), 'crabpad-tools', new Set(['crabpad']))
   moved('crabpad-tools/src/lib.rs', 'tools/mod.rs')
   assert.deepEqual(fs.readdirSync(path.join(root, 'backend/src')).sort(), ['bin', 'lib.rs', 'main.rs'])
 })
 
-test('both console binaries delegate to owning libraries without product business dependencies', () => {
+test('console tools binary delegates to owning library without product business dependencies', () => {
   const data = metadata()
   const product = data.packages.find(item => item.name === 'crabpad')
   assert.ok(product)
@@ -90,13 +114,12 @@ test('both console binaries delegate to owning libraries without product busines
     ['crabpad-host', 'crabpad-tools'])
   assert.ok(product.dependencies.some(item => item.name === 'crabpad-editor' && item.kind === 'dev'),
     'real shipped-language integration tests must retain the editor dependency')
-  for (const [name, entry] of [['crabpad-tools', 'crabpad_tools::main'], ['k0', 'crabpad_tools::k0::main']]) {
-    const source = fs.readFileSync(path.join(root, 'backend/src/bin', name + '.rs'), 'utf8').replace(/\r\n/g, '\n')
-    assert.ok(source.includes(`std::process::exit(${entry}(std::env::args().skip(1)))`), `${name}: owning-library entry missing`)
-    assert.equal(source.replace(/^\/\/.*$/gm, '').trim(),
-      `fn main() {\n    std::process::exit(${entry}(std::env::args().skip(1)))\n}`)
-  }
-  assert.match(fs.readFileSync(path.join(crates, 'crabpad-tools/src/k0.rs'), 'utf8'), /pub fn main<I: IntoIterator<Item = String>>/)
+  const source = fs.readFileSync(path.join(root, 'backend/src/bin/crabpad-tools.rs'), 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(source.includes('std::process::exit(crabpad_tools::main(std::env::args().skip(1)))'), 'crabpad-tools: owning-library entry missing')
+  assert.equal(source.replace(/^\/\/.*$/gm, '').trim(),
+    'fn main() {\n    std::process::exit(crabpad_tools::main(std::env::args().skip(1)))\n}')
+  assert.equal(fs.existsSync(path.join(root, 'backend/src/bin/k0.rs')), false, 'legacy bin/k0.rs must stay retired')
+  assert.match(fs.readFileSync(path.join(crates, 'crabpad-tools/src/golden.rs'), 'utf8'), /pub fn run_cli\(repo: &crate::Repo, args: &\[String\]\) -> i32/)
 })
 
 test('responsibility oracle rejects a product-source proxy in otherwise valid Cargo metadata', () => {

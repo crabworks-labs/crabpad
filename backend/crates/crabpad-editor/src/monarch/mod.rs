@@ -1,5 +1,5 @@
 //! K4 Monarch-Rust（实现方案 §3 K4）：Monarch 求值器 Rust 移植。
-//! 插件 monarch JSON 由本求值器装载；token 流比对用 K0 已冻结的 golden corpus。
+//! 插件 monarch JSON 由本求值器装载；token 流比对用已冻结的 golden corpus。
 //!
 //! 模块划分：
 //! - `lang.rs`   — 类型定义（serde 反序列化）

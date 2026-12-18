@@ -12,7 +12,7 @@ pub mod vline;
 
 pub use crabpad_assets::{asset_manifest, sha256};
 pub use crabpad_editor as edit;
-pub use crabpad_editor::k0;
+pub use crabpad_editor::golden;
 pub use crabpad_meeting as meeting;
 pub use crabpad_plugins as plugins;
 pub use crabpad_runtime::{ime, input, render, view};

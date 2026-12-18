@@ -24,22 +24,31 @@ function capabilitySnapshot(file, validate, label) {
 
 const productLicenseInputs = new Set(['crabpad-distribution-approval.json', 'asset-license-sources.json', 'redistributed']
   .map(name => path.join(ROOT, 'assets', 'licenses', name)))
-function copyTree(source, destination, snapshots, copied) {
+function copyTree(source, destination, snapshots, copied, { overwrite = false } = {}) {
   if (productLicenseInputs.has(source)) return
   const stat = fs.lstatSync(source)
   if (stat.isSymbolicLink()) throw new Error(`Linked starter source: ${source}`)
   if (stat.isDirectory()) {
     fs.mkdirSync(destination, { recursive: true })
-    for (const name of fs.readdirSync(source)) copyTree(path.join(source, name), path.join(destination, name), snapshots, copied)
+    for (const name of fs.readdirSync(source)) copyTree(path.join(source, name), path.join(destination, name), snapshots, copied, { overwrite })
   } else if (stat.isFile()) {
     fs.mkdirSync(path.dirname(destination), { recursive: true })
     const snapshot = snapshots.get(source), value = snapshot || fs.readFileSync(source)
-    if (snapshot) fs.writeFileSync(destination, snapshot, { flag: 'wx' })
-    else fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL)
+    if (snapshot) fs.writeFileSync(destination, snapshot, { flag: overwrite ? 'w' : 'wx' })
+    else fs.copyFileSync(source, destination, overwrite ? 0 : fs.constants.COPYFILE_EXCL)
     copied.set(destination, { source, value })
     const actual = fs.readFileSync(destination)
     if (!value.equals(actual)) throw new Error(`Starter copy mismatch: ${destination}`)
   } else throw new Error(`Unsupported starter input: ${source}`)
+}
+
+const VALID_TEMPLATES = new Set(['blank', 'vue', 'desktop-shell'])
+function normalizeTemplate(template = 'blank') {
+  const value = String(template || 'blank').trim()
+  if (!VALID_TEMPLATES.has(value)) {
+    throw new Error(`Unsupported starter template: ${value}; expected blank or desktop-shell`)
+  }
+  return value === 'vue' ? 'blank' : value
 }
 
 // The starter is assembled from the template, the SDK tooling sources and the prebuilt native
@@ -48,6 +57,7 @@ function copyTree(source, destination, snapshots, copied) {
 // component table (components.tbl) is an ordinary build output of the UI compile step.
 function createScaffold(directory, options = {}) {
   directory = path.resolve(directory)
+  const template = normalizeTemplate(options.template)
   if (fs.existsSync(directory)) throw new Error(`Output already exists; refusing overwrite: ${directory}`)
   const componentSource = path.join(ROOT, 'backend/crates/crabpad-runtime/src/vline/native-naive.tbl')
   const componentBytes = fs.readFileSync(componentSource)
@@ -65,7 +75,10 @@ function createScaffold(directory, options = {}) {
     [componentSource, 'native/components.tbl'],
     ['assets/fonts', 'native/fonts'],
   ]
-  for (const [from] of sources) if (!fs.existsSync(path.resolve(ROOT, from))) throw new Error(`Required starter input missing: ${from}; build runtime first`)
+  const overlays = template === 'desktop-shell'
+    ? [['packages/crabpad-sdk/templates/desktop-shell', '']]
+    : []
+  for (const [from] of [...sources, ...overlays]) if (!fs.existsSync(path.resolve(ROOT, from))) throw new Error(`Required starter input missing: ${from}; build runtime first`)
   const copied = new Map()
   const snapshots = new Map([
     [componentSource, componentBytes],
@@ -76,6 +89,7 @@ function createScaffold(directory, options = {}) {
   fs.mkdirSync(directory)
   fs.writeFileSync(path.join(directory, 'INCOMPLETE.txt'), 'Starter generation incomplete\n', { flag: 'wx' })
   for (const [from, to] of sources) copyTree(path.resolve(ROOT, from), path.join(directory, to), snapshots, copied)
+  for (const [from, to] of overlays) copyTree(path.resolve(ROOT, from), path.join(directory, to), snapshots, copied, { overwrite: true })
   const packages = require('./cargo-licenses.cjs').cargoPackages(ROOT)
   require('../licenses/license-materials.cjs').captureCargo({ packages, runtime: path.join(directory, 'native/crabpad-native.exe'),
     directory: path.join(directory, 'native/cargo-licenses') })

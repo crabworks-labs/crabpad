@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,6 +12,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 use crabpad_runtime::package::PackageSnapshot;
 use crabpad_runtime::dev::{DevEvent, DevRevision};
+use crabpad_runtime::window::{
+    WindowCommand, WindowCommandOutcome, WindowConfig, WindowStateSnapshot,
+    create_configured_window, decode_window_icon_png, execute_window_command, parse_window_commands,
+};
+use crabpad_runtime::capabilities::{CapabilityPolicy, CommandRegistry};
+use crabpad_runtime::host_api::{
+    AppIdentity, HostAction, HostContext, KvStore, SystemHostPlatform, dispatch_host_request,
+    parse_host_requests,
+};
 use crabpad_runtime::render::{ImageSpec, Renderer, Scene, SceneDraw};
 use crabpad_runtime::render::image::{ImageContext, ImageLoader, Roots};
 use crabpad_runtime::vline::{VlineApp, VlineHost, Tree, StyleSet, VLayout, paint::{self, PaintOp}, sheet::ThemeKind};
@@ -114,12 +124,33 @@ fn node_flag(node: &crabpad_runtime::vline::tree::Node, name: &str) -> bool {
     node.prop(name).is_some_and(|value| value != "false")
 }
 
-fn window_config(package: &PackageSnapshot) -> Result<(String, (u32, u32)), String> {
+fn window_config(package: &PackageSnapshot) -> Result<WindowConfig, String> {
     let config: serde_json::Value = package.files.get("native.config.json").map(|data| serde_json::from_slice(data))
         .transpose().map_err(|e| e.to_string())?.unwrap_or_default();
-    Ok((config["title"].as_str().unwrap_or("Native Vue").to_string(),
-        (config["width"].as_u64().unwrap_or(960).clamp(200, 4096) as u32,
-         config["height"].as_u64().unwrap_or(640).clamp(200, 4096) as u32)))
+    WindowConfig::from_json_value(&config)
+}
+
+fn window_icon(package: &PackageSnapshot, config: &WindowConfig) -> Result<Option<winit::window::Icon>, String> {
+    let Some(path) = config.icon.as_deref() else {
+        return Ok(None);
+    };
+    let bytes = package
+        .files
+        .get(path)
+        .ok_or_else(|| format!("missing window icon asset: {path}"))?;
+    decode_window_icon_png(bytes).map(Some)
+}
+
+fn app_identity(package: &PackageSnapshot) -> Result<AppIdentity, String> {
+    let config: serde_json::Value = package.files.get("native.config.json").map(|data| serde_json::from_slice(data))
+        .transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    AppIdentity::from_json_value(&config)
+}
+
+fn capabilities_policy(package: &PackageSnapshot) -> Result<CapabilityPolicy, String> {
+    let config: serde_json::Value = package.files.get("native.config.json").map(|data| serde_json::from_slice(data))
+        .transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    CapabilityPolicy::from_json_value(&config)
 }
 
 fn media_styles(package:&PackageSnapshot,current:Option<&StyleSet>) -> Result<StyleSet,String> {
@@ -163,6 +194,23 @@ struct DocumentSelection {
     input: TextInput,
 }
 
+struct SecondaryWindow {
+    label: String,
+    window: Arc<Window>,
+    renderer: Renderer,
+    app: VlineApp,
+    scene: Scene,
+    scroll: crabpad_runtime::scroll::ScrollState,
+    snapshot: Option<(Tree, VLayout)>,
+    pointer: (f32, f32),
+    pointer_tracker: PointerTracker,
+    title: String,
+    always_on_top: bool,
+    visible: bool,
+    focused: bool,
+    last_window_state_json: Option<String>,
+}
+
 struct App {
     app: VlineApp,
     font: FontSystem,
@@ -194,6 +242,23 @@ struct App {
     admitted_file_target: Option<(u64, u32, [f32; 2])>,
     title: String,
     size: (u32, u32),
+    window_config: WindowConfig,
+    window_icon: Option<winit::window::Icon>,
+    app_identity: AppIdentity,
+    capabilities: CapabilityPolicy,
+    commands: CommandRegistry,
+    launch_args: Vec<String>,
+    package_root: Option<PathBuf>,
+    package_snapshot: Option<Arc<PackageSnapshot>>,
+    secondary_windows: HashMap<WindowId, SecondaryWindow>,
+    window_labels: HashMap<String, WindowId>,
+    window_focused: bool,
+    window_always_on_top: bool,
+    window_visible: bool,
+    close_request_seq: u64,
+    pending_close_request: Option<u64>,
+    last_window_state_json: Option<String>,
+    kv_store: KvStore,
     error: Option<String>,
     dev_error: Option<String>,
     script_hash: Option<String>,
@@ -1171,7 +1236,13 @@ impl App {
         if package.build_id == self.last_build { return Err("stale development generation".into()); }
         let identity: serde_json::Value = serde_json::from_slice(package.files.get("dev.json").ok_or("missing development identity")?).map_err(|e| e.to_string())?;
         let script = identity["scriptHash"].as_str().ok_or("missing script identity")?.to_string();
-        let (title, size) = window_config(&package)?;
+        let next_window = window_config(&package)?;
+        let next_icon = window_icon(&package, &next_window)?;
+        let next_identity = app_identity(&package)?;
+        let next_capabilities = capabilities_policy(&package)?;
+        let next_store_dir = next_identity.data_dir()?;
+        let title = next_window.title.clone();
+        let size = next_window.size();
         let styles = media_styles(&package,Some(&self.app.tree().styles))?;
         let can_patch = self.script_hash.as_deref() == Some(&script);
         if can_patch {
@@ -1180,9 +1251,9 @@ impl App {
             let diagnostic: serde_json::Value = serde_json::from_str(&self.app.diag()).map_err(|e| e.to_string())?;
             if diagnostic["error"].as_str().is_some_and(|error| !error.is_empty()) { return Err(diagnostic.to_string()); }
             self.app.tree_mut().styles = styles;
-            self.app.tree().images.set_roots(Roots { data_root: Some(root.clone()), exe_dir: Some(root) });
+            self.app.tree().images.set_roots(Roots { data_root: Some(root.clone()), exe_dir: Some(root.clone()) });
         } else {
-            let images = ImageContext::new(Roots { data_root: Some(root.clone()), exe_dir: Some(root) });
+            let images = ImageContext::new(Roots { data_root: Some(root.clone()), exe_dir: Some(root.clone()) });
             let tree = Tree::with_resources(styles, images);
             let host = VlineHost::try_from_source(&package.bundle)?;
             let diagnostic: serde_json::Value = serde_json::from_str(&host.call_str_checked("diag", "")?).map_err(|e| e.to_string())?;
@@ -1195,6 +1266,8 @@ impl App {
             self.admitted_file_target = None;
             self.pending_picker = None;
             self.picker_request = 0;
+            self.pending_close_request = None;
+            self.last_window_state_json = None;
             if let Some(worker) = &self.picker_worker { worker.reset()?; }
             if let Some(worker) = &self.file_worker { worker.reset()?; }
             self.clear_document_selection();
@@ -1215,15 +1288,26 @@ impl App {
             self.snapshot = None;
         }
         if let Some(window) = &self.window {
-            if title != self.title { window.set_title(&title); }
-            if size != self.size { let _ = window.request_inner_size(winit::dpi::LogicalSize::new(size.0, size.1)); }
+            next_window.apply_live_update(&self.window_config, window, next_icon.clone());
         }
         self.system_media=system_media(&package)?;
+        self.window_always_on_top = next_window.always_on_top;
+        self.window_visible = next_window.visible;
+        self.window_config = next_window;
+        self.window_icon = next_icon;
+        self.app_identity = next_identity;
+        self.capabilities = next_capabilities;
+        self.package_root = Some(root);
+        self.package_snapshot = Some(Arc::new(package));
+        if self.kv_store.path().parent() != Some(next_store_dir.as_path()) {
+            self.kv_store = KvStore::new(next_store_dir);
+        }
         self.title = title;
         self.size = size;
+        self.push_window_state();
         self.script_hash = Some(script);
         self.dev_revision = Some(revision);
-        self.last_build = package.build_id;
+        self.last_build = self.package_snapshot.as_ref().unwrap().build_id.clone();
         self.dev_error = None;
         // A template repair keeps its waiters; a remount has reset the worker generation.
         for (generation, reply) in std::mem::take(&mut self.deferred_file_replies) {
@@ -1393,6 +1477,518 @@ impl App {
         }
         Ok(())
     }
+
+    fn force_exit(&mut self, event_loop: &ActiveEventLoop) {
+        self.pending_close_request = None;
+        self.cancel_pointer();
+        self.cancel_file_hover();
+        self.app.unmount();
+        self.loader.take();
+        self.file_worker.take();
+        self.picker_worker.take();
+        event_loop.exit();
+    }
+
+    fn request_close(&mut self, event_loop: &ActiveEventLoop) {
+        if self.dev_error.is_some() || !self.app.host().has_fn("windowEvent") {
+            self.force_exit(event_loop);
+            return;
+        }
+        if self.pending_close_request.is_some() {
+            return;
+        }
+        self.close_request_seq = self.close_request_seq.saturating_add(1);
+        let request_id = self.close_request_seq;
+        let payload = serde_json::json!({ "type": "closeRequested", "requestId": request_id }).to_string();
+        let outcome = self.app.call_str_ret_arg("windowEvent", &payload);
+        match outcome.trim() {
+            "prevent" => {
+                if let Some(window) = &self.window { window.request_redraw(); }
+            }
+            "pending" => {
+                self.pending_close_request = Some(request_id);
+                if let Some(window) = &self.window { window.request_redraw(); }
+            }
+            _ => self.force_exit(event_loop),
+        }
+    }
+
+    fn push_window_state(&mut self) {
+        let Some(window) = &self.window else { return };
+        if !self.app.host().has_fn("windowState") { return; }
+        let snapshot = WindowStateSnapshot::capture(
+            window,
+            &self.title,
+            self.window_always_on_top,
+            self.window_visible,
+            self.window_focused,
+        );
+        let Ok(json) = serde_json::to_string(&snapshot) else { return };
+        if self.last_window_state_json.as_deref() == Some(json.as_str()) { return; }
+        self.last_window_state_json = Some(json.clone());
+        self.app.call_str("windowState", &json);
+    }
+
+    fn take_window_commands(&mut self) -> Result<Vec<WindowCommand>, String> {
+        self.app.sync();
+        let Some(root_id) = self.app.tree().root else { return Ok(Vec::new()); };
+        let Some(raw) = self.app.tree().get(root_id).and_then(|node| node.prop("__windowCommands")).map(str::to_string) else {
+            return Ok(Vec::new());
+        };
+        self.app.tree_mut().apply(&crabpad_runtime::vline::tree::Op::PatchProp {
+            id: root_id,
+            key: "__windowCommands".into(),
+            value: None,
+        });
+        parse_window_commands(&raw)
+    }
+
+    fn sync_window_commands(&mut self, event_loop: Option<&ActiveEventLoop>) {
+        if self.dev_error.is_some() { return; }
+        let commands = match self.take_window_commands() {
+            Ok(cmds) => cmds,
+            Err(error) => {
+                eprintln!("native: rejecting window commands: {error}");
+                return;
+            }
+        };
+        if commands.is_empty() { return; }
+        let window_allowed = self.capabilities.allows_window_controls();
+        let mut state_changed = false;
+        let mut request_close = false;
+        let mut force_exit = false;
+        for cmd in &commands {
+            if !window_allowed && !matches!(cmd, WindowCommand::CloseResponse { .. }) {
+                eprintln!("native: permission denied: capability 'window' is not granted");
+                continue;
+            }
+            if let Some(window) = self.window.clone() {
+                match execute_window_command(
+                    &window,
+                    cmd,
+                    &mut self.title,
+                    &mut self.window_always_on_top,
+                    &mut self.window_visible,
+                ) {
+                    WindowCommandOutcome::None => {}
+                    WindowCommandOutcome::StateChanged => { state_changed = true; }
+                    WindowCommandOutcome::RequestClose => { request_close = true; }
+                    WindowCommandOutcome::ForceExit => { force_exit = true; break; }
+                    WindowCommandOutcome::CloseResponse { request_id, allow } => {
+                        if self.pending_close_request == Some(request_id) {
+                            self.pending_close_request = None;
+                            if allow { force_exit = true; break; }
+                        }
+                    }
+                }
+            } else {
+                match cmd {
+                    WindowCommand::SetTitle { title } => { self.title = title.clone(); }
+                    WindowCommand::SetSize { width, height } => { self.size = (*width, *height); }
+                    WindowCommand::SetAlwaysOnTop { always_on_top } => { self.window_always_on_top = *always_on_top; }
+                    WindowCommand::Show => { self.window_visible = true; }
+                    WindowCommand::Hide => { self.window_visible = false; }
+                    WindowCommand::Close => { request_close = true; }
+                    WindowCommand::Destroy => { force_exit = true; break; }
+                    WindowCommand::CloseResponse { request_id, allow } => {
+                        if self.pending_close_request == Some(*request_id) {
+                            self.pending_close_request = None;
+                            if *allow { force_exit = true; break; }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if force_exit {
+            if let Some(el) = event_loop { self.force_exit(el); }
+            return;
+        }
+        if request_close {
+            if let Some(el) = event_loop { self.request_close(el); }
+            return;
+        }
+        if state_changed {
+            self.push_window_state();
+            if let Some(window) = &self.window { window.request_redraw(); }
+        }
+    }
+
+    fn open_window_labels(&self) -> Vec<String> {
+        let mut labels = vec!["main".to_string()];
+        let mut extra: Vec<String> = self.window_labels.keys().cloned().collect();
+        extra.sort();
+        labels.extend(extra);
+        labels
+    }
+
+    fn deliver_event_envelope(&mut self, target: Option<&str>, source: &str, event: &str, payload: &serde_json::Value) {
+        let envelope = serde_json::json!({
+            "event": event,
+            "source": source,
+            "payload": payload,
+        })
+        .to_string();
+        if target.is_none() || target == Some("main") {
+            if self.app.host().has_fn("hostEvent") {
+                self.app.call_str("hostEvent", &envelope);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+        }
+        let target_ids: Vec<WindowId> = match target {
+            None => self.secondary_windows.keys().copied().collect(),
+            Some("main") => Vec::new(),
+            Some(label) => self.window_labels.get(label).copied().into_iter().collect(),
+        };
+        for id in target_ids {
+            if let Some(sec) = self.secondary_windows.get_mut(&id) {
+                if sec.app.host().has_fn("hostEvent") {
+                    sec.app.call_str("hostEvent", &envelope);
+                    sec.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn execute_host_actions(&mut self, actions: Vec<HostAction>, event_loop: Option<&ActiveEventLoop>) {
+        for action in actions {
+            match action {
+                HostAction::EmitEvent { target, source, event, payload } => {
+                    self.deliver_event_envelope(target.as_deref(), &source, &event, &payload);
+                }
+                HostAction::OpenWindow { label, config, route } => {
+                    let Some(el) = event_loop else { continue };
+                    let Some(pkg) = self.package_snapshot.clone() else { continue };
+                    let Some(root) = self.package_root.clone() else { continue };
+                    if self.window_labels.contains_key(&label) {
+                        if let Some(id) = self.window_labels.get(&label).copied() {
+                            if let Some(sec) = self.secondary_windows.get(&id) {
+                                sec.window.focus_window();
+                            }
+                        }
+                        continue;
+                    }
+                    let icon = window_icon(&pkg, &config).ok().flatten().or_else(|| self.window_icon.clone());
+                    let Ok(win) = create_configured_window(el, &config, icon) else { continue };
+                    let win = Arc::new(win);
+                    let Ok(styles) = media_styles(&pkg, Some(&self.app.tree().styles)) else { continue };
+                    let images = ImageContext::new(Roots { data_root: Some(root.clone()), exe_dir: Some(root) });
+                    let tree = Tree::with_resources(styles, images);
+                    let mount_props = serde_json::json!({
+                        "windowLabel": label,
+                        "route": route,
+                    })
+                    .to_string();
+                    let host = VlineHost::from_source(&pkg.bundle, None, Some(&mount_props));
+                    let mut vapp = VlineApp::mounted(host, tree);
+                    let renderer = Renderer::new_windowed(win.clone());
+                    let scene = Scene::new(&mut self.font);
+                    let snapshot = WindowStateSnapshot::capture(
+                        &win,
+                        &config.title,
+                        config.always_on_top,
+                        config.visible,
+                        true,
+                    );
+                    let mut last_state = None;
+                    if vapp.host().has_fn("windowState") {
+                        if let Ok(json) = serde_json::to_string(&snapshot) {
+                            vapp.call_str("windowState", &json);
+                            last_state = Some(json);
+                        }
+                    }
+                    let id = win.id();
+                    win.request_redraw();
+                    self.window_labels.insert(label.clone(), id);
+                    self.secondary_windows.insert(
+                        id,
+                        SecondaryWindow {
+                            label,
+                            window: win,
+                            renderer,
+                            app: vapp,
+                            scene,
+                            scroll: Default::default(),
+                            snapshot: None,
+                            pointer: (0.0, 0.0),
+                            pointer_tracker: PointerTracker::default(),
+                            title: config.title,
+                            always_on_top: config.always_on_top,
+                            visible: config.visible,
+                            focused: true,
+                            last_window_state_json: last_state,
+                        },
+                    );
+                }
+                HostAction::CloseWindow { label } => {
+                    if label == "main" {
+                        if let Some(el) = event_loop {
+                            self.request_close(el);
+                        }
+                    } else if let Some(id) = self.window_labels.remove(&label) {
+                        if let Some(sec) = self.secondary_windows.remove(&id) {
+                            sec.app.unmount();
+                        }
+                    }
+                }
+                HostAction::FocusWindow { label } => {
+                    if label == "main" {
+                        if let Some(window) = &self.window {
+                            window.focus_window();
+                        }
+                    } else if let Some(id) = self.window_labels.get(&label).copied() {
+                        if let Some(sec) = self.secondary_windows.get(&id) {
+                            sec.window.focus_window();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_host_requests(&mut self, event_loop: Option<&ActiveEventLoop>) {
+        if self.dev_error.is_some() { return; }
+        self.app.sync();
+        let Some(root_id) = self.app.tree().root else { return; };
+        let Some(raw) = self.app.tree().get(root_id).and_then(|node| node.prop("__hostRequests")).map(str::to_string) else {
+            return;
+        };
+        self.app.tree_mut().apply(&crabpad_runtime::vline::tree::Op::PatchProp {
+            id: root_id,
+            key: "__hostRequests".into(),
+            value: None,
+        });
+        let requests = match parse_host_requests(&raw) {
+            Ok(reqs) => reqs,
+            Err(error) => {
+                eprintln!("native: rejecting host requests: {error}");
+                return;
+            }
+        };
+        if requests.is_empty() { return; }
+        let owner = self
+            .window
+            .as_ref()
+            .and_then(|window| crabpad_runtime::platform::file_dialog_owner(window).ok())
+            .unwrap_or(0);
+        let open_windows = self.open_window_labels();
+        let mut platform = SystemHostPlatform;
+        let mut ctx = HostContext {
+            identity: &self.app_identity,
+            args: &self.launch_args,
+            owner,
+            window_label: "main",
+            open_windows: &open_windows,
+            capabilities: &self.capabilities,
+            commands: &self.commands,
+            store: &mut self.kv_store,
+        };
+        let mut responses = Vec::with_capacity(requests.len());
+        let mut actions = Vec::new();
+        for req in &requests {
+            let outcome = dispatch_host_request(req, &mut ctx, &mut platform);
+            responses.push(outcome.response);
+            if let Some(action) = outcome.action {
+                actions.push(action);
+            }
+        }
+        if self.app.host().has_fn("hostResult") {
+            if let Ok(json) = serde_json::to_string(&responses) {
+                self.app.call_str("hostResult", &json);
+                if let Some(window) = &self.window { window.request_redraw(); }
+            }
+        }
+        if !actions.is_empty() {
+            self.execute_host_actions(actions, event_loop);
+        }
+    }
+
+    fn sync_secondary_windows(&mut self, event_loop: &ActiveEventLoop) {
+        let ids: Vec<WindowId> = self.secondary_windows.keys().copied().collect();
+        let mut actions = Vec::new();
+        let mut close_ids = Vec::new();
+        let open_windows = self.open_window_labels();
+        let window_allowed = self.capabilities.allows_window_controls();
+        for id in ids {
+            let Some(sec) = self.secondary_windows.get_mut(&id) else { continue };
+            sec.app.sync();
+            if let Some(root_id) = sec.app.tree().root {
+                if let Some(raw_cmds) = sec.app.tree().get(root_id).and_then(|n| n.prop("__windowCommands")).map(str::to_string) {
+                    sec.app.tree_mut().apply(&crabpad_runtime::vline::tree::Op::PatchProp {
+                        id: root_id,
+                        key: "__windowCommands".into(),
+                        value: None,
+                    });
+                    if let Ok(cmds) = parse_window_commands(&raw_cmds) {
+                        let mut changed = false;
+                        for cmd in &cmds {
+                            if !window_allowed && !matches!(cmd, WindowCommand::CloseResponse { .. }) {
+                                continue;
+                            }
+                            match execute_window_command(&sec.window, cmd, &mut sec.title, &mut sec.always_on_top, &mut sec.visible) {
+                                WindowCommandOutcome::StateChanged => { changed = true; }
+                                WindowCommandOutcome::RequestClose | WindowCommandOutcome::ForceExit => { close_ids.push(id); break; }
+                                _ => {}
+                            }
+                        }
+                        if changed {
+                            let snap = WindowStateSnapshot::capture(&sec.window, &sec.title, sec.always_on_top, sec.visible, sec.focused);
+                            if let Ok(json) = serde_json::to_string(&snap) {
+                                if sec.last_window_state_json.as_deref() != Some(json.as_str()) && sec.app.host().has_fn("windowState") {
+                                    sec.last_window_state_json = Some(json.clone());
+                                    sec.app.call_str("windowState", &json);
+                                }
+                            }
+                            sec.window.request_redraw();
+                        }
+                    }
+                }
+                if let Some(raw_reqs) = sec.app.tree().get(root_id).and_then(|n| n.prop("__hostRequests")).map(str::to_string) {
+                    sec.app.tree_mut().apply(&crabpad_runtime::vline::tree::Op::PatchProp {
+                        id: root_id,
+                        key: "__hostRequests".into(),
+                        value: None,
+                    });
+                    if let Ok(reqs) = parse_host_requests(&raw_reqs) {
+                        let owner = crabpad_runtime::platform::file_dialog_owner(&sec.window).unwrap_or(0);
+                        let mut platform = SystemHostPlatform;
+                        let mut ctx = HostContext {
+                            identity: &self.app_identity,
+                            args: &self.launch_args,
+                            owner,
+                            window_label: &sec.label,
+                            open_windows: &open_windows,
+                            capabilities: &self.capabilities,
+                            commands: &self.commands,
+                            store: &mut self.kv_store,
+                        };
+                        let mut responses = Vec::with_capacity(reqs.len());
+                        for req in &reqs {
+                            let outcome = dispatch_host_request(req, &mut ctx, &mut platform);
+                            responses.push(outcome.response);
+                            if let Some(action) = outcome.action {
+                                actions.push(action);
+                            }
+                        }
+                        if sec.app.host().has_fn("hostResult") {
+                            if let Ok(json) = serde_json::to_string(&responses) {
+                                sec.app.call_str("hostResult", &json);
+                                sec.window.request_redraw();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for id in close_ids {
+            if let Some(sec) = self.secondary_windows.remove(&id) {
+                self.window_labels.remove(&sec.label);
+                sec.app.unmount();
+            }
+        }
+        if !actions.is_empty() {
+            self.execute_host_actions(actions, Some(event_loop));
+        }
+    }
+
+    fn handle_secondary_window_event(&mut self, id: WindowId, event: WindowEvent) -> bool {
+        if !self.secondary_windows.contains_key(&id) {
+            return false;
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                if let Some(sec) = self.secondary_windows.remove(&id) {
+                    self.window_labels.remove(&sec.label);
+                    sec.app.unmount();
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(sec) = self.secondary_windows.get_mut(&id) {
+                    if size.width > 0 && size.height > 0 {
+                        sec.renderer.resize(size.width, size.height);
+                    }
+                    let snap = WindowStateSnapshot::capture(&sec.window, &sec.title, sec.always_on_top, sec.visible, sec.focused);
+                    if let Ok(json) = serde_json::to_string(&snap) {
+                        if sec.last_window_state_json.as_deref() != Some(json.as_str()) && sec.app.host().has_fn("windowState") {
+                            sec.last_window_state_json = Some(json.clone());
+                            sec.app.call_str("windowState", &json);
+                        }
+                    }
+                    sec.window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                if let Some(sec) = self.secondary_windows.get_mut(&id) {
+                    sec.focused = focused;
+                    let snap = WindowStateSnapshot::capture(&sec.window, &sec.title, sec.always_on_top, sec.visible, sec.focused);
+                    if let Ok(json) = serde_json::to_string(&snap) {
+                        if sec.last_window_state_json.as_deref() != Some(json.as_str()) && sec.app.host().has_fn("windowState") {
+                            sec.last_window_state_json = Some(json.clone());
+                            sec.app.call_str("windowState", &json);
+                        }
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(sec) = self.secondary_windows.get_mut(&id) {
+                    sec.pointer = (position.x as f32, position.y as f32);
+                    sec.pointer_tracker.set_position(sec.pointer);
+                    sec.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(sec) = self.secondary_windows.get_mut(&id) {
+                    if button == MouseButton::Left && state == ElementState::Released {
+                        if let Some((tree, layout)) = &sec.snapshot {
+                            if let Some(hit) = layout.hit_test_deep(tree, sec.pointer.0, sec.pointer.1) {
+                                let dpi = sec.window.scale_factor() as f32;
+                                sec.app.call_str_ret_arg("input", &serde_json::json!({
+                                    "id": hit,
+                                    "type": "click",
+                                    "clientX": sec.pointer.0 / dpi,
+                                    "clientY": sec.pointer.1 / dpi,
+                                    "button": 0,
+                                    "buttons": 0,
+                                    "nativeActivation": true,
+                                }).to_string());
+                                sec.window.request_redraw();
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Some(sec) = self.secondary_windows.get_mut(&id) {
+                    sec.app.pump_timers();
+                    let dpi = sec.window.scale_factor() as f32;
+                    let pointer = crabpad_runtime::vline::tree::PointerState {
+                        focus: None,
+                        hover: sec.pointer_tracker.hover(),
+                        active: sec.pointer_tracker.pressed(),
+                    };
+                    if let Ok(frame) = scene_at(
+                        &mut sec.app,
+                        &mut sec.renderer,
+                        &mut self.font,
+                        &mut self.swash,
+                        &mut sec.scene,
+                        dpi,
+                        pointer,
+                        None,
+                        &mut sec.scroll,
+                        Some(Instant::now()),
+                    ) {
+                        sec.snapshot = Some(frame);
+                        sec.renderer.draw_to_surface();
+                    }
+                }
+            }
+            _ => {}
+        }
+        true
+    }
 }
 
 // Diagnostic classification does not dispatch input or schedule work.
@@ -1450,14 +2046,14 @@ impl ApplicationHandler<HostEvent> for App {
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() { return; }
-        let window = Arc::new(event_loop.create_window(Window::default_attributes().with_title(&self.title)
-            .with_inner_size(winit::dpi::LogicalSize::new(self.size.0, self.size.1))).expect("native window"));
+        let window = Arc::new(create_configured_window(event_loop, &self.window_config, self.window_icon.clone()).expect("native window"));
         if self.system_media[0] { self.app.tree_mut().styles.dark=window.theme()==Some(winit::window::Theme::Dark); }
         self.renderer = Some(Renderer::new_windowed(window.clone()));
         let wake = window.clone();
         self.loader = Some(ImageLoader::spawn_scoped(self.app.tree().images.clone(), move || wake.request_redraw()));
         window.request_redraw();
         self.window = Some(window);
+        self.push_window_state();
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
@@ -1471,6 +2067,9 @@ impl ApplicationHandler<HostEvent> for App {
         self.flush_composition_clear();
         self.flush_file_drop();
         self.sync_file_requests();
+        self.sync_window_commands(Some(event_loop));
+        self.sync_host_requests(Some(event_loop));
+        self.sync_secondary_windows(event_loop);
         self.discard_picker_requests();
         let deadline = self.next_deadline(Instant::now());
         if self.measurement_started.is_some() {
@@ -1483,7 +2082,11 @@ impl ApplicationHandler<HostEvent> for App {
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        if self.handle_secondary_window_event(window_id, event.clone()) {
+            self.sync_secondary_windows(event_loop);
+            return;
+        }
         if let Some(record) = self.measurement_input_record(&event) {
             println!("native-measure: input {record}");
         }
@@ -1512,11 +2115,12 @@ impl ApplicationHandler<HostEvent> for App {
             WindowEvent::HoveredFile(path) => self.file_hover(path),
             WindowEvent::HoveredFileCancelled => self.cancel_file_hover(),
             WindowEvent::DroppedFile(path) => self.file_drop(path),
-            WindowEvent::CloseRequested => { self.cancel_pointer(); self.cancel_file_hover(); self.app.unmount(); self.loader.take(); self.file_worker.take(); self.picker_worker.take(); event_loop.exit(); }
+            WindowEvent::CloseRequested => { self.request_close(event_loop); }
             event @ (WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. }) => {
                 self.pointer_motion_event(&event);
             }
             WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
                 if !focused { self.cancel_pointer(); self.keyboard_pressed = None; self.cancel_composition(); }
                 else if self.system_media[1] {
                     match crabpad_runtime::platform::reduced_motion() {
@@ -1527,18 +2131,23 @@ impl ApplicationHandler<HostEvent> for App {
                         Ok(_)=>{},Err(error)=>{self.error=Some(error);event_loop.exit();}
                     }
                 }
+                self.push_window_state();
             },
             WindowEvent::ThemeChanged(theme) if self.system_media[0] => {
                 self.app.tree_mut().styles.dark=theme==winit::window::Theme::Dark;
                 if let Some(window)=&self.window {window.request_redraw();}
             },
-            WindowEvent::MouseInput { state, button, .. } if self.dev_error.is_none() => self.mouse_input(state, button),
+            WindowEvent::MouseInput { state, button, .. } if self.dev_error.is_none() => {
+                self.mouse_input(state, button);
+                self.sync_window_commands(Some(event_loop));
+            }
             WindowEvent::Occluded(hidden) => self.set_occluded(hidden, Instant::now()),
             WindowEvent::Resized(size) => {
                 self.set_window_size((size.width, size.height), Instant::now());
                 if size.width > 0 && size.height > 0 {
                     if let Some(renderer) = &mut self.renderer { renderer.resize(size.width, size.height); }
                 }
+                self.push_window_state();
             }
             WindowEvent::RedrawRequested => if let Err(error) = self.redraw() { self.error = Some(error); event_loop.exit(); },
             _ => {}
@@ -1553,6 +2162,7 @@ fn run() -> Result<(), String> {
     let mut shot = None;
     let mut dev_pipe = false;
     let mut css_audit = None;
+    let mut launch_args = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1561,6 +2171,10 @@ fn run() -> Result<(), String> {
             "--check" => check = true,
             "--dev-pipe" => dev_pipe = true,
             "--shot" => shot = args.next(),
+            "--" => {
+                launch_args.extend(args);
+                break;
+            }
             _ => return Err(format!("unknown argument: {arg}")),
         }
     }
@@ -1579,7 +2193,15 @@ fn run() -> Result<(), String> {
     let tree = Tree::with_resources(media_styles(&package,None)?, images);
     let host = VlineHost::from_source(&package.bundle, None, None);
     let mut app = VlineApp::mounted(host, tree);
-    let (title, size) = window_config(&package)?;
+    let win_cfg = window_config(&package)?;
+    let win_icon = window_icon(&package, &win_cfg)?;
+    let identity = app_identity(&package)?;
+    let capabilities = capabilities_policy(&package)?;
+    let kv_store = KvStore::new(identity.data_dir()?);
+    let title = win_cfg.title.clone();
+    let size = win_cfg.size();
+    let window_always_on_top = win_cfg.always_on_top;
+    let window_visible = win_cfg.visible;
     let mut swash = SwashCache::new();
     let mut canvas = Scene::new(&mut font);
     let mut scroll = crabpad_runtime::scroll::ScrollState::default();
@@ -1628,8 +2250,9 @@ fn run() -> Result<(), String> {
         move |event| { let _ = picker_proxy.send_event(HostEvent::Picker(event)); });
     let mut window_app = App { app, font, swash, scene: canvas, window: None, renderer: None, snapshot: None, loader: None, animation_visible: true, animation_visibility: Default::default(),
         pointer: (0.0, 0.0), pointer_tracker: PointerTracker::default(), pointer_inside: true, pointer_syncing: false, keyboard_pressed: None, selecting: false, document_selection: None, file_worker: Some(file_worker), picker_worker: Some(picker_worker), pending_picker: None, picker_request: 0, file_hover_target: None, file_hover_active: false, file_hover_accepted: false,
-            deferred_file_replies: Vec::new(), pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title, size, error: None,
-        dev_error: None, script_hash, dev_revision, last_build: package.build_id, focus: None, form: None, modifiers: ModifiersState::empty(), scroll, system_media:preferences, measurement_started, measured_input_events:0, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None };
+            deferred_file_replies: Vec::new(), pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title, size, window_config: win_cfg, window_icon: win_icon, app_identity: identity, capabilities, commands: CommandRegistry::new(), launch_args, package_root: Some(root.clone()), package_snapshot: Some(Arc::new(package)), secondary_windows: HashMap::new(), window_labels: HashMap::new(), window_focused: true, window_always_on_top, window_visible, close_request_seq: 0, pending_close_request: None, last_window_state_json: None, kv_store, error: None,
+        dev_error: None, script_hash, dev_revision, last_build: String::new(), focus: None, form: None, modifiers: ModifiersState::empty(), scroll, system_media:preferences, measurement_started, measured_input_events:0, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None };
+    window_app.last_build = window_app.package_snapshot.as_ref().unwrap().build_id.clone();
     if let Some(started) = window_app.measurement_started {
         let coverage = serde_json::json!({
             "schemaVersion": 1, "buildId": window_app.last_build,
@@ -2025,7 +2648,7 @@ mod tests {
         let scene = Scene::new(&mut font);
         App { app, font, swash: SwashCache::new(), scene, window: None, renderer: None, snapshot: None,
             loader: None, animation_visible: true, animation_visibility: Default::default(), pointer: (0.0, 0.0), pointer_tracker: PointerTracker::default(), pointer_inside: true, pointer_syncing: false, keyboard_pressed: None, selecting: false, document_selection: None, file_worker: None, picker_worker: None, pending_picker: None, picker_request: 0, file_hover_target: None, file_hover_active: false, file_hover_accepted: false,
-            deferred_file_replies: Vec::new(), pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title: String::new(), size: (960, 640), error: None,
+            deferred_file_replies: Vec::new(), pending_file_paths: Vec::new(), pending_file_target: None, admitted_file_target: None, title: String::new(), size: (960, 640), window_config: WindowConfig::default(), window_icon: None, app_identity: AppIdentity::default(), capabilities: CapabilityPolicy::allow_all(), commands: CommandRegistry::new(), launch_args: Vec::new(), package_root: None, package_snapshot: None, secondary_windows: HashMap::new(), window_labels: HashMap::new(), window_focused: true, window_always_on_top: false, window_visible: true, close_request_seq: 0, pending_close_request: None, last_window_state_json: None, kv_store: KvStore::new(paths::scratch().join(format!("crabpad-native-unit-store-{}", std::process::id()))), error: None,
             dev_error: None, script_hash: Some("a".repeat(64)), dev_revision: Some(DevRevision { session_id: "test-session".into(), revision: 1 }),
             last_build: "A".into(), focus: None, form: None, modifiers: ModifiersState::empty(), scroll: Default::default(), system_media:[false,false], measurement_started:None, measured_input_events:0, rendered_frames:0, measured_wakeups:0, measured_deadline_wakeups:0, measured_next_deadline:None }
     }
@@ -3558,6 +4181,147 @@ mod tests {
             assert_eq!(state.title, "new title");
             assert_eq!(state.size, (720, 480));
             state.app.unmount();
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn development_update_consumes_structured_window_configuration() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let source = "globalThis.VLINE={mount(){return ''},take(){return ''},devPatch(){return ''},diag(){return '{\"error\":\"\",\"warn\":\"\"}'},unmount(){return ''}}";
+            let mut state = state(source);
+            let mut next = package("B", 2);
+            next.files.insert(
+                "native.config.json".into(),
+                br#"{"title":"old","window":{"title":"Shell","width":1280,"height":720,"minWidth":640,"decorations":false,"alwaysOnTop":true,"visible":false,"center":true}}"#.to_vec(),
+            );
+            state.update(std::env::current_dir().unwrap().join("B"), next).unwrap();
+            assert_eq!(state.title, "Shell");
+            assert_eq!(state.size, (1280, 720));
+            assert_eq!(state.window_config.min_width, Some(640));
+            assert!(!state.window_config.decorations);
+            assert!(state.window_always_on_top);
+            assert!(!state.window_visible);
+            assert!(state.window_config.center);
+            state.app.unmount();
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn window_commands_update_host_state_and_reject_malformed_payload() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let source = r#"
+                let ops = 'c\x1f1\x1fROOT\x1ep\x1f1\x1f__windowCommands\x1f[{"op":"setTitle","title":"Dynamic"},{"op":"setSize","width":1024,"height":768},{"op":"setAlwaysOnTop","alwaysOnTop":true},{"op":"hide"}]';
+                globalThis.VLINE = {
+                    mount() { return '' },
+                    take() { const out = ops; ops = ''; return out },
+                    diag() { return '{"error":"","warn":""}' },
+                    unmount() { return '' }
+                };
+            "#;
+            let mut app = state(source);
+            app.sync_window_commands(None);
+            assert_eq!(app.title, "Dynamic");
+            assert_eq!(app.size, (1024, 768));
+            assert!(app.window_always_on_top);
+            assert!(!app.window_visible);
+            assert!(app.app.tree().get(1).unwrap().prop("__windowCommands").is_none());
+
+            // Malformed command batch must be rejected without mutating host state.
+            app.app.tree_mut().apply(&crabpad_runtime::vline::tree::Op::PatchProp {
+                id: 1,
+                key: "__windowCommands".into(),
+                value: Some(r#"[{"op":"setSize","width":10,"height":10}]"#.into()),
+            });
+            app.sync_window_commands(None);
+            assert_eq!(app.size, (1024, 768));
+            app.app.unmount();
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn host_requests_roundtrip_store_persistence() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let source = r#"
+                let ops = 'c\x1f1\x1fROOT\x1ep\x1f1\x1f__hostRequests\x1f[{"id":1,"method":"store.set","params":{"key":"lang","value":"zh-CN"}},{"id":2,"method":"store.get","params":{"key":"lang"}}]';
+                let lastResults = '';
+                globalThis.VLINE = {
+                    mount() { return '' },
+                    take() { const out = ops; ops = ''; return out },
+                    hostResult(json) { lastResults = json; return '' },
+                    readResults() { return lastResults },
+                    diag() { return '{"error":"","warn":""}' },
+                    unmount() { return '' }
+                };
+            "#;
+            let mut app = state(source);
+            let dir = paths::scratch().join(format!(
+                "crabpad-native-host-rpc-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            app.kv_store = KvStore::new(dir.clone());
+            app.sync_host_requests(None);
+            let raw = app.app.call_str_ret("readResults");
+            let results: serde_json::Value = serde_json::from_str(&raw).expect("hostResult JSON");
+            assert_eq!(results[0]["id"], 1);
+            assert_eq!(results[0]["ok"], true);
+            assert_eq!(results[1]["id"], 2);
+            assert_eq!(results[1]["ok"], true);
+            assert_eq!(results[1]["result"], "zh-CN");
+            app.app.unmount();
+            let _ = std::fs::remove_dir_all(&dir);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn capabilities_event_bus_and_custom_commands_roundtrip() {
+        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(|| {
+            let source = r#"
+                let ops = 'c\x1f1\x1fROOT\x1ep\x1f1\x1f__hostRequests\x1f[{"id":1,"method":"math.sum","params":{"a":4,"b":6}},{"id":2,"method":"store.get","params":{"key":"secret"}},{"id":3,"method":"events.emit","params":{"event":"app:ping","payload":{"n":7}}}]';
+                let lastResults = '';
+                let lastEvent = '';
+                globalThis.VLINE = {
+                    mount() { return '' },
+                    take() { const out = ops; ops = ''; return out },
+                    hostResult(json) { lastResults = json; return '' },
+                    hostEvent(json) { lastEvent = json; return '' },
+                    readResults() { return lastResults },
+                    readEvent() { return lastEvent },
+                    diag() { return '{"error":"","warn":""}' },
+                    unmount() { return '' }
+                };
+            "#;
+            let mut app = state(source);
+            app.capabilities = CapabilityPolicy::from_grants(["events", "invoke:math"]).unwrap();
+            app.commands
+                .register("math.sum", |p| {
+                    Ok(serde_json::json!(p["a"].as_i64().unwrap_or(0) + p["b"].as_i64().unwrap_or(0)))
+                })
+                .unwrap();
+            app.sync_host_requests(None);
+            let results: serde_json::Value = serde_json::from_str(&app.app.call_str_ret("readResults")).unwrap();
+            assert_eq!(results[0]["ok"], true);
+            assert_eq!(results[0]["result"], 10);
+            assert_eq!(results[1]["ok"], false);
+            assert!(results[1]["error"].as_str().unwrap().contains("permission denied"));
+            assert_eq!(results[2]["ok"], true);
+
+            let event: serde_json::Value = serde_json::from_str(&app.app.call_str_ret("readEvent")).unwrap();
+            assert_eq!(event["event"], "app:ping");
+            assert_eq!(event["source"], "main");
+            assert_eq!(event["payload"]["n"], 7);
+
+            // Restricted policy without 'window' grant must block runtime window mutations.
+            app.title = "Locked".into();
+            app.app.tree_mut().apply(&crabpad_runtime::vline::tree::Op::PatchProp {
+                id: 1,
+                key: "__windowCommands".into(),
+                value: Some(r#"[{"op":"setTitle","title":"Hacked"}]"#.into()),
+            });
+            app.sync_window_commands(None);
+            assert_eq!(app.title, "Locked");
+
+            app.app.unmount();
         }).unwrap().join().unwrap();
     }
 

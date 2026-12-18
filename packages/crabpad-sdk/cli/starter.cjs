@@ -20,7 +20,11 @@ function digest(file) {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 }
 
-function initProject(sdk, output) {
+function initProject(sdk, output, { template = 'blank' } = {}) {
+  const normalized = template === 'vue' ? 'blank' : String(template || 'blank').trim()
+  if (normalized !== 'blank' && normalized !== 'desktop-shell') {
+    throw new Error(`Unsupported starter template: ${template}; expected blank or desktop-shell`)
+  }
   const destination = path.resolve(output)
   if (fs.existsSync(destination)) throw new Error(`Output already exists; refusing overwrite: ${destination}`)
   const seed = path.join(sdk, 'starter')
@@ -28,6 +32,19 @@ function initProject(sdk, output) {
   const files = inventoryStarter(seed)
   if (manifest.version !== 1 || JSON.stringify(manifest.files) !== JSON.stringify(files)) {
     throw new Error('SDK starter changed: the file list or SHA-256 hashes do not match')
+  }
+  let overlayDir = null
+  let overlayFiles = []
+  if (normalized !== 'blank') {
+    overlayDir = path.join(sdk, 'templates', normalized)
+    const expectedOverlay = manifest.templates?.[normalized]
+    if (!expectedOverlay || !fs.existsSync(overlayDir)) {
+      throw new Error(`SDK starter template missing: ${normalized}`)
+    }
+    overlayFiles = inventoryStarter(overlayDir)
+    if (JSON.stringify(expectedOverlay) !== JSON.stringify(overlayFiles)) {
+      throw new Error(`SDK starter template changed: ${normalized}`)
+    }
   }
   fs.mkdirSync(path.dirname(destination), { recursive: true })
   fs.mkdirSync(destination)
@@ -40,6 +57,14 @@ function initProject(sdk, output) {
     fs.mkdirSync(path.dirname(to), { recursive: true })
     fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
     if (digest(to) !== sha256) throw new Error(`SDK starter changed during copy: ${name}`)
+  }
+  for (const { path: name, sha256 } of overlayFiles) {
+    const to = path.join(destination, name)
+    const from = path.join(overlayDir, name)
+    if (!fs.lstatSync(from).isFile()) throw new Error(`SDK starter template changed during copy: ${name}`)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(from, to)
+    if (digest(to) !== sha256) throw new Error(`SDK starter template changed during copy: ${name}`)
   }
   fs.unlinkSync(marker)
   return destination

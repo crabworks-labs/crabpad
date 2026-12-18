@@ -377,3 +377,75 @@ fn bridge_mem_run_diff_cache_portable_plugin_contracts() {
     assert!(!user_plg.exists());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn sdk_unified_base_roundtrip_on_appshell() {
+    let bundle = crate::paths::target_dir().join("bundles").join("app-full-bundle.cjs");
+    assert!(bundle.exists(), "app-full-bundle.cjs 缺失（先跑 node packages/crabpad-sdk/crabpad/build/build-ui.cjs）");
+    let tmp_base = std::env::var_os("CRABPAD_TEST_TMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::paths::target_dir().join("tmp"));
+    let dir = tmp_base.join(format!("crabpad-sdk-unified-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut app = AppShell::new(None).with_store(crate::appstore::AppStore::at(Some(dir.clone())));
+    app.sdk_kv_store = crabpad_runtime::host_api::KvStore::new(dir.join("sdk"));
+    app.chrome = Some(VlineApp::new(&bundle));
+
+    // 1. 验证 crabpad.js 挂载了完整的 SDK 运行时 API，并在同一轮中派发 window + host 请求
+    {
+        let host = app.chrome.as_mut().unwrap().host_mut_for_test();
+        host.ctx.with(|ctx| {
+            ctx.eval::<(), _>(
+                "globalThis.__sdkProbe = { events: [] };\
+                 if (!globalThis.crabpad || !crabpad.window || !crabpad.store || !crabpad.app || !crabpad.events) {\
+                     throw new Error('missing globalThis.crabpad SDK namespaces');\
+                 }\
+                 crabpad.events.listen('sdk:ping', function (ev) { __sdkProbe.events.push(ev); });\
+                 crabpad.window.setTitle('CrabPad SDK Unified');\
+                 crabpad.app.getInfo().then(function (info) { __sdkProbe.info = info; });\
+                 crabpad.store.set('theme_token', { name: 'unified', rev: 1 }).then(function () { __sdkProbe.setOk = true; });\
+                 crabpad.events.emit('sdk:ping', { n: 42 });".as_bytes().to_vec(),
+            ).expect("JS SDK probe eval failed");
+        });
+    }
+
+    app.sync_sdk_channels();
+    assert_eq!(app.window_title, "CrabPad SDK Unified", "crabpad.window.setTitle 必须更新 AppShell 标题状态");
+    assert!(dir.join("sdk").join("store.json").exists(), "crabpad.store.set 必须持久化到 sdk/store.json");
+
+    // 2. 验证 Promise 回调和事件总线已送达，再发起 store.get 读回持久化值
+    {
+        let host = app.chrome.as_mut().unwrap().host_mut_for_test();
+        host.ctx.with(|ctx| {
+            ctx.eval::<(), _>(
+                "crabpad.store.get('theme_token').then(function (val) { __sdkProbe.loaded = val; });"
+                    .as_bytes()
+                    .to_vec(),
+            ).expect("JS store.get eval failed");
+        });
+    }
+    app.sync_sdk_channels();
+
+    let summary: String = {
+        let host = app.chrome.as_mut().unwrap().host_mut_for_test();
+        host.ctx.with(|ctx| {
+            ctx.eval::<String, _>("JSON.stringify(__sdkProbe)".as_bytes().to_vec()).unwrap_or_default()
+        })
+    };
+    let v: serde_json::Value = serde_json::from_str(&summary).expect("probe summary must be valid JSON");
+    assert_eq!(v["info"]["identifier"], "com.crabpad.editor", "summary={summary}");
+    assert_eq!(v["info"]["name"], "CrabPad", "summary={summary}");
+    assert_eq!(v["setOk"], true, "summary={summary}");
+    assert_eq!(v["loaded"]["name"], "unified", "summary={summary}");
+    assert_eq!(v["loaded"]["rev"], 1, "summary={summary}");
+    assert_eq!(v["events"][0]["payload"]["n"], 42, "summary={summary}");
+
+    // 3. 验证既有 81 条桥命令的窗口动作与 SDK 窗口命令执行器同源（无窗口态静默无崩溃）
+    assert!(bridge_cmds(&mut app, r#"{"t":"windowMin"}"#).is_empty());
+    assert!(bridge_cmds(&mut app, r#"{"t":"windowMax"}"#).is_empty());
+    assert!(bridge_cmds(&mut app, r#"{"t":"windowDrag"}"#).is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

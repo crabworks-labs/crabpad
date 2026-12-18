@@ -3,6 +3,8 @@ import { createRenderer, h, reactive, Transition, TransitionGroup } from 'vue'
 import { createShell, createTap, SEP_F } from './ops-core.js'
 import { dispatchDomEvent } from './renderer-ops.js'
 import { installPreviewTimers } from './host-shims.js'
+import { createWindowApi } from './window-api.js'
+import { createHostApi } from './host-api.js'
 
 function nativeFileTransfer(values, readable, makeFile) {
   const keys = ['handle', 'name', 'size', 'type', 'lastModified']
@@ -80,6 +82,44 @@ export function mountNative(Component) {
   }
   let fileSequence = 0
   let disposed = false
+  let windowQueued = []
+  const flushWindowCommands = () => {
+    if (!windowQueued.length || !rootNode) return
+    const batch = windowQueued.splice(0, windowQueued.length)
+    shell.ops.push(`p${SEP_F}${rootNode.__id}${SEP_F}__windowCommands${SEP_F}${JSON.stringify(batch)}`)
+  }
+  const windowCtrl = createWindowApi({
+    enqueue(command) {
+      if (disposed) return
+      windowQueued.push(command)
+    },
+    onError: shell.onError,
+  })
+  let hostQueued = []
+  const flushHostRequests = () => {
+    if (!hostQueued.length || !rootNode) return
+    const batch = hostQueued.splice(0, hostQueued.length)
+    shell.ops.push(`p${SEP_F}${rootNode.__id}${SEP_F}__hostRequests${SEP_F}${JSON.stringify(batch)}`)
+  }
+  const hostApi = createHostApi({
+    enqueue(request) {
+      if (disposed) return
+      hostQueued.push(request)
+    },
+    onError: shell.onError,
+  })
+  globalThis.crabpad = Object.freeze({
+    ...(globalThis.crabpad && typeof globalThis.crabpad === 'object' ? globalThis.crabpad : {}),
+    invoke: hostApi.invoke,
+    window: windowCtrl.api,
+    windows: hostApi.windows,
+    events: hostApi.events,
+    clipboard: hostApi.clipboard,
+    store: hostApi.store,
+    dialog: hostApi.dialog,
+    shell: hostApi.shell,
+    app: hostApi.app,
+  })
   const requestFile = (file, mode) => {
     if (disposed || file.release) return Promise.reject(new Error('Native file is released or runtime disposed'))
     if (filePending.size >= 64) return Promise.reject(new Error('Native file request limit exceeded'))
@@ -145,6 +185,8 @@ export function mountNative(Component) {
     },
     take() {
       flushFileRequests()
+      flushWindowCommands()
+      flushHostRequests()
       for (const [id, el] of shell.byId) {
         if (!['INPUT', 'TEXTAREA'].includes(String(el.tagName).toUpperCase())) continue
         if (String(el.getAttribute('type') || '').toLowerCase() === 'file') continue
@@ -298,9 +340,28 @@ export function mountNative(Component) {
       return shell.join()
     },
     setProps(json) { Object.assign(props, JSON.parse(json)); return shell.join() },
+    windowState(json) {
+      windowCtrl.applyState(JSON.parse(json || '{}'))
+      return shell.join()
+    },
+    windowEvent(json) {
+      return windowCtrl.handleWindowEvent(JSON.parse(json || '{}'))
+    },
+    hostResult(json) {
+      hostApi.handleResponses(JSON.parse(json || '[]'))
+      return shell.join()
+    },
+    hostEvent(json) {
+      hostApi.handleEvent(JSON.parse(json || '{}'))
+      return shell.join()
+    },
     unmount() {
       try { app.unmount() } finally {
         disposed = true
+        windowQueued = []
+        windowCtrl.dispose()
+        hostQueued = []
+        hostApi.dispose()
         for (const pending of filePending.values()) pending.reject(new Error('Native file runtime unmounted'))
         filePending.clear()
         fileQueued = []

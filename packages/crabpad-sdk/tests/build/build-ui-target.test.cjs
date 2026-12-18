@@ -129,6 +129,10 @@ function verifyRun(trace, directory, configuredEntry = 'crabpad.js') {
       alias: {
         vue: path.join(ROOT, 'packages/crabpad-sdk/vue-native/vue-native.js'),
         '@css-render/vue3-ssr': path.join(ROOT, 'packages/crabpad-sdk/vue-native/cssr-native.js'),
+        'crabpad-ui': path.join(ROOT, 'ui/src/components/native/index.ts'),
+        'crabpad-sdk/window': path.join(ROOT, 'packages/crabpad-sdk/vue-native/runtime/window-api.js'),
+        'crabpad-sdk/shell': path.join(ROOT, 'packages/crabpad-sdk/vue-native/components/index.js'),
+        'crabpad-sdk/host': path.join(ROOT, 'packages/crabpad-sdk/vue-native/runtime/host-api.js'),
       },
       nodePaths: [path.join(ROOT, 'ui/node_modules')], plugins: pluginNames.map(name => ({ name })), logLevel: 'info',
     }, 'selector repair preserves every production option and plugin order')

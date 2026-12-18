@@ -1,12 +1,20 @@
-//! K0 命令行编排：语料扫描、读取、重放与报告；比较契约归 crabpad-editor。
-//! 缺省语料目录保持相对工作目录的 testdata/golden，不参与工作区资源解析。
+//! 编辑内核黄金差分命令行编排（`crabpad-tools editor-golden [corpusDir]`）：
+//! 语料扫描、读取、重放与报告；比较契约归 crabpad-editor::golden。
 
-use crabpad_editor::k0::{diff_expect, Script};
+use crabpad_editor::golden::{diff_expect, Expect, Script};
 use std::io::Write;
 use std::path::PathBuf;
 
 pub fn main<I: IntoIterator<Item = String>>(argv: I) -> i32 {
     run(argv, &mut std::io::stdout().lock())
+}
+
+pub fn run_cli(repo: &crate::Repo, args: &[String]) -> i32 {
+    let dir = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.root.join("testdata/golden"));
+    run([dir.to_string_lossy().into_owned()], &mut std::io::stdout().lock())
 }
 
 fn run<I: IntoIterator<Item = String>>(argv: I, output: &mut impl Write) -> i32 {
@@ -32,7 +40,7 @@ fn run<I: IntoIterator<Item = String>>(argv: I, output: &mut impl Write) -> i32 
         let mut doc = crabpad_editor::RopeTxn::new(&script.initial);
         doc.run_ops(&script.ops);
         let (text, undo_depth) = doc.capture();
-        let actual = crabpad_editor::k0::Expect {
+        let actual = Expect {
             text,
             selections: None,
             undo_depth,
@@ -56,7 +64,7 @@ fn run<I: IntoIterator<Item = String>>(argv: I, output: &mut impl Write) -> i32 
             writeln!(output, "      note(script): {note}").unwrap();
         }
     }
-    writeln!(output, "\nK0 对拍：{pass} pass / {fail} fail").unwrap();
+    writeln!(output, "\n黄金差分：{pass} pass / {fail} fail").unwrap();
     if fail > 0 { 1 } else { 0 }
 }
 
@@ -72,7 +80,7 @@ mod tests {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
             let root = crabpad_host::paths::target_dir().join("tmp");
             std::fs::create_dir_all(&root).unwrap();
-            let path = root.join(format!("k0-report-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+            let path = root.join(format!("editor-golden-report-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -107,7 +115,7 @@ mod tests {
         let text = String::from_utf8(output).unwrap();
         let passes: Vec<_> = text.lines().filter(|line| line.starts_with("PASS  ")).collect();
         assert_eq!(passes, ["PASS  cursor-edit", "PASS  typing-basic", "PASS  undo-redo"]);
-        assert!(text.ends_with("\nK0 对拍：3 pass / 0 fail\n"), "{text}");
+        assert!(text.ends_with("\n黄金差分：3 pass / 0 fail\n"), "{text}");
     }
 
     #[test]
@@ -118,21 +126,21 @@ mod tests {
         corpus.write("ignored.ops.json", "not JSON");
         let mut output = Vec::new();
         assert_eq!(run([corpus.0.to_string_lossy().into_owned(), "ignored-extra".into()], &mut output), 0);
-        assert_eq!(String::from_utf8(output).unwrap(), "PASS  first\nPASS  last\n\nK0 对拍：2 pass / 0 fail\n");
+        assert_eq!(String::from_utf8(output).unwrap(), "PASS  first\nPASS  last\n\n黄金差分：2 pass / 0 fail\n");
     }
 
     #[test]
     fn mismatches_are_reported_and_return_one_instead_of_a_green_summary() {
         let corpus = Corpus::new();
         corpus.write("fail.golden.json", r#"{"name":"different","ops":[{"op":"type","text":"actual"}],"expect":{"text":"golden"}}"#);
-        assert_eq!(corpus.report(), (1, "FAIL  different\n      text: golden \"golden\" vs actual \"actual\"\n\nK0 对拍：0 pass / 1 fail\n".into()));
+        assert_eq!(corpus.report(), (1, "FAIL  different\n      text: golden \"golden\" vs actual \"actual\"\n\n黄金差分：0 pass / 1 fail\n".into()));
     }
 
     #[test]
     fn tolerance_and_script_notes_do_not_change_the_failure_count() {
         let corpus = Corpus::new();
         corpus.write("tolerated.golden.json", r#"{"name":"tolerated","ops":[{"op":"type","text":"actual"}],"expect":{"text":"golden"},"tolerance":["text"],"note":"fixture note"}"#);
-        assert_eq!(corpus.report(), (0, "PASS  tolerated\n      note(tolerated): text: golden \"golden\" vs actual \"actual\"\n      note(script): fixture note\n\nK0 对拍：1 pass / 0 fail\n".into()));
+        assert_eq!(corpus.report(), (0, "PASS  tolerated\n      note(tolerated): text: golden \"golden\" vs actual \"actual\"\n      note(script): fixture note\n\n黄金差分：1 pass / 0 fail\n".into()));
     }
 
     #[test]

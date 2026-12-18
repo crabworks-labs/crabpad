@@ -235,12 +235,12 @@ impl AppShell {
             "clearBackups" => { crate::appstore::clear_all(self.store.root()); BridgeOutcome::Silent }
             "windowMin" => {
                 if diag_click_on() { diag_click_log("cmd windowMin"); }
-                if let Some(w) = self.window.clone() { w.set_minimized(true); }
+                self.execute_sdk_window_command(&crabpad_runtime::window::WindowCommand::Minimize);
                 BridgeOutcome::Silent
             }
             "windowMax" => {
                 if diag_click_on() { diag_click_log("cmd windowMax"); }
-                if let Some(w) = self.window.clone() { let maxed = w.is_maximized(); w.set_maximized(!maxed); }
+                self.execute_sdk_window_command(&crabpad_runtime::window::WindowCommand::ToggleMaximize);
                 BridgeOutcome::Silent
             }
             "windowClose" => {
@@ -249,7 +249,7 @@ impl AppShell {
                 BridgeOutcome::Silent
             }
             "windowDrag" => {
-                if let Some(w) = self.window.clone() { let _ = w.drag_window(); }
+                self.execute_sdk_window_command(&crabpad_runtime::window::WindowCommand::StartDragging);
                 BridgeOutcome::Silent
             }
             "pluginList" => {

@@ -22,6 +22,8 @@ import { SEP_F, createShell, createTransport, createTap } from './packages/crabp
 // 两条事件注册通道（v-model 的 addEventListener 与模板 `@event` 的 handlers 表，
 // 后者还可能是 Vue fallthrough 合并出的**数组**）一起叫醒——见 dispatchDomEvent 注释
 import { dispatchDomEvent } from './packages/crabpad-sdk/vue-native/runtime/renderer-ops.js'
+import { createWindowApi } from './packages/crabpad-sdk/vue-native/runtime/window-api.js'
+import { createHostApi } from './packages/crabpad-sdk/vue-native/runtime/host-api.js'
 
 // —— 真实整壳（源码零改动）——
 import App from './ui/src/App.vue'
@@ -156,6 +158,44 @@ let app = null
 let mode = ''
 let pinia = null
 let stopModelWatch = null
+let rootNode = null
+let windowQueued = []
+let hostQueued = []
+
+const flushSdkQueues = () => {
+  if (!rootNode) return
+  if (windowQueued.length) {
+    const batch = windowQueued.splice(0, windowQueued.length)
+    ops.push(`p${SEP_F}${rootNode.__id}${SEP_F}__windowCommands${SEP_F}${JSON.stringify(batch)}`)
+  }
+  if (hostQueued.length) {
+    const batch = hostQueued.splice(0, hostQueued.length)
+    ops.push(`p${SEP_F}${rootNode.__id}${SEP_F}__hostRequests${SEP_F}${JSON.stringify(batch)}`)
+  }
+}
+
+const windowCtrl = createWindowApi({
+  enqueue(command) { windowQueued.push(command) },
+  onError: shell.onError,
+})
+
+const hostApi = createHostApi({
+  enqueue(request) { hostQueued.push(request) },
+  onError: shell.onError,
+})
+
+globalThis.crabpad = Object.freeze({
+  ...(globalThis.crabpad && typeof globalThis.crabpad === 'object' ? globalThis.crabpad : {}),
+  invoke: hostApi.invoke,
+  window: windowCtrl.api,
+  windows: hostApi.windows,
+  events: hostApi.events,
+  clipboard: hostApi.clipboard,
+  store: hostApi.store,
+  dialog: hostApi.dialog,
+  shell: hostApi.shell,
+  app: hostApi.app,
+})
 
 function makeApp(root) {
   const a = renderer.createApp(root)
@@ -188,7 +228,9 @@ const VLINE = {
     }, { immediate: true })
     // makeRoot 内聚「ROOT 恒占 id=1」血训：计数器归零后建根，Vue 的
     // createElement 从 2 起，不会复用 id=1 把根覆盖掉
-    app.mount(shell.makeRoot('ROOT'))
+    rootNode = shell.makeRoot('ROOT')
+    app.mount(rootNode)
+    flushSdkQueues()
     return shell.join()
   },
   setProps(json) {
@@ -659,13 +701,34 @@ const VLINE = {
   outsidePointer: createTap(shell),
   take() {
     return shell.take(() => {
+      flushSdkQueues()
       syncInputs()
       syncSelects()
     })
   },
+  windowState(json) {
+    windowCtrl.applyState(JSON.parse(json || '{}'))
+    return shell.join()
+  },
+  windowEvent(json) {
+    return windowCtrl.handleWindowEvent(JSON.parse(json || '{}'))
+  },
+  hostResult(json) {
+    hostApi.handleResponses(JSON.parse(json || '[]'))
+    return shell.join()
+  },
+  hostEvent(json) {
+    hostApi.handleEvent(JSON.parse(json || '{}'))
+    return shell.join()
+  },
   unmount() {
     stopModelWatch?.()
     stopModelWatch = null
+    windowQueued = []
+    hostQueued = []
+    windowCtrl.dispose()
+    hostApi.dispose()
+    rootNode = null
     if (app) app.unmount()
     return shell.join()
   },

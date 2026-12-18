@@ -1,6 +1,6 @@
 //! K2 开篇：事务化撤销（编辑器分组语义 golden 对齐版）。
 //!
-//! 分组规则（由 K0 golden 三场景实测反推，全部吻合——见 testdata/golden）：
+//! 分组规则（由 golden 三场景实测反推，全部吻合——见 testdata/golden）：
 //! 1. 插入（type/newline）与上一个**插入型**单元合并（跨 moveTo 亦合并）；
 //! 2. backspace **总是开启新单元**（不与插入单元合并）；
 //! 3. undo/redo 打断合并链（其后的插入开启新单元）；
@@ -141,7 +141,7 @@ impl RopeTxn {
         Pos { line, col }
     }
 
-    /// 重放 K0 操作脚本（内置光标跟踪），返回最终光标
+    /// 重放黄金操作脚本（内置光标跟踪），返回最终光标
     pub fn run_ops(&mut self, ops: &[Op]) -> Pos {
         let mut caret = Pos { line: 1, col: 1 };
         for op in ops {
@@ -162,7 +162,7 @@ impl RopeTxn {
         self.doc.pos_of(at + text.chars().count())
     }
 
-    /// 退格。行内删前一 char；行首删 \n 合并到上一行行尾（K0 golden 未覆盖的
+    /// 退格。行内删前一 char；行首删 \n 合并到上一行行尾（golden 未覆盖的
     /// 扩展，语义 = BS）。backspace 恒开启新撤销单元（规则 2）。
     /// 返回 (新 caret, 是否有删除)。
     pub fn delete_backward(&mut self, caret: Pos) -> (Pos, bool) {
@@ -199,7 +199,7 @@ impl RopeTxn {
         true
     }
 
-    /// 规范化输出（与 K0 Expect 对齐：text + undo_depth）
+    /// 规范化输出（与 golden::Expect 对齐：text + undo_depth）
     pub fn capture(&self) -> (Option<String>, Option<usize>) {
         (
             Some(self.doc.text()),

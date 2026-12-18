@@ -91,7 +91,14 @@ const buildOnce = (entry, outfile, label, extraPlugins) =>
       target: 'es2020',
       minify: true,
       metafile: true,
-      alias: { vue: NATIVE_VUE, '@css-render/vue3-ssr': CSSR_NATIVE },
+      alias: {
+        vue: NATIVE_VUE,
+        '@css-render/vue3-ssr': CSSR_NATIVE,
+        'crabpad-ui': path.join(UI_ROOT, 'src/components/native/index.ts'),
+        'crabpad-sdk/window': path.join(ROOT, 'packages/crabpad-sdk/vue-native/runtime/window-api.js'),
+        'crabpad-sdk/shell': path.join(ROOT, 'packages/crabpad-sdk/vue-native/components/index.js'),
+        'crabpad-sdk/host': path.join(ROOT, 'packages/crabpad-sdk/vue-native/runtime/host-api.js'),
+      },
       nodePaths: [path.join(UI_ROOT, 'node_modules')],
       plugins: [naiveEsmPlugin, nativeVuePlugin, ...(extraPlugins || []),
         label === 'ui-bundle.cjs'

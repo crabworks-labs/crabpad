@@ -4,15 +4,40 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { initProject } = require('./starter.cjs')
 
+function parseInitArgs(args, usage) {
+  let directory = null
+  let template = 'blank'
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--template' || arg === '-t') {
+      const value = args[++i]
+      if (!value) throw new Error(usage)
+      template = value
+    } else if (arg.startsWith('--template=')) {
+      template = arg.slice('--template='.length)
+      if (!template) throw new Error(usage)
+    } else if (arg.startsWith('-')) {
+      throw new Error(usage)
+    } else if (directory === null) {
+      directory = arg
+    } else {
+      throw new Error(usage)
+    }
+  }
+  if (!directory) throw new Error(usage)
+  return { directory, template }
+}
+
 async function main([mode, ...args]) {
-  const usage = 'Usage: crabpad-sdk init <directory> | dev | test | build | run | package'
-  if (mode === 'init' ? args.length !== 1 : (!['dev', 'test', 'build', 'run', 'package'].includes(mode) || args.length)) {
+  const usage = 'Usage: crabpad-sdk init <directory> [--template blank|desktop-shell] | dev | test | build | run | package | bundle'
+  if (mode !== 'init' && (!['dev', 'test', 'build', 'run', 'package', 'bundle'].includes(mode) || args.length)) {
     throw new Error(usage)
   }
   const sdk = path.resolve(__dirname, '..')
   if (fs.existsSync(path.join(sdk, 'INCOMPLETE.txt'))) throw new Error('SDK kit is incomplete; export it again')
   if (mode === 'init') {
-    console.log(`starter: created ${initProject(sdk, args[0])}`)
+    const { directory, template } = parseInitArgs(args, usage)
+    console.log(`starter: created ${initProject(sdk, directory, { template })}`)
     return
   }
   const root = process.cwd()

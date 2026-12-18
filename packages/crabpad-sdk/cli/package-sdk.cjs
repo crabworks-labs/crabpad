@@ -34,7 +34,14 @@ function packageSdk(output, env = process.env) {
   fs.writeFileSync(marker, 'SDK export incomplete\n', { flag: 'wx' })
   const seed = createScaffold(path.join(directory, 'starter'))
   const files = inventoryStarter(seed)
-  fs.writeFileSync(path.join(directory, 'starter.manifest.json'), JSON.stringify({ version: 1, files }, null, 2) + '\n', { flag: 'wx' })
+  const templates = {}
+  const overlaySrc = path.join(SDK, 'templates/desktop-shell')
+  if (fs.existsSync(overlaySrc)) {
+    const overlayDst = path.join(directory, 'templates/desktop-shell')
+    fs.cpSync(overlaySrc, overlayDst, { recursive: true, errorOnExist: true, force: false })
+    templates['desktop-shell'] = inventoryStarter(overlayDst)
+  }
+  fs.writeFileSync(path.join(directory, 'starter.manifest.json'), JSON.stringify({ version: 1, files, templates }, null, 2) + '\n', { flag: 'wx' })
   for (const file of ['cli/crabpad-sdk.cjs', 'cli/starter.cjs', 'package.json', 'README.md']) {
     const to = path.join(directory, file)
     fs.mkdirSync(path.dirname(to), { recursive: true })

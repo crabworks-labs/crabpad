@@ -6,7 +6,7 @@ pub mod assets;
 pub mod check;
 pub mod coverage;
 pub mod evidence;
-pub mod k0;
+pub mod golden;
 mod stacking;
 pub mod styles;
 
@@ -158,6 +158,7 @@ pub fn main<I: IntoIterator<Item = String>>(argv: I) -> i32 {
         "asr-assets" => asr::assets_check(&repo, &tool_args),
         "check-asr" => asr::check_run(&repo, &tool_args),
         "archive-evidence" => evidence::archive(&repo, &tool_args),
+        "editor-golden" => golden::run_cli(&repo, &tool_args),
         other => {
             println!("✗ 未知子命令 {other}");
             usage();
@@ -186,6 +187,7 @@ fn usage() {
     println!("  asr-assets [--package <id>] [--asr-root <dir>]  ASR 随包资产校验（清单/哈希/版本配对）");
     println!("  check-asr [--package <id>] [--asr-root <dir>] [--wav <file>] [--lang zh|en|auto] [--expect <substr>]");
     println!("  archive-evidence <批次标签>   把 target/verify 证据搬到 .tmp/test-evidence/<批次>/ 并自列哈希");
+    println!("  editor-golden [语料目录]     编辑内核黄金语料差分回归（默认 testdata/golden）");
 }
 
 fn strip_flag(args: &[String], flag: &str) -> Vec<String> {

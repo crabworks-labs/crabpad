@@ -42,32 +42,42 @@ fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain([0]).collect()
 }
 
-/// 一次性可读错误（热修 §6.3 资产对账失败用）。release 构建是 **GUI 子系统**
-/// （`windows_subsystem = "windows"`），stderr 用户根本看不见，故走原生 MessageBoxW。
-/// 独占模态自泵消息循环，与本仓「对话框留 UI 线程 / 单消息循环」约定一致。
+/// 一次性可读错误（热修 §6.3 资产对账失败用），统一委托给 SDK 跨平台平台层。
 pub fn fatal_message_box(title: &str, message: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-    let t = to_wide(title);
-    let m = to_wide(message);
-    unsafe {
-        MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR);
-    }
+    let _ = crabpad_runtime::platform::message_box(&crabpad_runtime::platform::MessageBoxOptions {
+        owner: 0,
+        title: title.to_string(),
+        message: message.to_string(),
+        kind: crabpad_runtime::platform::MessageBoxKind::Error,
+        buttons: crabpad_runtime::platform::MessageBoxButtons::Ok,
+    });
 }
 
 /// 打开文件对话框（comdlg32 GetOpenFileNameW；独占模态自泵消息循环，
 /// 与宿主单消息循环约定不冲突——对话框期间宿主事件暂停）。
 pub fn open_dialog() -> Option<std::path::PathBuf> {
-    file_dialog_filtered(None, false, None, "").ok().flatten()
+    open_file_dialog_filtered("").ok().flatten()
 }
 
 /// 所有者显式绑定本产品窗口；系统对话框故障不是用户取消。
+/// 统一委托给 SDK 跨平台 `crabpad_runtime::platform::save_file`。
 pub fn save_dialog(owner: Option<&winit::window::Window>, default_name: &str) -> Result<Option<std::path::PathBuf>, String> {
-    file_dialog_filtered(owner, true, Some(default_name), "")
+    let owner_handle = match owner {
+        Some(win) => crabpad_runtime::platform::file_dialog_owner(win)
+            .map_err(|e| format!("无法取得文件对话框所属窗口：{e}"))?,
+        None => 0,
+    };
+    crabpad_runtime::platform::save_file(&crabpad_runtime::platform::SaveFileOptions {
+        owner: owner_handle,
+        title: None,
+        default_name: (!default_name.is_empty()).then(|| default_name.to_string()),
+        extensions: Vec::new(),
+    })
 }
 
 /// WAV 录音选择对话框（会议域「导入录音」；带类型过滤器，收 16k/单声道/PCM16）
 pub fn open_wav_dialog() -> Option<std::path::PathBuf> {
-    file_dialog_filtered(None, false, None, "WAV 录音（16kHz 单声道 PCM）\0*.wav\0所有文件\0*.*\0").ok().flatten()
+    open_file_dialog_filtered("WAV 录音（16kHz 单声道 PCM）\0*.wav\0所有文件\0*.*\0").ok().flatten()
 }
 
 /// 日志读取的文件身份由平台层提供，轮转换文件不能误认成原文件追加。
@@ -113,25 +123,11 @@ pub fn open_log_dialog(owner: Option<&winit::window::Window>) -> Result<Vec<std:
     Ok(parts[1..].iter().map(|name| directory.join(name)).collect())
 }
 
-fn file_dialog_filtered(
-    owner: Option<&winit::window::Window>,
-    save: bool,
-    default_name: Option<&str>,
-    filter: &str,
-) -> Result<Option<std::path::PathBuf>, String> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+fn open_file_dialog_filtered(filter: &str) -> Result<Option<std::path::PathBuf>, String> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_NOCHANGEDIR,
-        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+        CommDlgExtendedError, GetOpenFileNameW, OPENFILENAMEW, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
     };
-    // 多次尝试缓冲（长路径截断重试是桌面惯例；MVP 单次 32K 宽字符足够）
     let mut buf = [0u16; 32 * 1024];
-    if let Some(name) = default_name {
-        let wide = to_wide(name);
-        let n = wide.len().min(buf.len() - 1);
-        buf[..n].copy_from_slice(&wide[..n]);
-    }
-    // 过滤器转为宽字符双 NUL 结尾（"desc\0pattern\0" × n + 终止 NUL）
     let filter_wide: Vec<u16> = if filter.is_empty() {
         Vec::new()
     } else {
@@ -142,23 +138,13 @@ fn file_dialog_filtered(
     };
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    if let Some(owner) = owner {
-        let handle = owner.window_handle().map_err(|e| format!("无法取得文件对话框所属窗口：{e}"))?;
-        let RawWindowHandle::Win32(h) = handle.as_raw() else { return Err("文件对话框需要 Win32 窗口".into()) };
-        ofn.hwndOwner = h.hwnd.get() as _;
-    }
     ofn.lpstrFile = buf.as_mut_ptr();
     ofn.nMaxFile = buf.len() as u32;
     if !filter_wide.is_empty() {
         ofn.lpstrFilter = filter_wide.as_ptr();
     }
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | if save { OFN_OVERWRITEPROMPT } else { 0 };
-    let ok = if save {
-        unsafe { GetSaveFileNameW(&mut ofn) }
-    } else {
-        unsafe { GetOpenFileNameW(&mut ofn) }
-    };
-    if ok == 0 {
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
         let code = unsafe { CommDlgExtendedError() };
         return if code == 0 { Ok(None) } else { Err(format!("文件对话框失败（0x{code:04x}）")) };
     }
@@ -169,42 +155,14 @@ fn file_dialog_filtered(
     Ok(Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]))))
 }
 
-/// 目录选择对话框（R4 工作区「打开文件夹为工作区」）。
-///
-/// 用 shell32 的 `SHBrowseForFolderW` 而非 comdlg32——`GetOpenFileNameW` **不支持
-/// 选目录**（只能选文件）。零新增 crate（老架构走 rfd，V 线口径是不引 UI 依赖）。
-/// 独占模态自泵消息循环，与宿主的「对话框留 UI 线程」约定一致。
+/// 目录选择对话框（工作区/缓存目录），统一委托给 SDK 跨平台 `crabpad_runtime::platform::open_folder`。
 pub fn open_dir_dialog(title: &str) -> Option<std::path::PathBuf> {
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{
-        BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW,
-    };
-    // BIF_RETURNONLYFSDIRS（只要文件系统目录）| BIF_NEWDIALOGSTYLE（可调整大小）
-    const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
-    const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
-
-    let title_wide = to_wide(title);
-    let mut display = [0u16; 260];
-    let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
-    bi.hwndOwner = std::ptr::null_mut();
-    bi.pszDisplayName = display.as_mut_ptr();
-    bi.lpszTitle = title_wide.as_ptr();
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    let pidl = unsafe { SHBrowseForFolderW(&bi) };
-    if pidl.is_null() {
-        return None; // 用户取消
-    }
-    let mut buf = [0u16; 32 * 1024];
-    let ok = unsafe { SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) };
-    unsafe { CoTaskMemFree(pidl as *mut std::ffi::c_void) };
-    if ok == 0 {
-        return None;
-    }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
-    if len == 0 {
-        return None;
-    }
-    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
+    crabpad_runtime::platform::open_folder(&crabpad_runtime::platform::OpenFolderOptions {
+        owner: 0,
+        title: (!title.is_empty()).then(|| title.to_string()),
+    })
+    .ok()
+    .flatten()
 }
 
 /// 标准目录是否存在（工作区打开校验；文件/不存在均 false）

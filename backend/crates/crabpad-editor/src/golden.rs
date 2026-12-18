@@ -1,5 +1,5 @@
-//! K0 黄金差分 harness：操作脚本 JSON → 编辑内核 → 规范化输出与对拍。
-//! 控制台入口使用 RopeTxn；NaiveDoc 仅保留为管线与交叉验证的最小 oracle。
+//! 编辑内核黄金差分 harness：操作脚本 JSON → 编辑内核 → 规范化输出与对拍。
+//! 控制台入口（`crabpad-tools editor-golden`）使用 RopeTxn；NaiveDoc 仅保留为管线与交叉验证的最小 oracle。
 //! golden corpus 是 WebView2 时代生成的冻结基线，生成器仅存于 Git 历史。
 //!
 //! 操作脚本（.ops.json）：
@@ -24,8 +24,8 @@ pub struct Script {
     pub initial: String,
     pub ops: Vec<Op>,
     /// 允许分歧的段落（undo_depth/selections/tokens/text）——记录不判失败；
-    /// 典型用途：K0 朴素内核无法表达的编辑器语义（如连续 type 合并的撤销粒度），
-    /// 留待 K2 实现后从 tolerance 移除。
+    /// 典型用途：朴素内核无法表达的编辑器语义（如连续 type 合并的撤销粒度），
+    /// 事务内核实现后即可从 tolerance 移除。
     #[serde(default)]
     pub tolerance: Vec<String>,
     #[serde(default)]
@@ -56,8 +56,8 @@ pub struct TokenSpan {
     pub t: String,
 }
 
-/// K0 朴素文档：String 文本 + 单光标（1 起 line/col）+ 快照式 undo 栈。
-/// 刻意不追求正确性完备（无多光标/无 undo 分组）——它是管线的占位内核。
+/// 黄金差分参照朴素文档：String 文本 + 单光标（1 起 line/col）+ 快照式 undo 栈。
+/// 刻意不追求正确性完备（无多光标/无 undo 分组）——仅用作交叉验证的最小参照实现。
 pub struct NaiveDoc {
     text: String,
     line: usize,
@@ -166,7 +166,7 @@ impl NaiveDoc {
         }
     }
 
-    /// 规范化输出：K0 只产 text + undo_depth（= 栈深行为语义），selections/tokens
+    /// 规范化输出：朴素文档只产 text + undo_depth（= 栈深行为语义），selections/tokens
     /// 待 K1/K2/K4 内核能力就位后产出；对拍时缺省段跳过（None 不比）。
     pub fn capture(&self) -> Expect {
         Expect {
@@ -325,8 +325,8 @@ mod tests {
     }
 
     #[test]
-    fn rope_kernel_matches_naive_on_k0_scenarios() {
-        // K1 交叉验证：rope 内核与 NaiveDoc 在无 undo 场景下文本全等
+    fn rope_kernel_matches_naive_on_golden_scenarios() {
+        // 交叉验证：rope 内核与 NaiveDoc 在无 undo 场景下文本全等
         use crate::RopeDoc;
         let typing_basic = [
             Op::Type { text: "hello".into() },

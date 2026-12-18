@@ -51,3 +51,74 @@ test('existing projects may keep native.config.json as their project config', t 
   assert.equal(result.entryFile, path.join(directory, 'src/crabpad.js'))
   assert.equal(result.config.title, 'Legacy')
 })
+
+test('project config validates structured window options and rejects invalid constraints', t => {
+  const directory = fixture(t)
+  const { loadProjectConfig } = require('../../project/project-config.cjs')
+  const configFile = path.join(directory, 'crabpad.config.cjs')
+  fs.writeFileSync(configFile, `module.exports = {
+    entry: 'src/crabpad.vue',
+    window: {
+      title: 'Desktop App',
+      width: 1280,
+      height: 720,
+      minWidth: 640,
+      minHeight: 480,
+      maxWidth: 1920,
+      maxHeight: 1080,
+      resizable: true,
+      decorations: false,
+      maximized: false,
+      alwaysOnTop: true,
+      visible: true,
+      center: true,
+    },
+  }`)
+  const loaded = loadProjectConfig(directory)
+  assert.equal(loaded.config.window.decorations, false)
+  assert.equal(loaded.config.window.center, true)
+
+  for (const badWindow of [
+    '[]',
+    '{ width: 100 }',
+    '{ minWidth: 900, maxWidth: 600 }',
+    '{ decorations: "no" }',
+    '{ title: "bad\\x00title" }',
+  ]) {
+    fs.writeFileSync(configFile, `module.exports = { entry: 'src/crabpad.vue', window: ${badWindow} }`)
+    assert.throws(() => loadProjectConfig(directory), /Invalid (project config|window)/)
+  }
+
+  fs.writeFileSync(configFile, `module.exports = { entry: 'src/crabpad.vue', app: { identifier: 'com.acme.demo_1', name: 'Demo', version: '1.0.0' } }`)
+  assert.equal(loadProjectConfig(directory).config.app.identifier, 'com.acme.demo_1')
+  for (const badId of ['""', '".."', '"a..b"', '".hidden"', '"bad/path"', '"bad space"']) {
+    fs.writeFileSync(configFile, `module.exports = { entry: 'src/crabpad.vue', app: { identifier: ${badId} } }`)
+    assert.throws(() => loadProjectConfig(directory), /Invalid app\.identifier/)
+  }
+
+  fs.writeFileSync(path.join(directory, 'src/icon.png'), Buffer.from([137, 80, 78, 71]))
+  fs.writeFileSync(configFile, `module.exports = { entry: 'src/crabpad.vue', window: { icon: 'src/icon.png' } }`)
+  assert.equal(loadProjectConfig(directory).iconFile, path.join(directory, 'src/icon.png'))
+  for (const badIcon of ['"../escape.png"', '"src/missing.png"', '"src/crabpad.vue"']) {
+    fs.writeFileSync(configFile, `module.exports = { entry: 'src/crabpad.vue', window: { icon: ${badIcon} } }`)
+    assert.throws(() => loadProjectConfig(directory), /Invalid window\.icon/)
+  }
+
+  fs.writeFileSync(configFile, `module.exports = {
+    entry: 'src/crabpad.vue',
+    capabilities: ['window', 'windows', 'events', 'app', 'invoke:math', 'invoke:plugin.echo'],
+    bundle: { binaryName: 'acme-notes', publisher: 'Acme Corp', targets: ['windows-inno', 'macos-app'] },
+  }`)
+  const capCfg = loadProjectConfig(directory).config
+  assert.equal(capCfg.capabilities.length, 6)
+  assert.equal(capCfg.bundle.binaryName, 'acme-notes')
+
+  for (const badCap of ['["unknown"]', '["invoke:../bad"]', '"window"']) {
+    fs.writeFileSync(configFile, `module.exports = { entry: 'src/crabpad.vue', capabilities: ${badCap} }`)
+    assert.throws(() => loadProjectConfig(directory), /Invalid (project config|capability)/)
+  }
+  for (const badBundle of ['{ binaryName: "../evil" }', '{ targets: ["invalid-target"] }', '[]']) {
+    fs.writeFileSync(configFile, `module.exports = { entry: 'src/crabpad.vue', bundle: ${badBundle} }`)
+    assert.throws(() => loadProjectConfig(directory), /Invalid (project config|bundle)/)
+  }
+})

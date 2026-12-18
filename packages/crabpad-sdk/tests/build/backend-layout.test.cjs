@@ -32,7 +32,7 @@ function assertBackendLayout(data) {
     }
   }
   const binaries = product.targets.filter(target => target.kind.includes('bin')).map(target => target.name).sort()
-  assert.deepEqual(binaries, ['crabpad', 'crabpad-tools', 'k0'])
+  assert.deepEqual(binaries, ['crabpad', 'crabpad-tools'])
   assert.deepEqual(data.workspace_default_members, [product.id], 'bare Cargo commands must keep product-only defaults')
 }
 

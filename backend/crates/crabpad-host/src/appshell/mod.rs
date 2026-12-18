@@ -154,6 +154,14 @@ pub struct AppShell {
     sched: FrameScheduler,
     editor_focus: bool,
     window_focused: bool,
+    window_title: String,
+    window_always_on_top: bool,
+    window_visible: bool,
+    last_window_state_json: Option<String>,
+    sdk_identity: crabpad_runtime::host_api::AppIdentity,
+    sdk_capabilities: crabpad_runtime::capabilities::CapabilityPolicy,
+    sdk_commands: crabpad_runtime::capabilities::CommandRegistry,
+    sdk_kv_store: crabpad_runtime::host_api::KvStore,
     blink_active_sent: bool,
     blink_anchor: Arc<std::sync::atomic::AtomicU64>,
     blink_due: Arc<std::sync::atomic::AtomicBool>,
@@ -200,6 +208,25 @@ enum PendingAction {
 
 impl AppShell {
     pub fn new(shot_dir: Option<String>) -> Box<Self> {
+        let store = match &shot_dir {
+            Some(dir) => {
+                let root = PathBuf::from(dir).join("data-root");
+                let _ = std::fs::remove_dir_all(&root);
+                AppStore::at(Some(root))
+            }
+            None => {
+                if cfg!(test) { AppStore::in_memory() } else { AppStore::load() }
+            }
+        };
+        let sdk_identity = crabpad_runtime::host_api::AppIdentity {
+            identifier: "com.crabpad.editor".into(),
+            name: "CrabPad".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        let sdk_store_dir = store
+            .root()
+            .map(|p| p.join("sdk"))
+            .unwrap_or_else(|| crate::paths::target_dir().join("tmp/crabpad-sdk-store"));
         Box::new(Self {
             window: None,
             renderer: None,
@@ -246,6 +273,14 @@ impl AppShell {
             sched: FrameScheduler::default(),
             editor_focus: false,
             window_focused: true,
+            window_title: "CrabPad".into(),
+            window_always_on_top: false,
+            window_visible: true,
+            last_window_state_json: None,
+            sdk_identity,
+            sdk_capabilities: crabpad_runtime::capabilities::CapabilityPolicy::allow_all(),
+            sdk_commands: crabpad_runtime::capabilities::CommandRegistry::new(),
+            sdk_kv_store: crabpad_runtime::host_api::KvStore::new(sdk_store_dir),
             blink_active_sent: false,
             blink_anchor: Arc::new(std::sync::atomic::AtomicU64::new(blink_now_ms())),
             blink_due: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -257,16 +292,7 @@ impl AppShell {
             animation_visible: true,
             animation_visibility: Default::default(),
             blink_force: std::env::var("CRABPAD_DIAG_BLINK").is_ok(),
-            store: match &shot_dir {
-                Some(dir) => {
-                    let root = PathBuf::from(dir).join("data-root");
-                    let _ = std::fs::remove_dir_all(&root);
-                    AppStore::at(Some(root))
-                }
-                None => {
-                    if cfg!(test) { AppStore::in_memory() } else { AppStore::load() }
-                }
-            },
+            store,
             shot: shot_dir.map(|dir| ShotState {
                 dir,
                 step: 0,

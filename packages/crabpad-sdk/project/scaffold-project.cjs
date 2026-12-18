@@ -108,7 +108,7 @@ class NativeProject {
     const { root, native } = this
     this.assertComplete()
     const sources = require('./scaffold-dev.cjs').createBuildSources({ onRead: onInput })
-    const { config, configFile, entryFile } = require('./project-config.cjs').loadProjectConfig(root, { read: sources.read })
+    const { config, configFile, entryFile, iconFile } = require('./project-config.cjs').loadProjectConfig(root, { read: sources.read })
     const componentFile = path.join(native, 'components.tbl')
     if (!fs.existsSync(componentFile)) throw generatedProblem('GENERATED_PROVENANCE_MISSING', 'components.tbl', 'compiled component table shipped with the starter', null)
     onInput(componentFile)
@@ -146,7 +146,10 @@ class NativeProject {
       define: { 'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production'), __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
       minify: true, metafile: true, target: 'es2020', logLevel: 'silent',
       alias: { vue: plugins.NATIVE_VUE, '@css-render/vue3-ssr': plugins.CSSR_NATIVE,
-        'crabpad-ui': path.join(native, 'ui/src/components/native/index.ts') },
+        'crabpad-ui': path.join(native, 'ui/src/components/native/index.ts'),
+        'crabpad-sdk/window': path.join(native, 'vue-native/runtime/window-api.js'),
+        'crabpad-sdk/shell': path.join(native, 'vue-native/components/index.js'),
+        'crabpad-sdk/host': path.join(native, 'vue-native/runtime/host-api.js') },
       nodePaths: [modules], plugins: [plugins.createNativeVuePlugin({ readSource: sources.read }), plugins.naiveEsmPlugin,
         plugins.createVueSfcPlugin({ nativeDev: dev, readSource: sources.read }), sources.plugin],
     })
@@ -185,8 +188,17 @@ class NativeProject {
     fs.writeFileSync(path.join(output, 'build-id.txt'), `${generation}\n`)
     const bundle = path.join(output, 'app.cjs')
     fs.writeFileSync(bundle, `/*! crabpad-build-id: ${generation} */\n${fs.readFileSync(bundle, 'utf8')}`)
-    fs.writeFileSync(path.join(output, 'native.config.json'), JSON.stringify(config))
+    const runtimeConfig = iconFile
+      ? { ...config, window: { ...(config.window || {}), icon: 'window-icon.png' } }
+      : config
+    fs.writeFileSync(path.join(output, 'native.config.json'), JSON.stringify(runtimeConfig))
     const names = ['app.cjs', 'author.tbl', 'components.tbl', 'build-id.txt', 'native.config.json', ...files(output).filter(file => file.startsWith('fonts/'))]
+    if (iconFile) {
+      onInput(iconFile)
+      const iconBytes = fs.readFileSync(iconFile)
+      fs.writeFileSync(path.join(output, 'window-icon.png'), iconBytes, { flag: 'wx' })
+      names.push('window-icon.png')
+    }
     if (dev) {
       const identity = require('./scaffold-dev.cjs').devIdentity(inputs, root, compiler, plugins.hash, sources.read, esbuild.transformSync)
       Object.assign(identity, { sessionId: this.devSession, revision: ++this.devRevision })
@@ -203,7 +215,7 @@ class NativeProject {
     checkGeneratedCopies()
     sources.verify([...inputs, configFile, ...generatedSources.keys()])
     fs.renameSync(temp, pointer)
-    onBuilt([...inputs.filter(file => file !== entry), configFile, __filename, require.resolve('./project-config.cjs'), require.resolve('./scaffold-dev.cjs'),
+    onBuilt([...inputs.filter(file => file !== entry), configFile, ...(iconFile ? [iconFile] : []), __filename, require.resolve('./project-config.cjs'), require.resolve('./scaffold-dev.cjs'),
       require.resolve('../build/ui-build-plugins.cjs'), path.join(root, 'package.json'),
       ...files(path.join(native, 'fonts')).map(file => path.join(native, 'fonts', file)), ...generatedSources.keys()])
     console.log(`build: PASS generation=${generation} inputs=${inputs.length}`)
@@ -234,6 +246,17 @@ class NativeProject {
       projectRoot: root, source, runtime: path.join(native, 'crabpad-native.exe'),
     })
     console.log(`package: CANDIDATE_ONLY ${result.directory} files=${result.files.length + 1} bytes=${result.payloadBytes}`)
+    return result
+  }
+  bundleBuild(candidateDir, { compileInstaller = false } = {}) {
+    const result = require('./scaffold-bundle.cjs').createDistributionBundles({
+      projectRoot: this.root,
+      candidateDir,
+      compileInstaller,
+    })
+    const targets = Object.keys(result.manifest.targets).join(',')
+    console.log(`bundle: CANDIDATE_ONLY ${result.directory} targets=${targets}`)
+    return result
   }
   async main(mode, { dev = false } = {}) {
     const { root } = this
@@ -267,7 +290,19 @@ class NativeProject {
       ])
       return
     }
-    if (mode !== 'dev') throw new Error('usage: native/cli.cjs dev|test|build|run|package')
+    if (mode === 'bundle') {
+      const { runBuildPipeline } = require('../build/build-pipeline.cjs')
+      let source
+      let packaged
+      await runBuildPipeline([
+        testProject,
+        async () => { source = await this.build() },
+        () => { packaged = this.packageBuild(source) },
+        () => this.bundleBuild(packaged.directory),
+      ])
+      return
+    }
+    if (mode !== 'dev') throw new Error('usage: native/cli.cjs dev|test|build|run|package|bundle')
     let child, watcher, busy = false, again = false, timer, stopping = false
     const stop = (closeChild = true) => {
       if (stopping) return

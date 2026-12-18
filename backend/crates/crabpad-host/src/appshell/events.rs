@@ -75,10 +75,172 @@ impl AppShell {
         native(self);
     }
 
+    fn push_sdk_window_state(&mut self) {
+        let Some(window) = self.window.as_ref() else { return };
+        let Some(chrome) = self.chrome.as_mut() else { return };
+        if !chrome.host().has_fn("windowState") { return; }
+        let snapshot = crabpad_runtime::window::WindowStateSnapshot::capture(
+            window,
+            &self.window_title,
+            self.window_always_on_top,
+            self.window_visible,
+            self.window_focused,
+        );
+        let Ok(json) = serde_json::to_string(&snapshot) else { return };
+        if self.last_window_state_json.as_deref() == Some(json.as_str()) { return; }
+        self.last_window_state_json = Some(json.clone());
+        chrome.call_str("windowState", &json);
+    }
+
+    pub(super) fn execute_sdk_window_command(&mut self, cmd: &crabpad_runtime::window::WindowCommand) {
+        if !self.sdk_capabilities.allows_window_controls()
+            && !matches!(cmd, crabpad_runtime::window::WindowCommand::CloseResponse { .. })
+        {
+            return;
+        }
+        let outcome = if let Some(window) = self.window.clone() {
+            crabpad_runtime::window::execute_window_command(
+                &window,
+                cmd,
+                &mut self.window_title,
+                &mut self.window_always_on_top,
+                &mut self.window_visible,
+            )
+        } else {
+            match cmd {
+                crabpad_runtime::window::WindowCommand::SetTitle { title } => {
+                    self.window_title = title.clone();
+                    crabpad_runtime::window::WindowCommandOutcome::StateChanged
+                }
+                crabpad_runtime::window::WindowCommand::SetAlwaysOnTop { always_on_top } => {
+                    self.window_always_on_top = *always_on_top;
+                    crabpad_runtime::window::WindowCommandOutcome::StateChanged
+                }
+                crabpad_runtime::window::WindowCommand::Show => {
+                    self.window_visible = true;
+                    crabpad_runtime::window::WindowCommandOutcome::StateChanged
+                }
+                crabpad_runtime::window::WindowCommand::Hide => {
+                    self.window_visible = false;
+                    crabpad_runtime::window::WindowCommandOutcome::StateChanged
+                }
+                crabpad_runtime::window::WindowCommand::Close => {
+                    crabpad_runtime::window::WindowCommandOutcome::RequestClose
+                }
+                crabpad_runtime::window::WindowCommand::Destroy => {
+                    crabpad_runtime::window::WindowCommandOutcome::ForceExit
+                }
+                _ => crabpad_runtime::window::WindowCommandOutcome::None,
+            }
+        };
+        match outcome {
+            crabpad_runtime::window::WindowCommandOutcome::StateChanged => {
+                self.push_sdk_window_state();
+                self.request_redraw();
+            }
+            crabpad_runtime::window::WindowCommandOutcome::RequestClose => {
+                if self.request_exit() { self.force_exit = true; }
+            }
+            crabpad_runtime::window::WindowCommandOutcome::ForceExit => {
+                self.force_exit = true;
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn sync_sdk_channels(&mut self) {
+        let (raw_win, raw_host) = {
+            let Some(chrome) = self.chrome.as_mut() else { return };
+            chrome.sync();
+            let Some(root_id) = chrome.tree().root else { return };
+            let win_cmds = chrome.tree().get(root_id).and_then(|n| n.prop("__windowCommands")).map(str::to_string);
+            let host_reqs = chrome.tree().get(root_id).and_then(|n| n.prop("__hostRequests")).map(str::to_string);
+            if win_cmds.is_some() {
+                chrome.tree_mut().apply(&crate::vline::tree::Op::PatchProp {
+                    id: root_id,
+                    key: "__windowCommands".into(),
+                    value: None,
+                });
+            }
+            if host_reqs.is_some() {
+                chrome.tree_mut().apply(&crate::vline::tree::Op::PatchProp {
+                    id: root_id,
+                    key: "__hostRequests".into(),
+                    value: None,
+                });
+            }
+            (win_cmds, host_reqs)
+        };
+
+        if let Some(raw) = raw_win {
+            if let Ok(cmds) = crabpad_runtime::window::parse_window_commands(&raw) {
+                for cmd in &cmds {
+                    self.execute_sdk_window_command(cmd);
+                    if self.force_exit { return; }
+                }
+            }
+        }
+
+        if let Some(raw) = raw_host {
+            if let Ok(reqs) = crabpad_runtime::host_api::parse_host_requests(&raw) {
+                if !reqs.is_empty() {
+                    let owner = self
+                        .window
+                        .as_ref()
+                        .and_then(|w| crabpad_runtime::platform::file_dialog_owner(w).ok())
+                        .unwrap_or(0);
+                    let open_windows = vec!["main".to_string()];
+                    let launch_args: Vec<String> = Vec::new();
+                    let mut platform = crabpad_runtime::host_api::SystemHostPlatform;
+                    let mut ctx = crabpad_runtime::host_api::HostContext {
+                        identity: &self.sdk_identity,
+                        args: &launch_args,
+                        owner,
+                        window_label: "main",
+                        open_windows: &open_windows,
+                        capabilities: &self.sdk_capabilities,
+                        commands: &self.sdk_commands,
+                        store: &mut self.sdk_kv_store,
+                    };
+                    let mut responses = Vec::with_capacity(reqs.len());
+                    let mut emitted = Vec::new();
+                    for req in &reqs {
+                        let outcome = crabpad_runtime::host_api::dispatch_host_request(req, &mut ctx, &mut platform);
+                        responses.push(outcome.response);
+                        if let Some(crabpad_runtime::host_api::HostAction::EmitEvent { target, source, event, payload }) = outcome.action {
+                            if target.is_none() || target.as_deref() == Some("main") {
+                                emitted.push(serde_json::json!({
+                                    "event": event,
+                                    "source": source,
+                                    "payload": payload,
+                                }).to_string());
+                            }
+                        }
+                    }
+                    if let Some(chrome) = self.chrome.as_mut() {
+                        if chrome.host().has_fn("hostResult") {
+                            if let Ok(json) = serde_json::to_string(&responses) {
+                                chrome.call_str("hostResult", &json);
+                            }
+                        }
+                        if chrome.host().has_fn("hostEvent") {
+                            for env in &emitted {
+                                chrome.call_str("hostEvent", env);
+                            }
+                        }
+                    }
+                    self.request_redraw();
+                }
+            }
+        }
+    }
+
     fn show_boot_window(&mut self) {
         if !self.boot_hidden { return; }
         self.boot_hidden = false;
+        self.window_visible = true;
         if let Some(w) = &self.window { w.set_visible(true); w.focus_window(); }
+        self.push_sdk_window_state();
         let boot_bg = chrome_background(self.theme_kind());
         if let (Some(w), Some(r)) = (&self.window, self.renderer.as_mut()) {
             let s = w.inner_size();
@@ -125,13 +287,21 @@ impl ApplicationHandler<BgEvent> for AppShell {
             ChromeMode::RealTriple => chrome_bundle_path(),
             ChromeMode::Placeholder => app_bundle_path(),
         };
-        const START_LOGICAL: (f64, f64) = (1080.0, 720.0);
+        const START_LOGICAL: (u32, u32) = (1080, 720);
         self.boot_hidden = self.shot.is_none() && !self.diag_frame;
         self.boot_veil = self.boot_hidden && matches!(&self.chrome_mode, ChromeMode::AppFull);
-        let attrs = Window::default_attributes().with_title("CrabPad").with_decorations(false)
-            .with_visible(!self.boot_hidden)
-            .with_inner_size(winit::dpi::LogicalSize::new(START_LOGICAL.0, START_LOGICAL.1));
-        let window = Arc::new(el.create_window(attrs).expect("app window"));
+        self.window_visible = !self.boot_hidden;
+        let win_cfg = crabpad_runtime::window::WindowConfig {
+            title: self.window_title.clone(),
+            width: START_LOGICAL.0,
+            height: START_LOGICAL.1,
+            decorations: false,
+            visible: !self.boot_hidden,
+            ..Default::default()
+        };
+        let window = Arc::new(
+            crabpad_runtime::window::create_configured_window(el, &win_cfg, None).expect("app window"),
+        );
         window.set_ime_allowed(true);
         #[cfg(target_os = "windows")]
         crate::appicon::attach(&window);
@@ -140,7 +310,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
         #[cfg(target_os = "windows")]
         if let Some(work) = appio::primary_work_area() {
             let s = window.scale_factor();
-            let (x, y, w, h) = appio::place_in_work_area(work, (START_LOGICAL.0 * s) as u32, (START_LOGICAL.1 * s) as u32);
+            let (x, y, w, h) = appio::place_in_work_area(work, (START_LOGICAL.0 as f64 * s) as u32, (START_LOGICAL.1 as f64 * s) as u32);
             let cur = window.inner_size();
             if (w, h) != (cur.width, cur.height) { let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(w, h)); }
             window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
@@ -166,6 +336,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
             if let Some(chrome) = self.chrome.as_mut() { chrome.install_asset_reader(plugins); }
         }
         self.push_state();
+        self.push_sdk_window_state();
         if self.boot_veil {
             if let Some(chrome) = self.chrome.as_mut() {
                 let n = chrome.push_host(r#"{"t":"bootVeil","alpha":1}"#);
@@ -195,7 +366,7 @@ impl ApplicationHandler<BgEvent> for AppShell {
         }
         window.request_redraw();
         if self.boot_hidden {
-            let _ = self.pump_bridge(); self.drain_acts(); self.show_boot_window();
+            let _ = self.pump_bridge(); self.drain_acts(); self.sync_sdk_channels(); self.show_boot_window();
         }
     }
 
@@ -244,7 +415,10 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 self.route_window_key(event.state, &event.logical_key, &event.physical_key, |app| app.on_key(&event, el));
             }
             WindowEvent::ModifiersChanged(m) => { self.modifiers = m.state(); }
-            WindowEvent::Focused(f) => self.on_window_focus_changed(f),
+            WindowEvent::Focused(f) => {
+                self.on_window_focus_changed(f);
+                self.push_sdk_window_state();
+            }
             // 截图指针独占，不能被桌面光标掠过时的 mouseleave 链改变帧序。
             WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. }
                 if self.shot.is_some() => {}
@@ -273,7 +447,10 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 }
                 if changed { self.request_redraw(); }
             }
-            WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button),
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.on_mouse_button(state, button);
+                self.sync_sdk_channels();
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.wheel_delta(delta) { self.request_redraw(); }
             }
@@ -299,13 +476,16 @@ impl ApplicationHandler<BgEvent> for AppShell {
                     if let Some(c) = boot_clear { r.set_clear(c); if !boot_recompose { r.present_background(); } }
                 }
                 if boot_recompose { self.compose(false); }
+                self.push_sdk_window_state();
                 self.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale = Scale::from_settings(effective_dpi(scale_factor as f32), &self.effective_settings());
                 #[cfg(target_os = "windows")]
                 if let Some(window) = self.window.as_ref() { crate::appicon::attach_at(window, scale_factor); }
-                self.push_state(); self.request_redraw();
+                self.push_state();
+                self.push_sdk_window_state();
+                self.request_redraw();
             }
             WindowEvent::RedrawRequested => {
                 if self.shot.is_none() && !self.animation_visible { return; }
@@ -321,6 +501,8 @@ impl ApplicationHandler<BgEvent> for AppShell {
                 if w == 0 || h == 0 { return; }
                 let _bridged = self.pump_bridge();
                 self.drain_acts();
+                self.sync_sdk_channels();
+                if self.force_exit { el.exit(); return; }
                 if diag_click_on() { diag_click_log(&format!("pump_bridge done bridged={_bridged}")); }
                 self.compose(self.shot.is_some());
                 if diag_click_on() { diag_click_log("compose done"); }

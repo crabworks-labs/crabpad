@@ -1,18 +1,18 @@
 //! K1 编辑内核文档模型（实现方案 §3 K1，gate = trait 冻结）。
 //!
-//! `EditorKernelDoc` 是内核的稳定接口面：K0 harness、K2 事务/撤销、K3 查找、
-//! K4 Monarch 着色、M5 渲染对接全部只依赖此 trait（+ K2 将追加的事务分组
-//! 能力）。坐标口径与编辑器/K0 对齐：line/col 均 1 起，col 按 char 计。
+//! `EditorKernelDoc` 是内核的稳定接口面：黄金差分 harness、事务/撤销、查找、
+//! Monarch 着色、渲染对接全部只依赖此 trait（+ 事务模块追加的事务分组
+//! 能力）。坐标口径与黄金脚本对齐：line/col 均 1 起，col 按 char 计。
 //!
 //! 本模块位于 edit/ 纯 lib（禁依赖 wgpu/winit），headless 单测。
 //!
 //! 冻结纪律：trait 方法自本注释起为冻结面；新增能力走「新 trait + 超级
 //! trait 组合」（如 K2 的 `EditorKernelTxn: EditorKernelDoc`），不改动既有
-//! 签名——K0 golden corpus 的形状由它背书。
+//! 签名——golden corpus 的形状由它背书。
 
 use std::ops::Range;
 
-/// 行列位置（1 起，col 按 char 计；与 Position / K0 脚本同口径）
+/// 行列位置（1 起，col 按 char 计；与 Position / 黄金脚本同口径）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pos {
     pub line: usize,
@@ -21,7 +21,7 @@ pub struct Pos {
 
 /// 编辑内核文档稳定接口（K1 冻结面）。
 ///
-/// 实现者：`RopeDoc`（ropey 1.6，本模块）。K0 的 `NaiveDoc` 是 harness
+/// 实现者：`RopeDoc`（ropey 1.6，本模块）。`golden::NaiveDoc` 是 harness
 /// 参照实现，不受此 trait 约束。
 pub trait EditorKernelDoc {
     /// 全文（行尾统一 \n；是否含末尾换行由内容决定）
