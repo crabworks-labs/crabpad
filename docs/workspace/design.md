@@ -2,13 +2,13 @@
 
 ## 工作区
 
-目录枚举与跨文件服务在 `backend/crates/crabpad-workspace/src/`；`directory.rs`、`large.rs`、`workspace_find.rs` 不依赖宿主或渲染器。产品接线在 `backend/crates/crabpad-host/src/appshell/workspace.rs` 与 `bridge.rs`；设置/会话记录由独立 store 持有。
+目录枚举与跨文件服务在 `crates/crabpad-workspace/src/`；`directory.rs`、`large.rs`、`workspace_find.rs` 不依赖宿主或渲染器。产品接线在 `crates/crabpad-app/src/appshell/workspace.rs` 与 `bridge.rs`；设置/会话记录由独立 store 持有。
 
 - 打开文件夹为工作区：`workspaceOpen`（对话框）/ `workspaceOpenPath`（菜单点击）；
   宿主验证目录存在 → 记录 → 回 `workspaceRoot`。
 - 侧栏目录树懒加载展开（WorkspacePane，根变更即清缓存重载）。
 
-## 最近的工作区（backend/crates/crabpad-store/src/lib.rs）
+## 最近的工作区（crates/crabpad-store/src/lib.rs）
 
 - `recent_workspaces: Vec<WorkspaceRecord { path, alias }>`；`MAX_RECENT_WORKSPACES = 10`。
 - `push_recent_workspace`：去重（Windows 大小写不敏感）→ 头插 → 截断 10，**置顶时保留已有别名**。

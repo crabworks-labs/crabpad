@@ -18,7 +18,7 @@
 | `contributes.previewers[]` | language 或 `.ext` 匹配；`.log*` 为未压缩日志及轮转切片的专属匹配器 |
 | `contributes.themes[]` | id/label/path（主题色板 JSON） |
 
-校验规则（`backend/crates/crabpad-plugins/src/registry.rs`）：id/name/version/engines 存在且类型正确；所有路径引用相对、
+校验规则（`crates/crabpad-plugins/src/registry.rs`）：id/name/version/engines 存在且类型正确；所有路径引用相对、
 无 `..`、归一化后仍在插件目录内；清单内路径一律拒绝逃逸；重复/超长字段钳制或拒绝。
 
 ## 代码接口（PluginContext）
@@ -39,10 +39,10 @@
 
 ## 独立服务与宿主接线
 
-- `backend/crates/crabpad-plugins/src/registry.rs`：`PluginRegistry::load_at` / `list_payload` /
+- `crates/crabpad-plugins/src/registry.rs`：`PluginRegistry::load_at` / `list_payload` /
   `lang_for_ext` / `monarch_json_for_ext` / `read_asset`（`app.local/plugins/<id>/<rel>` canonicalize 前缀校验，8MB 上限）。
 - `policy.rs` 持有插件 ID、系统插件集合与卸载策略；store 只持久化 enabled 映射，不反向参与注册表策略。
-- `backend/crates/crabpad-host/src/appshell/resources.rs` 注入系统/用户根与 enabled 查询。独立插件 crate 不依赖产品数据根、UI 或渲染器；真实随包插件测试在 `backend/tests/plugins.rs`。
+- `crates/crabpad-app/src/appshell/resources.rs` 注入系统/用户根与 enabled 查询。独立插件 crate 不依赖产品数据根、UI 或渲染器；真实随包插件测试在 `tests/plugins.rs`。
 - 桥命令：`pluginList` / `pluginSetEnabled`（写 `plugins.enabled` 子树，宿主持有写权）/
   `pluginUninstall`（校验 id + 拒绝系统内置插件 + remove_dir_all）。
 - 资产注入：`VlineHost::install_asset_reader` → `__crabpadPluginAsset`；
@@ -52,11 +52,11 @@
 
 - `crabpad-lang-log` 通过 `ctx.preview.register('.log*', render, { kind: 'log' })` 登记独立视图；省略第三参数的既有插件仍走 HTML 预览。日志视图由 `ui/src/components/LogViewer.vue` 展示，不把日志正文送进 `v-html`。
 - 日志组按选择顺序虚拟拼接，不产生合并文件；每行携带来源路径、原文件行号及虚拟全局行号。来源可重排，也可按文件名或文件修改时间排序；这不是按日志事件时间合并。
-- `backend/crates/crabpad-workspace/src/logs.rs` 的 `LogBook` 负责文件 IO、每 256 行一个字节偏移的稀疏索引、分窗及联合检索。Windows 文件身份由 host `appio::open_log_file` 注入。追加只重扫新增字节，未换行末行回退重扫；替换或截断重建索引。
+- `crates/crabpad-workspace/src/logs.rs` 的 `LogBook` 负责文件 IO、每 256 行一个字节偏移的稀疏索引、分窗及联合检索。Windows 文件身份由 host `appio::open_log_file` 注入。追加只重扫新增字节，未换行末行回退重扫；替换或截断重建索引。
 - 跟踪按各来源的 `version`/`totalLines` 快照取变化，不只盯逻辑最后一个文件。`resetPaths` 表示旧来源内容必须作废，包括轮转为空的情况；无新增数据不能清空其他来源的已显示内容。
 - 跨窗口翻页以当前可见行的 `anchor.path`/`anchor.line` 和屏内同口径的 `anchor.offset` 请求，Rust 按最新索引返回 `anchorLine`。前序来源增长不会使旧全局行号错指其他来源；新帧几何反馈后定位，并在手动操作、新请求或卸载时取消旧定位回调。到头/到底及翻页清除旧命中焦点，文件边界重复翻页不跳回窗口开头。
 - 轮转发现始终以当前打开的日志为种子，不受来源列表重排影响；已选择的其他目录来源按并集保留。手选及自动发现均拒绝压缩日志正文。
-- `LogViewer.vue` 的样式走既有 `crabpad-tools styles` 编译期规则表，生成 `native-styles.tbl` 后必须重编 Rust；原生 bundle 不自行装载 SFC 样式。文本行的 Vue ref 用于取宿主反馈的几何，不依赖假 DOM 选择器或 JS 自算布局。
+- `LogViewer.vue` 的样式走 SDK `crabpad-stylec --compile-ui` 生成的编译期规则表 `author.tbl`（`crates/crabpad-app/build.rs` 编译期现编进 `OUT_DIR`，仓库不签入副本），CSS 修改后重编 Rust 即生效；原生 bundle 不自行装载 SFC 样式。文本行的 Vue ref 用于取宿主反馈的几何，不依赖假 DOM 选择器或 JS 自算布局。
 - 复用 `readLines`、`searchInFiles`、`fileOpen` 的可选 `log` 参数，以及 `searchCancel` 的 `scope: 'logs'`。回包仍是 `linesRead`/`searchInFilesResult`，以 `viewId` 和 `requestId` 隔离；普通编辑器及普通跨文件查找忽略日志标记。没有新增或改名桥命令。
 - 读取和检索在宿主后台执行，UI 只管理选择、窗口、焦点和跟踪状态。来源上限 128，服务单窗最多 2000 行，UI 常驻窗口 500 行，单窗文本预算 1 MiB，搜索最多 10000 个命中行。超长行截断及来源失败必须可见，不能把不完整结果当作完整清单。
 - 日志浏览独占编辑区但保留原编辑器实例/快照。浏览期间阻止隐藏编辑器输入、修改、保存及另存为；自动保存排除当前日志组，会话快照仍保留。退出后回到原编辑路径，普通大文件的分窗/区域编辑机制不变。

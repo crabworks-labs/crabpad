@@ -17,7 +17,7 @@
 
 2026-11-18/19 的 workspace 库与 smoke 七例通过；verify 为 16/18，webref/layout 缺官方采集照 FAIL，不写成全量绿色。
 
-本次实现位于 `backend/crates/crabpad-runtime/`，产品适配在 `backend/crates/crabpad-host/src/vline/`；清单/SHA 归轻量 assets，CSS 编译器归 stylec。一次 assets/runtime/stylec 脱仓全部 targets 为 844 passed、89 条 Cargo 终态；不引用它作为后续源码的永久基准。
+本次实现位于 `../crabkit/crates/crabpad-runtime/`，产品适配在 `crates/crabpad-app/src/vline/`；清单/SHA 归轻量 assets，CSS 编译器归 stylec。一次 assets/runtime/stylec 脱仓全部 targets 为 844 passed、89 条 Cargo 终态；不引用它作为后续源码的永久基准。
 
 本轮从零 workspace 全部 targets 实际为 1305 passed / 0 failed / 4 ignored（103 条 Cargo 终态）；当前物料已真实复采并经唯一提升口更新为 90 文件。完整轮次与未完成项以 [构建与发布状态](../build-release/plan.md) 为准，不将局部结果拼成最终全绿。
 
@@ -38,7 +38,7 @@
 
 ## 编辑器指针补修后的增量轮（2026-11-23）
 
-`packages/crabpad-sdk/vue-native/runtime/ops-core.js` 的 `createShell` / `setRects` 补逻辑 `window.innerWidth/innerHeight`，在几何/resize/ResizeObserver 回调前可读；真实产品菜单的 DPI 1/1.5/2 定位及五项动作/关闭回归通过。host 同批修拖选立即重绘、右键释放、中文字符选区与剪贴板动作，不改运行时模块边界/桥表/依赖或历史捕获物料。新 release 完整 workspace/all-targets 为 **1316/0/4**（103 条终态）、UI **435/435**、vue-tsc exit=0；这不是重新从零构建。
+`../crabkit/vue-native/runtime/ops-core.js` 的 `createShell` / `setRects` 补逻辑 `window.innerWidth/innerHeight`，在几何/resize/ResizeObserver 回调前可读；真实产品菜单的 DPI 1/1.5/2 定位及五项动作/关闭回归通过。host 同批修拖选立即重绘、右键释放、中文字符选区与剪贴板动作，不改运行时模块边界/桥表/依赖或历史捕获物料。新 release 完整 workspace/all-targets 为 **1316/0/4**（103 条终态）、UI **435/435**、vue-tsc exit=0；这不是重新从零构建。
 
 完整补修总闸为 **16/18、exit=1、signal=null**（Node **1191/1191**、47 帧 fails=0、V 线 2/2、组件 6/6），输入与保护文件无漂移。本轮 webref 为新官方采集实际 DPR/视口不符后未导入的前置缺件 FAIL，不能沿用补修前 About 比较当本轮结果；layout 实际 102/102、51 比较通过/51 缺件，DPR 历史边界保留。官方活窗截图不可用，只有单个窗口 AX，未发送输入、不绕过、不证明产品健康或正常退出。451 份原始输出已按字节保全；详情和入口见 [构建与发布状态](../build-release/plan.md)。下列 r3/r5/r6 与原 live 轮次均为补修前历史，不混算本轮或绿色收口。
 
@@ -75,7 +75,7 @@
 - **官方 webref 六帧 r6 未通过**：12 不变量 / 11 通过 / 1 失败，About native=1574、browser=1339（r5 为 1338），原双侧阈值 1500、卡片均 `(250,78,460×361)`。采集前后 DPR=1，普通数字字体测宽一致；独立整数像素原图诊断中，官方视口/整页/局部截图均把 0/255 条纹采成 82/172。它证明采集/渲染链改变细像素，但未定位具体环节或证明 About 全部差异，不改产品样式、原图或阈值。
 - **layout 完整矩阵未取得**：旧轮 102/102 执行、34 比较通过/68 缺件；后来取得 480 宽/DPR1 的 17 份原始接收回执，独立 51 行输入实际执行 102/102、51 比较通过/51 缺件、exit=1、signal=null。早期诊断转录未导入，历史 480/DPR2 collector 与当前 `[480,360,1]` 的差异仍未认证，`captureTimeDprConsistencyVerified:false`。默认输出独占修复后的两轮真实复跑保持相同缺件结论、不同目录且旧 363 文件不变；官方未提供 DPR/zoom 能力，实际快捷键未改变倍率，不补造剩余配对。
 - **干净机器启动**、独立依赖分发、许可终审及完整活窗仍未认证。候选 r3 的 12 张 JPEG 只证明 Unicode/textarea/readonly/控件回写/Slider 50→84/modal Escape，无真实 IME/drop/完整动画或退出回执。r4 无对应输入的变化分别保全、暂停验收，后来实际退出 exit=0、signal=null、五项文件哈希未变，状态为 `PROCESS_EXIT_NOT_LIVE_ACCEPTANCE`。Windows 锁屏激活时不尝试解锁或输入。桌面恢复后，产品默认启动/新建/两行直接 Unicode 有四张原图，但实际 exit=1、signal=null；已匹配的 AppHangB1/minidump 采样在 winit 消息等待，系统等待链未标死锁，根因与退出机制仍未确定。独立裸路径轮确认中文文件名与 84 字节 UTF-8 三行正文，一张原图和 exit=0 回执已保全，资产/输入哈希不变。菜单投递被拒、设置未显示、保存对话框未完成；退出无对应关闭动作，不能补算完整交互。另一次已有路径文档补验保存前后为 63/142 字节，画面及文件包含本会话未发送的文字；三张原始 JPEG、字节快照及 exit=0 回执已保全，输入归属与内容正确性未认证，暂停后续输入。启动 smoke、局部观察、写盘与退出只证明各自边界。
-- `<img>` 当前有界实现已包含外部 SVG 子集、GIF/WebP 帧合成与调度、JPEG EXIF 方向、object-fit/object-position、load/error 与自然尺寸反馈。权威边界见 [兼容矩阵](../../ui/src/scaffold/COMPATIBILITY.md)、[CSS 支持表](../../ui/src/scaffold/CSS-SUPPORT.md) 和 `backend/crates/crabpad-runtime/src/render/image.rs`；不能再引用早期“外部 SVG 不上屏/无动图/仅 fill”结论，也不能将 runtime 合同自动算成产品 `PreviewPane` 或活窗完成。
+- `<img>` 当前有界实现已包含外部 SVG 子集、GIF/WebP 帧合成与调度、JPEG EXIF 方向、object-fit/object-position、load/error 与自然尺寸反馈。权威边界见 [兼容矩阵](../../../crabkit/docs/scaffold/COMPATIBILITY.md)、[CSS 支持表](../../../crabkit/docs/scaffold/CSS-SUPPORT.md) 和 `crates/crabpad-runtime/src/render/image.rs`；不能再引用早期“外部 SVG 不上屏/无动图/仅 fill”结论，也不能将 runtime 合同自动算成产品 `PreviewPane` 或活窗完成。
 
 ## 血训速查（改引擎前必读，全文见台账）
 
@@ -88,7 +88,7 @@ CSS 百分比 inset 进 calc() 整条失效；图像登记只在解析期；全�
 
 - native 输入记录新增单调序号、同源时间戳与 buildId，快照带 `inputEvents` 水位；idle/motion 分类共用双向序号和时钟检查，并验证事件时间落在首末快照的闭区间内。stdout/stderr 按完整行合并、UTF-8 解码；输入、窗口进入/离开及焦点变化均不忽略。动画标准仍为 300ms。
 - 定向回归：六个相关 Node 套件 181/181、窗口套件 19/19、Rust snapshot 水位测试 1/1；完整 Node 串行套件 1239/1239。正常动画三次实窗尝试均因真实桌面输入/焦点事件判 FAIL；3000ms 慢动画负控与真实指针验收未完成，实窗安静时段耗尽后未重启桌面，不能记为运行时交互通过。
-- Release workspace all-targets 测试 exit=0（4 项明确 ignored），Release workspace build exit=0；UI 435/435、`vue-tsc --noEmit` exit=0。完整 `node packages/crabpad-sdk/crabpad/check/verify.cjs` 为 18 门 / 16 PASS / 2 FAIL / exit=1。`shot-app-full` 47 帧 fails=0、V 线 2/2、原生 UI 6/6 PASS；这不抵消两项跨引擎输入失败。
+- Release workspace all-targets 测试 exit=0（4 项明确 ignored），Release workspace build exit=0；UI 435/435、`vue-tsc --noEmit` exit=0。完整 `node npm run verify` 为 18 门 / 16 PASS / 2 FAIL / exit=1。`shot-app-full` 47 帧 fails=0、V 线 2/2、原生 UI 6/6 PASS；这不抵消两项跨引擎输入失败。
 - webref 因当前 source/input seal mismatch 未接受 Browser Use 输入，未形成有效本轮双侧像素比较；layout 执行 102/102，51 行通过、51 行因 `Missing envelope` 缺 Browser envelope。历史 DPR 一致性仍未认证；不补造截图、viewport、DPR 或几何数据。
 - 总闸原始日志、结论、包对账和 checksums 已归档；分项结果及未认证边界见 [构建与发布计划](../build-release/plan.md) 的“2026-11-25 P0–P4 本地验证收口”。该轮为本机验证，不是全绿发布验收；完整活窗、浏览器采集和许可/分发认证仍未完成。
 - 委派审阅回执 7/7 usable、0 failed/stopped/empty；审阅缺陷均与修复及行为测试对照，专门的 Ctrl+A `on_key` 事件路由探针未单独实现。读代码/回执审阅不构成实窗或浏览器验收；具体覆盖和未覆盖原因见同日构建发布计划的“委派审阅对账”。

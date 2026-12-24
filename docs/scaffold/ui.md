@@ -15,7 +15,7 @@ target/release/crabpad.exe --vline-ui scaffold   # 窗口标题 CrabPad componen
 
 ## 作者指南（活文档）
 
-- `ui/src/scaffold/README.md`：构建顺序、Windows agent 沙箱跑法、预览与验证、
+- `../crabkit/docs/scaffold/README.md`：构建顺序、Windows agent 沙箱跑法、预览与验证、
   兼容边界（HMR/选择/文件拖放/文件选择器/过渡动画/计时器/通知）。
-- `ui/src/scaffold/COMPATIBILITY.md`：CSS/DOM/组件兼容矩阵与各批次增量验收记录。
-- `ui/src/scaffold/CSS-SUPPORT.md`：CSS 能力支持面与已知缺口。
+- `../crabkit/docs/scaffold/COMPATIBILITY.md`：CSS/DOM/组件兼容矩阵与各批次增量验收记录。
+- `../crabkit/docs/scaffold/CSS-SUPPORT.md`：CSS 能力支持面与已知缺口。

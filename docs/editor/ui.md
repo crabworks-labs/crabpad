@@ -7,7 +7,7 @@
 
 ## 编辑区（EditorHost）
 
-- 编辑器实例由 `ui/native/components/editor-shim.js` 提供（`window.crabpadEditor`）。
+- 编辑器实例由 `ui/src/native/editor-shim.js` 提供（`window.crabpadEditor`）。
 - 同文件分屏：主/副容器 + 6px 拖柄，比例钳制 0.2–0.8。
 - 对比模式：进入后隐藏主/副容器挂 DiffEditor；右侧正常编辑当前文件，光标从 modified 侧采集。
 - 三栏合并：MergePane 组件挂载，工具条（差异导航 ↑↓ / 全部用左 / 全部用右 / 应用 / 退出）。

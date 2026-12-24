@@ -20,11 +20,11 @@
 
 ### 发布成品收口到 target/release/ + 安装器默认生成
 
-- **成品布局**：`npm run release` 默认产出解压版 `target/release/crabpad-app-v<版本>.zip`（解压即用，含 `Data\portable.marker`）与安装器 `target/release/crabpad-app-v<版本>.exe`（Inno Setup 6，整包目录树减 `Data\` 作为载荷编进单个 Setup exe），附 `SHA256SUMS.txt`；解压树留在 `target/dist-app/crabpad-app-v<版本>/`，既是 ZIP 内容也是安装器载荷源。文件名单一来源 `packages/crabpad-sdk/crabpad/lib/release-names.cjs`，版本来自 `backend/Cargo.toml`。`--installer` 保留为幂等兼容，`--no-installer` 显式跳过安装器并在终态自曝 SKIPPED。
+- **成品布局**：`npm run release` 默认产出解压版 `target/release/crabpad-app-v<版本>.zip`（解压即用，含 `Data\portable.marker`）与安装器 `target/release/crabpad-app-v<版本>.exe`（Inno Setup 6，整包目录树减 `Data\` 作为载荷编进单个 Setup exe），附 `SHA256SUMS.txt`；解压树留在 `target/dist-app/crabpad-app-v<版本>/`，既是 ZIP 内容也是安装器载荷源。文件名单一来源 `旧仓库 crabpad 子目录的 lib/release-names.cjs`，版本来自 `Cargo.toml`。`--installer` 保留为幂等兼容，`--no-installer` 显式跳过安装器并在终态自曝 SKIPPED。
 - **首跑 RED → GREEN**（证据 `.tmp/test-evidence/2026-11-30-installer-release-r1/`）：① `.iss` 的 `SetupIconFile=..\assets\crabpad.ico` 是迁移前按 `tools/` 位置写的相对路径，ISCC 在 Updating icons 处报「系统找不到指定的路径」→ 图标改由脚本 `/DCrabpadIcon` 传绝对路径（手工编译回落上四级）；② 沙箱 `LOCALAPPDATA` 为空时 `findIscc()` 把已装的 Inno Setup 6.7.1 报成缺失 → 增加 `%USERPROFILE%\AppData\Local\Programs` 回退。GREEN：ISCC 165.7 s 编出 192.5 MB（68 载荷文件，排除 Data\ 2 件）。
 - **闸门**：`verifyInstallerPayload` 对照包目录树核对载荷清单（exe/三档 bundle/manifest/README/fonts/plugins/asr 必在）与体积下限（≥0.4×ZIP，自曝为启发式）；`publishRelease` 只搬运已验成品、按白名单清理 `release/` 内旧成品（含迁移前的 `CrabPad-VLine-*`/`crabpad-vline.zip`），移动后复核哈希再写 `SHA256SUMS.txt`；「ISCC 返回 0 但无 Setup / 只剩壳体积 / 陈旧 Setup 顶包 / 缺 bundle / 缺整个资产族」五种塌样有单测。
 - **静默安装探针（可选 `--installer-probe`，默认不开）**：静默装到 `<target>/tmp/`（子进程 TEMP/TMP 同指向该处）、逐文件 sha256 比对、静默卸载并确认卸载键消失；机器上已注册同 AppId 时拒绝运行。本沙箱对新 exe 做进程级写过滤（建开始菜单目录与写 HKCU 均 `错误 5`），Setup 按设计回滚并 exit 4；Setup 日志显示 68 个载荷文件全部成功安装后才在登记阶段被拒——属环境阻塞而非安装器缺陷，需在普通终端跑一次留证。
-- **测试**：新增 `tests/package/{build-installer-vline,publish-release,verify-installer-vline}.test.cjs`，更新 `build-paths`/`build-all`/`seal-bundles` 锁；定向 77/77。r1 的 8 条 RED 留样：6 条是 `clean-target` 夹具根无 `backend/Cargo.toml` 被 `buildPaths` 急切读版本打坏（改为惰性 getter），1 条抓到探针 `walk()` 读了 Dirent 不存在的 `.size`。
+- **测试**：新增 `tests/package/{build-installer-vline,publish-release,verify-installer-vline}.test.cjs`，更新 `build-paths`/`build-all`/`seal-bundles` 锁；定向 77/77。r1 的 8 条 RED 留样：6 条是 `clean-target` 夹具根无 `Cargo.toml` 被 `buildPaths` 急切读版本打坏（改为惰性 getter），1 条抓到探针 `walk()` 读了 Dirent 不存在的 `.size`。
 
 ### SDK 回归提速（用户拍板：worker/线程/缓存/证明形状四项）
 
@@ -38,7 +38,7 @@
 
 ### 构建与测试工具收敛
 
-- **统一入口**：根 `crabpad.config.cjs` 声明应用 bundle 入口和发布保护参数，`npm run release` 由 SDK 串接 UI bundle、CSS 表校验、Rust workspace tests、release、manifest seal、14 项自动验证与目录包/ZIP；Node 测试唯一入口 `packages/crabpad-sdk/crabpad/check/test.cjs`，UI 业务测试位于 `ui/tests/`，产品验收和 SDK 回归位于 `packages/crabpad-sdk/tests/`。根目录不再保留 `tests/` 或 `tools/`。
+- **统一入口**：根 `crabpad.config.cjs` 声明应用 bundle 入口和发布保护参数，`npm run release` 由 SDK 串接 UI bundle、CSS 表校验、Rust workspace tests、release、manifest seal、14 项自动验证与目录包/ZIP；Node 测试唯一入口 `../crabpad-sdk/check/test.cjs`，UI 业务测试位于 `ui/tests/`，产品验收和 SDK 回归位于 `../crabpad-sdk/tests/`。根目录不再保留 `tests/` 或 `tools/`。
 - **资源与人工检查**：Cargo jobs / Rust 测试线程 / Node worker 均限为 2，系统可用内存预留 4096 MiB；这是系统余量闸，不是 4 GiB 进程硬上限。截图与桌面交互不列入自动验收，留用户人工检查。
 - **全量轮次如实记录**：2026-11-29 03:40:57—04:07:46（26 分 49 秒）构建/验证轮未完成；停止时 D 盘可用空间仅约 153 MiB，未触及 40 分钟上限。Rust workspace tests **退出 0 / 422.7 秒**，release build、bundle seal 与规则表字节对比完成；自动验证 **12/14**（`coverage-sheet` 报告路径错误；Node 测试未完成）。Node 已运行 **103/126 文件**，无完整终态；正式打包**未运行**。该轮不能称为全量通过。
 - **随后两轮未组包**：r2 停在 CSS 表校验；r3 在 **37 分 27 秒**内完成前端 bundle、CSS 表校验、Rust workspace tests、release 与 bundle seal，14 项自动验证通过 13 项。Node 用例 1,348 条通过、29 条失败，另有 95 份逐文件回执缺统计，未生成正式目录包或 ZIP。后续修复和定向回归不替代全量验收；见[构建实施记录](docs/build-release/plan.md)。
@@ -196,8 +196,8 @@
   的 exe 定位改为 `CARGO_TARGET_DIR` 感知
 - `.gitignore` 融合后路径失效两处：`gui/assets/fonts/*.ttf`（应 `assets/fonts/*.ttf`，否则
   17.7MB 下载字体变可提交）、`gui/*.bmp`（应 `/*.bmp`）；另新增块曾把 HEAD 已跟踪的
-  运行期必需 bundle（`app-bundle.cjs` / `app-full-bundle.cjs` / `chrome-bundle.cjs`）误列忽略，
-  连带 `ui-bundle.cjs` / `vue-bundle.cjs` 保持忽略（与旧 `gui/.gitignore` 同口径）
+  运行期必需 bundle（`旧 app 入口 bundle（已退役）` / `旧多入口 app bundle（已退役）` / `旧 chrome 入口 bundle（已退役）`）误列忽略，
+  连带 `旧 ui 入口 bundle（已退役）` / `旧 vue 入口 bundle（已退役）` 保持忽略（与旧 `gui/.gitignore` 同口径）
 - 工具与源码文档串里残留的 `gui/src`、`gui/tools`、`gui/stubs` 提及统一改根相对
   （仅保留解释「融合前路径」的历史叙述）
 - `coverage-reach.py` 老分母**降级态自证**：融合后 `src/bridge.rs` 归档到仓库外，
@@ -475,7 +475,7 @@
 取证探针（桶 C）本轮不做**，需用户决策。
 
 - **A｜`stubs/` 目录删除**：`stubs/EditorHost.vue` / `stubs/PreviewPane.vue` 是第十一批前后
-  计划的「打包态替身」，**从未进过任何 bundle**（`app-full-bundle.cjs` 里 8 条 import 全部指向
+  计划的「打包态替身」，**从未进过任何 bundle**（`旧多入口 app bundle（已退役）` 里 8 条 import 全部指向
   主工作树真实组件）。留着它们会让人以为「打包的是桩、所以界面缺功能是设计使然」——本轮取证
   的直接产物是把这条错误认知从 AGENTS/README/CHANGELOG 三处文档里拔掉；真实缺口（`paste` 未合成 /
   无 `FileReader` / `IntersectionObserver` 桩 / `v-html` 通道未实现）原样保留在「已知缺口」。
@@ -486,21 +486,21 @@
   通道；四份化石 entry 补 `setScopeId` / `cloneNode` / `insertStaticContent`（缺一个就是
   静默不渲染，而不是报错）。
 - **C｜8 个纯计算工具进 `src/tools/`**（原 `tools/*.py` × 4、`tools/vue-nativec/*` × 4、
-  `prepare-fonts.ps1`、`sha256-const.mjs`），控制台壳 `src/bin/crabpad-tools.rs`；逻辑留在
+  `prepare-fonts.ps1`、`sha256-const.mjs`），控制台壳 `crates/crabpad-check/src/bin/crabpad-check.rs`；逻辑留在
   `gui_poc::tools` 因此被 `cargo test --lib` 直接覆盖（原 py/mjs 自带零测试，靠外部脚本起子进程代跑）。
   **验收口径 = 与旧工具产物 `cmp` 逐字节相同**：`native-styles.tbl` 707 条规则与 node 版只差
   第一行 provenance 注释。搬 `sha256-const` 时顺手把「打印常量表由人贴进 Rust」升级成
   「推导 + 与 `crates/crabpad-runtime/src/sha256.rs` 编译期常量对账，不等即非零退出」——原形态里「贴错一位」只会让
   校验恒失败且没有任何闸门会发现。
 - **D｜装载预检五档从 Node V8 搬进产品真正跑的 QuickJS**（`src/tools/check.rs`，
-  `crabpad-tools check-{bridge,app,chrome,kernel,stores}`）：同一个 rquickjs、同一份
+  `crabpad-check check-{bridge,app,chrome,kernel,stores}`）：同一个 rquickjs、同一份
   `VlineHost` 装载代码 ⇒ 「预检绿、真机红」的环境差消失。`check-ui.cjs` **删除**而非搬迁——
   它的四条场景判据已被 `--shot-ui` 场景表逐条覆盖且更强（带像素对账）。逐条判据对账见
   归档 `batch15-context/criteria-diff.txt`（五面 15→16 / 17→14 / 19→14 / 6→13 / 20→22，
   每条「旧有新无」写明去向）。
 - **E｜测试证据按批次归档**：`verify.cjs` 现在把每档**原始 stdout+stderr** 写
   `target/verify/logs/<序号>-<闸门名>.txt`、结论汇总写 `target/verify/verdict.txt`，开跑前先清空
-  `logs/`（否则改了名的上一轮日志会与新一轮凑成假配平）；新增 `crabpad-tools archive-evidence <批次>`
+  `logs/`（否则改了名的上一轮日志会与新一轮凑成假配平）；新增 `crabpad-check archive-evidence <批次>`
   把整棵 `target/verify` + 打包对账（含「打包 exe 与被测二进制是否逐字节相同」）搬到
   `.tmp/test-evidence/<批次>/`（2026-11-19 起改落该 Git 忽略目录）并自列 `checksums.txt`。**为什么必须搬**：`build-all.ps1` 的 ⓪ 步
   每次编译前清空 `target/`（第十二批定的规矩），不搬则「本轮 32 帧 fails=0」只剩一句口头结论。
@@ -517,7 +517,7 @@
     一类：测试 fixture 把 zip 摆在了同一个错位置，于是「缺 zip 必须拒」那条断言对着一个
     从不存在的路径空过——fixture 与实现共谋的错，单测永远抓不住。现在三件套逐个缺一次，
     且断言「拒绝时必须还没有写出批次目录」。
-  ③ 沙箱里 `crabpad-tools styles` 写 `crates/crabpad-runtime/src/vline/native-styles.tbl` 被拒（os error 5），
+  ③ 沙箱里旧的宿主样式生成工具（已退役，今由 SDK `crabpad-stylec --compile-ui` 取代）写旧 SDK runtime 的 `native-styles.tbl` 被拒（os error 5），
     `build-all.ps1` 的 ②b 步红而**产物仍是上一代**：这类「工具写不进自己的产物目录」必须用
     scratch-root 复算 + `cmp` 证明在场版本仍是当前 CSS 的编译产物，而不是靠 `-SkipStyles` 跳过。
     同一条写过滤也挡住 `archive-evidence` 写 `docs/`（90 个目标文件逐个「拒绝访问」+ exit=1，

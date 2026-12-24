@@ -1,6 +1,6 @@
 # 会议与语音 — 设计
 
-## 会议模式（backend/crates/crabpad-meeting/src/）
+## 会议模式（crates/crabpad-meeting/src/）
 
 - 状态机（宿主持有，`meeting::advance` 纯函数）：`idle → recording ⇄ paused → stopping → done`，
   草稿（draft）独立阶段；非法转移拒绝并回包 `ok:false`。
@@ -19,7 +19,7 @@
 - **并集语义**：仅「error 为 null 且 deleted=true」的源从 `meetingStorageHistory` 摘除；
   未出现在本次结果里的旧源必须保留（勿改回整体覆盖——乱序回包会静默丢源）。
 
-## 本地 ASR（backend/crates/crabpad-meeting/src/asr/）
+## 本地 ASR（crates/crabpad-meeting/src/asr/）
 
 - 引擎：SenseVoice-Small + Silero VAD，sherpa-onnx **v1.13.8** C API 进程内 FFI（不开子进程/不监听端口）。
 - 采集：WASAPI 16kHz/16bit/单声道实时录音；随会议启动自动开录音；15s 切片直落会话目录。
@@ -31,7 +31,7 @@
 - 模型包：`<安装目录>\asr\`（runtime/models/vad 布局 + checksums + licenses）；
   用户自训包放 `<数据根>\asr\models\<packageId>`；缺包/不兼容/损坏如实失败，不静默回退。
 
-## LLM 总结（backend/crates/crabpad-meeting/src/llm.rs）
+## LLM 总结（crates/crabpad-meeting/src/llm.rs）
 
 - OpenAI 兼容 chat/completions，地址/密钥/模型可配置；密钥仅落本地 settings、不进日志。
 - **双源合并**：LLM 同时拿手工记录 + 转写原文，正文优先手工记录（人工判断更准），
@@ -40,6 +40,6 @@
 
 ## 会议检索
 
-- 当前词法检索由 `backend/crates/crabpad-meeting/src/search.rs::search_sessions` 的纯 Rust 目录扫描与逐文件匹配实现；metadata/notes/minutes/transcript 的命中来源、时间窗与最新优先顺序保持原生线既有语义，并非 SQLite/FTS5。
+- 当前词法检索由 `crates/crabpad-meeting/src/search.rs::search_sessions` 的纯 Rust 目录扫描与逐文件匹配实现；metadata/notes/minutes/transcript 的命中来源、时间窗与最新优先顺序保持原生线既有语义，并非 SQLite/FTS5。
 - semantic 显式 CapabilityUnavailable；hybrid 按 lexical 执行并标记 degraded，不伪造向量结果。SQLite/FTS5/sqlite-vec 属后续评估，当前未引入。
 - 会议历史两级树（项目/日期倒序）；参会人档案（对象数组，兼容旧字符串数组）。

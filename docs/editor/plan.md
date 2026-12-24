@@ -22,5 +22,5 @@
 ## 回归口径
 
 - 单测：`cargo test --offline --locked --release --workspace --lib`（所有职责 crates）；bins/integration/examples 另按全部 targets 验证，不拿裸产品 `--lib` 充当全仓。
-- 截图：`node packages/crabpad-sdk/crabpad/check/verify.cjs` 三套 `--shot*`（帧表与行为在 `backend/crates/crabpad-host/src/appshell/shotreg.rs` 及其子模块）。
-- 黄金差分：`target/release/crabpad-tools.exe editor-golden`。
+- 截图：自动门禁不含截图；需要时人工运行 `crabpad.exe --shot-app-full <目录>`（帧表与行为在 `crates/crabpad-app/src/appshell/shotreg.rs` 及其子模块）。
+- 黄金差分：`target/release/crabpad-check.exe editor-golden`。

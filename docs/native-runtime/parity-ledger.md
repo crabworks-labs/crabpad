@@ -1,18 +1,19 @@
 # CrabPad 原生运行时对 WebView2 老架构的功能对齐台账
 
-> **2026-11-29 当前源码入口**：产品与所有 Rust 实现在 `backend/`；桥派发权威为
-> `backend/crates/crabpad-host/src/appshell/bridge.rs::bridge_command`，工具为
-> `backend/crates/crabpad-tools/src/coverage.rs` 和 `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py`。
-> 根 `Cargo.toml` 是 virtual workspace，版本来自 `backend/Cargo.toml`。
+> **当前源码入口（双仓拆分后）**：产品与全部 Rust 业务实现在 `crates/` 与 `src/`；桥派发权威为
+> `crates/crabpad-app/src/appshell/bridge.rs::bridge_command`，工具为
+> `crates/crabpad-check/src/coverage.rs` 和 `tools/check/check-coverage-tools.py`。
+> 根 `Cargo.toml` 即 `crabpad` 产品包（`[workspace] members = ["crates/*"]`），版本取自此文件；独立 SDK 宿主位于同级 `../crabkit`。
 >
-> **当前派发面 81 条，旧架构逐项分母 75 条**。目录重组未新增/改名协议；旧侧缺失时工具
-> 显式降级「未校验」，当前 81 条统计不能当作完成旧 75 条的对账。活跃架构与验收状态见
-> `backend/README.md`、`docs/build-release/plan.md`；最终计数来自本轮证据而非历史基线。
+> **当前业务桥派发面 77 条，旧架构逐项分母 75 条**（2026-12-18 窗口控制 4 命令退役并全面迁入 SDK `crabpad.window`）。旧侧缺失时工具
+> 显式降级「未校验」，当前 77 条统计不能当作完成旧 75 条的对账。活跃架构与验收状态见
+> `README.md`、`docs/build-release/design.md`、`docs/build-release/plan.md`；最终计数来自本轮证据而非历史基线。
 >
 > 本文件 2026-11-19 迁移自历史 parity 台账。§0 更新为当前可运行入口；**§1 之后的采样值、
 > A.x 判据、旧路径/行号与曾缺失的能力均保留为当时记录**，不是要求今天旧文件还在盘上，
 > 也不是当前功能边界。原生成时间 2026-10-14 · 轮次 32/40 · 分支 `gui/renderer-poc`。
 > 2026-10-19 的 `gui/` 上提、旧 WebView2 的 Git/仓库外快照均为历史。
+> 2026-12-23 双仓收口注记：下文历史条目中的 `native-styles.tbl`、`rust.styleTables` 与旧 include_str 引文属已废除的双轨；现行唯一作者样式表 `author.tbl` 由 `crates/crabpad-app/build.rs` 调 SDK stylec 在编译期生成到 `OUT_DIR`，不签入源码树。
 >
 > 判定只凭可复现证据，不写印象或推断。「有分派」「可达」「功能对等」分别报告；
 > 历史 `已对齐 72` / `未对齐 0` 不改写成未经本轮验证的结论。
@@ -21,12 +22,12 @@
 
 | 面 | 工具 | 命令 | 当前实测 |
 |---|---|---|---|
-| 当前分派 / 旧架构分母 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-bridge` | **当前真实函数有 81 条分派**；旧侧 75 条仅在实际提供归档时计算交集。缺旧源输出未校验，不能当作 75/75 对账；A.24 的历史 75/75 留在 §1/A.x |
-| 已实现命令的 UI 可达性 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-reach [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点的事件/API 面未接 / 被大文件标签门控；原记「调用点在桩文件」的依据已于 2026-10-23 作废）（A.35 起原 `coverage-reach.py` 并入宿主工具壳，三态口径不变） |
-| 台账逐条覆盖 | `backend/crates/crabpad-tools/src/coverage.rs` → 工具壳 | `target\release\crabpad-tools.exe ledger-complete [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 老架构 75 条命令在台账中逐一出现（原 `check-ledger-complete.py`，A.35 并入工具壳；A.35 起与 `coverage-reach` 同一三级入口，此前只认 argv——设了环境变量而它仍打「已归档到仓库外」= 同族两个工具对同一指向各说一套） |
-| 样式 class 覆盖 | `backend/crates/crabpad-tools/src/styles.rs` + `backend/crates/crabpad-runtime/src/vline/cssrules.rs` → 工具壳 | `target\release\crabpad-tools.exe coverage-sheet`（先跑 `styles` 生成 `target/native-styles.json`） | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**；A.35 起原 `vue-nativec/coverage-sheet.py` 并入宿主工具壳） |
-| §0 口径自检（A.23 新增，A.26–A.35 扩充并转为工具壳行为验证） | `packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` | `python packages/crabpad-sdk/crabpad/tools/check/check-coverage-tools.py` | **A：§0 引用路径存在；B：SDK CrabPad profile 的 Python 工具带 UTF-8 守卫；B′：工具壳输出严格 UTF-8；C：degraded / broken / typo 三态区分，使用真实子进程验证外部路径优先级、数字、退出码和归因；D：无法行为化的门控保留字面锁并说明原因。判据演进与历史红样见 A.23–A.35。** |
-| 当前完整回归入口 | `npm run release`；子入口 `packages/crabpad-sdk/crabpad/check/verify.cjs`（14 项） | Rust workspace `--all-targets` 测试 → 14 项自动验证 → package；Node 测试来自 `ui/tests/` 和 `packages/crabpad-sdk/tests/`，执行器 `packages/crabpad-sdk/crabpad/check/test.cjs` | 40 分钟总时限；Cargo/Rust/Node 并发各 2；可用内存低于 4096 MiB 即停（不是 4 GiB 进程硬限制）。正式流程不跑截图/桌面探针，留人工验收。一次失败运行于 2026-11-29 03:40:57—04:07:46 因目标盘只余约 153 MiB 而中止；verify 12/14、Node 103/126、未组包，不记全量通过。当前脚本/报告以仓库根 `AGENTS.md` 与 `docs/build-release/design.md` 为准；本表历史 A.x 路径仅代表当时 |
+| 当前分派 / 旧架构分母 | `crates/crabpad-check/src/coverage.rs` → 工具壳 | `target\release\crabpad-check.exe coverage-bridge` | **当前真实函数有 77 条业务分派**（4 条窗口控制命令已迁入 SDK `crabpad.window`）；旧侧 75 条仅在实际提供归档时计算交集。缺旧源输出未校验，不能当作 75/75 对账；A.24 的历史 75/75 留在 §1/A.x |
+| 已实现命令的 UI 可达性 | `crates/crabpad-check/src/coverage.rs` → 工具壳 | `target\release\crabpad-check.exe coverage-reach [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 见 §1.2c：A.15 六条**命令面已对齐、功能面 0/6 可达**（调用点的事件/API 面未接 / 被大文件标签门控；原记「调用点在桩文件」的依据已于 2026-10-23 作废）（A.35 起原 `coverage-reach.py` 并入宿主工具壳，三态口径不变） |
+| 台账逐条覆盖 | `crates/crabpad-check/src/coverage.rs` → 工具壳 | `target\release\crabpad-check.exe ledger-complete [归档目录]`（亦读 `CRABPAD_OLD_BRIDGE`） | 老架构 75 条命令在台账中逐一出现（原 `check-ledger-complete.py`，A.35 并入工具壳；A.35 起与 `coverage-reach` 同一三级入口，此前只认 argv——设了环境变量而它仍打「已归档到仓库外」= 同族两个工具对同一指向各说一套） |
+| 样式 class 覆盖 | `crates/crabpad-check/src/coverage.rs` + `../crabkit/crates/crabpad-runtime/src/vline/cssrules.rs` → 工具壳 | `target\release\crabpad-check.exe coverage-sheet`（现调 SDK `crabpad-stylec::report::compile_ui_directory(&repo.ui_src, "ui/src")` 编译 `ui/src` 后与 `product_sheet.rs` 注册对账；不再读 style-tables JSON） | 老 CSS 声明 422 类 / `sheet.rs` 手写注册 101 / CSS 规则表 673 规则（**已切默认样式源**；A.35 起原 `vue-nativec/coverage-sheet.py` 并入宿主工具壳） |
+| §0 口径自检（A.23 新增，A.26–A.35 扩充并转为工具壳行为验证） | `tools/check/check-coverage-tools.py` | `python tools/check/check-coverage-tools.py` | **A：§0 引用路径存在；B：宿主 `tools/` 与 SDK `../crabkit/tools/` 的 Python 工具带 UTF-8 守卫；B′：工具壳输出严格 UTF-8；C：degraded / broken / typo 三态区分，使用真实子进程验证外部路径优先级、数字、退出码和归因；D：无法行为化的门控保留字面锁并说明原因。判据演进与历史红样见 A.23–A.35。** |
+| 当前完整回归入口 | `npm run release`；子入口 `npm run verify`（12 项 `verifyGates`） | SDK CLI `cli/build-all.cjs`：构建 → `cargo test -p … --all-targets` → verifyGates → Node 测试（发现根 `tests/`、`ui/tests/`，SDK 自身回归在 `../crabkit/tests/`）→ 打包/ZIP/安装器 | 10 分钟总时限（`build.maxRunMinutes: 10`）；并发由 SDK `build-policy.cjs::deriveConcurrency` 推导并可经配置覆盖；可用内存低于 4096 MiB 即停（不是 4 GiB 进程硬限制）。正式流程不跑截图/桌面探针，留人工验收。历史记录：2026-11-29 的 40 分钟编排一轮在 03:40:57—04:07:46 因目标盘只余约 153 MiB 而中止，12/14、103/126、未组包，不记全量通过。当前脚本/报告以仓库根 `AGENTS.md` 与 `docs/build-release/design.md` 为准；本表历史 A.x 路径仅代表当时 |
 
 判定用词：**已对齐** = 老架构行为在新架构有等效实现且有实测证据；**未对齐** = 老架构有、新架构没有（缺口）；**按设计不支持** = 目标架构的四项决策（Monaco / WebView2 / Vue 运行期 / JS 引擎）**有意不做**，不算缺陷——**注意这是目标态，当前运行期仍是 QuickJS + Vue runtime（编译器仅阶段 A 已落地）**，见 §3 开头的口径校正。
 
@@ -94,7 +95,7 @@
 | `meetingRecordOff` | A.21：未在录 ⇒ 幂等 `ok:true`（与老架构 `handle=None` 分支同语义） |
 | `meetingUpdateTranscript` | A.22：`meeting::update_transcript`（老函数逐字移植：按 seq 改说话人/正文 + `ok` 置 true 让失败占位转正 + 正文改写后清空 `translation` 待重译）→ 落盘 → 复核会话未变（`打开的会议已变化`）→ `transcript` 事件 + `actionResult{action:"updateTranscript"}`。守卫 `无进行中的会议` / `转写段不存在` 与老架构同文案；单测覆盖「ok 转正 + 旧译文清空 + 未命中 false」 |
 | `meetingArchive` | A.22：`find_session_by_id` 权威定位 + `archive_disposition` 语义（`phase != Draft && !is_active` ⇒ `会话不存在或已结束`）+ 目标为当前会话时**先重读盘上最新版本**再落 `cancelled` + `ended_unix` → `stateChanged{state:"cancelled",meetingId}` + `actionResult{action:"archive"}`。入站 `id` 与老架构同口径（**零校验纯字符串比对**，不参与路径拼接）；跨根冲突检测（老 `多存储根存在冲突的 meetingId`）不适用——新架构单存储根（§1.6 差异 1） |
-| `meetingReveal` | A.22：`appio::reveal_in_explorer`（手写 `#[link(name="shell32")] ShellExecuteW("explorer.exe","/select,<path>",SW_SHOWNORMAL=1)`，与老 `ffi::reveal_in_explorer` 同形、零新增 feature）+ 纯文件名前置（`非法文件名`）+ `canonicalize` 双重校验（父目录恒等 + `is_file`）→ `actionResult{action:"reveal"}`；`无进行中的会议` / `会话目录不可解析: {e}` / `文件不存在或越出会话目录` 与老架构同文案。**单测只覆盖守卫与失败分支**（成功路径会真起资源管理器窗口，副作用不进单测） |
+| `meetingReveal` | A.22：`appio::reveal_in_explorer`（2026-12-19 起只转调 SDK `crabpad_runtime::platform::reveal_in_file_manager`，Win32 绑定与 macOS/Linux 实现都在 SDK 平台层；A.22 落地当时为宿主手写 `#[link(name="shell32")] ShellExecuteW("explorer.exe","/select,<path>",SW_SHOWNORMAL=1)`，与老 `ffi::reveal_in_explorer` 同形、零新增 feature）+ 纯文件名前置（`非法文件名`）+ `canonicalize` 双重校验（父目录恒等 + `is_file`）→ `actionResult{action:"reveal"}`；`无进行中的会议` / `会话目录不可解析: {e}` / `文件不存在或越出会话目录` 与老架构同文案。**单测只覆盖守卫与失败分支**（成功路径会真起资源管理器窗口，副作用不进单测） |
 | `meetingAudioMerge` | A.22：`meeting::merge_full_recording`（老函数逐字移植：`chunk-NNN.wav` 按 seq 排序 → 逐片校验规范 44 字节头 → 拼 PCM 载荷 → 重写头 → `tmp`+`rename` 原子落盘；已存在且载荷总量一致**复用缓存**、补片后总量变化自动重建、256MB 上限拒绝）+ `MEETING_MERGE_BUSY` 并发门控 → `meetingAudioMergeResult{meetingId,ok[,error]}`；`无打开的会议` / `正在合并录音，请稍候` / `录音合并失败: {e}` 与老架构同文案。合并产物名 `recording-full.wav` 不匹配 `parse_chunk_seq` ⇒ 不污染切片账目（实测 `recordings().len()` 仍 4） |
 | `meetingSearch` | A.22：`meeting::search_sessions`（**新架构零 SQLite**，以纯 Rust 三级目录扫描 + 逐文件词法匹配等效老 FTS 可见语义：命中来源 `kind` 与老 FTS 文档同名 `meeting`/`notes`/`minutes`/`transcript`，笔记时间窗取同行或最近前置 `[MM:SS]` 标记、转写段直取 `t0/t1`，`project` 精确过滤 + `limit` clamp 1..200 缺省 50）→ `meetingSearchResult{query,mode,items,degraded[,error]}`；`semantic` 恒显式降级 `CapabilityUnavailable: 语义检索未启用（无向量索引）`、`hybrid` 按 lexical 执行并标 `degraded:true`（**与老架构逐字同包，不伪造向量结果**） |
 | `meetingSettingsGet` / `meetingSettingsSet` / `meetingProfilesGet` / `meetingProfileSave` / `meetingProfileDelete` | A.23：`settings.json` 的 `editor.meeting` / `editor.meetingProfiles` 子树等效老 `meeting.sqlite3` 两表（详见 §1.7） |
@@ -870,7 +871,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
 
 > **口径校正（2026-10-19 复核）**：下表是**目标架构的四项决策**（历史设计规格已归并至 `docs/native-runtime/design.md`），**不是当前运行期现状**。
 > 当前实现处于编译器阶段 A 已完成、B/C 未做：`crates/crabpad-runtime/src/vline/host.rs` 仍用 `rquickjs` 加载
-> `app-full-bundle.cjs`（实测该 bundle 内含 `@vue/runtime-core v3.5.42` 代码与 `vnode`/`isVNode`/
+> `旧多入口 app bundle（已退役）`（实测该 bundle 内含 `@vue/runtime-core v3.5.42` 代码与 `vnode`/`isVNode`/
 > `suspense` 等符号），即**运行期仍在跑 QuickJS + Vue runtime**；已落地的只是阶段 A——
 > CSS 规则表编译（`crates/crabpad-runtime/src/vline/cssrules.rs:84` `StyleSheet::parse(include_str!("native-styles.tbl"))`，
 > 673 条规则，取代 `sheet.rs` 手写注册表作默认样式源）。因此「WebView2」「Vue 运行期」
@@ -1066,8 +1067,8 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   6 个 JS 检查 + 2 个工具自测 + 5 个 Python 工具全部 exit=0；前端单测 **83 passed**（cd ui && node --test "tests/*.test.mjs"）。
   **融合期收缴的路径失效缺陷（非功能缺陷，但会破坏仓库事实）**：`.gitignore` 中
   `gui/assets/fonts/*.ttf` 与 `gui/*.bmp` 融合后路径失效（17.7MB 下载字体变可提交）；
-  同时新增块误把 HEAD 已跟踪的运行期必需 bundle（`app-bundle.cjs` / `app-full-bundle.cjs` /
-  `chrome-bundle.cjs`）列入忽略——两处均已修正并有 `git check-ignore` 实测对照。
+  同时新增块误把 HEAD 已跟踪的运行期必需 bundle（`旧 app 入口 bundle（已退役）` / `旧多入口 app bundle（已退役）` /
+  `旧 chrome 入口 bundle（已退役）`）列入忽略——两处均已修正并有 `git check-ignore` 实测对照。
 - **本轮变动（A.23）**：**会议设置/档案 5 条命令落地** —— `meetingSettingsGet`/`meetingSettingsSet`/
   `meetingProfilesGet`/`meetingProfileSave`/`meetingProfileDelete`。新架构零 SQLite，故以
   `settings.json` 的 `editor.meeting` 子树（键 `meeting`）与 `editor.meetingProfiles` 数组等效
@@ -1204,7 +1205,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   「不可用（bridge.rs 已归档，未校验）」而非伪装成数字；老侧漂移比对加 `not degraded`
   门控；输出末尾追加降级态说明（明示「宿主臂全有」属定义使然、不含信息，并给出恢复
   老侧校验的方法：从 Git HEAD 取回 `src/bridge.rs`）。
-- **静态锁**：`backend/tools/check-coverage-tools.py` 新增**断言 C**（降级记账 / 漂移比对门控 /
+- **静态锁**：`tools/check-coverage-tools.py` 新增**断言 C**（降级记账 / 漂移比对门控 /
   读者提示 / 同族 `check-ledger-complete.py` 明示未校验，共 4 处源码标记），与既有
   断言 A（台账路径可解析）、B（UTF-8 输出守卫）并列为 §0 口径锁。RED→GREEN 实证：
   对修复前源码跑 `check_reach_degradation()` 返回 **3 条问题**（本轮扩 C4 后再注入旧文案
@@ -1253,7 +1254,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   （argv 与 env 各一条），GREEN → 0 条；耗时 0.32s（`subprocess.run(timeout=60)`，
   环境异常如实上报而非静默放行）。**教训**：静态锁锁的是文本形态，判据不覆盖
   「真的能跑」时，绕过只需一行；凡静态锁都要配一个最小行为探针。
-- **影响面**：只改 `tools/coverage-reach.py` 与 `backend/tools/check-coverage-tools.py`；
+- **影响面**：只改 `tools/coverage-reach.py` 与 `tools/check-coverage-tools.py`；
   单测基线不变（**349 passed / 0 failed / 1 ignored**），命令面仍 75/75。
 
 ### A.27 —— C6 只锁「解析到哪个文件」，不锁「打印的分母取自哪个文件」（验证工具诚实性，已修）
@@ -1299,7 +1300,7 @@ A.25 之后 `bridge_cmds` 尾部会追加迁移回包 ⇒ `.last()` 拿到的是
   `broken` 分支明确写出「期望在 `fn parse_inbound` 区间内找到顶层命令臂，实得 0 条」
   「这不是降级态而是缺陷 …… 不要引用本次结果」。
 
-**静态锁（`backend/tools/check-coverage-tools.py` 断言 C 扩容）**：
+**静态锁（`tools/check-coverage-tools.py` 断言 C 扩容）**：
 
 - **C1 拆三态**：要求 `degraded = not cmds and not exists and not explicit`、
   `broken = not cmds and exists`、`typo = not cmds and not exists and explicit` 三行都在，
@@ -1389,7 +1390,7 @@ D:\no\such\dir` ⇒ **exit=0** + 「跳过：找不到旧宿主 src/bridge.rs
 被 2/3/1/2/1/3/1 条断言抓住，还原后 0 条。
 教训：**修了一处同族缺陷，必须把同族其余成员一起收**，否则锁只锁住自己写的那份。
 
-- **影响面**：只改 `tools/coverage-reach.py`、`backend/tools/check-coverage-tools.py`、
+- **影响面**：只改 `tools/coverage-reach.py`、`tools/check-coverage-tools.py`、
   `tools/check-ledger-complete.py` 与四份文档；单测基线不变
   （**349 passed / 0 failed / 1 ignored**），命令面仍 75/75。
 
@@ -1432,7 +1433,7 @@ A.27 的 C13 全绿之后，lead 做边界穷举时发现**同一失效模式的
 - **教训**：`exists()` 只回答「这个名字有没有东西」，**不回答「它是不是一个可读的文件句柄」**；
   而「两种不同的读失败原因被折叠成同一条文案」本身就是缺陷——它把用户支到错误的方向上去查。
 
-- **影响面**：只改 `tools/coverage-reach.py`、`backend/tools/check-coverage-tools.py`、
+- **影响面**：只改 `tools/coverage-reach.py`、`tools/check-coverage-tools.py`、
   `tools/check-ledger-complete.py` 与四份文档；单测基线不变
   （**349 passed / 0 failed / 1 ignored**），命令面仍 75/75；断言 C 全量耗时 3.38s。
 
@@ -1598,7 +1599,7 @@ gui-poc --shot-app-full <dir>
 
 ### A.34 —— 闸门收口一条命令 + 截图档独占指针（验证基建诚实性，已完成 2026-10-23）
 
-- **用户拍板**：「写 `packages/crabpad-sdk/crabpad/check/verify.cjs` 一条命令（推荐）……并在 `tools/build-all.ps1` 加一个
+- **用户拍板**：「写 `npm run verify` 一条命令（推荐）……并在 `tools/build-all.ps1` 加一个
   `-Checks` 步，让 AGENTS.md 里那串记忆化基线变成一条命令」。落地为 **15 项**
   （6 个 `check-*.cjs` + 5 个 Python 工具 + `node --test tools/tests/*.test.cjs` + 三套 `--shot*`），
   `-Checks` 钉在 **Rust release 之后、组包之前**。
@@ -1629,7 +1630,7 @@ gui-poc --shot-app-full <dir>
   如实打「未统计——不含结论，勿当『无依赖』引用」。**约束补一条**：闸门里「只打印、
   不进 `failures`」的段落，不得有任何路径能改终态与退出码。
 - **验收**：`cargo test --offline --release --lib` **468 passed / 0 failed / 1 ignored**；
-  `node packages/crabpad-sdk/crabpad/check/verify.cjs` **15 项 / 失败 0**（app-full `帧=32 fails=0`、vline `verdict=2/2`、
+  `npm run verify` **15 项 / 失败 0**（app-full `帧=32 fails=0`、vline `verdict=2/2`、
   ui `ALL PASS`）。详细执行记录：`2026-10-21-native-fidelity-hotfix-and-packaging-design.md` §25。
 
 ### A.35 —— 目录归位与工具同源（第十五批 A–E，已完成 2026-10-23）
@@ -1639,7 +1640,7 @@ gui-poc --shot-app-full <dir>
   （不是把 `#[test]` 搬出源码）②桶 A 八个纯计算工具全量 Rust + `check-*.cjs` 改宿主档
   ③`stubs/` 删目录 + 改注释 ④根 JS 收成一档。**桶 B（编排 `.ps1`）与桶 C（Win32/GDI 取证探针）
   本轮不做**，需用户决策。
-- **A｜`stubs/` 是两个从未生效的桩**：`app-full-bundle.cjs` 的 8 条 import 全部指向主工作树真实
+- **A｜`stubs/` 是两个从未生效的桩**：`旧多入口 app bundle（已退役）` 的 8 条 import 全部指向主工作树真实
   组件，桩从未进 bundle。危害不在体积而在认知——文档里「打包的是桩，所以缺功能是设计使然」会
   把真实缺口（宿主不合成 `paste`、无 `FileReader`/`IntersectionObserver` 桩、`v-html` 通道未实现）
   掩护成已交代的事。处置 = 删目录 + 三处文档把「桩」改成「真实组件 + 未覆盖的 API 面」。
@@ -1653,7 +1654,7 @@ gui-poc --shot-app-full <dir>
   「推导 + 与 `crates/crabpad-runtime/src/sha256.rs` 编译期常量对账，不等即非零」——贴错一位原形态没有任何闸门会发现。
   搬完 `cargo test --lib` 直接覆盖解析函数（原 py/mjs 零自带测试，靠外部脚本起子进程代跑）。
 - **D｜装载预检五档换引擎**：`tools/check-{bridge,app,chrome,kernel,stores}.cjs`（Node V8 替身）
-  → `crabpad-tools check-<面>`（**产品真正使用的 rquickjs + 同一份 `VlineHost` 装载代码**）。
+  → `crabpad-check check-<面>`（**产品真正使用的 rquickjs + 同一份 `VlineHost` 装载代码**）。
   `check-ui.cjs` **删除**：四条场景判据被 `--shot-ui` 逐条覆盖且带像素对账——**删判据的条件是
   证明等价覆盖，不是「看起来重复」**。逐条对账（五面 15→16 / 17→14 / 19→14 / 6→13 / 20→22，
   每条「旧有新无」写明去向）留痕已随 2026-11-19 文档整理清理。
@@ -1663,7 +1664,7 @@ gui-poc --shot-app-full <dir>
   （`typeof=`/`len=`）换成探针原样读数。
 - **E｜证据按批次归档**：`verify.cjs` 每档原始输出落 `target/verify/logs/<序号>-<闸门名>.txt` +
   结论表 `verdict.txt`，**开跑前先清空 `logs/`**（闸门改过名就会留下旧文件，与新一轮凑成
-  「日志数 == 闸门行数」的假配平）；`crabpad-tools archive-evidence <批次>` 把 `target/verify`
+  「日志数 == 闸门行数」的假配平）；`crabpad-check archive-evidence <批次>` 把 `target/verify`
   整棵 + 打包对账搬到 Git 忽略的 `.tmp/test-evidence/<批次>/` 并自列 `checksums.txt`。四条 fail-closed
   （缺结论表 / 日志与闸门数不等 / 打包三件套不齐 / 批次目录已存在非空）全部在写入之前拒绝。
   **为什么必须搬出来**：`build-all.ps1` ⓪ 步每次编译清空 `target/`（第十二批定的规矩），
@@ -1673,7 +1674,7 @@ gui-poc --shot-app-full <dir>
   对着一个从不存在的路径空过——单测永远抓不住这类错，只有真跑会。修正后三件套逐个缺一次，
   并断言「拒绝时必须还没有写出批次目录」。
 - **环境事实两条（不是缺陷，但会让判据说谎）**：① 沙箱里**新构建的 exe 只能写 `target/`**：
-  `crabpad-tools styles` 写 `crates/crabpad-runtime/src/vline/native-styles.tbl` 被拒（os error 5），
+  旧的宿主样式生成工具（已退役，今由 SDK `crabpad-stylec --compile-ui` 取代）写旧 SDK runtime 的 `native-styles.tbl` 被拒（os error 5），
   `archive-evidence` 写入 Git 忽略的 `.tmp/test-evidence/`（同一进程级写过滤；git-bash 的 `cp`
   进得去）——`-SkipStyles` 跳过等于默认「在场版本仍是当前 CSS 的产物」，须用 scratch-root
   复算 + `cmp` 证明；归档的跑法见 AGENTS「agent 沙箱里新构建的 exe 只能写 `target/`」条
@@ -1686,7 +1687,7 @@ gui-poc --shot-app-full <dir>
   行为探针，`cargo test --lib` 不能依赖自己尚未构建的兄弟 bin）；`.cjs` 剩 `build-ui`/`verify` +
   三个 `probe-*`（R2/R3/R4 证据链）；`.ps1` 剩构建/打包/活窗/窗样式探针（桶 B/C，待用户裁决）。
 - **验收**：`cargo test --offline --release --lib` **532 passed / 0 failed / 1 ignored**
-  （468→532 = 本批 `src/tools/` 六模块新增 64 条单测）；`node packages/crabpad-sdk/crabpad/check/verify.cjs` **14 项 / 失败 0**
+  （468→532 = 本批 `src/tools/` 六模块新增 64 条单测）；`npm run verify` **14 项 / 失败 0**
   （app-full `帧=32 fails=0`、vline `verdict=2/2`、ui `ALL PASS`）；`node --test tools/tests/*.test.cjs`
   **7/7**；`tools/smoke-window.ps1 -Suite all -WaitSec 12` 六例 PASS；包 38,402,933 B（36.6 MiB）
   + zip 19,589,039 B（18.7 MiB，清单 buildId `10f6a72+2026-10-23T02-37-47-945Z` / 25 项资产），包内 `crabpad.exe`
@@ -1735,7 +1736,7 @@ gui-poc --shot-app-full <dir>
 - `cargo test --offline --release --lib` **544 passed / 0 failed / 1 ignored**（532 → 544 = 12 条
   `src/plugins.rs` 单测：清单校验/不安全路径/类型错误/用户插件不顶替系统/共享语言 monarch/
   资产 URL 越界/系统清单全量校验）。
-- `node packages/crabpad-sdk/crabpad/check/verify.cjs` **14 项 / 失败 0**（`--shot-app-full` 32 帧 fails=0、`--shot-vline` 2/2、
+- `npm run verify` **14 项 / 失败 0**（`--shot-app-full` 32 帧 fails=0、`--shot-vline` 2/2、
   `--shot-ui` ALL PASS）；`smoke-window.ps1 -Suite all -WaitSec 12` **6/6 PASS**。
 - 执行面实测：`CRABPAD_DIAG_PLUGINS=1` 下 `--shot-app-full` 打印 5 条
   `asset …/main.js → N bytes`（json/markdown/sql/svg/xml 五个动态插件入口被读取并执行）；
@@ -1759,16 +1760,16 @@ Edge headless 截图（渲染同一份 ui/src 组件源）两侧**，两侧都�
 
 **工具链**（全部入库）：
 
-- `packages/crabpad-sdk/build/ui-build-plugins.cjs` —— build-ui.cjs 的 SFC 编译链 / naive ESM 解析 /
+- `../crabkit/build/ui-build-plugins.cjs` —— build-ui.cjs 的 SFC 编译链 / naive ESM 解析 /
   运行时闸门插件**原样迁出**为共享库（webref 构建复用；五档产物逐字节同量级）。
-- `packages/crabpad-sdk/crabpad/reference/webref/entries/` —— web 孪生四场景（mbox/banner/about/fileicon）+ harness：
-  与 `ui/native/entries/ui.js` 的场景协议逐点镜像（同组件、同 props、同动作序列、
+- `旧 reference 工具链（已删除）的 webref/entries/` —— web 孪生四场景（mbox/banner/about/fileicon）+ harness：
+  与 `旧 ui 入口（已退役）` 的场景协议逐点镜像（同组件、同 props、同动作序列、
   同 NoopTransition），跑在真浏览器（runtime-dom + naive cssr 运行时样式）上；
   场景契约差异三处且都有注释：dataset.theme='dark'（对应 frame_vline 硬编码
   ThemeKind::Dark）、无动画、桥命令可选链短路。
-- `packages/crabpad-sdk/crabpad/reference/build-webref.cjs` —— 四场景打包到 `target/webref/`（iife + 真 vue +
+- `旧 reference 工具链（已删除）的 build-webref.cjs` —— 四场景打包到 `target/webref/`（iife + 真 vue +
   真 cssr；**不**走 platform 别名；反向闸门：引 naive 却缺 runtime-dom = 配置错误）。
-- `packages/crabpad-sdk/crabpad/reference/check-webref.cjs` —— 对照器：零依赖 PNG 解码（Node zlib + 反滤波，色型
+- `旧 reference 工具链（已删除）的 check-webref.cjs` —— 对照器：零依赖 PNG 解码（Node zlib + 反滤波，色型
   2/6 双支持）+ Edge headless 截图（gen-icon.py 同一套防坑旗标）+ 双侧同一不变量集
   + 几何逐轴 parity；缺 exe/缺 Edge/缺帧照记 FAIL。已接入 verify.cjs 第 17 档。
 
@@ -1813,7 +1814,7 @@ webref 内（需完整宿主桥环境，浏览器孪生成本另计）；文字�
 不同（cosmic-text vs DirectWrite），判据取色块/容器几何/文字亮像素带，不做逐像素 diff；
 Edge headless 依赖本机 Edge（gen-icon.py 同依赖）。
 
-**判据与证据**：`node packages/crabpad-sdk/crabpad/reference/check-webref.cjs` 10/10 PASS；`node packages/crabpad-sdk/crabpad/check/verify.cjs`
+**判据与证据**：`node 旧 reference 工具链（已删除）的 check-webref.cjs` 10/10 PASS；`npm run verify`
 **17 项 / 失败 0**；`cargo test --offline --release --lib` 617 passed / 0 failed /
 1 ignored；`ui` 侧 vue-tsc 干净 + `npm test` 92 passed。
 
@@ -1885,7 +1886,7 @@ verify 17/17（shot-app-full 46 帧 fails=0 含 pick 三帧 naive 链路、shot-
 （abstract 零包装元素，V 线树形不变；green 走 light 的既定口径不变）。
 **harness 侧缺口**：帧 11-13 的主题帧走**宿主 settings_put 直写**（真实落盘/应用链），
 前端 store 不感知 ⇒ naiveTheme 的 watchEffect 永远等不到播种（真实对话框保存经
-store.$patch 走到）。补 `probeStore('{"op":"setTheme","theme":…}')` 探针（crabpad.js，
+store.$patch 走到）。补 `probeStore('{"op":"setTheme","theme":…}')` 探针（旧根部渲染入口，
 与真实路径同语义），帧 11-13 双写。**调试插曲**：探针初版引用了声明之前的
 `settings` ⇒ QuickJS TDZ「n is not initialized」——回包直接可见，一挪即好。
 
@@ -1933,7 +1934,7 @@ finally 里的 throw 会吞真实错误、PS5.1 中文要 BOM）。两 findings�
 **主题联动确认**：视图菜单 → setTheme → store → watchEffect → naiveTheme →
 Provider 全链已通（帧 13→18-24 暗、37→38 明即端到端证据）；设置对话框的
 「编辑即预览」watch 不含 theme（主题只在视图菜单），无第二缺口；overlay 弹窗
-都在 chrome 树内（crabpad.js 无 mountOverlay 面），无第三缺口。
+都在 chrome 树内（旧根部渲染入口 无 mountOverlay 面），无第三缺口。
 
 ### A.40 —— naive-ui 样式面系统审计 + 悬停/光标两项收口（2026-10-31）
 
@@ -2113,7 +2114,7 @@ smoke-window **6/6**。
 **教训**：递归结构里「每层再扫一遍子树」是隐蔽的 O(深度×节点数)；共享表要放在
 同时被绘制与命中消费的**布局产物**里，而不是各调用点现算。
 
-### A.42 层叠诊断 devtool：`crabpad-tools stacking-report` 2026-11-03
+### A.42 层叠诊断 devtool：`crabpad-check stacking-report` 2026-11-03
 
 **动机**：层叠缺陷在像素上只表现为「东西不见了」，而 rect 反查会歧义（同帧多层全屏
 底色矩形完全相同——A.40 排查时按 rect 猜把结论带偏过一次）。唯一可靠的身份是
@@ -2121,7 +2122,7 @@ smoke-window **6/6**。
 时间的一环（「这个元素被谁盖住 / 它属于哪个上下文 / 点下去会命中谁」）。
 
 **为什么是 tools 子命令而不是主 exe 的 flag**：主 exe `windows_subsystem = "windows"`，
-stdout 不挂控制台——判据写进去等于静默（`src/bin/crabpad-tools.rs` 头注释同因）。
+stdout 不挂控制台——判据写进去等于静默（`crates/crabpad-check/src/bin/crabpad-check.rs` 头注释同因）。
 
 **实现**（`src/tools/stacking.rs`，复用 `check::bundle_path`/`guard` 与 `VlineHost`）：
 
@@ -2192,7 +2193,7 @@ UI 状态；没有桥、文件、会议或持久化副作用。不新增宿主�
 当前 App* **仍是 naive 原始组件运行时**，沿用 props/slots（Switch/Select 用
 `v-model:value`），不是自研控件库完成或可独立发布 SDK 的声明；单页示例不等于禁路由。
 
-**复用与补缺**：登记在既有 `ui-bundle.cjs`，独立窗走
+**复用与补缺**：登记在既有 `旧 ui 入口 bundle（已退役）`，独立窗走
 `crabpad.exe --vline-ui scaffold` → `VlineWindowApp`，不启动产品 AppShell。
 `ui.js::setRects` 补假 DOM rect/resize/RO 回馈；`main::settle_vline` 统一离屏与活窗
 的解析副本、同源 FontSystem 测量与最多六轮收敛。只有无新 ops 的快照才能绘制/命中；
