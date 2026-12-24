@@ -11,7 +11,7 @@
  * 的开关（便携模式 / 插件启用）用 `:value` + `@update:value` 而非 v-model——状态真相在宿主回包，
  * 不做乐观写入。主题/行距段 = `AppButton size="small"`（保留 `.pill` 圆角钩子，选中态走
  * `type="primary"`）；「恢复默认快捷键」= naive text 按钮。2026-10-27 起 chrome `.pill`/`.btn`
- * 着色规则已删除并重编 native-styles.tbl，两类控件不再吃 `--accent` 近黑。留 chrome 的族：步进器 −/+。 */
+ * 着色规则已删除并重编 `author.tbl`，两类控件不再吃 `--accent` 近黑。留 chrome 的族：步进器 −/+。 */
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onHostMessage, sendCacheBrowse, sendCacheClean, sendCacheInfo, sendCacheSetUdf, sendPluginSetEnabled, sendPluginUninstall, sendPortableSet } from '../bridge/client'
@@ -22,7 +22,7 @@ import { DEFAULT_KEYS, eventToRecordableBinding, isLoneModifier, isMissingModifi
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, LARGE_FILE_MB_MAX, LARGE_FILE_MB_MIN, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, useSettings } from '../stores/settings'
 import { usePlugins } from '../stores/plugins'
 import { useUi } from '../stores/ui'
-import { AppButton, AppSelect, AppSwitch } from './native'
+import { AppButton, AppSelect, AppSwitch } from 'crabpad-ui'
 
 const emit = defineEmits<{ close: [] }>()
 

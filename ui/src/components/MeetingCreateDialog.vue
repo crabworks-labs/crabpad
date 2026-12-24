@@ -8,7 +8,7 @@ import { ref } from 'vue'
 import { participantTooltip, useMeeting } from '../meeting/store'
 import { t } from '../i18n'
 import ParticipantAddDialog from './ParticipantAddDialog.vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const meeting = useMeeting()
 /** 添加参会人子弹窗（档案库点选 / 新建入库） */

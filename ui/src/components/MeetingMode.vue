@@ -18,7 +18,7 @@ import { renderMinutesMarkdown } from '../meeting/markdown'
 import type { Participant } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -576,7 +576,6 @@ onBeforeUnmount(() => {
 .mm-capsule.cancelled .mm-dot { background: var(--text2); }
 .mm-timer {
   font-size: 17px;
-  font-variant-numeric: tabular-nums;
   color: var(--text);
   min-width: 62px;
   text-align: center;
@@ -646,7 +645,7 @@ onBeforeUnmount(() => {
   border-radius: 0 5px 5px 0;
   color: var(--text2);
 }
-.mm-result-md :deep(table) { border-collapse: collapse; margin: 10px 0; width: 100%; }
+.mm-result-md :deep(table) { margin: 10px 0; width: 100%; }
 .mm-result-md :deep(th), .mm-result-md :deep(td) {
   border: 1px solid var(--border);
   padding: 5px 10px;

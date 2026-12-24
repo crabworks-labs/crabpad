@@ -1,0 +1,13 @@
+{
+  // 类型检查专用配置（vue-tsc --noEmit --project ui/tsconfig.typecheck.json）。
+  // 在 ui/tsconfig.json 之上只多一条 paths：naive-ui 固定解析到 ui/node_modules，与 esbuild 构建
+  // （nodePaths）同口径。SDK 原生组件出口由构建别名 `crabpad-ui` 提供，类型由 src/sdk-modules.d.ts
+  // 里的模块声明（`crabpad-ui` / `crabpad-sdk/runtime` 等）承载。
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "naive-ui": ["./node_modules/naive-ui"],
+      "naive-ui/*": ["./node_modules/naive-ui/*"]
+    }
+  }
+}

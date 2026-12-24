@@ -3,7 +3,7 @@
  * + 设置实时应用（字体/字号/行间距，P2 Task 5）+ 滚动比例采集（P3 预览同步）
  * + 截图粘贴成文件（P3：Markdown 标签内拦截 image/* 剪贴板 → 宿主落盘 assets/ →
  * 光标处插入 ![截图](相对路径)）。
- * 实例与 model 由 `ui/native/components/editor-shim.js` 承载（model 操作转发宿主
+ * 实例与 model 由 `ui/src/native/editor-shim.js` 承载（model 操作转发宿主
  * Rust rope，绘制由 V 线担纲）；主题/语法配色由宿主 settingsPut 后的 Rust 渲染层
  * 应用，JS 侧不持有主题状态。
  * P4：同文件双视图分屏（ui.splitView → 副编辑器实例，同一 model 独立滚动/视口，
@@ -24,7 +24,7 @@ import { basename, useDocuments } from '../stores/documents'
 import { cjkFamilyCss, useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 import MergePane from './MergePane.vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const emit = defineEmits<{ ready: [] }>()
 
@@ -33,7 +33,7 @@ const emit = defineEmits<{ ready: [] }>()
  * 宽度会不均）；中文字形回退用户所选中文字体——中文系统家族名注册为本地化中文名，
  * 英文名匹配不到，故 cjkFamilyCss 产出「英文名, '中文名'」双名携带（任一命中即生效）；
  * 未覆盖字形再兜底 monospace。
- * 前提契约：全局 * 规则不得携带 font-family（见 styles.css），否则阻断本栈经
+ * 前提契约：全局 * 规则不得携带 font-family（见 App.vue 全局 `<style>`），否则阻断本栈经
  * .view-lines → .view-line 的继承链，编辑器字体设置将静默失效。 */
 function fontCss(family: string): string {
   return `${family}, ${cjkFamilyCss(settings.editor.cjkFontFamily)}, monospace`

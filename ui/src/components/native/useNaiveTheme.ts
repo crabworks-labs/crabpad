@@ -8,7 +8,7 @@
  * App.vue 从 settings store 播种（真实整壳 = 活动 pinia），
  * app-entry 从宿主 props 播种（overlay 是独立 QuickJS 实例，没有 store 种子）。 */
 import { computed, ref } from 'vue'
-import { appDarkTheme } from './index'
+import { appDarkTheme } from 'crabpad-ui'
 
 export type ChromeThemeName = 'light' | 'green' | 'dark'
 

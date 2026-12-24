@@ -35,7 +35,7 @@ ui/*.log
 # `/dir/*` 内容级忽略 + 逐层放行；改这里必须 git check-ignore -v 逐条验（第十二批血训）。
 # 旧缓存（whisper/fire-red/qwen3/TTS 试音）不可再生但**不入库**（60MB+，非随包资产）。
 # plain 模型 228MiB 超 GitHub 上限不入库，入库正本 = model.int8.onnx.parts/（4×64MiB，
-# packages/crabpad-sdk/crabpad/tools/asr/model_parts.py assemble 再生）。声纹 campplus 28MB 可直入库（可选组件）。
+# tools/asr/model_parts.py assemble 再生）。声纹 campplus 28MB 可直入库（可选组件）。
 /assets/asr/*
 !/assets/asr/approved/
 /assets/asr/approved/*
@@ -88,22 +88,20 @@ ui/*.log
 !/assets/asr/fixtures/
 !/assets/asr/fixtures/*
 
-# 随包兜底字体：字体及 OFL 授权文本均为已跟踪源资产，不属于构建缓存。
-# 正式组包由 crabpad-tools prepare-fonts 校验；缺失或哈希不符时必须失败。
+# 随包兜底字体由独立 SDK 仓库的 assets/fonts 提供（native/fonts 随 app.cjs 一并封印），
+# 本仓不再保留重复字体副本；正式组包缺件或哈希不符时必须失败。
+# 本仓源码均归 crabpad-sdk 的 crabpad-stylec 统一编译（单一 app.cjs + author.tbl）。
 
-# E5 V 线离屏截图产物（--shot-ui 落盘 BMP；PNG 汇总在 dist-run/screenshots，均不入库）
-# 融合后 gui/*.bmp → /*.bmp（同一路径失效修正）
+# E5 V 线离屏截图产物（--shot-app-full 落盘 BMP；PNG 汇总在 dist-run/screenshots，均不入库）
 /*.bmp
 
-# E5 运行包（gui-poc.exe + ui-bundle.cjs + 截图，本地自看产物）
+# 本地调试运行包（临时 exe + 截图，本地自看产物）
 /dist-run/
-
-/packages/.artifacts/
 
 # ── 融合后（gui 原生工程上提为仓库根）──
 node_modules/
 # Python 工具被 import 后落地的字节码缓存，属本地产物
 __pycache__/
 *.pyc
-# 五档 JS bundle 一律落 target/bundles（build-ui.cjs 产物，已被上方 target/ 规则忽略）；
+# 单一前端入口 app.cjs 一律落 target/build/<构建 id>/（由 crabpad-sdk build 生成并写 target/current.txt）；
 # 仓库根不再放任何 bundle——上一代副本不会被运行期解析器静默命中。

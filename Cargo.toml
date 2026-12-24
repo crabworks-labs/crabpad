@@ -1,6 +1,31 @@
+[package]
+name = "crabpad"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+license = "Apache-2.0"
+
+# 产品只组合业务装配扩展层与控制台入口；实现和依赖归各职责 crate。
+[features]
+default = []
+trace = ["crabpad-app/trace"]
+
+[dependencies]
+crabpad-app = { path = "crates/crabpad-app" }
+crabpad-check = { path = "crates/crabpad-check" }
+
+[dev-dependencies]
+crabpad-editor = { path = "crates/crabpad-editor" }
+
+# 把图标与版本信息编进 exe 的机制在 SDK；产品只声明身份（见 build.rs）。
+[build-dependencies]
+crabpad-assets = { path = "../crabkit/crates/crabpad-assets" }
+
+[lints]
+workspace = true
+
 [workspace]
-members = ["backend", "backend/crates/*"]
-default-members = ["backend"]
+members = ["crates/*"]
 resolver = "3"
 
 # MSVC 19.50 can fail with D8050 while recording the QuickJS C command line.

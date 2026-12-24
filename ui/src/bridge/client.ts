@@ -47,22 +47,6 @@ export function sendReady(): void {
   send({ t: 'ready' })
 }
 
-export function sendWindowMin(): void {
-  send({ t: 'windowMin' })
-}
-
-export function sendWindowMax(): void {
-  send({ t: 'windowMax' })
-}
-
-export function sendWindowClose(): void {
-  send({ t: 'windowClose' })
-}
-
-export function sendWindowDrag(): void {
-  send({ t: 'windowDrag' })
-}
-
 /** 无 path = 宿主弹系统打开对话框 */
 export function sendFileOpen(path?: string): void {
   send(path === undefined ? { t: 'fileOpen' } : { t: 'fileOpen', path })

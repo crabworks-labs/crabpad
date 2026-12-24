@@ -2,13 +2,18 @@
   "name": "crabpad",
   "private": true,
   "version": "0.1.0",
-  "description": "JS bundle 构建编排（五档产物落 target/bundles，仅供 QuickJS 宿主加载）",
+  "description": "CrabPad 业务应用：构建、门禁与发布全部转发给独立 SDK 仓的 crabpad-sdk CLI",
+  "engines": {
+    "node": ">=22.20.0"
+  },
   "scripts": {
-    "build": "node packages/crabpad-sdk/cli/build-crabpad.cjs",
-    "test": "node packages/crabpad-sdk/crabpad/check/test.cjs",
-    "release": "node packages/crabpad-sdk/cli/build-crabpad.cjs",
-    "sdk:build": "node packages/crabpad-sdk/cli/build-crabpad.cjs --sdk",
-    "clean:sdk-cache": "node packages/crabpad-sdk/crabpad/build/clean-target.cjs --all-sdk",
-    "bundle": "node packages/crabpad-sdk/crabpad/build/build-ui.cjs"
+    "build": "node cli.cjs build",
+    "test": "node cli.cjs test",
+    "verify": "node cli.cjs verify",
+    "package": "node cli.cjs package",
+    "bundle": "node cli.cjs bundle",
+    "release": "node cli.cjs release",
+    "sdk:build": "node cli.cjs sdk:build",
+    "clean:sdk-cache": "node cli.cjs clean:sdk-cache"
   }
 }

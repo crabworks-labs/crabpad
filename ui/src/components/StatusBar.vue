@@ -115,7 +115,7 @@ onUnmounted(() => {
         <span class="sb-enc" :class="{ open: encMenuOpen }" @click="encMenuOpen = !encMenuOpen">{{ encLabel }}</span>
         <div v-if="encMenuOpen" class="sb-bom-menu sb-enc-menu">
           <div class="sb-bom-head">{{ tf('bom.currentLabel', encLabel) }}</div>
-          <div class="sb-enc-section">{{ t('enc.rereadSection') }}</div>
+          <div class="sb-enc-section first">{{ t('enc.rereadSection') }}</div>
           <button
             v-for="it in encItems('reread')"
             :key="'r' + it.enc"

@@ -12,7 +12,7 @@ import { formatMMSS, groupMeetingsByProject, useMeeting } from '../meeting/store
 import type { MeetingSearchItem } from '../bridge/protocol'
 import { t, tf } from '../i18n'
 import { confirmBox } from '../msgbox'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const emit = defineEmits<{ close: [] }>()
 const meeting = useMeeting()

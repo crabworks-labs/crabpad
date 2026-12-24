@@ -19,7 +19,7 @@ import { registerCommandHandler, mergeStaticContributions, executePluginCommand,
 import { parsePluginManifest, type CrabPadPluginGlobal, type PluginContext } from './types'
 
 /** 插件静态资源根（相对 document.baseURI；原生线 baseURI = https://app.local/，
- *  由 ui/native/components/editor-shim.js 设定，宿主把该虚拟主机映射到 ui/public/） */
+ *  由 ui/src/native/editor-shim.js 设定，宿主把该虚拟主机映射到 ui/public/） */
 const pluginsBase = new URL('plugins/', document.baseURI).href
 
 /** 全局导出名（main.js 挂 window.CrabPadPlugin） */

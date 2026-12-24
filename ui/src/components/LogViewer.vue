@@ -7,7 +7,7 @@ let nextLogRequest = 0
 /** 独立日志视图：只持有来源选择、窗口及交互状态，文件索引/拼接/查找在 Rust。
  * 所有回包按视图与请求身份隔离；尾部回包不能覆盖手动阅读或编辑器 model。 */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 import { onHostMessage, sendLogCancel, sendLogPick, sendLogSearch, sendLogWindow } from '../bridge/client'
 import type { HostMessage, LogRow, LogSourceInfo, LogViewRequest } from '../bridge/protocol'
 import { t, tf } from '../i18n'

@@ -30,24 +30,17 @@
  * 快捷键 formatDocument 仍在 App.vue 全局分发）。
  */
 
-import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { VNodeChild } from 'vue'
+import { computed } from 'vue'
 import { sendDiffPick, sendFileOpen, sendRecentFiles, sendRecentWorkspaces, sendWorkspaceOpen, sendWorkspaceOpenPath, sendWorkspaceRemove } from '../bridge/client'
 import type { KeyAction } from '../bridge/protocol'
-import { AppButton, AppDropdown } from './native'
-// naive 的下拉 props 类型与本文件的本地选项 interface（key 必选 + 自定义列）
-// 不一致：props 侧按 naive 的 *Impl 回调助手收口，运行时对象仍是本地形状
-// （toOptions 产出，回调里窄化回本地类型）。本批之前 vue-tsc 对这四处一直红
-// （此前把链式命令的 npm test 退出码误读成了类型检查干净）。
-import type { DropdownMixedOption, OnUpdateValueImpl } from 'naive-ui/es/dropdown/src/interface'
+import { AppMenuBar, type SdkMenuGroup, type SdkMenuItem } from 'crabpad-sdk/shell'
 import { t, tf } from '../i18n'
-import { alertBox, confirmBox } from '../msgbox'
+import { alertBox } from '../msgbox'
 import { executePluginCommand, pluginCommandDefs, pluginThemes } from '../plugins/registry'
 import { usePlugins } from '../stores/plugins'
 import { basename, useDocuments } from '../stores/documents'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
-import { useMeeting } from '../meeting/store'
 
 /** 下拉条目：item=普通项；sep=分隔线；recent=最近文件（hover 弹子菜单）；
  * recentWorkspace=最近工作区（hover 弹子菜单，P4 后迭代）；
@@ -75,60 +68,18 @@ const emit = defineEmits<{ openSettings: []; openAbout: []; openLicenses: []; pr
 
 const docs = useDocuments()
 
-/** 菜单「退出」：会议进行中先确认（与标题栏 ✕ 同守卫，P0 修复） */
-async function exitApp(): Promise<void> {
-  const meeting = useMeeting()
-  if (meeting.isActive) {
-    const ok = await confirmBox(t('meeting.confirmWindowClose'), { kind: 'warn', danger: true })
-    if (!ok) return
+/** 菜单「退出」：统一走 SDK 窗口关闭通道，触发 App.vue 注册的 onCloseRequested 守卫与会话落盘 */
+function exitApp(): void {
+  if (window.crabpad?.window) {
+    window.crabpad.window.close()
+  } else {
+    docs.closeAllForExit()
   }
-  docs.closeAllForExit()
 }
 
 const settings = useSettings()
 const ui = useUi()
 const pluginsStore = usePlugins()
-const root = ref<HTMLElement | null>(null)
-/** 当前展开的菜单 id（null=全部收起） */
-const openId = ref<string | null>(null)
-
-/** 指针离开菜单区即收起（原生桌面菜单语义）。宿主派发 mouseenter/mouseleave。
- *
- * **必须带宽限期，不能即时收**：下拉面板锚在**标题钮**底缘 + naive 的 space，
- * 而 nav 铺满整条标题栏（比钮高），于是「nav 底缘」与「面板顶缘」之间有一条
- * 谁都不属于的死带（实测 150% DPI 下约 5 物理 px）。真鼠标往下走必然先采样到
- * 它——那一刻命中的是标签栏，nav 收到 `mouseleave`，即时收起 = 菜单「一移就
- * 消失」，永远点不到任何项。截图档的指针是**跳变**的（直接落在面板行上），
- * 所以这条只在活窗口成立，闸门必须显式走「标题 → 死带 → 面板」三跳才证得了。
- * 面板是 nav 的后代（`:to="false"`），指针进入面板会再次触发 nav 的
- * `mouseenter` ⇒ 取消收起。计时器走宿主 §6.17.6 的真 `setTimeout` 通道
- * （活窗口每帧泵、截图档由闸门前跳虚拟时钟）。 */
-const CLOSE_GRACE_MS = 260
-let closeTimer: ReturnType<typeof setTimeout> | null = null
-
-function cancelClose(): void {
-  if (closeTimer !== null) {
-    clearTimeout(closeTimer)
-    closeTimer = null
-  }
-}
-
-function scheduleClose(): void {
-  cancelClose()
-  closeTimer = setTimeout(() => {
-    closeTimer = null
-    openedByHover.value = false
-    openId.value = null
-  }, CLOSE_GRACE_MS)
-}
-
-/** 显式收起（选中项、点标题再按、快捷键）——即时，且要清掉待收的定时器，
- * 否则上一轮的宽限会把刚打开的菜单收掉。 */
-function closeMenu(): void {
-  cancelClose()
-  openedByHover.value = false
-  openId.value = null
-}
 
 /** 快捷键提示统一取键位表（自定义后菜单提示同步；空串 = 无快捷键则隐藏） */
 function hint(action: KeyAction): string | undefined {
@@ -200,7 +151,7 @@ const menus = computed<MenuDef[]>(() => [
       { kind: 'sep' },
       { kind: 'item', label: t('menu.print'), shortcut: 'Ctrl+P', disabled: !docs.activeTab, action: () => emit('print') },
       { kind: 'sep' },
-      { kind: 'item', label: t('menu.exit'), action: () => void exitApp() },
+      { kind: 'item', label: t('menu.exit'), action: () => exitApp() },
     ],
   },
   {
@@ -445,231 +396,97 @@ const menus = computed<MenuDef[]>(() => [
   },
 ])
 
-/** naive NDropdown 的选项形状。`MenuEntry` 是菜单模型（六组共用、i18n 与
- * 禁用条件都长在它上面），本文件只做一次映射：
- *  - `sep` → `type:'divider'`（naive 自绘 1px 分隔线）
- *  - `checkable/checked` → `renderIcon` 出 ✓（naive 无内建勾选列）
- *  - `shortcut` → `renderLabel` 里的右对齐列（naive 无快捷键列，且本版本
- *    NDropdown **没有** `renderSuffix`——suffix 格只放子菜单箭头）
- *  - `recent`/`recentWorkspace`/`submenu` → `children`（naive 自管子菜单浮层）
- * `key` 全树唯一（treemate 以 key 求路径，重复 key 会让 pendingKeyPath 串台）。 */
-interface DropdownOption {
-  key: string
-  label?: string
-  type?: 'divider'
-  disabled?: boolean
-  shortcut?: string
-  checked?: boolean
-  action?: () => void
-  /** 最近工作区行的「仅删记录」目标路径（非空 ⇒ 行尾出 ✕） */
-  removePath?: string
-  children?: DropdownOption[]
-}
-
-function toOptions(entries: MenuEntry[], prefix: string): DropdownOption[] {
-  const out: DropdownOption[] = []
-  entries.forEach((entry, i) => {
-    const key = `${prefix}-${i}`
+/** 将业务菜单模型映射为 SDK AppMenuBar 的通用数据结构（下拉状态机、260ms 宽限期、
+ * Esc/外点关闭、naive NDropdown 渲染全部交由 crabpad-sdk/shell 的 AppMenuBar 承载）。 */
+function toSdkItems(entries: MenuEntry[], prefix: string): SdkMenuItem[] {
+  return entries.map((entry, i): SdkMenuItem => {
+    const id = `${prefix}-${i}`
     if (entry.kind === 'sep') {
-      out.push({ key, type: 'divider' })
-    } else if (entry.kind === 'recent') {
-      out.push({ key, label: t('menu.recent'), children: recentFileOptions(key) })
-    } else if (entry.kind === 'recentWorkspace') {
-      out.push({ key, label: t('menu.recentWorkspaces'), children: recentWorkspaceOptions(key) })
-    } else if (entry.kind === 'submenu') {
-      // 父项禁用时子项也标禁用：naive 的父项 `disabled` 直接吃掉 hover（子菜单
-      // 永不展开），但 treemate 仍按子项 `disabled` 决定行内禁用态，两边都给
-      out.push({
-        key,
+      return { id, kind: 'separator' }
+    }
+    if (entry.kind === 'recent') {
+      return { id, kind: 'submenu', label: t('menu.recent'), children: recentFileItems(id) }
+    }
+    if (entry.kind === 'recentWorkspace') {
+      return { id, kind: 'submenu', label: t('menu.recentWorkspaces'), children: recentWorkspaceItems(id) }
+    }
+    if (entry.kind === 'submenu') {
+      return {
+        id,
+        kind: 'submenu',
         label: entry.label,
         disabled: entry.disabled,
-        children: toOptions(entry.children ?? [], key).map((child) =>
-          entry.disabled ? { ...child, disabled: true } : child
-        ),
-      })
-    } else {
-      out.push({
-        key,
-        label: entry.label,
-        disabled: entry.disabled,
-        shortcut: entry.shortcut,
-        checked: entry.checkable === true && entry.checked === true,
-        action: entry.action,
-      })
+        children: toSdkItems(entry.children ?? [], id),
+      }
+    }
+    return {
+      id,
+      kind: 'item',
+      label: entry.label,
+      disabled: entry.disabled,
+      shortcut: entry.shortcut,
+      checked: entry.checkable === true && entry.checked === true,
+      action: entry.action,
     }
   })
-  return out
 }
 
-/** 最近文件子菜单（展开「文件」菜单时已发 sendRecentFiles，回包写 store ⇒ 本
- * computed 重算）。空表留一条禁用占位，避免子菜单点开是空白（旧内联实现同口径）。 */
-function recentFileOptions(key: string): DropdownOption[] {
+/** 最近文件子菜单（展开「文件」菜单时已发 sendRecentFiles，回包写 store ⇒ 本 computed 重算）。 */
+function recentFileItems(key: string): SdkMenuItem[] {
   if (docs.recentFiles.length === 0) {
-    return [{ key: `${key}-empty`, label: t('menu.recentEmpty'), disabled: true }]
+    return [{ id: `${key}-empty`, label: t('menu.recentEmpty'), disabled: true }]
   }
   return docs.recentFiles.map((f, i) => ({
-    key: `${key}-f${i}`,
+    id: `${key}-f${i}`,
     label: basename(f),
     action: () => sendFileOpen(f),
   }))
 }
 
-function recentWorkspaceOptions(key: string): DropdownOption[] {
+function recentWorkspaceItems(key: string): SdkMenuItem[] {
   if (docs.recentWorkspaces.length === 0) {
-    return [{ key: `${key}-empty`, label: t('menu.recentWorkspaceEmpty'), disabled: true }]
+    return [{ id: `${key}-empty`, label: t('menu.recentWorkspaceEmpty'), disabled: true }]
   }
   return docs.recentWorkspaces.map((w, i) => ({
-    key: `${key}-w${i}`,
+    id: `${key}-w${i}`,
     label: docs.aliasFor(w) ?? basename(w),
-    removePath: w,
+    trailingAction: {
+      icon: '✕',
+      title: t('menu.recentWorkspaceRemove'),
+      onClick: () => sendWorkspaceRemove(w),
+    },
     action: () => sendWorkspaceOpenPath(w),
   }))
 }
 
-/** 六个菜单的选项树（与 `menus` 同序）。本地形状与 naive 联合的差别只在
- * `type?: 'divider'` 这个**可选**判别式——TS 证不了分支归属（运行时 naive 按
- * 字段判定，形状实兼容），此处显式收窄；回调侧再窄化回本地类型。 */
-const dropdownOptions = computed<DropdownMixedOption[][]>(() =>
-  menus.value.map((m) => toOptions(m.entries, m.id)) as unknown as DropdownMixedOption[][]
+const sdkMenus = computed<SdkMenuGroup[]>(() =>
+  menus.value.map((m) => ({
+    id: m.id,
+    label: m.label,
+    items: toSdkItems(m.entries, m.id),
+  })),
 )
 
-/** 条目文案：快捷键/删记录 ✕ 都是「naive 没有的列」，用 renderLabel 补，
- * 容器 `.mi-row` 与两个子 span 的样式在 chrome 层（styles.css） */
-function renderMenuLabel(option: DropdownMixedOption): VNodeChild {
-  const option2 = option as DropdownOption
-  const label = option2.label ?? ''
-  if (!option2.shortcut && !option2.removePath) return label
-  const children = [h('span', { class: 'mi-label' }, label)]
-  if (option2.removePath) {
-    const path = option2.removePath
-    children.push(
-      h(
-        'span',
-        {
-          class: 'mi-ws-remove',
-          title: t('menu.recentWorkspaceRemove'),
-          onClick: (ev: MouseEvent) => {
-            ev.stopPropagation()
-            removeRecentWorkspace(path)
-          },
-        },
-        '✕'
-      )
-    )
-  }
-  if (option2.shortcut) {
-    children.push(h('span', { class: 'mi-shortcut' }, option2.shortcut))
-  }
-  return h('span', { class: 'mi-row' }, children)
-}
-
-function renderMenuIcon(option: DropdownMixedOption): VNodeChild {
-  return (option as DropdownOption).checked ? h('span', { class: 'mi-tick' }, '✓') : null
-}
-
-/** 选中叶子项：跑动作 + 收起。子菜单父项不会走到这里（naive 只在无子且未禁用
- * 时回调），分隔线同理。 */
-const onMenuSelect: OnUpdateValueImpl = (_key, option) => {
-  ;(option as DropdownOption).action?.()
-  closeMenu()
-}
-
-/** 当前下拉是否由悬停打开：悬停开→首次按下不收（否则真鼠标移入的
- * mousemove 先 hoverOpen、随后的 mousedown toggle 立即收起，首击永远无效）。 */
-const openedByHover = ref(false)
-
-function open(id: string): void {
-  cancelClose()
-  openId.value = id
+function onOpenChange(id: string | null): void {
   // 展开文件菜单时刷新最近文件/工作区（宿主回包后响应式更新）
   if (id === 'file') {
     sendRecentFiles()
     sendRecentWorkspaces()
   }
 }
-
-/** 标题按下开/收；mousedown 阻止默认，避免菜单抢走编辑器焦点 */
-function toggle(id: string): void {
-  if (openId.value === id) {
-    if (openedByHover.value) {
-      openedByHover.value = false
-      return
-    }
-    closeMenu()
-  } else {
-    openedByHover.value = false
-    open(id)
-  }
-}
-
-/** 悬停标题即展开（Element UI 水平菜单语义）；已展开其他菜单则直接切换。
- * 收起由 nav 的 mouseleave 负责——下拉/子菜单是 nav 后代，指针移入不触发 leave；
- * 宿主侧 hover 命中用解析副本（含 CSS z-index），越出 nav 矩形的下拉也能命中。 */
-function hoverOpen(id: string): void {
-  if (openId.value !== id) {
-    openedByHover.value = true
-    open(id)
-  }
-}
-
-/** 从最近工作区列表移除记录（仅删记录，不打扰当前工作区；菜单保持展开） */
-function removeRecentWorkspace(path: string): void {
-  sendWorkspaceRemove(path)
-}
-
-function onDocMousedown(ev: MouseEvent): void {
-  if (root.value && !root.value.contains(ev.target as Node)) closeMenu()
-}
-
-function onDocKeydown(ev: KeyboardEvent): void {
-  if (ev.key === 'Escape' && openId.value !== null) closeMenu()
-}
-
-onMounted(() => {
-  document.addEventListener('mousedown', onDocMousedown)
-  document.addEventListener('keydown', onDocKeydown)
-})
-
-onBeforeUnmount(() => {
-  cancelClose()
-  document.removeEventListener('mousedown', onDocMousedown)
-  document.removeEventListener('keydown', onDocKeydown)
-})
 </script>
 
 <template>
-  <nav
-    ref="root"
-    class="menubar"
-    @mouseenter="cancelClose"
-    @mouseleave="scheduleClose"
-  >
-    <AppDropdown
-      v-for="(m, mi) in menus"
-      :key="m.id"
-      :show="openId === m.id"
-      :options="dropdownOptions[mi]"
-      trigger="click"
-      placement="bottom-start"
-      :animated="false"
-      :to="false"
-      :render-label="renderMenuLabel"
-      :render-icon="renderMenuIcon"
-      :on-select="onMenuSelect"
-    >
-      <!-- `menu-title` 既是宿主闸门的钩子类，也**必须**带类：naive 的 `text` 变体
-           不给自己任何盒度量（`--n-padding`/`--n-height`/`--n-border-radius` 全打
-           `initial`），间距与悬停/展开底色由 `styles.css` 的 `.menu-title` 族声明；
-           配色三态仍走 naive 的行内 `--n-text-color*`，chrome 层不碰。 -->
-      <AppButton
-        class="menu-title"
-        text
-        :pressed="openId === m.id"
-        @mousedown.prevent="toggle(m.id)"
-        @mouseenter="hoverOpen(m.id)"
-      >
-        {{ m.label }}
-      </AppButton>
-    </AppDropdown>
-  </nav>
+  <AppMenuBar
+    :menus="sdkMenus"
+    hover-open-on-enter
+    bar-class="menubar"
+    button-class="menu-title"
+    row-class="mi-row"
+    label-class="mi-label"
+    shortcut-class="mi-shortcut"
+    tick-class="mi-tick"
+    trailing-class="mi-ws-remove"
+    @open-change="onOpenChange"
+  />
 </template>

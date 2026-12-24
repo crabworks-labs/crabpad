@@ -1,5 +1,9 @@
 {
   "schemaVersion": 1,
+  "coverageScopes": [
+    { "directory": "asr", "extensions": [".dll", ".onnx", ".ort"] },
+    { "directory": "plugins", "pathContains": ["/vendor/", ".monarch.json"] }
+  ],
   "groups": [
     {
       "id": "noto-sans-sc",

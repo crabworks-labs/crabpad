@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { setImmediate as settle } from 'node:timers/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 await describe("Anchor synchronization", async () => {
   // Match Vite's extensionless TypeScript imports without adding a test dependency.
@@ -75,16 +75,25 @@ await describe("Anchor synchronization", async () => {
 
 await describe("Model synchronization and product preview", async () => {
   const root = fileURLToPath(new URL('../../', import.meta.url))
-  const plugins = createRequire(import.meta.url)('../../packages/crabpad-sdk/tests/helpers/native-ui-compiler.cjs')
+  const sdkRoot = process.env.CRABPAD_SDK_DIR ? resolve(process.env.CRABPAD_SDK_DIR) : resolve(root, '..', 'crabpad-sdk')
+  const plugins = createRequire(import.meta.url)(join(sdkRoot, 'tests/helpers/native-ui-compiler.cjs'))
   // Use AppFull, its actual TabBar/EditorHost/PreviewPane, Pinia and vendored plugin.
   // Only the synchronous Rust kernel, native input and the plugin directory IO are at the boundary.
   const { outputFiles: [bundle] } = await build({
     absWorkingDir: root, stdin: { resolveDir: root, contents:
-      `import './crabpad.js'; export { useDocuments } from './ui/src/stores/documents';` },
+      `import './ui/src/main.ts'; export { useDocuments } from './ui/src/stores/documents';` },
     bundle: true, write: false, format: 'cjs', platform: 'neutral', target: 'es2020', minify: true,
     conditions: ['require', 'default'], mainFields: ['module', 'main'],
     nodePaths: [join(root, 'ui/node_modules')],
-    alias: { vue: plugins.NATIVE_VUE, '@css-render/vue3-ssr': plugins.CSSR_NATIVE },
+    alias: {
+      vue: plugins.NATIVE_VUE,
+      '@css-render/vue3-ssr': plugins.CSSR_NATIVE,
+      'crabpad-ui': join(sdkRoot, 'vue-native/components/native/index.ts'),
+      'crabpad-sdk/runtime': join(sdkRoot, 'vue-native/runtime/starter-runtime.js'),
+      'crabpad-sdk/window': join(sdkRoot, 'vue-native/runtime/window-api.js'),
+      'crabpad-sdk/shell': join(sdkRoot, 'vue-native/components/index.js'),
+      'crabpad-sdk/host': join(sdkRoot, 'vue-native/runtime/host-api.js'),
+    },
     define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'true',
       __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
     plugins: [plugins.naiveEsmPlugin, plugins.nativeVuePlugin, plugins.templateTsPlugin, plugins.vueSfcPlugin],

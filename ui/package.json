@@ -3,11 +3,8 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "exports": {
-    ".": "./src/index.ts"
-  },
   "scripts": {
-    "test": "node ../packages/crabpad-sdk/crabpad/check/test.cjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "naive-ui": "^2.45.3",

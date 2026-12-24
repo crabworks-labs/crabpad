@@ -3,9 +3,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { describe, test } from 'node:test'
 import { createPinia } from 'pinia'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createRenderer } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
-import { createShell } from '../../packages/crabpad-sdk/vue-native/runtime/ops-core.js'
+// SDK 是同级独立仓库；与 CLI 一样遵循 CRABPAD_SDK_DIR 覆盖。
+const sdkRoot = process.env.CRABPAD_SDK_DIR ? resolve(process.env.CRABPAD_SDK_DIR) : resolve(import.meta.dirname, '../../..', 'crabpad-sdk')
+const { createShell } = await import(pathToFileURL(join(sdkRoot, 'vue-native/runtime/ops-core.js')).href)
 
 // 跑真实 SFC setup、Vue watcher、确认框、桥收发和协议解析；不启动窗口。
 const panelUrl = new URL('../src/components/SearchInFilesPanel.vue', import.meta.url)
@@ -17,6 +21,7 @@ registerHooks({
         if (existsSync(url)) return next(url.href, context)
       }
     }
+    if (specifier === 'crabpad-ui') return { url: 'virtual:crabpad-ui', shortCircuit: true }
     return next(specifier, context)
   },
   load(url, context, next) {
@@ -24,7 +29,7 @@ registerHooks({
       const { descriptor } = parse(readFileSync(panelUrl, 'utf8'), { filename: panelUrl.pathname })
       return { format: 'module-typescript', shortCircuit: true, source: compileScript(descriptor, { id: 'sif' }).content }
     }
-    if (url.endsWith('/components/native/index.ts')) {
+    if (url === 'virtual:crabpad-ui') {
       return { format: 'module', shortCircuit: true, source: 'export const AppButton = {}' }
     }
     return next(url, context)

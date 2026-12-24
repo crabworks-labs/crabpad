@@ -1,7 +1,7 @@
 /**
  * 编辑器 API 门面（原生线）。
- * `window.crabpadEditor` 由 `ui/native/components/editor-shim.js` 在入口求值时写入
- * （`crabpad.js` 先于 App.vue 装载），`loadEditorApi()` 只做就绪门控。
+ * `window.crabpadEditor` 由 `ui/src/native/editor-shim.js` 在入口求值时写入
+ * （`ui/src/main.ts` 先注入 editor-shim 再挂载 App.vue），`loadEditorApi()` 只做就绪门控。
  *
  * WebView2 时代的 AMD 装载链与 vendored 资源已删除；原生线的高亮由 Rust Monarch
  * 内核（`src/edit/monarch/`）承担，JS 侧语言注册保留为空操作以维持插件 ctx 契约。

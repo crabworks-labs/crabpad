@@ -28,7 +28,7 @@ async function product() {
   const pluginDir = join(root, 'ui/public/plugins/crabpad-lang-log')
   assert.ok(existsSync(join(pluginDir, 'plugin.json')), '独立日志插件必须随系统插件分发')
   if (!productBundle) {
-    const { buildLogViewBundle } = createRequire(import.meta.url)('../../packages/crabpad-sdk/tests/crabpad/helpers/log-view-bundle.cjs')
+    const { buildLogViewBundle } = createRequire(import.meta.url)('./helpers/log-view-bundle.cjs')
     productBundle = await buildLogViewBundle(true)
   }
   const handles = new Map()

@@ -21,7 +21,7 @@
  * 改为行内 style——naive `.n-button` 自带 `position: relative`，行内优先级压得住。 */
 
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 import { onHostMessage, sendReadImage } from '../bridge/client'
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'

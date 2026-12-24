@@ -5,29 +5,14 @@
 assets/asr/** -text
 
 # 随包许可原文与编译规则表按字节校验（保留原件的 LF/CRLF），不让 add/checkout 在 Git 仍报
-# 干净时悄悄改写。行为负控见 material-git-roundtrip.test.cjs。
+# 干净时悄悄改写。
 assets/licenses/** -text
 assets/licenses/redistributed/** whitespace=-blank-at-eol,-blank-at-eof
-assets/fonts/OFL.txt text eol=crlf
 ui/public/plugins/**/lang/*.monarch.json -text
 ui/public/plugins/**/vendor/** -text
 # Upstream license text keeps its original trailing spaces.
 assets/licenses/rquickjs-sys-0.14.0-QUICKJS-LICENSE.txt whitespace=-blank-at-eol
-backend/crates/crabpad-runtime/src/vline/native-*.tbl -text
-packages/crabpad-sdk/crabpad/tools/vue-nativec/*.mjs -text whitespace=cr-at-eol
 Cargo.toml -text whitespace=cr-at-eol
 Cargo.lock -text
-backend/build.rs -text whitespace=cr-at-eol
-backend/Cargo.toml -text whitespace=cr-at-eol
+build.rs -text whitespace=cr-at-eol
 ui/package-lock.json -text whitespace=cr-at-eol
-backend/crates/crabpad-tools/Cargo.toml -text
-backend/crates/crabpad-tools/src/styles.rs -text
-backend/crates/crabpad-tools/src/lib.rs -text
-backend/src/bin/crabpad-tools.rs -text
-backend/crates/crabpad-stylec/Cargo.toml -text
-backend/crates/crabpad-stylec/src/lib.rs -text
-backend/crates/crabpad-stylec/src/css.rs -text
-backend/crates/crabpad-stylec/src/table.rs -text
-backend/crates/crabpad-stylec/src/media.rs -text
-backend/crates/crabpad-runtime/src/vline/style.rs -text
-backend/crates/crabpad-runtime/src/vline/animation.rs -text

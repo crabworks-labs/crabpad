@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 
 await describe("Select", () => {
   /**
    * AppSelect（naive NSelect）统一性守卫：本仓下拉一律走 naive `AppSelect`
-   * （ui/src/components/native/index.ts 的 NSelect 重命名导出），全仓**禁止**
+   * （SDK `crabpad-ui` 别名出口的 NSelect 重命名导出），全仓**禁止**
    * 原生 `<select>`（2026-10-31 用户拍板推翻「宿主 Picker 薄壳」设计，M3.2 的
    * selectInfo/宿主 Picker 通道随之下线为保留未达）。
    *
@@ -42,9 +42,11 @@ await describe("Select", () => {
   })
 
   test('三个使用面都走 native 出口的 AppSelect（NSelect 语义：v-model:value / :options / @update:value）', () => {
+    // 原生组件出口归 SDK，产品组件统一走标准别名 'crabpad-ui' 引它（深路径已清退）。
+    const NATIVE_BARREL = /import \{[^}]*\bAppSelect\b[^}]*\} from 'crabpad-ui'/
     for (const rel of ['components/FindPanel.vue', 'components/SettingsDialog.vue', 'meeting/MeetingSettingsDialog.vue']) {
       const src = read(join(srcDir, rel))
-      assert.match(src, /import \{[^}]*\bAppSelect\b[^}]*\} from '\.\.\/components\/native'|import \{[^}]*\bAppSelect\b[^}]*\} from '\.\/native'/, `${rel}: 未从 components/native 引 AppSelect`)
+      assert.match(src, NATIVE_BARREL, `${rel}: 未从标准别名 'crabpad-ui' 引 AppSelect`)
       assert.match(src, /<AppSelect\b/, `${rel}: 未使用 AppSelect`)
       assert.match(src, /:options=/, `${rel}: 未用 :options 传选项（naive options 形态）`)
       assert.match(src, /v-model:value=|:value=/, `${rel}: 未绑 value（NSelect 的值通道是 value，不是 modelValue）`)
@@ -70,18 +72,23 @@ await describe("Form validation", async () => {
   const targetDir = resolve(projectRoot, process.env.CARGO_TARGET_DIR || 'target')
   const testTemp = join(targetDir, 'tmp')
   mkdirSync(testTemp, { recursive: true })
-  const outfile = join(testTemp, 'app-input-rules.test.bundle.mjs')
-
-  const bundleUrl = await build({
-    entryPoints: [join(here, '..', 'src', 'components', 'appInputRules.ts')],
-    outfile,
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    logLevel: 'silent',
-  }).then(() => pathToFileURL(outfile).href)
-
-  const { InputRules } = await import(bundleUrl)
+  const bundleDir = mkdtempSync(join(testTemp, 'app-input-rules-'))
+  const outfile = join(bundleDir, 'rules.bundle.mjs')
+  let InputRules
+  try {
+    await build({
+      entryPoints: [join(here, '..', 'src', 'components', 'appInputRules.ts')],
+      outfile,
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      logLevel: 'silent',
+    })
+    const loaded = await import(pathToFileURL(outfile).href)
+    InputRules = loaded.InputRules
+  } finally {
+    rmSync(bundleDir, { recursive: true, force: true })
+  }
 
   test('required: 空串/纯空白报错，普通值放行', () => {
     assert.equal(InputRules.required.validate(''), '不能为空')

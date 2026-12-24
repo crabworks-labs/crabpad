@@ -1,15 +1,10 @@
-/* 窗口 chrome 域（P0）：ready/窗口控制五命令 + init 回包 */
+/* 窗口 chrome 域（P0）：ready + init/bootVeil 回包（窗口控制与关闭拦截已迁至 crabpad-sdk/window） */
 
 /* ---------- Client → Host ---------- */
 
 export interface ReadyMessage { t: 'ready' }
-export interface WindowMinMessage { t: 'windowMin' }
-export interface WindowMaxMessage { t: 'windowMax' }
-export interface WindowCloseMessage { t: 'windowClose' }
-export interface WindowDragMessage { t: 'windowDrag' }
 
-export type ChromeClientMessage =
-  | ReadyMessage | WindowMinMessage | WindowMaxMessage | WindowCloseMessage | WindowDragMessage
+export type ChromeClientMessage = ReadyMessage
 
 /* ---------- Host → Client ---------- */
 

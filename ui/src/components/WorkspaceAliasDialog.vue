@@ -14,7 +14,7 @@ import { sendWorkspaceAliasSet } from '../bridge/client'
 import { t } from '../i18n'
 import { useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const docs = useDocuments()
 const ui = useUi()

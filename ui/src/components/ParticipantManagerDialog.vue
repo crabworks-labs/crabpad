@@ -8,7 +8,7 @@
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AppInput from './AppInput.vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 import { InputRules } from './appInputRules'
 import type { MeetingProfilePayload } from '../bridge/protocol'
 import { t, tf } from '../i18n'

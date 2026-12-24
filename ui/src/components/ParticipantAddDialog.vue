@@ -8,7 +8,7 @@
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AppInput from './AppInput.vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 import { InputRules } from './appInputRules'
 import type { MeetingProfilePayload } from '../bridge/protocol'
 import { participantTooltip, useMeeting } from '../meeting/store'
@@ -110,7 +110,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 <style scoped>
 .pad-mask{position:absolute;inset:0;z-index:70;display:flex;align-items:flex-start;justify-content:center;padding-top:var(--dialog-top);background:rgba(0,0,0,.34)}
 .pad-dialog{width:520px;max-width:calc(100vw - 48px);max-height:calc(100vh - var(--dialog-top) - 20px);display:flex;flex-direction:column;border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-modal,0 16px 48px rgba(0,0,0,.28));color:var(--text);overflow:hidden}
-.pad-head{padding:14px 16px 4px;display:flex;align-items:baseline;gap:10px}
+.pad-head{padding:14px 16px 4px;display:flex;align-items:center;gap:10px}
 .pad-total{color:var(--text2);font-size:var(--fs-s);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;margin-left:auto}
 .pad-body{padding:8px 16px 14px;display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0}
 .pad-body>*{flex-shrink:0}

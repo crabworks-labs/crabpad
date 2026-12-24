@@ -19,7 +19,7 @@ let nextPreviewId = 0
  * 两个输入框留原生 `<input>`（宿主表单焦点管线按原生控件建模）。 */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 import {
   onHostMessage,
   sendPickFolder,

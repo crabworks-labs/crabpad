@@ -6,7 +6,7 @@
        C 弧圆心 (128,128) r=50，钳口开口朝右瞄准光标。
        底板**满幅**（2026-10-24，N2）：旧稿 240/256 四边各留 8px，任务栏上与邻座
        应用图标并排时整块小一圈；改为 0 留白，圆角半径仍取 23.75%，符号等比 1.067
-       放大以维持它与底板的比例。（判据见 packages/crabpad-sdk/crabpad/tools/generate/gen-icon.py 的满幅断言） -->
+       放大以维持它与底板的比例。（判据见 ../crabkit/tools/generate/gen-icon.py 的满幅断言） -->
   <defs>
     <linearGradient id="coral" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#FF8A5C"/>

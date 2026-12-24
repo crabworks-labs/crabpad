@@ -1128,7 +1128,7 @@ await describe("Responsive layout", () => {
       .replace(/\s*\{\s*/g, '{')
       .replace(/\s*\}/g, '}')
 
-  const styles = read('styles.css')
+  const styles = read('App.vue')
   const meetingMode = read('components/MeetingMode.vue')
   const meetingHome = read('components/MeetingHome.vue')
   const transcriptStream = read('meeting/TranscriptStream.vue')

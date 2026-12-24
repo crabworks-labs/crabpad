@@ -7,7 +7,7 @@
 
 import { tf } from '../i18n'
 import { useDocuments } from '../stores/documents'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const docs = useDocuments()
 </script>

@@ -1,5 +1,5 @@
 /**
- * 编辑器 API 类型声明（原生线由 `ui/native/components/editor-shim.js` 提供实现）。
+ * 编辑器 API 类型声明（原生线由 `ui/src/native/editor-shim.js` 提供实现）。
  * 仅声明本项目使用的 API 面；禁止引入任何第三方编辑器运行时包。
  * 2026-10-23：AMD loader / worker 相关声明随 WebView2 时代的 vendored 资源一并删除。
  */
@@ -117,7 +117,7 @@ declare interface EditorOptions {
   columnSelection?: boolean
   /** 彩虹括号（成对括号按嵌套层级着色） */
   bracketPairColorization?: { enabled: boolean }
-  /** 滚动条（自绘部件；槽位尺寸与全局 10px 对齐，形状/配色覆写见 styles.css） */
+  /** 滚动条（自绘部件；槽位尺寸与全局 10px 对齐，形状/配色覆写见 App.vue 全局 `<style>`） */
   scrollbar?: { verticalScrollbarSize?: number; horizontalScrollbarSize?: number }
   /** 右键菜单（false = 禁用编辑器内置英文菜单，右键由 ContextMenu.vue 自定义接管） */
   contextmenu?: boolean

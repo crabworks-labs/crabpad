@@ -1,0 +1,39 @@
+[package]
+name = "crabpad-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[features]
+default = []
+trace = ["crabpad-runtime/trace"]
+
+[dependencies]
+crabpad-assets = { path = "../../../crabkit/crates/crabpad-assets" }
+crabpad-text = { path = "../crabpad-text" }
+crabpad-editor = { path = "../crabpad-editor" }
+crabpad-workspace = { path = "../crabpad-workspace" }
+crabpad-plugins = { path = "../crabpad-plugins" }
+crabpad-store = { path = "../crabpad-store" }
+crabpad-meeting = { path = "../crabpad-meeting" }
+crabpad-runtime = { path = "../../../crabkit/crates/crabpad-runtime" }
+cosmic-text = "0.19.0"
+rquickjs = "0.14"
+serde_json = "1"
+wgpu = { version = "30.0.1", default-features = false, features = [
+    "std",
+    "wgpu-core",
+    "wgsl",
+    "vulkan",
+] }
+
+[dev-dependencies]
+png = "0.18.1"
+
+[build-dependencies]
+# 产品 CSS 规则表在编译期由 SDK 的编译器生成（见 build.rs）；表不签入仓库。
+crabpad-stylec = { path = "../../../crabkit/crates/crabpad-stylec" }
+
+[lints]
+workspace = true

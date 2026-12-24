@@ -10,7 +10,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { defaultTitle, msgState, settleMsgBox } from '../msgbox'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 /** 按钮 ref 指向 naive 实例（暴露 focus()）；V 线假 DOM 的 focus 对非文本控件
  *  是无操作，故一律可选调用——不要把这里当成 DOM 元素用。 */

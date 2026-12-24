@@ -4,7 +4,7 @@
  * flex:1 1 0，basis 0 会把文字测量打没：占位符消失、无法输入），内层 input 只管文字。
  * API：v-model / placeholder / disabled / clearable / type / rule（失焦与回车触发，
  * 输入中仅清除已报错误）；插槽 prefix / suffix；事件 update:modelValue / enter /
- * focus / blur / clear / invalid。样式在 ui/src/styles.css（.app-input，单源）。 */
+ * focus / blur / clear / invalid。样式在 ui/src/App.vue 的全局 `<style>`（.app-input，单源）。 */
 import { ref } from 'vue'
 import type { InputRule } from './appInputRules'
 

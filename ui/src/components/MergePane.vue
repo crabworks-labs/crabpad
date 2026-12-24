@@ -14,7 +14,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { tf } from '../i18n'
 import { loadEditorApi } from '../editor'
 import { cjkFamilyCss, useSettings } from '../stores/settings'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const props = defineProps<{
   leftModel: EditorTextModel

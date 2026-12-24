@@ -14,7 +14,7 @@ import { formatBytes, memState } from '../aboutMem'
 import { t, tf } from '../i18n'
 import { alertBox, confirmBox } from '../msgbox'
 import { useUi } from '../stores/ui'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const ui = useUi()
 

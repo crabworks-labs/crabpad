@@ -13,7 +13,7 @@ import { onHostMessage, sendFileOpen, sendWorkspaceList, sendWorkspaceOpen } fro
 import type { HostMessage } from '../bridge/protocol'
 import { t } from '../i18n'
 import FileIcon from './FileIcon.vue'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 import { basename, useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
 

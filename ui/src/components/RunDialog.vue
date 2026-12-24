@@ -12,7 +12,7 @@ import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { useDocuments } from '../stores/documents'
 import { useUi } from '../stores/ui'
-import { AppButton } from './native'
+import { AppButton } from 'crabpad-ui'
 
 const HISTORY_KEY = 'crabpad-run-history'
 const HISTORY_MAX = 8

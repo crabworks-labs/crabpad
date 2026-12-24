@@ -19,7 +19,6 @@ import {
   sendReadBackup,
   sendReadLines,
   sendSessionSave,
-  sendWindowClose,
   sendWriteSlice,
 } from '../bridge/client'
 import type {
@@ -609,11 +608,16 @@ export const useDocuments = defineStore('documents', {
       }
     },
 
-    /** 退出前先落会话快照（未保存内容恢复的唯一依据），再请求关窗（postMessage 有序） */
-    closeAllForExit(): void {
+    /** 退出前落盘当前会话快照（供 SDK onCloseRequested 守卫调用） */
+    saveSessionForExit(): void {
       const payload = this.toSessionPayload()
       sendSessionSave(payload.tabs, payload.active)
-      sendWindowClose()
+    },
+
+    /** 退出前落会话快照并经 SDK 窗口通道请求强关（无守卫直退或独立测试环境调用） */
+    closeAllForExit(): void {
+      this.saveSessionForExit()
+      window.crabpad?.window?.destroy()
     },
 
     /** 关闭标签：脏标签先弹确认（danger 主按钮「关闭」；await 期间用户可继续操作，

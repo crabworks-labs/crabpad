@@ -5,7 +5,7 @@
  * （放大镜 + 内嵌命中计数 + 「Aa」大小写切换 + ↑↓/高亮笔/关闭图标钮），
  * 附加条件行对齐排列；大小写为行内 Aa 图标切换（IDEA 交互），不再是下拉。
  * 非模态：条件变更 300ms 防抖重算；Enter 下一个 / Shift+Enter 上一个 / Esc 关闭；
- * 全部高亮 = 命中行整行装饰（styles.css .find-line-hit）；Ctrl+F 由 App.vue 捕获期拦截切换。
+ * 全部高亮 = 命中行整行装饰（App.vue 全局 `<style>` .find-line-hit）；Ctrl+F 由 App.vue 捕获期拦截切换。
  * P3 查找历史：命中导航即记录条件组快照（describe() 摘要去重置顶，≤8 条，
  * localStorage 持久化，应用级共享）；「历史」折叠行点击 chip 回填条件。
  * P4 后台化：大文件查找改宿主后台线程（searchFile 带 seq，宿主活动序号失效旧查询），
@@ -41,7 +41,7 @@ import {
 import { t, tf } from '../i18n'
 import { alertBox } from '../msgbox'
 import { useDocuments } from '../stores/documents'
-import { AppButton, AppSelect } from './native'
+import { AppButton, AppSelect } from 'crabpad-ui'
 import { useUi } from '../stores/ui'
 
 const docs = useDocuments()

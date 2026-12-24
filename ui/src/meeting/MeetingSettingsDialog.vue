@@ -9,7 +9,7 @@
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import AppInput from '../components/AppInput.vue'
-import { AppButton, AppSelect, AppSwitch } from '../components/native'
+import { AppButton, AppSelect, AppSwitch } from 'crabpad-ui'
 import { onHostMessage, sendPickFolder } from '../bridge/client'
 import type { HostMessage, MeetingSettingsPayload } from '../bridge/protocol'
 import { t, tf } from '../i18n'

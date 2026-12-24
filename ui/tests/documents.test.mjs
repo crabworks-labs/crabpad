@@ -172,6 +172,9 @@ await describe("Save as", async () => {
   const appUrl = new URL('../src/App.vue', import.meta.url)
   const moduleHooks = registerHooks({
     resolve(specifier, context, next) {
+      if (specifier === 'crabpad-sdk/shell' || specifier === 'crabpad-sdk/window' || specifier === 'crabpad-ui') {
+        return { url: `virtual:${specifier}`, shortCircuit: true }
+      }
       if (specifier.startsWith('.') && context.parentURL) {
         for (const suffix of ['.ts', '/index.ts']) {
           const url = new URL(specifier + suffix, context.parentURL)
@@ -181,14 +184,20 @@ await describe("Save as", async () => {
       return next(specifier, context)
     },
     load(url, context, next) {
+      if (url === 'virtual:crabpad-ui') {
+        return { format: 'module', shortCircuit: true, source: "export const AppAlert = {}, AppButton = {}, AppCard = {}, AppCheckbox = {}, AppConfigProvider = {}, AppTable = {}, AppDropdown = {}, AppForm = {}, AppInput = {}, AppModal = {}, AppRadio = {}, AppRadioGroup = {}, AppSlider = {}, AppMessageProvider = {}, AppNotificationProvider = {}, AppPopover = {}, AppSelect = {}, AppSwitch = {}, AppTag = {}, appDarkTheme = {}\nexport const useAppMessage = () => ({})\nexport const useAppNotification = () => ({})" }
+      }
+      if (url === 'virtual:crabpad-sdk/shell') {
+        return { format: 'module', shortCircuit: true, source: 'export const AppTitleBar = {}, AppMenuBar = {}' }
+      }
+      if (url === 'virtual:crabpad-sdk/window') {
+        return { format: 'module', shortCircuit: true, source: 'export function useWindow() { return globalThis.window?.crabpad?.window }' }
+      }
       if (url === appUrl.href) {
         const { descriptor } = parse(readFileSync(appUrl, 'utf8'), { filename: 'App.vue' })
         return { format: 'module-typescript', shortCircuit: true, source: compileScript(descriptor, { id: 'save-as' }).content }
       }
       if (url.endsWith('.vue')) return { format: 'module', shortCircuit: true, source: 'export default {}' }
-      if (url.endsWith('/components/native/index.ts')) {
-        return { format: 'module', shortCircuit: true, source: 'export const AppButton = {}, AppConfigProvider = {}, appDarkTheme = {}' }
-      }
       return next(url, context)
     },
   })
@@ -199,7 +208,7 @@ await describe("Save as", async () => {
   webview.postMessage = msg => sent.push(msg)
   const reply = data => webview.dispatchEvent(new MessageEvent('message', { data }))
   const editor = {}
-  runInNewContext(readFileSync(new URL('../native/components/editor-shim.js', import.meta.url), 'utf8'), editor)
+  runInNewContext(readFileSync(new URL('../src/native/editor-shim.js', import.meta.url), 'utf8'), editor)
   globalThis.window = { chrome: { webview }, crabpadEditor: editor.crabpadEditor, setTimeout, clearTimeout }
   globalThis.document = {
     baseURI: 'https://app.local/',

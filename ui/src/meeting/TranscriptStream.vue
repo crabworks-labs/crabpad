@@ -13,7 +13,7 @@
  * 浮层列表，等浮层接线（follower 几何回灌）那批一起换。 */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AppButton } from '../components/native'
+import { AppButton } from 'crabpad-ui'
 import {
   buildSpeakerCandidates,
   filterSpeakerCandidates,
@@ -682,8 +682,8 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 /* 时间推右缘（native 无 margin:auto，用弹性占位） */
 .ts-deck-gap { flex: 1; min-width: 0; }
 .ts-deck-time {
-  display: flex; align-items: baseline; gap: 4px;
-  font-size: var(--fs-s); font-variant-numeric: tabular-nums;
+  display: flex; align-items: center; gap: 4px;
+  font-size: var(--fs-s);
   color: var(--text2); flex-shrink: 0;
 }
 .ts-deck-cur { color: var(--text); font-weight: 600; }
@@ -827,7 +827,6 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
 .ts-time {
   color: var(--text2);
   font-size: var(--fs-s);
-  font-variant-numeric: tabular-nums;
 }
 .ts-speaker {
   font-size: var(--fs-s);
@@ -871,7 +870,6 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   font-size: var(--fs-m);
   line-height: 1.5;
   white-space: pre-wrap;
-  word-break: break-word;
 }
 .ts-edit {
   display: flex;
@@ -919,7 +917,6 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   top: calc(100% + 3px);
   left: 0;
   z-index: 30;
-  width: max-content;
   min-width: 100%;
   max-width: 300px;
   max-height: 210px;
@@ -982,7 +979,6 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   color: var(--text);
   padding: 4px 8px;
   font-size: var(--fs-m);
-  resize: vertical;
   font-family: inherit;
 }
 .ts-edit-speaker:focus,
@@ -1019,7 +1015,6 @@ const vFocus = { mounted: (el: HTMLInputElement) => el.focus() }</script>
   font-size: var(--fs-s);
   line-height: 1.5;
   white-space: pre-wrap;
-  word-break: break-word;
 }
 /* 键盘高亮项与「新建为参会人」快捷项 */
 .ts-combo-item.hl {

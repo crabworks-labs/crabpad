@@ -12,7 +12,7 @@
  * 宿主表单焦点管线（点击 → FormState → IME/键盘）按原生控件建模。 */
 
 import { computed, onMounted, ref, watch } from 'vue'
-import { AppButton } from '../components/native'
+import { AppButton } from 'crabpad-ui'
 import { useMeeting } from '../meeting/store'
 import { t } from '../i18n'
 
